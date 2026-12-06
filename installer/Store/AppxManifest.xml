@@ -24,8 +24,11 @@
 		<!-- 图标由 Build-StorePackage.ps1 按各尺寸生成，清单只写不带缩放限定的名字，由 resources.pri 选用 -->
 		<Logo>Assets\StoreLogo.png</Logo>
 		<!-- 和免费版共用 %APPDATA%\MyDesktop 的配置：关掉文件写入虚拟化，写到真实位置（需要 unvirtualizedResources）。
-			注册表写入虚拟化保持开启：商店版不往 HKCU 写配置（开机自启用计划任务和包的 LocalState），desktop6:RegistryWriteVirtualization 文档说目前只给微软合作方的游戏用 -->
+			注册表写入虚拟化也要关：程序自己不往 HKCU 写配置，但在本进程里运行的系统界面会写（图标的「属性」对话框、第三方右键菜单扩展），
+			开着虚拟化时它们写进包私有的注册表、包外看不到，如「兼容性」页勾的「以管理员身份运行」不生效，而图标上照样显示盾牌（2026-12 实测）。
+			文档说 desktop6:RegistryWriteVirtualization 目前只给微软合作方的游戏用，上架审核不接受时的退路：保持虚拟化，把「属性」改由资源管理器进程打开 -->
 		<desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>
+		<desktop6:RegistryWriteVirtualization>disabled</desktop6:RegistryWriteVirtualization>
 	</Properties>
 	<Resources>
 		<Resource Language="zh-CN" />
