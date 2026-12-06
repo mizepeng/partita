@@ -1,5 +1,5 @@
 /*
- * MyDesktop 官网脚本：顶栏、页脚、版本信息、更新日志、致谢、演示视频按需播放。
+ * 官网脚本：顶栏、页脚、语言切换、版本信息、更新日志、致谢、演示视频按需播放。
  * 全部是原生 JS，不依赖任何库。
  * 更新日志、致谢、最新版本信息由 Build-Site.ps1 在组装网站时放进 data/ 目录，这里只读同一个网站里的文件，不访问 GitHub。
  */
@@ -19,7 +19,40 @@ const SITE = {
 	msStore: "",
 };
 
+/*
+ * 页面语言看 <html lang>：中文页面在网站根目录，英文页面在 en/ 下，和中文页面一一对应。
+ * 脚本里的界面文字用 T(中文, 英文) 同时写，和程序的 Core/L*.cs 一样；英文用词以程序的英文界面为准（分区 = zone）。
+ */
+const LANG = { "zh-CN": "zh", "en": "en" }[document.documentElement.lang];
+if (!LANG) {
+	throw new Error(`页面的 lang 只能是 zh-CN 或 en，实际是「${document.documentElement.lang}」`);
+}
+
+function T(zh, en) {
+	return LANG === "en" ? en : zh;
+}
+
+// 网站根目录（素材、data/ 都在这里），英文页面也指向根目录
 const ROOT = document.body.dataset.root || "./";
+
+// 当前语言的首页
+const HOME = ROOT + T("", "en/");
+
+// 各页面在语言目录下的路径，切换语言时跳到另一种语言的同一页
+const PAGES = {
+	home: "",
+	changelog: "changelog/",
+	faq: "faq/",
+	thanks: "thanks/",
+	privacy: "privacy/",
+};
+
+const PAGE = document.body.dataset.page || "home";
+if (!(PAGE in PAGES)) {
+	throw new Error(`未知的 data-page：${PAGE}`);
+}
+
+const PRODUCT = T("格律", "Partita");
 
 const ICONS = {
 	github: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>',
@@ -45,41 +78,71 @@ function inlineMarkdown(text) {
 async function fetchData(name) {
 	const response = await fetch(ROOT + "data/" + name, { cache: "no-cache" });
 	if (!response.ok) {
-		throw new Error(`读取 data/${name} 失败：HTTP ${response.status}`);
+		throw new Error(`data/${name}: HTTP ${response.status}`);
 	}
 	return response;
 }
 
+/*
+ * 读取失败时在原处显示错误。what 是 [中文, 英文] 两种说法，整句按语言各写各的。
+ */
 function showLoadError(container, what, err) {
 	console.error(err);
-	container.innerHTML = `<div class="load-error">${escapeHtml(what)}加载失败（${escapeHtml(err.message)}），可以到 <a href="${SITE.repo}">GitHub</a> 查看。</div>`;
+	const message = escapeHtml(err.message);
+	container.innerHTML = `<div class="load-error">${T(
+		`${what[0]}加载失败（${message}），可以到 <a href="${SITE.repo}">GitHub</a> 查看。`,
+		`Couldn't load the ${what[1]} (${message}). You can view it on <a href="${SITE.repo}">GitHub</a>.`)}</div>`;
 }
 
 /* ---------- 顶栏与页脚 ---------- */
+
+function brandHtml() {
+	return `<a class="brand" href="${HOME}"><img src="${ROOT}assets/img/app.png" alt="" width="30" height="30"><span>${PRODUCT}</span>${T("<small>桌面分区</small>", "")}</a>`;
+}
+
+/*
+ * 另一种语言的同一页；带上当前的 #锚点（功能、下载、更新日志的版本号两边一样）。
+ */
+function otherLanguageUrl(lang) {
+	return ROOT + (lang === "en" ? "en/" : "") + PAGES[PAGE] + location.hash;
+}
 
 function renderHeader() {
 	const header = document.querySelector(".site-header");
 	if (!header) {
 		return;
 	}
-	const page = document.body.dataset.page || "home";
-	const current = name => (name === page ? ' aria-current="page"' : "");
+	const current = name => (name === PAGE ? ' aria-current="page"' : "");
+	// 两种语言的名字都写原文，看不懂当前语言的人也认得出自己的语言
+	const langLink = (lang, label, htmlLang) => `<a href="${otherLanguageUrl(lang)}" lang="${htmlLang}" hreflang="${htmlLang}" data-lang="${lang}"${lang === LANG ? ' aria-current="true"' : ""}>${label}</a>`;
 	header.innerHTML = `
 		<div class="wrap">
-			<a class="brand" href="${ROOT}"><img src="${ROOT}assets/img/app.png" alt="" width="30" height="30"><span>MyDesktop</span><small>桌面分区</small></a>
-			<button class="nav-toggle" type="button" aria-label="打开菜单" aria-expanded="false">${ICONS.menu}</button>
-			<nav class="nav" aria-label="主菜单">
-				<a href="${ROOT}#features">功能</a>
-				<a href="${ROOT}#download">下载</a>
-				<a href="${ROOT}changelog/"${current("changelog")}>更新日志</a>
-				<a href="${ROOT}faq/"${current("faq")}>常见问题</a>
-				<a href="${ROOT}thanks/"${current("thanks")}>致谢</a>
+			${brandHtml()}
+			<button class="nav-toggle" type="button" aria-label="${T("打开菜单", "Open menu")}" aria-expanded="false">${ICONS.menu}</button>
+			<nav class="nav" aria-label="${T("主菜单", "Main menu")}">
+				<a href="${HOME}#features">${T("功能", "Features")}</a>
+				<a href="${HOME}#download">${T("下载", "Download")}</a>
+				<a href="${HOME}changelog/"${current("changelog")}>${T("更新日志", "Changelog")}</a>
+				<a href="${HOME}faq/"${current("faq")}>${T("常见问题", "FAQ")}</a>
+				<a href="${HOME}thanks/"${current("thanks")}>${T("致谢", "Credits")}</a>
+				<span class="lang-switch" role="group" aria-label="${T("语言", "Language")}">${langLink("zh", "中文", "zh-CN")}${langLink("en", "English", "en")}</span>
 				<span class="icon-row">
-					<a class="icon-link" href="${SITE.bilibili}" title="B 站：麦格马戈登" aria-label="B 站">${ICONS.bilibili}</a>
+					<a class="icon-link" href="${SITE.bilibili}" title="${T("B 站：麦格马戈登", "Bilibili: 麦格马戈登")}" aria-label="${T("B 站", "Bilibili")}">${ICONS.bilibili}</a>
 					<a class="icon-link" href="${SITE.repo}" title="GitHub" aria-label="GitHub">${ICONS.github}</a>
 				</span>
 			</nav>
 		</div>`;
+	header.querySelectorAll(".lang-switch a").forEach(a => {
+		a.addEventListener("click", event => {
+			if (a.dataset.lang === LANG) {
+				event.preventDefault();
+				return;
+			}
+			// 点的时候再取锚点，页面里跳转过的位置也带过去
+			a.href = otherLanguageUrl(a.dataset.lang);
+			markLanguageHintDone();
+		});
+	});
 	const toggle = header.querySelector(".nav-toggle");
 	const nav = header.querySelector(".nav");
 	toggle.addEventListener("click", () => {
@@ -104,31 +167,33 @@ function renderFooter() {
 		<div class="wrap">
 			<div class="footer-grid">
 				<div>
-					<a class="brand" href="${ROOT}"><img src="${ROOT}assets/img/app.png" alt="" width="30" height="30"><span>MyDesktop</span><small>桌面分区</small></a>
-					<p style="margin:12px 0 0;max-width:340px">让 Windows 11 桌面井井有条。</p>
+					${brandHtml()}
+					<p style="margin:12px 0 0;max-width:340px">${T("让 Windows 11 桌面井井有条。", "A tidy desktop for Windows 11.")}</p>
 				</div>
 				<div class="footer-links">
 					<div>
-						<h4>产品</h4>
-						<a href="${ROOT}#features">功能</a>
-						<a href="${ROOT}#download">下载</a>
-						<a href="${ROOT}changelog/">更新日志</a>
+						<h4>${T("产品", "Product")}</h4>
+						<a href="${HOME}#features">${T("功能", "Features")}</a>
+						<a href="${HOME}#download">${T("下载", "Download")}</a>
+						<a href="${HOME}changelog/">${T("更新日志", "Changelog")}</a>
 					</div>
 					<div>
-						<h4>帮助</h4>
-						<a href="${ROOT}faq/">常见问题</a>
-						<a href="${SITE.repo}/issues/new/choose">反馈问题</a>
-						<a href="${ROOT}privacy/">隐私说明</a>
+						<h4>${T("帮助", "Help")}</h4>
+						<a href="${HOME}faq/">${T("常见问题", "FAQ")}</a>
+						<a href="${SITE.repo}/issues/new/choose">${T("反馈问题", "Report a problem")}</a>
+						<a href="${HOME}privacy/">${T("隐私说明", "Privacy")}</a>
 					</div>
 					<div>
-						<h4>关注</h4>
-						<a href="${SITE.bilibili}">B 站：麦格马戈登</a>
+						<h4>${T("关注", "Follow")}</h4>
+						<a href="${SITE.bilibili}">${T("B 站：麦格马戈登", "Bilibili: 麦格马戈登")}</a>
 						<a href="${SITE.repo}">GitHub</a>
-						<a href="${ROOT}thanks/">致谢</a>
+						<a href="${HOME}thanks/">${T("致谢", "Credits")}</a>
 					</div>
 				</div>
 			</div>
-			<p class="footer-note">© ${year} MyDesktop。源代码公开只为方便查看，不是开源项目，未经许可不得复制、修改或再分发。<br>页面中的演示画面基于项目的界面演示素材制作，文件名与布局均为示例。</p>
+			<p class="footer-note">${T(
+				`© ${year} 格律。源代码公开只为方便查看，不是开源项目，未经许可不得复制、修改或再分发。<br>页面中的演示画面基于项目的界面演示素材制作，文件名与布局均为示例。`,
+				`© ${year} Partita. The source code is public for reference only. Partita isn't open source, and its code may not be copied, modified or redistributed without permission.<br>The demos on this site are made from the project's UI demo assets, and the file names and layouts are examples.`)}</p>
 		</div>`;
 }
 
@@ -166,7 +231,7 @@ async function applyRelease() {
 		// 下载按钮的默认地址是 GitHub 发行版页面，读不到版本信息时照样能下载；这里只把出错写在版本信息的位置上
 		document.querySelectorAll("[data-rel-error]").forEach(el => {
 			el.hidden = false;
-			el.textContent = "版本信息加载失败，点下载会打开 GitHub 发行版页面。";
+			el.textContent = T("版本信息加载失败，点下载会打开 GitHub 发行版页面。", "Couldn't load the version info. Download opens the GitHub releases page.");
 		});
 		return;
 	}
@@ -223,7 +288,7 @@ function applyConfigLinks() {
 		link.className = slot.className;
 		link.href = url;
 		link.innerHTML = slot.innerHTML;
-		link.querySelector("small").textContent = "前往商店";
+		link.querySelector("small").textContent = T("前往商店", "Open in Store");
 		slot.replaceWith(link);
 	});
 }
@@ -247,6 +312,15 @@ const KINDS = {
 	"改进": "improve",
 	"修复": "fix",
 };
+
+const KIND_LABELS = {
+	add: T("新增", "New"),
+	improve: T("改进", "Improved"),
+	fix: T("修复", "Fixed"),
+};
+
+// 更新日志和致谢名单只有中文，英文页面上给这些内容标上中文，读屏和字体按中文处理
+const ZH_CONTENT = T("", ' lang="zh-CN"');
 
 /*
  * 解析 docs/CHANGELOG.md：「## 版本（日期）」开始一个版本，「- 新增：…」这样的行是一条改动，其余文字作为说明段落。
@@ -276,10 +350,10 @@ function parseChangelog(markdown) {
 			const body = line.slice(2);
 			const kindMatch = body.match(/^(新增|改进|修复)：(.*)$/);
 			if (kindMatch) {
-				current.items.push({ kind: KINDS[kindMatch[1]], label: kindMatch[1], text: kindMatch[2] });
+				current.items.push({ kind: KINDS[kindMatch[1]], text: kindMatch[2] });
 			}
 			else {
-				current.items.push({ kind: "other", label: "", text: body });
+				current.items.push({ kind: "other", text: body });
 			}
 			continue;
 		}
@@ -290,16 +364,16 @@ function parseChangelog(markdown) {
 
 function renderRelease(release, isLatest) {
 	const items = release.items.map(item => {
-		const label = item.label ? `<span class="kind kind-${item.kind}">${item.label}</span>` : '<span class="kind kind-other">·</span>';
-		return `<li data-kind="${item.kind}">${label}<span>${inlineMarkdown(item.text)}</span></li>`;
+		const label = item.kind in KIND_LABELS ? `<span class="kind kind-${item.kind}">${KIND_LABELS[item.kind]}</span>` : '<span class="kind kind-other">·</span>';
+		return `<li data-kind="${item.kind}">${label}<span${ZH_CONTENT}>${inlineMarkdown(item.text)}</span></li>`;
 	}).join("");
-	const notes = release.notes.map(n => `<p style="margin:0 0 12px;color:var(--text-2)">${inlineMarkdown(n)}</p>`).join("");
+	const notes = release.notes.map(n => `<p${ZH_CONTENT} style="margin:0 0 12px;color:var(--text-2)">${inlineMarkdown(n)}</p>`).join("");
 	return `
 		<article class="release" id="v${release.version}">
 			<div class="release-head">
 				<h2>${release.version}</h2>
 				<time datetime="${release.date}">${release.date}</time>
-				${isLatest ? '<span class="badge badge-free">最新版本</span>' : ""}
+				${isLatest ? `<span class="badge badge-free">${T("最新版本", "Latest")}</span>` : ""}
 			</div>
 			<div>${notes}<ul class="changes">${items}</ul></div>
 		</article>`;
@@ -324,7 +398,7 @@ async function initChangelogPage() {
 		releases = await loadReleasedChangelog();
 	}
 	catch (err) {
-		showLoadError(container, "更新日志", err);
+		showLoadError(container, ["更新日志", "changelog"], err);
 		return;
 	}
 	const counts = { add: 0, improve: 0, fix: 0 };
@@ -334,11 +408,11 @@ async function initChangelogPage() {
 		}
 	}));
 	container.innerHTML = `
-		<div class="filters" role="group" aria-label="按类型筛选">
-			<button class="chip" type="button" data-filter="all" aria-pressed="true">全部 · ${releases.length} 个版本</button>
-			<button class="chip" type="button" data-filter="add" aria-pressed="false">新增 ${counts.add}</button>
-			<button class="chip" type="button" data-filter="improve" aria-pressed="false">改进 ${counts.improve}</button>
-			<button class="chip" type="button" data-filter="fix" aria-pressed="false">修复 ${counts.fix}</button>
+		<div class="filters" role="group" aria-label="${T("按类型筛选", "Filter by type")}">
+			<button class="chip" type="button" data-filter="all" aria-pressed="true">${T(`全部 · ${releases.length} 个版本`, `All · ${releases.length} versions`)}</button>
+			<button class="chip" type="button" data-filter="add" aria-pressed="false">${KIND_LABELS.add} ${counts.add}</button>
+			<button class="chip" type="button" data-filter="improve" aria-pressed="false">${KIND_LABELS.improve} ${counts.improve}</button>
+			<button class="chip" type="button" data-filter="fix" aria-pressed="false">${KIND_LABELS.fix} ${counts.fix}</button>
 		</div>
 		${releases.map((r, i) => renderRelease(r, i === 0)).join("")}`;
 	openExternalInNewTab(container);
@@ -372,7 +446,7 @@ async function initLatestChanges() {
 		latest = (await loadReleasedChangelog())[0];
 	}
 	catch (err) {
-		showLoadError(container, "最近更新", err);
+		showLoadError(container, ["最近更新", "latest changes"], err);
 		return;
 	}
 	container.innerHTML = renderRelease(latest, true).replace('class="release"', 'class="release" style="border-top:none;padding:0;grid-template-columns:1fr"');
@@ -431,19 +505,22 @@ async function initThanksPage() {
 		data = parseThanks(await fetchData("THANKS.md").then(r => r.text()));
 	}
 	catch (err) {
-		showLoadError(container, "致谢名单", err);
+		showLoadError(container, ["致谢名单", "credits"], err);
 		return;
 	}
 	const fromGitHub = data.people.filter(p => p.from.includes("GitHub")).length;
 	const fromBili = data.people.filter(p => p.from.includes("B 站")).length;
 	const shipped = data.people.filter(p => p.versions.length > 0).length;
-	document.getElementById("thanks-intro").innerHTML = inlineMarkdown(data.intro);
+	// THANKS.md 的开场白只有中文；英文页面的开场白写在页面里，不替换
+	if (LANG === "zh") {
+		document.getElementById("thanks-intro").innerHTML = inlineMarkdown(data.intro);
+	}
 	container.innerHTML = `
 		<div class="thanks-stats">
-			<div class="stat"><b>${data.people.length}</b><span>位用户</span></div>
-			<div class="stat"><b>${fromBili}</b><span>来自 B 站</span></div>
-			<div class="stat"><b>${fromGitHub}</b><span>来自 GitHub</span></div>
-			<div class="stat"><b>${shipped}</b><span>位的反馈已变成改进</span></div>
+			<div class="stat"><b>${data.people.length}</b><span>${T("位用户", "people")}</span></div>
+			<div class="stat"><b>${fromBili}</b><span>${T("来自 B 站", "from Bilibili")}</span></div>
+			<div class="stat"><b>${fromGitHub}</b><span>${T("来自 GitHub", "from GitHub")}</span></div>
+			<div class="stat"><b>${shipped}</b><span>${T("位的反馈已变成改进", "with feedback that shipped")}</span></div>
 		</div>
 		<div class="people">
 			${data.people.map(p => `
@@ -452,18 +529,73 @@ async function initThanksPage() {
 						<span class="avatar" style="background:${avatarColor(p.name)}" aria-hidden="true">${escapeHtml(Array.from(p.name)[0].toUpperCase())}</span>
 						<div>
 							<h3>${escapeHtml(p.name)}</h3>
-							<span class="from">${escapeHtml(p.from)}</span>
+							<span class="from">${escapeHtml(T(p.from, p.from.replace("B 站", "Bilibili")))}</span>
 						</div>
 					</div>
-					<p>${inlineMarkdown(p.brief)}</p>
+					<p${ZH_CONTENT}>${inlineMarkdown(p.brief)}</p>
 					<details>
-						<summary>帮了什么</summary>
-						<p>${linkIssues(inlineMarkdown(p.detail))}</p>
+						<summary>${T("帮了什么", "How they helped")}</summary>
+						<p${ZH_CONTENT}>${linkIssues(inlineMarkdown(p.detail))}</p>
 					</details>
 					<div class="versions">${p.versions.map(v => `<span>${escapeHtml(v)}</span>`).join("")}</div>
 				</article>`).join("")}
 		</div>`;
 	openExternalInNewTab(container);
+}
+
+/* ---------- 语言提示 ---------- */
+
+const LANGUAGE_HINT_KEY = "language-hint-done";
+
+/*
+ * 只在浏览器里记一下已经提示过（或者自己切换过语言），不发送到任何地方。
+ * 浏览器禁用了本地存储时记不住，就干脆不提示，免得每打开一页都弹一次。
+ */
+function languageHintDone() {
+	try {
+		return localStorage.getItem(LANGUAGE_HINT_KEY) === "1";
+	}
+	catch {
+		return true;
+	}
+}
+
+function markLanguageHintDone() {
+	try {
+		localStorage.setItem(LANGUAGE_HINT_KEY, "1");
+	}
+	catch {
+		// 同上：记不住只是下次可能不提示，不影响切换语言
+	}
+}
+
+/*
+ * 中文页面遇到语言设置里没有中文的浏览器时，在顶栏下面用英文提示一次有英文版；不自动跳转。
+ */
+function initLanguageHint() {
+	if (LANG !== "zh" || languageHintDone()) {
+		return;
+	}
+	const languages = navigator.languages && navigator.languages.length > 0 ? navigator.languages : [navigator.language];
+	if (languages.some(l => l.toLowerCase().startsWith("zh"))) {
+		return;
+	}
+	markLanguageHintDone();
+	const hint = document.createElement("div");
+	hint.className = "lang-hint";
+	hint.lang = "en";
+	hint.innerHTML = `
+		<div class="wrap">
+			<span>This site is also available in English.</span>
+			<a class="btn btn-primary" href="${otherLanguageUrl("en")}" hreflang="en">Switch to English</a>
+			<button class="lang-hint-close" type="button" aria-label="Close">×</button>
+		</div>`;
+	const link = hint.querySelector("a");
+	link.addEventListener("click", () => {
+		link.href = otherLanguageUrl("en");
+	});
+	hint.querySelector("button").addEventListener("click", () => hint.remove());
+	document.querySelector(".site-header").after(hint);
 }
 
 /* ---------- 站外链接 ---------- */
@@ -596,6 +728,7 @@ function initHeroTilt() {
 
 renderHeader();
 renderFooter();
+initLanguageHint();
 applyConfigLinks();
 openExternalInNewTab(document);
 applyRelease();

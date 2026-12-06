@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Privacy · Partita</title>
+	<meta name="description" content="Partita doesn't collect or upload any personal data.">
+	<meta name="theme-color" content="#070b18">
+	<link rel="icon" href="../../favicon.ico" sizes="any">
+	<link rel="icon" href="../../assets/img/app.png" type="image/png">
+	<link rel="stylesheet" href="../../assets/site.css">
+	<script>document.documentElement.classList.add("js");</script>
+</head>
+<body data-root="../../" data-page="privacy">
+	<header class="site-header"></header>
+
+	<main class="wrap">
+		<div class="page-head">
+			<h1>Privacy</h1>
+			<p>In short: Partita doesn't collect or upload any personal data.</p>
+		</div>
+
+		<div class="page-body prose">
+			<h2>What Partita keeps on your PC</h2>
+			<p>Your zone layouts, appearance, rules, settings and backups, plus the troubleshooting log <code>app.log</code>, are all stored only in the data folder on your own PC (<code>%APPDATA%\MyDesktop</code> by default). They're never sent anywhere.</p>
+			<p>A zone only records which icons belong to it. No files are ever moved.</p>
+
+			<h2>When Partita goes online</h2>
+			<ul>
+				<li><strong>Checking for and downloading updates</strong>: Partita reads the latest version number and release notes of this project from GitHub. After you confirm an update, it downloads the installer from GitHub. These requests carry no personal information. You can turn off automatic update checks in settings.</li>
+				<li><strong>Installing the runtime</strong>: if your PC is missing the .NET 10 Desktop Runtime, it's downloaded from Microsoft.</li>
+			</ul>
+			<p>Other than that, Partita doesn't go online. There are no analytics, ads or third-party data collection.</p>
+
+			<h2>Information you send us</h2>
+			<p>If you report a problem on GitHub Issues or Bilibili, the text, screenshots and logs you send are made public or kept according to that platform's rules, and are used only to look into the problem. Logs may contain the names of files on your desktop, so take a look before sending and remove anything you'd rather not share.</p>
+
+			<h2>This website</h2>
+			<p>This website is made of static pages. It uses no cookies and no analytics. It only remembers in your browser whether it has already suggested switching languages, and that is never sent anywhere.</p>
+
+			<h2>Contact</h2>
+			<p>If you have any questions about privacy, contact the author on <a href="https://github.com/mizepeng/my-desktop/issues/new/choose">GitHub Issues</a> or <a href="https://space.bilibili.com/40760541">Bilibili</a>.</p>
+		</div>
+	</main>
+
+	<footer class="site-footer"></footer>
+	<script src="../../assets/site.js" defer></script>
+</body>
+</html>

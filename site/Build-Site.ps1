@@ -21,6 +21,10 @@
 	  3. 在 Actions 页手动运行一次「官网」工作流，完成后网址是 https://mizepeng.github.io/my-desktop/ 。
 	之后每次发布 Release，或者推送到 main 的提交改了 site/、更新日志、致谢、程序图标，网站都会自动重新部署。
 
+	中英双语：中文页面在 site/ 根目录，英文页面在 site/en/ 下，两边一一对应，改一边要同步另一边；
+	脚本里的界面文字用 T(中文, 英文) 同时写在 site/assets/site.js 里，英文用词以程序的英文界面（src/MyDesktop/Core/L*.cs）为准。
+	更新日志和致谢名单只有中文，英文页面照原文显示。
+
 	改链接：国内下载、商店页面、介绍视频的地址在 site/assets/site.js 开头的 SITE 里，填上后对应按钮自动出现。
 	官网不影响自动更新：自动更新读的是 GitHub 发行版和 docs/CHANGELOG.md，网站只读不改；docs/CHANGELOG.md 不能挪位置。
 #>

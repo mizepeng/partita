@@ -203,6 +203,68 @@ code {
 	stroke: currentColor;
 }
 
+/* 语言切换：两种语言并排，当前语言高亮 */
+.lang-switch {
+	display: inline-flex;
+	margin: 0 4px 0 8px;
+	padding: 2px;
+	border: 1px solid var(--border);
+	border-radius: 9px;
+}
+
+.nav .lang-switch a {
+	font-size: 13px;
+	padding: 2px 9px;
+	border-radius: 7px;
+}
+
+.nav .lang-switch a[aria-current="true"] {
+	color: var(--text);
+	background: var(--surface-2);
+	cursor: default;
+}
+
+/* 中文页面遇到非中文浏览器时的一次性提示 */
+.lang-hint {
+	background: rgba(91, 140, 255, 0.12);
+	border-bottom: 1px solid var(--border);
+	font-size: 14px;
+}
+
+.lang-hint .wrap {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	flex-wrap: wrap;
+	gap: 8px 16px;
+	padding-top: 10px;
+	padding-bottom: 10px;
+}
+
+.lang-hint .btn {
+	height: 34px;
+	padding: 0 14px;
+	border-radius: 9px;
+	font-size: 14px;
+}
+
+.lang-hint-close {
+	width: 30px;
+	height: 30px;
+	border: none;
+	border-radius: 8px;
+	background: none;
+	color: var(--text-2);
+	font-size: 20px;
+	line-height: 1;
+	cursor: pointer;
+}
+
+.lang-hint-close:hover {
+	color: var(--text);
+	background: var(--surface-2);
+}
+
 /* ---------- 按钮 ---------- */
 
 .btn {
@@ -1514,6 +1576,11 @@ html:not(.js) .faq[open] summary::after {
 	.nav .icon-row {
 		display: flex;
 		gap: 6px;
+	}
+
+	.lang-switch {
+		align-self: flex-start;
+		margin: 6px 0;
 	}
 
 	.brand small {
