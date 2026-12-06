@@ -3,7 +3,7 @@
 
 A desktop organizer for Windows 11 (Windows 10 users can try it at their own risk), formerly called MyDesktop. Partita sorts your desktop icons into translucent zones to keep the desktop tidy. The icons are only shown in a different place: the files always stay on your desktop, and when you exit Partita the desktop goes back to how it was.
 
-![Partita desktop overview: shortcuts, documents, archives and programs sorted into zones, with the Downloads folder shown on the right](docs/images/en/overview.jpg)
+![Partita desktop overview: shortcuts, documents, archives and programs sorted into zones, documents, pictures and media merged into tabs, and the Downloads folder shown on the right](docs/images/en/overview.jpg)
 
 *The images are made from the project's demo assets; file names and layouts are examples.*
 
@@ -15,19 +15,37 @@ A desktop organizer for Windows 11 (Windows 10 users can try it at their own ris
 
 Drag a zone onto another zone's title bar to merge them. Hover over or click a tab to switch between documents, pictures and media; hold Shift and drag a tab to reorder it or split it back into its own zone.
 
-![Tabs: documents, pictures and media merged into one zone, with the Pictures tab shown](docs/images/en/tabs.jpg)
+![Tabs: documents, pictures and media merged into one zone, switched to the Pictures tab by hovering over it](docs/images/en/tabs.jpg)
 
 **Peek: see the desktop in one keystroke and find any icon by name**
 
 Press Ctrl+Alt+Space and all zones and desktop icons float above the current window, together with a search box. Type a name to find icons on the desktop and in zones (Chinese names can also be found by pinyin or initials), and press Enter to open one. Search results also show which zone each icon is in. Press Esc or click an empty area to go back.
 
-![Search: typing note finds Notepad and Meeting Notes and shows which zone each one is in](docs/images/en/search.jpg)
+![Peek: zones float above a browser window, and typing note finds Notepad and Meeting Notes and shows which zone each one is in](docs/images/en/search.jpg)
 
 **Folder zones: keep frequently used folders right on the desktop**
 
-Turn a folder such as Downloads into a zone and see its files and pictures directly. Double-click a folder to go into it, and click any part of the path in the title bar to go back.
+Turn a folder such as Downloads into a zone and see its files and pictures directly. Double-click a folder to go into it, click any part of the path in the title bar to go back, and click the magnifier in the title bar to filter by name.
 
 ![Folder zone: browsing the 2026 folder under Pictures in the Downloads zone, with a clickable path in the title bar](docs/images/en/folder.jpg)
+
+**Tidy up: sort a cluttered desktop in one go**
+
+Choose "Tidy up desktop…" from the desktop context menu. Partita first shows how many icons each zone will get, and after you confirm, the icons fly from where they were into their zones. The files are only shown in zones and stay on your desktop; turn on automatic tidying and new downloads are sorted as they arrive.
+
+![Tidy up: a desktop full of icons, with a dialog saying 31 desktop icons will be sorted into 6 zones](docs/images/en/tidy.jpg)
+
+**Your look: every zone can look different**
+
+Each zone can have its own color, opacity and background effect (translucent, frosted glass or system acrylic), and you can add faint staff lines as decoration. Once one zone looks right, right-click it and choose "Apply appearance to all zones" to use the same look everywhere.
+
+![Appearance: the Shortcuts, Documents, Archives, Programs and other zones each in their own color, with faint staff lines in the title bars and behind the icons](docs/images/en/appearance.jpg)
+
+**Privacy mode: hide everything in one keystroke while sharing your screen**
+
+Press Ctrl+Alt+P and icons turn into same-colored blobs while names and zone titles are blurred; pointing at an icon reveals it. Press it again to turn privacy mode off. Desktop icons, zones, folder zones and smart zones each have their own choice of what to obscure.
+
+![Privacy mode: icons shown as blobs and names and zone titles blurred, with only Notepad under the pointer shown as it is](docs/images/en/privacy.jpg)
 
 ### 1.2 All features
 
