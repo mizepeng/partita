@@ -1,0 +1,23 @@
+<!-- 格律 / Partita 应用图标大图：ico 的 40、48、64、256 帧和 app.png 由它导出；规范见 docs/dev/brand.md -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+	<defs>
+		<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+			<stop offset="0" stop-color="#4C8DFF"/>
+			<stop offset="1" stop-color="#9B5CFF"/>
+		</linearGradient>
+		<linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+			<stop offset="0" stop-color="#FFFFFF" stop-opacity="0.18"/>
+			<stop offset="0.55" stop-color="#FFFFFF" stop-opacity="0"/>
+		</linearGradient>
+	</defs>
+	<rect x="12" y="12" width="232" height="232" rx="56" fill="url(#bg)"/>
+	<rect x="12" y="12" width="232" height="232" rx="56" fill="url(#sheen)"/>
+	<path d="M30 72H226M30 100H226M30 128H226M30 156H226M30 184H226" stroke="#FFFFFF" stroke-opacity="0.4" stroke-width="5" stroke-linecap="round"/>
+	<rect x="125" y="58" width="6" height="140" rx="3" fill="#FFFFFF" fill-opacity="0.92"/>
+	<g fill="#FFFFFF">
+		<rect x="40" y="152" width="36" height="36" rx="10"/>
+		<rect x="82" y="124" width="36" height="36" rx="10"/>
+		<rect x="138" y="96" width="36" height="36" rx="10"/>
+		<rect x="180" y="68" width="36" height="36" rx="10"/>
+	</g>
+</svg>
