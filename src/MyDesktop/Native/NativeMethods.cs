@@ -41,6 +41,8 @@ internal static class NativeMethods
 	public const int SW_SHOWNA = 8;
 
 	public const int WM_NULL = 0x0000;
+	public const int WM_QUERYENDSESSION = 0x0011;
+	public const int WM_ENDSESSION = 0x0016;
 	public const int WM_SETTINGCHANGE = 0x001A;
 	public const int WM_DRAWITEM = 0x002B;
 	public const int WM_MEASUREITEM = 0x002C;

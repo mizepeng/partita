@@ -320,6 +320,13 @@ internal sealed class TrayIcon : IDisposable
 		{
 			SessionResumed?.Invoke("睡眠唤醒");
 		}
+		// 系统要关掉本程序时（注销、关机，或商店更新、卸载经 Restart Manager 关闭应用）记下来，排查退出后桌面图标没恢复。
+		// lParam：0x1 关闭应用（ENDSESSION_CLOSEAPP）、0x40000000 强制（ENDSESSION_CRITICAL）、0x80000000 注销（ENDSESSION_LOGOFF）
+		else if (msg is WM_QUERYENDSESSION or WM_ENDSESSION)
+		{
+			string name = msg == WM_QUERYENDSESSION ? "WM_QUERYENDSESSION" : $"WM_ENDSESSION（{(wParam != IntPtr.Zero ? "确定结束" : "已取消")}）";
+			Log.Info($"收到 {name}，lParam 0x{(long)lParam:X}");
+		}
 		else if (msg == WM_SETTINGCHANGE)
 		{
 			if ((int)wParam == SPI_SETWORKAREA)

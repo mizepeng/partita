@@ -92,6 +92,22 @@ internal static class StoreEdition
 	}
 
 	/// <summary>
+	/// 商店更新时系统会结束包里的全部进程，登记让系统装完后重新启动本程序（RegisterApplicationRestart）。
+	/// 只在更新后重启：崩溃、无响应、重启电脑后都不由系统拉起（开机自启另有计划任务）。
+	/// </summary>
+	public static void RegisterRestartAfterUpdate()
+	{
+		const int RestartNoCrash = 1;
+		const int RestartNoHang = 2;
+		const int RestartNoReboot = 8;
+		int result = RegisterApplicationRestart(null, RestartNoCrash | RestartNoHang | RestartNoReboot);
+		if (result != 0)
+		{
+			Log.Warn($"商店版：登记更新后重新启动失败，HRESULT 0x{result:X8}");
+		}
+	}
+
+	/// <summary>
 	/// 把卸载项的命令行拆成程序路径和参数；Inno Setup 写的是带引号的路径，后面可能跟参数。
 	/// </summary>
 	static (string Path, string? Arguments) SplitCommand(string command)
@@ -141,4 +157,7 @@ internal static class StoreEdition
 
 	[DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
 	static extern int GetCurrentPackageFamilyName(ref uint packageFamilyNameLength, StringBuilder? packageFamilyName);
+
+	[DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+	static extern int RegisterApplicationRestart(string? commandLine, int flags);
 }
