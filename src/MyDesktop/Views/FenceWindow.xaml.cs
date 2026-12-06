@@ -1699,6 +1699,8 @@ internal partial class FenceWindow : Window
 		if (collapsed)
 		{
 			Relock();
+			// 卷起（含悬停展开后收回、自动隐藏）后图标看不见了，不留选择：否则桌面在前台时按空格、Delete、回车、F2 会作用到看不见的图标上
+			ItemsList.UnselectAll();
 		}
 		UpdateAutoHideVisuals(collapsed && AutoHides && _rollClip == null);
 	}
