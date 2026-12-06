@@ -15,6 +15,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
+# 中英双语不齐（XAML 写死中文、缺译文、安装程序的 CustomMessages 缺键等）时不打包
+& (Join-Path $root 'tools\Check-I18n.ps1')
 $dist = Join-Path $root 'dist'
 # 正式包放 dist\发布，程序直接发布到该目录，打完只留安装包；测试包放 dist\测试，程序先发布到它下面的暂存目录，打完删掉
 $output = if ($Test) { Join-Path $dist '测试' } else { Join-Path $dist '发布' }

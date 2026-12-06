@@ -3,6 +3,7 @@
 	商店版（赞助版）主包清单，由 installer\Build-StorePackage.ps1 打成 MSIX：脚本把 Identity 的 Version 改成程序版本，
 	打开机自启方案 B 的包时删掉启动任务一节。
 	包标识（Identity 的 Name、Publisher 和 PublisherDisplayName）是 Partner Center 给保留的应用名「MyDesktop 桌面分区」分配的值，-Store 打上传包时原样保留、不签名，由商店签名；
+	显示名、说明按语言取自 installer\Store\Strings 下的 Resources.resw（英文 Partita、中文「格律」，2026-12-06 定），两个名字都要先在 Partner Center 给这个应用保留；
 	本机旁加载测试包由脚本换成 Name="MyDesktop"、Publisher="CN=MyDesktop" 并用该证书签名（旁加载要求 Publisher 和签名证书的主题一致），和商店包是两个不同的应用。
 	右键菜单扩展（COM 服务、fileExplorerContextMenus）与免费版的 src\MyDesktop\ShellExtension\AppxManifest.xml 相同，CLSID 保持一致。
 -->
@@ -19,7 +20,7 @@
 		IgnorableNamespaces="uap uap3 uap10 desktop desktop4 desktop5 desktop6 com rescap">
 	<Identity Name="A93170CA.MyDesktop" Publisher="CN=65ECDB12-4C83-4430-B394-50234AC91CF5" Version="0.0.0.0" ProcessorArchitecture="x64" />
 	<Properties>
-		<DisplayName>MyDesktop 桌面分区</DisplayName>
+		<DisplayName>ms-resource:AppDisplayName</DisplayName>
 		<PublisherDisplayName>麦格马戈登</PublisherDisplayName>
 		<!-- 图标由 Build-StorePackage.ps1 按各尺寸生成，清单只写不带缩放限定的名字，由 resources.pri 选用 -->
 		<Logo>Assets\StoreLogo.png</Logo>
@@ -30,7 +31,9 @@
 		<desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>
 		<desktop6:RegistryWriteVirtualization>disabled</desktop6:RegistryWriteVirtualization>
 	</Properties>
+	<!-- 第一种是默认语言：Windows 显示语言不是中文时用英文 -->
 	<Resources>
+		<Resource Language="en-US" />
 		<Resource Language="zh-CN" />
 	</Resources>
 	<Dependencies>
@@ -42,7 +45,7 @@
 	</Capabilities>
 	<Applications>
 		<Application Id="MyDesktop" Executable="MyDesktop.exe" uap10:TrustLevel="mediumIL" uap10:RuntimeBehavior="packagedClassicApp">
-			<uap:VisualElements DisplayName="MyDesktop 桌面分区" Description="Windows 11 桌面分区整理工具" BackgroundColor="transparent"
+			<uap:VisualElements DisplayName="ms-resource:AppDisplayName" Description="ms-resource:AppDescription" BackgroundColor="transparent"
 					Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" />
 			<Extensions>
 				<!-- 应用别名：开机自启的计划任务（方案 B）经 %LOCALAPPDATA%\Microsoft\WindowsApps\MyDesktop.exe 启动，商店更新换了安装目录也不失效 -->
@@ -55,7 +58,7 @@
 					资源管理器把它排在所有 Run 项之后启动，实测开机后约 50 秒才接管，所以默认打包时脚本删掉这一节，程序据此改用计划任务跳板（方案 B，见 Core/AutoStart）；
 					上架审核不接受计划任务时用 Build-StorePackage.ps1 -AutoStart StartupTask 保留它 -->
 				<desktop:Extension Category="windows.startupTask" uap10:Parameters="--autostart">
-					<desktop:StartupTask TaskId="MyDesktopStartup" Enabled="true" DisplayName="MyDesktop 桌面分区" />
+					<desktop:StartupTask TaskId="MyDesktopStartup" Enabled="true" DisplayName="ms-resource:StartupTaskDisplayName" />
 				</desktop:Extension>
 				<com:Extension Category="windows.comServer">
 					<com:ComServer>

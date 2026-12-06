@@ -121,6 +121,15 @@ internal static class DesktopMenuServer
 		return L.Current;
 	}
 
+	/// <summary>
+	/// 子菜单本身的名字（产品名「格律」/「Partita」）：类工厂每次新建菜单对象时（见 CreateInstance）按主程序当时的语言取。
+	/// </summary>
+	static string ProductMenuTitle()
+	{
+		bool known = TryQueryState(out _, out _, out _, out _, out bool english);
+		return L.ProductNameFor(MenuLanguage(known, english));
+	}
+
 	[ComVisible(true)]
 	[ClassInterface(ClassInterfaceType.None)]
 	sealed class ClassFactory(Func<IExplorerCommand> create) : IClassFactory
@@ -212,7 +221,7 @@ internal static class DesktopMenuServer
 	/// </summary>
 	[ComVisible(true)]
 	[ClassInterface(ClassInterfaceType.None)]
-	sealed class RootCommand() : MenuCommand(L.ProductName), IObjectWithSite
+	sealed class RootCommand() : MenuCommand(ProductMenuTitle()), IObjectWithSite
 	{
 		const uint SIGDN_FILESYSPATH = 0x80058000;
 		const int E_FAIL = unchecked((int)0x80004005);
@@ -431,7 +440,7 @@ internal static class DesktopMenuServer
 	/// </summary>
 	[ComVisible(true)]
 	[ClassInterface(ClassInterfaceType.None)]
-	sealed class FolderMenuCommand() : MenuCommand(L.ProductName)
+	sealed class FolderMenuCommand() : MenuCommand(ProductMenuTitle())
 	{
 		public override int GetIcon(IntPtr items, out IntPtr icon)
 		{

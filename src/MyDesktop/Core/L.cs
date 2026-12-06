@@ -122,12 +122,18 @@ internal static partial class L
 	static string Pseudo(string en) => $"[{en}{new string('~', (en.Length * 35 + 99) / 100)}]";
 
 	/// <summary>
-	/// 产品名，语言无关。产品显示名定为中文「格律」、英文「Partita」（2026-12-06），第 4 批随安装包、商店清单一起换，换之前保持 MyDesktop。
+	/// 产品显示名：中文「格律」、英文「Partita」（2026-12-06 定）。
+	/// 只改显示名：MyDesktop.exe、数据目录 %APPDATA%\MyDesktop、安装包 AppId 和文件名、计划任务名、右键菜单类 ID、商店包标识都不变。
 	/// </summary>
-	public const string ProductName = "MyDesktop";
+	public static string ProductName => ProductNameFor(Current);
 
 	/// <summary>
-	/// 带说明的产品全名（托盘提示等）。
+	/// 按指定语言取产品显示名：右键菜单服务进程按主程序当时的语言显示子菜单名。
 	/// </summary>
-	public static string ProductFullName => T("MyDesktop 桌面分区", "MyDesktop");
+	public static string ProductNameFor(UiLanguage language) => Pick(language, "格律", "Partita");
+
+	/// <summary>
+	/// 带说明的产品全名（托盘提示、关于页）。
+	/// </summary>
+	public static string ProductFullName => T("格律 · 桌面分区", "Partita");
 }

@@ -81,7 +81,7 @@ internal partial class PasswordDialog : Window
 	{
 		if (_stored != null && !FenceLockPassword.Verify(CurrentBox.Password, _stored))
 		{
-			ShowError(_askNew ? "当前密码不对" : "密码不对，请重新输入", CurrentBox);
+			ShowError(L.PasswordWrong(_askNew), CurrentBox);
 			Log.Info("分区密码锁：密码输错");
 			return;
 		}
@@ -93,12 +93,12 @@ internal partial class PasswordDialog : Window
 		}
 		if (NewBox.Password.Length == 0)
 		{
-			ShowError("新密码不能为空", NewBox);
+			ShowError(L.PasswordEmpty, NewBox);
 			return;
 		}
 		if (NewBox.Password != ConfirmBox.Password)
 		{
-			ShowError("两次输入的新密码不一样", ConfirmBox);
+			ShowError(L.PasswordMismatch, ConfirmBox);
 			return;
 		}
 		_result = FenceLockPassword.Hash(NewBox.Password);

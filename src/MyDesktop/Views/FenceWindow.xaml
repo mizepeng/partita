@@ -2,10 +2,11 @@
 		x:ClassModifier="internal"
 		xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
 		xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+		xmlns:core="clr-namespace:MyDesktop.Core"
 		xmlns:sys="clr-namespace:System;assembly=System.Runtime"
 		xmlns:local="clr-namespace:MyDesktop.Views"
 		xmlns:models="clr-namespace:MyDesktop.Models"
-		Title="MyDesktop 分区"
+		Title="{x:Static core:L.FenceWindowTitle}"
 		WindowStyle="None"
 		AllowsTransparency="True"
 		Background="Transparent"
@@ -324,7 +325,7 @@
 									Margin="-6,0,4,0"
 									Style="{StaticResource FenceTitleButton}"
 									Content="&#xE72B;"
-									ToolTip="返回上一级（Backspace）"
+									ToolTip="{x:Static core:L.BackToolTip}"
 									Visibility="Collapsed"
 									Click="BackButton_Click" />
 							<!-- 映射分区：系统当前主题的文件夹图标；合并成标签页后改到各自的标签上 -->
@@ -542,12 +543,25 @@
 									Opacity="0.5"
 									FontSize="{DynamicResource TitleFontSize}"
 									Foreground="#FF1F1F1F"
-									Text="筛选（支持拼音、首字母）" />
+									Text="{x:Static core:L.FilterPlaceholder}" />
 						</Grid>
 						<StackPanel x:Name="TitleButtons" Grid.Column="2" Orientation="Horizontal" Opacity="0">
-							<Button x:Name="FilterButton" Style="{StaticResource FenceTitleButton}" Content="&#xE721;" ToolTip="筛选（Ctrl+F）" Visibility="Collapsed" Click="FilterButton_Click" />
-							<Button x:Name="RollButton" Style="{StaticResource FenceTitleButton}" Content="&#xE70E;" ToolTip="卷起" Click="RollButton_Click" />
-							<Button x:Name="MenuButton" Style="{StaticResource FenceTitleButton}" Content="&#xE712;" ToolTip="分区菜单" Click="MenuButton_Click" />
+							<Button x:Name="FilterButton"
+									Style="{StaticResource FenceTitleButton}"
+									Content="&#xE721;"
+									ToolTip="{x:Static core:L.FilterToolTip}"
+									Visibility="Collapsed"
+									Click="FilterButton_Click" />
+							<Button x:Name="RollButton"
+									Style="{StaticResource FenceTitleButton}"
+									Content="&#xE70E;"
+									ToolTip="{x:Static core:L.RollToolTipDefault}"
+									Click="RollButton_Click" />
+							<Button x:Name="MenuButton"
+									Style="{StaticResource FenceTitleButton}"
+									Content="&#xE712;"
+									ToolTip="{x:Static core:L.FenceMenuToolTip}"
+									Click="MenuButton_Click" />
 						</StackPanel>
 						<!-- 别的分区拖到这个标题栏上时的提示（只在横放的标题栏上显示文字） -->
 						<Border x:Name="MergeHint"
@@ -557,7 +571,12 @@
 								Background="#E63B82F6"
 								IsHitTestVisible="False"
 								Visibility="Collapsed">
-							<TextBlock HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="13" FontWeight="SemiBold" Foreground="White" Text="松手合并为标签页" />
+							<TextBlock HorizontalAlignment="Center"
+									VerticalAlignment="Center"
+									FontSize="13"
+									FontWeight="SemiBold"
+									Foreground="White"
+									Text="{x:Static core:L.DropToMergeTabs}" />
 						</Border>
 					</Grid>
 				</Border>
@@ -584,26 +603,26 @@
 							</Grid.ColumnDefinitions>
 							<Border Padding="2,3,4,4" Style="{StaticResource DetailsHeaderCell}" Tag="{x:Static models:SortField.Name}">
 								<StackPanel Orientation="Horizontal">
-									<TextBlock Style="{StaticResource DetailsHeaderText}" Text="名称" />
+									<TextBlock Style="{StaticResource DetailsHeaderText}" Text="{x:Static core:L.ColumnName}" />
 									<TextBlock x:Name="NameSortGlyph" Style="{StaticResource DetailsSortGlyph}" />
 								</StackPanel>
 							</Border>
 							<Border Grid.Column="1" Padding="12,3,4,4" Style="{StaticResource DetailsHeaderCell}" Tag="{x:Static models:SortField.Modified}">
 								<StackPanel Orientation="Horizontal">
-									<TextBlock Style="{StaticResource DetailsHeaderText}" Text="修改日期" />
+									<TextBlock Style="{StaticResource DetailsHeaderText}" Text="{x:Static core:L.ColumnModified}" />
 									<TextBlock x:Name="ModifiedSortGlyph" Style="{StaticResource DetailsSortGlyph}" />
 								</StackPanel>
 							</Border>
 							<Border Grid.Column="2" Padding="12,3,4,4" Style="{StaticResource DetailsHeaderCell}" Tag="{x:Static models:SortField.Type}">
 								<StackPanel Orientation="Horizontal">
-									<TextBlock Style="{StaticResource DetailsHeaderText}" Text="类型" />
+									<TextBlock Style="{StaticResource DetailsHeaderText}" Text="{x:Static core:L.ColumnType}" />
 									<TextBlock x:Name="TypeSortGlyph" Style="{StaticResource DetailsSortGlyph}" />
 								</StackPanel>
 							</Border>
 							<Border Grid.Column="3" Padding="12,3,4,4" Style="{StaticResource DetailsHeaderCell}" Tag="{x:Static models:SortField.Size}">
 								<StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
 									<TextBlock x:Name="SizeSortGlyph" Margin="0,0,4,0" Style="{StaticResource DetailsSortGlyph}" />
-									<TextBlock Style="{StaticResource DetailsHeaderText}" Text="大小" />
+									<TextBlock Style="{StaticResource DetailsHeaderText}" Text="{x:Static core:L.ColumnSize}" />
 								</StackPanel>
 							</Border>
 							<Thumb x:Name="DateSplitter" Grid.Column="1" Style="{StaticResource DetailsSplitter}" Tag="{x:Static models:SortField.Modified}" />
@@ -632,7 +651,7 @@
 							TextWrapping="Wrap"
 							Opacity="0.55"
 							IsHitTestVisible="False"
-							Text="拖放文件到这里"
+							Text="{x:Static core:L.EmptyFolderFence}"
 							Foreground="{DynamicResource FenceForeground}" />
 					<!-- 上了密码锁、还没解锁时盖住内容（图标列表收起），只留一个锁图标，点一下验证 -->
 					<Border x:Name="LockCover"

@@ -114,7 +114,7 @@ internal static class SettingsStore
 
 	static AppSettings Read(string file)
 	{
-		return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(file), Options) ?? throw new InvalidDataException($"配置文件内容为空：{file}");
+		return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(file), Options) ?? throw new InvalidDataException(L.SettingsFileEmpty(file));
 	}
 
 	/// <summary>
@@ -161,14 +161,14 @@ internal static class SettingsStore
 			{
 				if (document.RootElement.ValueKind != JsonValueKind.Object || !document.RootElement.TryGetProperty(nameof(AppSettings.Fences), out _))
 				{
-					throw new InvalidDataException("这不是 MyDesktop 的配置文件");
+					throw new InvalidDataException(L.NotSettingsFile);
 				}
 			}
-			return JsonSerializer.Deserialize<AppSettings>(text, Options) ?? throw new InvalidDataException("这不是 MyDesktop 的配置文件");
+			return JsonSerializer.Deserialize<AppSettings>(text, Options) ?? throw new InvalidDataException(L.NotSettingsFile);
 		}
 		catch (JsonException ex)
 		{
-			throw new InvalidDataException("这不是 MyDesktop 的配置文件，或者文件已损坏", ex);
+			throw new InvalidDataException(L.NotSettingsFileOrDamaged, ex);
 		}
 	}
 }

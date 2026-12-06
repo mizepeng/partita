@@ -34,7 +34,7 @@ internal sealed class DesktopOrganizer : IDisposable
 	static readonly TimeSpan GroupStagger = TimeSpan.FromMilliseconds(260);
 
 	/// <summary>
-	/// 规则匹配时读快捷方式目标、查快捷方式分类表。
+	/// 规则匹配时读快捷方式目标、查快捷方式分类表（匹配前先 ShortcutCategories.Load）。
 	/// </summary>
 	public static readonly RuleContext RuleContext = new(ShortcutTargets.Resolve, ShortcutCategories.Patterns);
 
@@ -62,29 +62,34 @@ internal sealed class DesktopOrganizer : IDisposable
 	public void OrganizeInteractive()
 	{
 		var plan = BuildPlan(EnumerateDesktop());
+		// 分类表读不出来、或规则用到的类别表里没有时，按这些类别的规则不生效，先让用户知道，免得快捷方式全进了「快捷方式」却不知道为什么；
+		// 放在「没有需要整理的图标」之前：桌面上暂时没东西整理，也要让用户知道规则有问题
+		var rules = _manager.Settings.Rules;
+		string? notice = null;
+		if (ShortcutCategories.LastError is string error && rules.Any(r => !string.IsNullOrWhiteSpace(r.ShortcutCategory)))
+		{
+			notice = L.TidyUpTableUnreadable(ShortcutCategories.FilePath, error);
+		}
+		else if (ShortcutCategories.MissingCategories(rules) is { Count: > 0 } missing)
+		{
+			Log.Warn($"一键整理：规则用到的快捷方式类别在分类表里没有：{string.Join("、", missing)}");
+			notice = L.TidyUpCategoriesMissing(ShortcutCategories.FilePath, missing, ShortcutCategories.AmbiguousCategories(rules));
+		}
+		if (notice != null && MessageDialog.Show(L.TidyUpTitle, notice, L.TidyUpAnyway, L.Cancel) != 0)
+		{
+			return;
+		}
 		if (plan.Count == 0)
 		{
-			MessageDialog.Show("一键整理桌面", "桌面上没有需要整理的图标。", "确定");
+			MessageDialog.Show(L.TidyUpTitle, L.TidyUpNothing, L.Ok);
 			return;
-		}
-		// 分类表读不出来时按类别的规则都不生效，先让用户知道，免得快捷方式全进了「快捷方式」却不知道为什么
-		if (ShortcutCategories.LastError is string error && _manager.Settings.Rules.Any(r => !string.IsNullOrWhiteSpace(r.ShortcutCategory)))
-		{
-			var notice = $"快捷方式分类表 {ShortcutCategories.FilePath} 读不出来，按快捷方式类别的规则这次不会生效：\n\n{error}";
-			if (MessageDialog.Show("一键整理桌面", notice, "仍然整理", "取消") != 0)
-			{
-				return;
-			}
 		}
 		int total = plan.Sum(g => g.Paths.Count);
-		var summary = string.Join("\n", plan.Select(g => $"    · {g.Rule.Name}：{g.Paths.Count} 个"));
-		var message = $"将把桌面上的 {total} 个图标归入 {plan.Count} 个分区：\n\n{summary}\n\n"
-				+ "只是归类显示，文件仍留在桌面文件夹里，不会被移动；随时可以把图标拖回桌面。";
-		if (MessageDialog.Show("一键整理桌面", message, "开始整理", "取消") != 0)
+		if (MessageDialog.Show(L.TidyUpTitle, L.TidyUpConfirm(total, plan.Select(g => (g.Rule.Name, g.Paths.Count)).ToList()), L.TidyUpStart, L.Cancel) != 0)
 		{
 			return;
 		}
-		if (!SettingsBackup.CreateBefore(_manager.Settings, BackupReason.Organize, "一键整理桌面", true))
+		if (!SettingsBackup.CreateBefore(_manager.Settings, BackupReason.Organize, L.TidyUpTitle, true))
 		{
 			return;
 		}
@@ -137,7 +142,7 @@ internal sealed class DesktopOrganizer : IDisposable
 			Log.Error(interactive ? "一键整理出错" : "自动整理出错", ex);
 			if (interactive)
 			{
-				MessageDialog.Show("一键整理桌面", $"整理时出错：{ex.Message}", "确定");
+				MessageDialog.Show(L.TidyUpTitle, L.TidyUpFailed(ex.Message), L.Ok);
 			}
 		}
 		await WhenLanded(flights.Select(f => f.Flight));
@@ -468,6 +473,7 @@ internal sealed class DesktopOrganizer : IDisposable
 	List<(OrganizeRule Rule, List<string> Paths)> BuildPlan(IEnumerable<string> candidates)
 	{
 		var rules = _manager.Settings.Rules;
+		ShortcutCategories.Load(rules);
 		var groups = new Dictionary<OrganizeRule, List<string>>();
 		foreach (var path in candidates)
 		{

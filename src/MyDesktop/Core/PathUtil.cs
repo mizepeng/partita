@@ -48,7 +48,7 @@ internal static class PathUtil
 		var result = new string(name.Select(c => invalid.Contains(c) ? '_' : c).ToArray()).Trim().TrimEnd('.');
 		if (result.Length == 0)
 		{
-			return "分区";
+			return L.FallbackFolderName;
 		}
 		return ReservedNames.Contains(result) ? result + "_" : result;
 	}

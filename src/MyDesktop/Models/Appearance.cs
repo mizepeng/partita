@@ -8,18 +8,23 @@ namespace MyDesktop.Models;
 /// </summary>
 public static class Appearance
 {
-	public static readonly (string Name, string Hex)[] ColorPresets =
+	static (string Name, string Hex)[]? _colorPresets;
+
+	/// <summary>
+	/// 预设的背景颜色；名称按界面语言，第一次用到时生成（界面语言定下之后）。
+	/// </summary>
+	public static (string Name, string Hex)[] ColorPresets => _colorPresets ??=
 	[
-		("石墨黑", "#1E1E1E"),
-		("深空灰", "#3A3F4B"),
-		("海军蓝", "#1E3A8A"),
-		("天空蓝", "#2563EB"),
-		("湖水青", "#0F766E"),
-		("森林绿", "#166534"),
-		("暮光紫", "#6D28D9"),
-		("玫瑰红", "#BE123C"),
-		("琥珀橙", "#C2410C"),
-		("云朵白", "#F5F5F5"),
+		(L.ColorGraphite, "#1E1E1E"),
+		(L.ColorSpaceGray, "#3A3F4B"),
+		(L.ColorNavy, "#1E3A8A"),
+		(L.ColorSkyBlue, "#2563EB"),
+		(L.ColorTeal, "#0F766E"),
+		(L.ColorForest, "#166534"),
+		(L.ColorTwilight, "#6D28D9"),
+		(L.ColorRose, "#BE123C"),
+		(L.ColorAmber, "#C2410C"),
+		(L.ColorCloud, "#F5F5F5"),
 	];
 
 	/// <summary>
@@ -38,89 +43,23 @@ public static class Appearance
 		};
 	}
 
-	public static string DisplayName(this OverlayMode mode)
-	{
-		return mode switch
-		{
-			OverlayMode.FollowSystem => "跟随系统",
-			OverlayMode.Custom => "自定义顺序",
-		};
-	}
+	public static string DisplayName(this OverlayMode mode) => L.OverlayModeName(mode);
 
-	public static string DisplayName(this IconSizeMode size)
-	{
-		return size switch
-		{
-			IconSizeMode.Small => "小图标",
-			IconSizeMode.Medium => "中等图标",
-			IconSizeMode.Large => "大图标",
-			IconSizeMode.ExtraLarge => "超大图标",
-		};
-	}
+	public static string DisplayName(this IconSizeMode size) => L.IconSizeName(size);
 
-	public static string DisplayName(this SortField field)
-	{
-		return field switch
-		{
-			SortField.Name => "名称",
-			SortField.Type => "类型",
-			SortField.Size => "大小",
-			SortField.Modified => "修改日期",
-			SortField.Custom => "自定义（拖动调整）",
-		};
-	}
+	public static string DisplayName(this SortField field) => L.SortFieldName(field);
 
-	public static string DisplayName(this RollEdge edge)
-	{
-		return edge switch
-		{
-			RollEdge.Top => "向上",
-			RollEdge.Bottom => "向下",
-			RollEdge.Left => "向左",
-			RollEdge.Right => "向右",
-		};
-	}
+	public static string DisplayName(this RollEdge edge) => L.RollEdgeName(edge);
 
 	public static string DisplayName(this HideTarget target) => L.HideTargetName(target, L.Current);
 
-	public static string DisplayName(this StartupVisibility visibility)
-	{
-		return visibility switch
-		{
-			StartupVisibility.Show => "全部显示",
-			StartupVisibility.Hide => "隐藏",
-			StartupVisibility.Restore => "和上次退出时一样",
-		};
-	}
+	public static string DisplayName(this StartupVisibility visibility) => L.StartupVisibilityName(visibility);
 
-	public static string DisplayName(this BackgroundEffect effect)
-	{
-		return effect switch
-		{
-			BackgroundEffect.Translucent => "半透明",
-			BackgroundEffect.Blur => "毛玻璃",
-			BackgroundEffect.Acrylic => "系统亚克力（实验性）",
-		};
-	}
+	public static string DisplayName(this BackgroundEffect effect) => L.BackgroundEffectName(effect);
 
-	public static string DisplayName(this PrivacyReveal reveal)
-	{
-		return reveal switch
-		{
-			PrivacyReveal.Hover => "鼠标指着时露出",
-			PrivacyReveal.DesktopActive => "桌面在前台时露出",
-			PrivacyReveal.Never => "一直不露出",
-		};
-	}
+	public static string DisplayName(this PrivacyReveal reveal) => L.PrivacyRevealName(reveal);
 
-	public static string DisplayName(this TabAlignment alignment)
-	{
-		return alignment switch
-		{
-			TabAlignment.Left => "靠左",
-			TabAlignment.Right => "靠右",
-		};
-	}
+	public static string DisplayName(this TabAlignment alignment) => L.TabAlignmentName(alignment);
 
 	/// <summary>
 	/// 隐藏这个对象时是否藏起桌面图标、是否藏起分区。

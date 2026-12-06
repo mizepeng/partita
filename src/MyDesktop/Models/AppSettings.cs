@@ -1,5 +1,6 @@
 using System.IO.Enumeration;
 using System.Text.Json.Serialization;
+using MyDesktop.Core;
 
 namespace MyDesktop.Models;
 
@@ -748,7 +749,10 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 	/// </summary>
 	public List<FenceGroup> Groups { get; set; } = [];
 
-	public List<OrganizeRule> Rules { get; set; } = OrganizeRule.CreateDefaults();
+	/// <summary>
+	/// 整理规则。这里的默认值不含按快捷方式类别的规则（属性初始化不读分类表）；新装第一次启动时按分类表补上（FenceManager.MigrateCategoryRules）。
+	/// </summary>
+	public List<OrganizeRule> Rules { get; set; } = OrganizeRule.CreateDefaults([]);
 }
 
 /// <summary>
@@ -783,7 +787,7 @@ public sealed class FenceSettings
 {
 	public Guid Id { get; set; } = Guid.NewGuid();
 
-	public string Title { get; set; } = "新建分区";
+	public string Title { get; set; } = L.NewFenceTitle;
 
 	/// <summary>
 	/// 映射分区所映射的文件夹；桌面分区为空（旧版本的托管分区在启动时转换）。
@@ -1045,7 +1049,7 @@ public sealed class SmartFilter
 		var parts = new List<string>();
 		if (ModifiedWithinDays is int days)
 		{
-			parts.Add($"最近 {days} 天修改");
+			parts.Add(L.SmartModifiedWithin(days));
 		}
 		if (OrganizeRule.ParseExtensions(Extensions) is { Count: > 0 } extensions)
 		{
@@ -1053,21 +1057,21 @@ public sealed class SmartFilter
 		}
 		if (!string.IsNullOrWhiteSpace(NamePatterns))
 		{
-			parts.Add($"名称 {NamePatterns.Trim()}");
+			parts.Add(L.SmartNameIs(NamePatterns.Trim()));
 		}
 		if (MinSizeMB is double min)
 		{
-			parts.Add($"大于 {min} MB");
+			parts.Add(L.SmartLargerThan(min));
 		}
 		if (MaxSizeMB is double max)
 		{
-			parts.Add($"小于 {max} MB");
+			parts.Add(L.SmartSmallerThan(max));
 		}
 		if (FilterSubfolders)
 		{
-			parts.Add("子文件夹里也筛选");
+			parts.Add(L.SmartSubfoldersToo);
 		}
-		return parts.Count > 0 ? string.Join(" · ", parts) : "全部项目";
+		return parts.Count > 0 ? string.Join(" · ", parts) : L.SmartAllItems;
 	}
 
 	public SmartFilter Clone() => (SmartFilter)MemberwiseClone();
@@ -1252,66 +1256,100 @@ public sealed class OrganizeRule
 		return categories.Select(c => new OrganizeRule { Name = c, ShortcutCategory = c }).ToList();
 	}
 
-	public static List<OrganizeRule> CreateDefaults()
+	/// <summary>
+	/// 默认的整理规则：先是按快捷方式类别归类的规则，再是按类型归类的规则；规则名按当前界面语言写入，之后就是用户数据。
+	/// 纯函数，不读写分类表：属性初始化（反序列化、逐页恢复时也会执行）和补兜底规则都会调用。
+	/// </summary>
+	/// <param name="categories">按类别归类的规则用哪些类别名，由调用方按分类表选好（ShortcutCategories.DefaultRuleCategories），不需要时传空。</param>
+	public static List<OrganizeRule> CreateDefaults(IEnumerable<string> categories)
 	{
 		return
 		[
-			.. CreateCategoryRules(DefaultShortcutCategories.Keys),
-			new() { Name = "快捷方式", Extensions = ".lnk; .url; .appref-ms; .website" },
-			new() { Name = "文件夹", MatchFolders = true },
-			new() { Name = "文档", Extensions = ".doc; .docx; .xls; .xlsx; .xlsm; .ppt; .pptx; .pdf; .txt; .md; .rtf; .wps; .et; .dps; .csv; .odt; .ods; .odp; .ofd; .xmind; .vsdx; .epub" },
-			new() { Name = "图片", Extensions = ".jpg; .jpeg; .png; .gif; .bmp; .webp; .svg; .ico; .tif; .tiff; .heic; .heif; .psd; .ai; .raw" },
-			new() { Name = "影音", Extensions = ".mp4; .mkv; .avi; .mov; .wmv; .flv; .webm; .m4v; .rmvb; .mp3; .wav; .flac; .aac; .m4a; .ogg; .wma; .ape" },
-			new() { Name = "压缩包", Extensions = ".zip; .rar; .7z; .tar; .gz; .tgz; .bz2; .xz; .iso; .cab" },
-			new() { Name = "程序", Extensions = ".exe; .msi; .bat; .cmd; .ps1; .vbs; .jar; .appx; .msix" },
-			new() { Name = "其他", IsFallback = true },
+			.. CreateCategoryRules(categories),
+			new() { Name = L.RuleShortcuts, Extensions = ".lnk; .url; .appref-ms; .website" },
+			new() { Name = L.RuleFolders, MatchFolders = true },
+			new()
+			{
+				Name = L.RuleDocuments,
+				Extensions = ".doc; .docx; .xls; .xlsx; .xlsm; .ppt; .pptx; .pdf; .txt; .md; .rtf; .wps; .et; .dps; .csv; .odt; .ods; .odp; .ofd; .xmind; .vsdx; .epub",
+			},
+			new() { Name = L.RulePictures, Extensions = ".jpg; .jpeg; .png; .gif; .bmp; .webp; .svg; .ico; .tif; .tiff; .heic; .heif; .psd; .ai; .raw" },
+			new() { Name = L.RuleMedia, Extensions = ".mp4; .mkv; .avi; .mov; .wmv; .flv; .webm; .m4v; .rmvb; .mp3; .wav; .flac; .aac; .m4a; .ogg; .wma; .ape" },
+			new() { Name = L.RuleArchives, Extensions = ".zip; .rar; .7z; .tar; .gz; .tgz; .bz2; .xz; .iso; .cab" },
+			new() { Name = L.RulePrograms, Extensions = ".exe; .msi; .bat; .cmd; .ps1; .vbs; .jar; .appx; .msix" },
+			new() { Name = L.RuleOther, IsFallback = true },
 		];
 	}
 
 	/// <summary>
-	/// 内置的快捷方式分类表：类别 → 目标程序（规则同 TargetPatterns）。
-	/// 第一次用到时写进数据目录的 shortcut-categories.json，之后以那个文件为准。
+	/// 内置的快捷方式类别：中文名、英文名和目标程序（规则同 TargetPatterns），第一次用到时写进数据目录的 shortcut-categories.json，之后以那个文件为准。
+	/// 类别名是分类表的键和规则的「快捷方式类别」，写进用户文件后按原样精确匹配，不做别名；两种写法只在生成分类表、新建默认规则时挑选（见 ShortcutCategories）。
+	/// 中文名是数据，不是界面文字，不走 L（i18n-ignore）。
 	/// </summary>
-	public static readonly IReadOnlyDictionary<string, string[]> DefaultShortcutCategories = new Dictionary<string, string[]>
-	{
-		["设计"] =
+	public static readonly IReadOnlyList<BuiltInShortcutCategory> BuiltInShortcutCategories =
+	[
+		new("设计", "Design",
 		[
 			"Photoshop.exe", "Illustrator.exe", "InDesign.exe", "AfterFX.exe", "Adobe Premiere Pro.exe", "Lightroom.exe", "Adobe Lightroom Classic.exe",
 			"XD.exe", "Animate.exe", "Dreamweaver.exe", "Figma.exe", "blender.exe", "SketchUp.exe", "CorelDRW.exe", "3dsmax.exe", "maya.exe",
 			"Cinema 4D.exe", "ZBrush.exe", "krita.exe", "gimp*.exe", "inkscape.exe", "Pixso.exe", "MasterGo.exe", "acad.exe", "Rhino.exe",
 			"CapCut.exe", "JianyingPro.exe", "Resolve.exe", "Affinity*.exe",
-		],
-		["社交"] =
+		]),
+		new("社交", "Social",
 		[
 			"WeChat.exe", "Weixin.exe", "WXWork.exe", "QQ.exe", "QQNT.exe", "TIM.exe", "DingTalk.exe", "Feishu.exe", "Lark.exe", "Telegram.exe",
 			"Discord.exe", "Slack.exe", "Teams.exe", "ms-teams.exe", "Skype.exe", "WhatsApp.exe", "LINE.exe", "KOOK.exe", "YY.exe", "Zoom.exe",
 			"wemeetapp.exe",
-		],
-		["下载"] =
+		]),
+		new("下载", "Downloads",
 		[
 			"Thunder.exe", "IDMan.exe", "Motrix.exe", "qbittorrent.exe", "BitComet.exe", "uTorrent.exe", "fdm.exe", "BaiduNetdisk.exe",
 			"aDrive.exe", "115*.exe", "NDM.exe", "FlashGet*.exe",
-		],
-		["多媒体"] =
+		]),
+		new("多媒体", "Media",
 		[
 			"PotPlayerMini64.exe", "PotPlayerMini.exe", "PotPlayer*.exe", "vlc.exe", "mpc-hc64.exe", "mpc-be64.exe", "cloudmusic.exe", "QQMusic.exe",
 			"KuGou.exe", "KwMusic.exe", "Spotify.exe", "foobar2000.exe", "AIMP.exe", "哔哩哔哩.exe", "QyClient.exe", "QQLive.exe", "YoukuDesktop.exe",
 			"obs64.exe", "Kodi.exe", "mpv.exe", "Honeyview.exe", "ImageGlass.exe", "Huya.exe", "DouyuLive*.exe", "FormatFactory.exe",
-		],
-		["开发"] =
+		]),
+		new("开发", "Development",
 		[
 			"Code.exe", "Code - Insiders.exe", "Cursor.exe", "Windsurf.exe", "devenv.exe", "idea64.exe", "pycharm64.exe", "webstorm64.exe", "clion64.exe",
 			"goland64.exe", "rider64.exe", "datagrip64.exe", "phpstorm64.exe", "studio64.exe", "sublime_text.exe", "notepad++.exe", "HBuilderX.exe",
 			"wechatdevtools.exe", "git-bash.exe", "WindowsTerminal.exe", "wt.exe", "Postman.exe", "navicat.exe", "dbeaver.exe", "Docker Desktop.exe",
 			"Xshell.exe", "MobaXterm*.exe", "Termius.exe", "putty.exe", "WinSCP.exe", "GitHubDesktop.exe", "Fork.exe", "SourceTree.exe", "Apifox.exe",
-		],
-		["游戏"] =
+		]),
+		new("游戏", "Games",
 		[
 			"steam.exe", "steam://*", "EpicGamesLauncher.exe", "com.epicgames.launcher://*", "WeGame.exe", "Battle.net.exe", "Battle.net Launcher.exe",
 			"EADesktop.exe", "Origin.exe", "UbisoftConnect.exe", "upc.exe", "GalaxyClient.exe", "MinecraftLauncher.exe", "HYP.exe", "YuanShen.exe",
 			"GenshinImpact.exe", "StarRail.exe", "LeagueClient.exe", "NetEase*Launcher*.exe", "XboxPcApp.exe", "PlayniteDesktopApp.exe",
-		],
-	};
+		]),
+	];
+}
+
+/// <summary>
+/// 一个内置的快捷方式类别，见 OrganizeRule.BuiltInShortcutCategories。
+/// </summary>
+public sealed record BuiltInShortcutCategory(string Chinese, string English, string[] Patterns)
+{
+	/// <summary>
+	/// 按界面语言选的写法；伪本地化用英文（写进用户文件的是数据，不能带伪本地化的括号）。
+	/// </summary>
+	internal string NameFor(UiLanguage language)
+	{
+		return language switch
+		{
+			UiLanguage.Chinese => Chinese,
+			UiLanguage.English => English,
+			UiLanguage.Pseudo => English,
+		};
+	}
+
+	/// <summary>
+	/// 是不是这个类别的某一种写法（同分类表一样不区分大小写）。
+	/// </summary>
+	public bool HasName(string name) => string.Equals(name, Chinese, StringComparison.OrdinalIgnoreCase) || string.Equals(name, English, StringComparison.OrdinalIgnoreCase);
 }
 
 /// <summary>

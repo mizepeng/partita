@@ -102,7 +102,7 @@ internal partial class OverlaySettingsPage : UserControl
 		int version = ++_overlayListVersion;
 		OverlayHandlerPanel.Children.Clear();
 		_systemBox = null;
-		OverlayHandlerPanel.Children.Add(new TextBlock { Style = (Style)FindResource("Hint"), Text = "正在检查角标处理程序…" });
+		OverlayHandlerPanel.Children.Add(new TextBlock { Style = (Style)FindResource("Hint"), Text = L.OverlayChecking });
 		UpdateOverlayButtons();
 		var status = await IconOverlayHandlers.GetStatusAsync();
 		if (version != _overlayListVersion)
@@ -111,7 +111,7 @@ internal partial class OverlaySettingsPage : UserControl
 		}
 		_overlayStatus = status;
 		var handlers = IconOverlayHandlers.ReadAll();
-		var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [IconOverlayHandlers.SystemId] = "系统角标" };
+		var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [IconOverlayHandlers.SystemId] = L.SystemOverlays };
 		foreach (var handler in handlers)
 		{
 			names.TryAdd(handler.Clsid.ToString("B"), handler.DisplayName);
@@ -180,21 +180,15 @@ internal partial class OverlaySettingsPage : UserControl
 		string state;
 		if (system)
 		{
-			state = "Windows 内置的角标，包含下面三项";
+			state = L.SystemOverlaysHint;
 		}
 		else if (Guid.TryParse(entry.Id, out var clsid) && _overlayStatus!.TryGetValue(clsid, out var status))
 		{
-			state = status.State switch
-			{
-				OverlayHandlerState.Loaded => "系统已加载，资源管理器里也显示",
-				OverlayHandlerState.SlotsFull => "系统角标位置已满，资源管理器里不显示",
-				OverlayHandlerState.NoOverlay => "处理程序自己没有提供角标（可能在它的设置里关掉了），不能勾选",
-				OverlayHandlerState.Failed => "无法加载，不能勾选",
-			};
+			state = L.OverlayStateText(status.State);
 		}
 		else
 		{
-			state = "加载情况未知";
+			state = L.OverlayStateUnknown;
 		}
 		var grip = new TextBlock
 		{
@@ -205,7 +199,7 @@ internal partial class OverlaySettingsPage : UserControl
 			VerticalAlignment = VerticalAlignment.Center,
 			Cursor = Cursors.SizeNS,
 			Background = Brushes.Transparent,
-			ToolTip = "拖动调整顺序",
+			ToolTip = L.DragToReorder,
 		};
 		var box = new CheckBox
 		{
@@ -256,13 +250,13 @@ internal partial class OverlaySettingsPage : UserControl
 	/// </summary>
 	UIElement CreateSystemChildren()
 	{
-		_arrowBox = CreateSystemChild("快捷方式箭头", "快捷方式、目录联接左下角的箭头", Settings.ShowShortcutArrows, enabled =>
+		_arrowBox = CreateSystemChild(L.OverlayShortcutArrow, L.OverlayShortcutArrowHint, Settings.ShowShortcutArrows, enabled =>
 		{
 			Settings.ShowShortcutArrows = enabled;
 			ShortcutArrowBox.IsChecked = enabled;
 		});
-		_shareBox = CreateSystemChild("共享", "共享出去的文件夹", Settings.ShowShareOverlay, enabled => Settings.ShowShareOverlay = enabled);
-		_otherBox = CreateSystemChild("其他系统角标", "Windows 的其他内置角标，没法事先列全", Settings.ShowOtherSystemOverlays,
+		_shareBox = CreateSystemChild(L.OverlayShare, L.OverlayShareHint, Settings.ShowShareOverlay, enabled => Settings.ShowShareOverlay = enabled);
+		_otherBox = CreateSystemChild(L.OverlayOtherSystem, L.OverlayOtherSystemHint, Settings.ShowOtherSystemOverlays,
 				enabled => Settings.ShowOtherSystemOverlays = enabled);
 		((StackPanel)_otherBox.Content).Children.Add(CreateOtherOverlaysView());
 		return new StackPanel { Margin = new Thickness(28, 0, 0, 0), Children = { _arrowBox, _shareBox, _otherBox } };
@@ -307,12 +301,12 @@ internal partial class OverlaySettingsPage : UserControl
 		{
 			return panel;
 		}
-		panel.Children.Add(new TextBlock { Style = hint, Text = "遇到过：" });
+		panel.Children.Add(new TextBlock { Style = hint, Text = L.OverlaySeen });
 		foreach (var (overlay, path) in others)
 		{
 			var line = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 0) };
 			line.Children.Add(new Image { Source = ShellIconLoader.OverlayImage(overlay), Width = 16, Height = 16, Margin = new Thickness(0, 0, 6, 0) });
-			line.Children.Add(new TextBlock { Style = hint, Margin = new Thickness(0), Text = $"序号 {overlay}，例如 {path}" });
+			line.Children.Add(new TextBlock { Style = hint, Margin = new Thickness(0), Text = L.OverlaySeenItem(overlay, path) });
 			panel.Children.Add(line);
 		}
 		return panel;

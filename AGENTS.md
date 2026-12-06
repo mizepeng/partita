@@ -3,7 +3,7 @@
 本文件为在此仓库中工作的 AI 编程助手提供项目约定和开发指导。只放每次都要遵守的内容，细节按需阅读下面的文档。
 
 ## 项目概况
-MyDesktop：Windows 10 / 11 桌面分区整理工具（对标 Fences），.NET 10 + WPF，单个项目 `src/MyDesktop`，没有第三方依赖。没有测试项目和 lint 配置，验证靠编译加实机运行。README 面向最终用户，开发说明写在脚本开头：`installer/MyDesktop.iss`、`src/MyDesktop/ShellExtension/Pack-DesktopMenu.ps1`。
+MyDesktop：Windows 10 / 11 桌面分区整理工具（对标 Fences），.NET 10 + WPF，单个项目 `src/MyDesktop`，没有第三方依赖。界面中英双语，跟随系统语言，可在设置里切换。没有测试项目和 lint 配置，验证靠编译加实机运行。README 面向最终用户，开发说明写在脚本开头：`installer/MyDesktop.iss`、`src/MyDesktop/ShellExtension/Pack-DesktopMenu.ps1`。
 ## 按需阅读的文档
 | 文档 | 什么时候读 |
 | --- | --- |
@@ -27,4 +27,4 @@ powershell -ExecutionPolicy Bypass -File installer/Build-Installer.ps1
 - 遵循 `.editorconfig`：tab 缩进；含中文的 `.ps1` 必须是 UTF-8 带 BOM（Windows PowerShell 5.1 按系统代码页读取无 BOM 的脚本）。
 - 文本文件一律 LF 换行，由 `.gitattributes`（`* text=auto eol=lf`）统一，不依赖各电脑的 `core.autocrlf`：扩展包清单原样打进 msix，换行符不一致会让不同电脑打出内容不同的同版本扩展包。
 - csproj 把 CS8509（switch 表达式没有覆盖全部枚举值）设为错误：对枚举优先用 switch 表达式列全所有值，不写 default。
-- 注释、日志和界面文字都用中文。
+- 界面文字（XAML、对话框、托盘、通知、右键菜单、安装包与商店清单）中英双语：程序内一律写进 `Core/L*.cs` 字符串表，用 `T(中文, 英文)` 同时写，别处不写界面字面量，也不拿界面文字当逻辑键；Inno 用 `[CustomMessages]`，商店清单用 `Strings/<语言>/Resources.resw`。代码注释、日志和只进日志的内部异常仍用中文；持久化的键和协议标识保持兼容。打包脚本会先跑 `tools/Check-I18n.ps1` 检查双语是否齐全。

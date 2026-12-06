@@ -70,7 +70,7 @@ internal static class ShellFileOps
 			{
 				name = trimmed.Replace(":", string.Empty);
 			}
-			var linkPath = PathUtil.UniquePath(folder, $"{name} - 快捷方式", ".lnk");
+			var linkPath = PathUtil.UniquePath(folder, L.ShortcutName(name), ".lnk");
 			var link = (IShellLinkW)new ShellLink();
 			try
 			{

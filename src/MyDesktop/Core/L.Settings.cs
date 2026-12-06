@@ -75,6 +75,12 @@ internal static partial class L
 
 	public static string LanguageRestartLater(UiLanguage target) => Pick(target, "稍后", "Later");
 
+	public static string RestartReasonOverlays => T($"取消勾选的角标处理程序：角标已不再显示，但已经载入的扩展要重启 {ProductName} 才会卸载",
+			$"Unchecked overlay handlers: the overlays are no longer shown, but extensions that are already loaded are unloaded only after {ProductName} restarts");
+
+	public static string RestartReasonHardware => T($"关掉了硬件加速：已改用 CPU 绘制，但显卡驱动已经占用的内存要重启 {ProductName} 才会释放",
+			$"Hardware acceleration turned off: drawing now uses the CPU, but memory already held by the graphics driver is freed only after {ProductName} restarts");
+
 	/// <summary>
 	/// 关闭设置窗口时列出的「要重启才生效」的一项。
 	/// </summary>

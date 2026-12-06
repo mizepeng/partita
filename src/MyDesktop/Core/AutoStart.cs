@@ -295,9 +295,9 @@ internal static class AutoStart
 			var problem = state switch
 			{
 				PackagedStartupTask.TaskState.Enabled or PackagedStartupTask.TaskState.EnabledByPolicy => null,
-				PackagedStartupTask.TaskState.DisabledByUser => "已在任务管理器的「启动应用」里被关掉，只能在那里重新启用 MyDesktop",
-				PackagedStartupTask.TaskState.DisabledByPolicy => "被组策略禁止",
-				PackagedStartupTask.TaskState.Disabled => "系统没有开启启动任务",
+				PackagedStartupTask.TaskState.DisabledByUser => L.StartupTaskDisabledByUser,
+				PackagedStartupTask.TaskState.DisabledByPolicy => L.StartupTaskDisabledByPolicy,
+				PackagedStartupTask.TaskState.Disabled => L.StartupTaskDisabled,
 			};
 			if (problem != null)
 			{
@@ -522,7 +522,7 @@ internal static class AutoStart
 		var command = $"\"{ExePath}\" {arguments}".TrimEnd();
 		if (command.Length > 260)
 		{
-			throw new InvalidOperationException("开机自启命令超过 Windows Run 项的 260 字符限制，请缩短程序路径或数据目录");
+			throw new InvalidOperationException(L.RunCommandTooLong);
 		}
 		using var key = Registry.CurrentUser.CreateSubKey(RunKey, true);
 		key.SetValue(ValueName, command, RegistryValueKind.String);
@@ -583,7 +583,7 @@ internal static class AutoStart
 				<?xml version="1.0" encoding="UTF-16"?>
 				<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
 				  <RegistrationInfo>
-				    <Description>登录 Windows 时启动 MyDesktop 桌面分区（等资源管理器的桌面就绪后由它启动主程序）</Description>
+				    <Description>{SecurityElement.Escape(L.StartupTaskDescription)}</Description>
 				  </RegistrationInfo>
 				  <Triggers>
 				    <LogonTrigger>
@@ -649,8 +649,8 @@ internal static class AutoStart
 	/// </summary>
 	static T UseTaskFolder<T>(Func<dynamic, T> action)
 	{
-		var type = Type.GetTypeFromProgID("Schedule.Service") ?? throw new InvalidOperationException("系统中没有任务计划程序");
-		dynamic service = Activator.CreateInstance(type) ?? throw new InvalidOperationException("无法连接任务计划程序");
+		var type = Type.GetTypeFromProgID("Schedule.Service") ?? throw new InvalidOperationException(L.NoTaskScheduler);
+		dynamic service = Activator.CreateInstance(type) ?? throw new InvalidOperationException(L.TaskSchedulerUnavailable);
 		try
 		{
 			service.Connect();
