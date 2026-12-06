@@ -323,6 +323,7 @@ internal static class AutoStart
 	/// <summary>
 	/// 商店版启动时检查开机自启。方案 A：删掉之前装方案 B 的包留下的计划任务。
 	/// 方案 B：记着要开、任务却没了时重建，包括刚卸载了免费版、沿用它的开启设置（RememberFreeEdition），和任务被手动删除或被清理；
+	/// 记着关、任务却在时删掉（卸载商店版会留下任务，重装后沿用了免费版的关闭设置）；
 	/// 没有记录（第一次运行，且没见过免费版）时默认开启，和免费版安装时默认勾选一样，由 StoreEnabledByDefault 告诉用户怎么关掉。
 	/// </summary>
 	static void StoreMigrate()
@@ -352,6 +353,12 @@ internal static class AutoStart
 			{
 				RegisterTask(LauncherArgument + DataArguments(), true);
 				Log.Info("开机自启：设置为开启（或沿用了免费版的开启设置），计划任务不在，已建立");
+			}
+			// 记着关、任务却在：卸载商店版时任务会残留，重装后沿用免费版的关闭设置时就是这样，以记下的设置为准
+			else if (intent == false && ReadTask() != null)
+			{
+				DeleteTask();
+				Log.Info("开机自启：设置为关闭（或沿用了免费版的关闭设置），删掉了残留的计划任务");
 			}
 		}
 		catch (Exception ex)

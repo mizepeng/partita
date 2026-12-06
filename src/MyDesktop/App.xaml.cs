@@ -73,6 +73,10 @@ public partial class App : Application
 			return;
 		}
 		RegisterExceptionHandlers();
+		if (StoreEdition.IsStore)
+		{
+			StoreEdition.RegisterRestartAfterUpdate();
+		}
 		SystemTheme.ApplyToMenus();
 		Log.Info($"启动 {typeof(App).Assembly.GetName().Version}，数据目录：{AppPaths.DataDir}，管理员权限：{(Environment.IsPrivilegedProcess ? "是" : "否")}，"
 				+ $".NET 运行时：{Environment.Version}，Windows：{WindowsVersion()}"

@@ -372,11 +372,14 @@ internal sealed class FenceManager
 		_dispatcher.InvokeAsync(() => popup.IsOpen = false, DispatcherPriority.ApplicationIdle);
 	}
 
-	void LogMemory()
+	/// <summary>
+	/// 记一次内存占用；moment 写明是什么时候记的（启动一分钟那次不写，日志格式保持原样）。
+	/// </summary>
+	internal void LogMemory(string? moment = null)
 	{
 		using var process = Process.GetCurrentProcess();
 		var gc = GC.GetGCMemoryInfo();
-		Log.Info($"内存：私有 {process.PrivateMemorySize64 / 1048576} MB，工作集 {process.WorkingSet64 / 1048576} MB，"
+		Log.Info($"内存{(moment == null ? "" : $"（{moment}）")}：私有 {process.PrivateMemorySize64 / 1048576} MB，工作集 {process.WorkingSet64 / 1048576} MB，"
 				+ $"托管堆 {GC.GetTotalMemory(false) / 1048576} MB（已提交 {gc.TotalCommittedBytes / 1048576} MB），"
 				+ $"显卡驱动 {DriverMemoryBytes() / 1048576} MB，"
 				+ $"分区窗口 {_windows.Count} 个，硬件加速{(Settings.HardwareAcceleration ? "开" : "关")}");
@@ -510,6 +513,8 @@ internal sealed class FenceManager
 		{
 			DesktopDiagnostics.Stop();
 		}
+		// 和守护进程的「意外退出」对照：有这一行说明是有序退出、桌面图标已交还资源管理器
+		Log.Info("已退出，桌面图标已交还资源管理器");
 	}
 
 	#region 分区增删改
