@@ -181,7 +181,7 @@ function renderFooter() {
 						<h4>${T("帮助", "Help")}</h4>
 						<a href="${HOME}faq/">${T("常见问题", "FAQ")}</a>
 						<a href="${SITE.repo}/issues/new/choose">${T("反馈问题", "Report a problem")}</a>
-						<a href="${HOME}privacy/">${T("隐私说明", "Privacy")}</a>
+						<a href="${HOME}privacy/">${T("隐私策略", "Privacy policy")}</a>
 					</div>
 					<div>
 						<h4>${T("关注", "Follow")}</h4>

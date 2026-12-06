@@ -3,8 +3,8 @@
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
-	<title>隐私说明 · 格律 · 桌面分区</title>
-	<meta name="description" content="格律（桌面分区）不收集、不上传任何个人数据。">
+	<title>隐私策略 · 格律 · 桌面分区</title>
+	<meta name="description" content="格律（桌面分区）的隐私策略：不收集、不上传任何个人信息。">
 	<meta name="theme-color" content="#070b18">
 	<link rel="icon" href="../favicon.ico" sizes="any">
 	<link rel="icon" href="../assets/img/app.png" type="image/png">
@@ -16,30 +16,46 @@
 
 	<main class="wrap">
 		<div class="page-head">
-			<h1>隐私说明</h1>
-			<p>一句话：格律不收集、不上传任何个人数据。</p>
+			<h1>隐私策略</h1>
+			<p>一句话：格律不收集、不上传任何个人信息。生效日期：2026 年 12 月 7 日。</p>
 		</div>
 
 		<div class="page-body prose">
-			<h2>格律在你的电脑上保存什么</h2>
-			<p>分区的布局、外观、整理规则、设置和备份，以及排查问题用的日志 <code>app.log</code>，都只保存在你自己电脑的数据目录里（默认是 <code>%APPDATA%\MyDesktop</code>），不会发送到任何地方。</p>
+			<h2>适用范围</h2>
+			<p>本隐私策略适用于格律的免费版（在 GitHub 发布）和赞助版（在 Microsoft Store 发布），以及本网站。</p>
+
+			<h2>不收集个人信息</h2>
+			<p>格律没有账号，没有统计或遥测，没有广告，不收集、不上传任何个人信息。</p>
+
+			<h2>保存在你电脑上的数据</h2>
+			<p>分区的布局、外观、整理规则、设置和备份，以及排查问题用的日志 <code>app.log</code>，都保存在你电脑的 <code>%APPDATA%\MyDesktop</code> 文件夹里。日志里可能有文件名和路径，路径里可能带 Windows 用户名。这些数据只在你的电脑上，格律不会上传。</p>
 			<p>分区只记录哪些图标归它，不会移动任何文件。</p>
 
 			<h2>格律什么时候联网</h2>
 			<ul>
-				<li><strong>检查和下载更新</strong>：访问 GitHub，读取本项目最新的版本号和更新内容；你确认更新后，再从 GitHub 下载安装包。这些请求不带任何个人信息。可以在设置里关掉自动检查更新。</li>
-				<li><strong>安装运行环境</strong>：电脑上缺少 .NET 10 桌面运行时时，从微软官网下载。</li>
+				<li><strong>赞助版</strong>：程序自己不联网，更新由 Microsoft Store 负责。</li>
+				<li><strong>免费版</strong>：连接 GitHub（<code>api.github.com</code>、<code>github.com</code>、<code>raw.githubusercontent.com</code>）检查和下载更新。这些请求不带任何个人数据；GitHub 会按<a href="https://docs.github.com/zh/site-policy/privacy-policies/github-general-privacy-statement">它的隐私声明</a>看到 IP 地址等常规网络信息。可以在设置里关掉自动检查更新。</li>
+				<li><strong>免费版安装包</strong>：电脑上缺少 .NET 10 桌面运行时时，从微软（<code>builds.dotnet.microsoft.com</code>）下载。</li>
 			</ul>
-			<p>除此之外，格律不联网，没有统计、广告或任何第三方数据收集。</p>
+			<p>除此之外，格律不联网。</p>
 
-			<h2>你主动发给我们的信息</h2>
-			<p>如果你在 GitHub Issues 或 B 站反馈问题，你发的文字、截图和日志会按对应平台的规则公开或保存，只用来排查问题。日志里可能有桌面上的文件名，发之前可以先看一眼，把不想公开的部分删掉。</p>
+			<h2>购买</h2>
+			<p>赞助版的购买和付款由 Microsoft 处理，适用 <a href="https://privacy.microsoft.com/zh-cn/privacystatement">Microsoft 隐私声明</a>。开发者拿不到你的支付信息。</p>
+
+			<h2>反馈</h2>
+			<p>只有你自己在 GitHub Issues 提交问题、自己附上 <code>app.log</code> 时，这些内容才会公开在 GitHub 上。在 B 站评论或私信反馈时，内容按 B 站的规则保存或公开。日志里可能有文件名和路径，发之前可以先看一眼，删掉不想公开的部分。</p>
+
+			<h2>删除数据</h2>
+			<p>退出格律后，删除 <code>%APPDATA%\MyDesktop</code> 文件夹即可删除格律保存的全部数据。卸载免费版时会询问是否删除这个文件夹；卸载赞助版不会删除它，需要的话请手动删除。</p>
 
 			<h2>本网站</h2>
-			<p>本网站是纯静态页面，不使用 Cookie，不加统计代码；只在你的浏览器里记一下是否已经提示过切换语言，不会发送到任何地方。</p>
+			<p>本网站托管在 GitHub Pages，是纯静态页面，不使用 Cookie 和统计脚本，也不加载第三方资源。网站只在你浏览器的本地存储里记一下是否已经提示过切换语言，不会发送到任何地方。GitHub 作为托管方，会按<a href="https://docs.github.com/zh/site-policy/privacy-policies/github-general-privacy-statement">它的隐私声明</a>记录访问日志。</p>
+
+			<h2>变更</h2>
+			<p>隐私策略有变化时会更新本页，并同时更新上方的生效日期。</p>
 
 			<h2>联系</h2>
-			<p>对隐私有任何疑问，欢迎在 <a href="https://github.com/mizepeng/partita/issues/new/choose">GitHub Issues</a> 或 <a href="https://space.bilibili.com/40760541">B 站</a>联系作者。</p>
+			<p>对隐私有任何疑问，欢迎在 <a href="https://github.com/mizepeng/partita/issues/new/choose">GitHub Issues</a> 提出。Issues 是公开的，请不要在里面写个人信息。</p>
 		</div>
 	</main>
 
