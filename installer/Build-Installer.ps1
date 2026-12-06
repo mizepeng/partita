@@ -3,8 +3,9 @@
 	打发行版安装包：发布程序、编译安装包、用 MyDesktop 证书给安装包签名，dist\发布 目录只留下安装包。
 .DESCRIPTION
 	在仓库根目录运行：powershell -ExecutionPolicy Bypass -File installer\Build-Installer.ps1
-	打测试包加 -Test：输出 dist\测试\MyDesktop-Setup-<版本>-测试.exe，不动 dist\发布 里的正式包，dist\测试 里只留这一个；
-	个别情况要同时留几个测试包测不同场景时再加 -Label <场景>，输出 MyDesktop-Setup-<版本>-测试-<场景>.exe，不删别的测试包。
+	打测试包加 -Test：输出 dist\测试\Partita-Setup-<版本>-测试.exe，不动 dist\发布 里的正式包，dist\测试 里只留这一个；
+	个别情况要同时留几个测试包测不同场景时再加 -Label <场景>，输出 Partita-Setup-<版本>-测试-<场景>.exe，不删别的测试包。
+	正式包仍叫 MyDesktop-Setup-<版本>.exe：已发布的版本自动更新时按这个前缀找安装包（src\MyDesktop\Services\Updater.cs 的 InstallerPrefix），改了就收不到更新。
 	签名证书取当前用户证书存储中主题为 CN=MyDesktop、带私钥且未过期的代码签名证书（换电脑时的导入方法见 src\MyDesktop\ShellExtension\Pack-DesktopMenu.ps1）。
 	程序的自动更新只接受这张证书签名的安装包，发行版附件必须用本脚本生成。
 #>
@@ -23,8 +24,8 @@ dotnet publish (Join-Path $root 'src\MyDesktop\MyDesktop.csproj') -c Release -r 
 if ($LASTEXITCODE -ne 0) { throw '发布失败' }
 
 $version = [Version](Get-Item (Join-Path $staging 'MyDesktop.exe')).VersionInfo.FileVersion
-$name = "MyDesktop-Setup-$($version.ToString(3))"
-if ($Test) { $name += '-测试' }
+# 测试包用新产品名；正式包的名字不能改，见开头说明
+$name = if ($Test) { "Partita-Setup-$($version.ToString(3))-测试" } else { "MyDesktop-Setup-$($version.ToString(3))" }
 if ($Test -and $Label) { $name += "-$Label" }
 $iscc = Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'
 if (-not (Test-Path $iscc)) { $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe' }

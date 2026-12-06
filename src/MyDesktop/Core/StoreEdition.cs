@@ -56,6 +56,8 @@ internal static class StoreEdition
 	public static bool EnsureFreeEditionRemoved()
 	{
 		string uninstaller;
+		// 卸载项里实际的名字：打不开卸载程序时让用户在「已安装的应用」里按它找，免费版改名后也对得上
+		string displayName;
 		using (var key = Registry.LocalMachine.OpenSubKey(FreeUninstallKey))
 		{
 			if (key == null)
@@ -63,15 +65,12 @@ internal static class StoreEdition
 				return true;
 			}
 			uninstaller = key.GetValue("UninstallString") as string ?? throw new InvalidDataException("免费版的卸载项里没有 UninstallString");
+			displayName = key.GetValue("DisplayName") as string ?? throw new InvalidDataException("免费版的卸载项里没有 DisplayName");
 			Log.Info($"商店版：检测到免费版 {key.GetValue("DisplayVersion")} 还装着（{key.GetValue("InstallLocation")}），提示卸载");
 		}
 		// 卸载程序会删掉免费版的计划任务，先记下它开没开开机自启，换过来后照此设置
 		AutoStart.RememberFreeEdition();
-		int choice = MessageDialog.ShowInForeground("MyDesktop 赞助版",
-				"电脑上还装着免费版 MyDesktop。两个版本不能同时使用（桌面右键菜单、开机启动会冲突），请先卸载免费版。\n\n"
-				+ "分区和设置两个版本共用：卸载最后问是否删除分区设置时选「保留」，换成赞助版后原样保留。\n\n"
-				+ "卸载完成后，从开始菜单重新打开 MyDesktop。",
-				"卸载免费版", "退出");
+		int choice = MessageDialog.ShowInForeground(L.SponsorEditionTitle, L.FreeEditionInstalled, L.UninstallFreeEdition, L.Exit);
 		if (choice != 0)
 		{
 			Log.Info("商店版：用户选择退出，没有卸载免费版");
@@ -89,7 +88,7 @@ internal static class StoreEdition
 		catch (Exception ex) when (ex is InvalidOperationException or COMException)
 		{
 			Log.Error("商店版：打开免费版的卸载程序失败", ex);
-			MessageDialog.ShowInForeground("MyDesktop 赞助版", $"没能打开免费版的卸载程序：{ex.Message}\n\n请到「设置 → 应用 → 已安装的应用」里卸载「MyDesktop 桌面分区」。", "确定");
+			MessageDialog.ShowInForeground(L.SponsorEditionTitle, L.UninstallerOpenFailed(ex.Message, displayName), L.Ok);
 		}
 		return false;
 	}

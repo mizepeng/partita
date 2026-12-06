@@ -28,10 +28,12 @@
 
 [Setup]
 AppId={{26C2B19F-E49A-4CA1-B523-E8932B5A74F6}
-AppName=MyDesktop 桌面分区
+; 产品显示名 2026-12-06 由「MyDesktop 桌面分区」改为 Partita；程序文件名、AppId、数据目录、安装包文件名（自动更新按 MyDesktop-Setup- 找安装包）都不变
+AppName=Partita
 AppVersion={#AppVersion}
-AppPublisher=MyDesktop
-DefaultDirName={autopf}\MyDesktop
+AppPublisher=Partita
+; 新装放 Partita 目录；已装的升级时沿用原来的目录（UsePreviousAppDir 默认开着），不搬家
+DefaultDirName={autopf}\Partita
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64os
@@ -41,7 +43,7 @@ OutputDir=..\dist\发布
 OutputBaseFilename=MyDesktop-Setup-{#AppVersion}
 SetupIconFile=..\src\MyDesktop\Assets\app.ico
 UninstallDisplayIcon={app}\MyDesktop.exe
-UninstallDisplayName=MyDesktop 桌面分区
+UninstallDisplayName=Partita
 WizardStyle=modern
 Compression=lzma2
 SolidCompression=yes
@@ -61,12 +63,18 @@ Source: "{#PublishDir}MyDesktop.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PublishDir}MyDesktop.DesktopMenu.msix"; DestDir: "{app}"; Flags: ignoreversion
 Source: "MyDesktop.cer"; DestDir: "{tmp}"; Flags: deleteafterinstall
 
+[InstallDelete]
+; 改名前的开始菜单和「发送到」快捷方式，升级时删掉，免得新旧两份并存
+Type: files; Name: "{autoprograms}\MyDesktop 桌面分区.lnk"
+Type: files; Name: "{usersendto}\MyDesktop 映射分区.lnk"
+Type: files; Name: "{usersendto}\MyDesktop 智能分区.lnk"
+
 [Icons]
-Name: "{autoprograms}\MyDesktop 桌面分区"; Filename: "{app}\MyDesktop.exe"
+Name: "{autoprograms}\Partita"; Filename: "{app}\MyDesktop.exe"
 ; 「发送到」里的映射分区：资源管理器把选中的文件夹追加在参数后面（见 App.ParseFolders），卸载时随 [Icons] 一起删除
-Name: "{usersendto}\MyDesktop 映射分区"; Filename: "{app}\MyDesktop.exe"; Parameters: "--map-folder"; Comment: "把文件夹映射成桌面分区"
+Name: "{usersendto}\Partita 映射分区"; Filename: "{app}\MyDesktop.exe"; Parameters: "--map-folder"; Comment: "把文件夹映射成桌面分区"
 ; 「发送到」里的智能分区：同上，参数 --smart-folder，每个文件夹弹出智能分区的条件对话框
-Name: "{usersendto}\MyDesktop 智能分区"; Filename: "{app}\MyDesktop.exe"; Parameters: "--smart-folder"; Comment: "用文件夹新建智能分区"
+Name: "{usersendto}\Partita 智能分区"; Filename: "{app}\MyDesktop.exe"; Parameters: "--smart-folder"; Comment: "用文件夹新建智能分区"
 
 [Registry]
 ; 勾选开机自动启动时写当前用户的 Run 项，程序第一次启动时把它换成登录计划任务（跳板，见 src\MyDesktop\Core\AutoStart.cs）。
@@ -82,7 +90,7 @@ Root: HKCU; Subkey: "Software\Classes\DesktopBackground\Shell\MyDesktop"; Flags:
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -Command ""Get-ScheduledTask -TaskPath '\' -ErrorAction SilentlyContinue | Where-Object TaskName -eq 'MyDesktop 开机启动（{username}）' | Unregister-ScheduledTask -Confirm:$false"""; Flags: runhidden waituntilterminated; Tasks: autostart; Check: not IsAutoUpdate
 ; 信任右键菜单扩展包的签名证书，程序启动时会自动注册扩展包
 Filename: "{sys}\certutil.exe"; Parameters: "-addstore -f TrustedPeople ""{tmp}\MyDesktop.cer"""; Flags: runhidden; StatusMsg: "正在配置桌面右键菜单…"
-Filename: "{app}\MyDesktop.exe"; Description: "启动 MyDesktop"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\MyDesktop.exe"; Description: "启动 Partita"; Flags: nowait postinstall skipifsilent
 ; 程序自动更新时静默安装（参数 /autoupdate=1），装完以原来的用户身份重新启动它
 Filename: "{app}\MyDesktop.exe"; Flags: nowait runasoriginaluser; Check: IsAutoUpdate
 
@@ -216,8 +224,8 @@ begin
 		if not Result and FindRuntime(False) then
 		begin
 			Log('运行时 {#RuntimeVersion} 没有装上，电脑上已有旧版 10.x，继续安装');
-			SuppressibleMsgBox('.NET 桌面运行时没有更新成功，将继续安装 MyDesktop，暂时使用电脑上已有的旧版运行时。' + #13#10#13#10
-					+ 'MyDesktop 启动后会在通知区提示下载新版运行时。', mbInformation, MB_OK, IDOK);
+			SuppressibleMsgBox('.NET 桌面运行时没有更新成功，将继续安装 Partita，暂时使用电脑上已有的旧版运行时。' + #13#10#13#10
+					+ 'Partita 启动后会在通知区提示下载新版运行时。', mbInformation, MB_OK, IDOK);
 			Result := True;
 		end;
 	end;
@@ -244,7 +252,7 @@ begin
 		exit;
 	DataDir := ExpandConstant('{userappdata}\MyDesktop');
 	if DirExists(DataDir) and not UninstallSilent
-			and (TaskDialogMsgBox('是否同时删除 MyDesktop 的分区设置、日志和备份？', '保留的话，重新安装后分区可以接着使用。',
+			and (TaskDialogMsgBox('是否同时删除 Partita 的分区设置、日志和备份？', '保留的话，重新安装后分区可以接着使用。',
 				mbConfirmation, MB_YESNO, ['保留', '删除'], 0) = IDNO) then
 		DelTree(DataDir, True, True, True);
 end;

@@ -266,7 +266,7 @@ internal sealed class Updater
 		SetState(UpdateStatus.Failed, release, reason);
 		if (!_manager.IsSettingsOpen)
 		{
-			_manager.ShowNotification("MyDesktop 更新失败", $"{reason}\n点击查看详情。", () => _manager.ShowSettingsPage("关于"));
+			_manager.ShowNotification("MyDesktop 更新失败", $"{reason}\n点击查看详情。", () => _manager.ShowSettingsPage(SettingsPage.About));
 		}
 	}
 

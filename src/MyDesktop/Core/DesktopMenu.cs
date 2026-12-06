@@ -65,7 +65,7 @@ internal static class DesktopMenu
 		}
 		var icon = $"\"{exe}\",0";
 		using var root = Registry.CurrentUser.CreateSubKey(KeyPath);
-		root.SetValue("MUIVerb", "MyDesktop");
+		root.SetValue("MUIVerb", L.ProductName);
 		root.SetValue("Icon", icon);
 		// 值为空字符串表示子命令定义在下面的 shell 子项里
 		root.SetValue("SubCommands", string.Empty);
@@ -74,13 +74,14 @@ internal static class DesktopMenu
 		{
 			shell.DeleteSubKeyTree(name, false);
 		}
-		// 子项按名称排序显示，用数字前缀固定顺序
-		AddItem(shell, "1NewFence", "新建分区", AppCommand.NewFence, exe, 0);
-		AddItem(shell, "2NewPortalFence", "新建文件夹映射分区…", AppCommand.NewPortalFence, exe, 0);
-		AddItem(shell, "3NewSmartFence", "新建智能分区…", AppCommand.NewSmartFence, exe, 0);
-		AddItem(shell, "4Organize", "一键整理桌面…", AppCommand.Organize, exe, 0);
-		AddItem(shell, "5Privacy", "开关隐私模式", AppCommand.TogglePrivacy, exe, SeparatorBefore);
-		AddItem(shell, "6Settings", "设置…", AppCommand.ShowSettings, exe, 0);
+		// 子项按名称排序显示，用数字前缀固定顺序；文字按主程序的界面语言，每次主程序启动时重写（见 FenceManager 启动时的 Apply）
+		var language = L.Current;
+		AddItem(shell, "1NewFence", L.MenuNewZone(language), AppCommand.NewFence, exe, 0);
+		AddItem(shell, "2NewPortalFence", L.MenuNewFolderZone(language), AppCommand.NewPortalFence, exe, 0);
+		AddItem(shell, "3NewSmartFence", L.MenuNewSmartZone(language), AppCommand.NewSmartFence, exe, 0);
+		AddItem(shell, "4Organize", L.MenuTidyUp(language), AppCommand.Organize, exe, 0);
+		AddItem(shell, "5Privacy", L.MenuTogglePrivacyMode(language), AppCommand.TogglePrivacy, exe, SeparatorBefore);
+		AddItem(shell, "6Settings", L.MenuSettings(language), AppCommand.ShowSettings, exe, 0);
 	}
 
 	static void AddItem(RegistryKey shell, string key, string text, AppCommand command, string exe, int flags)

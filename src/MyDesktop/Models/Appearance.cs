@@ -1,4 +1,5 @@
 using System.Windows.Media;
+using MyDesktop.Core;
 
 namespace MyDesktop.Models;
 
@@ -80,15 +81,7 @@ public static class Appearance
 		};
 	}
 
-	public static string DisplayName(this HideTarget target)
-	{
-		return target switch
-		{
-			HideTarget.All => "图标和分区",
-			HideTarget.Icons => "只有桌面图标",
-			HideTarget.Fences => "只有分区",
-		};
-	}
+	public static string DisplayName(this HideTarget target) => L.HideTargetName(target, L.Current);
 
 	public static string DisplayName(this StartupVisibility visibility)
 	{

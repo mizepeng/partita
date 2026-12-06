@@ -63,6 +63,55 @@ internal static class SettingsStore
 		return new AppSettings();
 	}
 
+	/// <summary>
+	/// 启动时、读入整份配置之前先只读出界面语言（早期提示要用；右键菜单服务进程不加载整份配置）。
+	/// 和 Load 的规则一致：没有配置文件是新装，按默认（跟随系统）；配置文件读不出来就看上一版（.bak），也读不出来按默认；
+	/// 配置里没有 Language 的是旧配置，按简体中文。只读不写，不另存坏文件：那由随后的 Load 负责。
+	/// </summary>
+	public static LanguagePreference ReadLanguage()
+	{
+		var file = AppPaths.SettingsFile;
+		// 新装的默认值同 AppSettings.Language；不新建 AppSettings：右键菜单服务进程不该为此跑整份配置的初始化
+		if (!File.Exists(file))
+		{
+			return LanguagePreference.FollowSystem;
+		}
+		if (TryReadLanguage(file, out var language))
+		{
+			return language;
+		}
+		if (File.Exists(PreviousFile) && TryReadLanguage(PreviousFile, out language))
+		{
+			return language;
+		}
+		return LanguagePreference.FollowSystem;
+	}
+
+	static bool TryReadLanguage(string file, out LanguagePreference language)
+	{
+		language = LanguagePreference.Chinese;
+		try
+		{
+			using var document = JsonDocument.Parse(File.ReadAllText(file));
+			if (document.RootElement.ValueKind != JsonValueKind.Object)
+			{
+				Log.Warn($"读界面语言：配置文件的内容不是对象：{file}");
+				return false;
+			}
+			if (!document.RootElement.TryGetProperty(nameof(AppSettings.Language), out var value))
+			{
+				return true;
+			}
+			language = value.Deserialize<LanguagePreference>(Options);
+			return true;
+		}
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+		{
+			Log.Warn($"读界面语言失败：{file}", ex);
+			return false;
+		}
+	}
+
 	static AppSettings Read(string file)
 	{
 		return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(file), Options) ?? throw new InvalidDataException($"配置文件内容为空：{file}");

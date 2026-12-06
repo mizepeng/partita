@@ -161,9 +161,10 @@ internal sealed class FenceManager
 	public void Start(bool firstRun)
 	{
 		FilePreview.ScheduleInstallCheck();
-		_tray = new TrayIcon("MyDesktop 桌面分区", AppCommands.MessageName, AppCommands.StateMessageName)
+		_tray = new TrayIcon(L.ProductFullName, AppCommands.MessageName, AppCommands.StateMessageName)
 		{
-			StateProvider = () => AppCommands.EncodeState(Settings.DoubleClickTarget, Settings.DoubleClickToHide, Settings.DesktopContextMenu, Settings.PrivacyMode),
+			StateProvider = () => AppCommands.EncodeState(Settings.DoubleClickTarget, Settings.DoubleClickToHide, Settings.DesktopContextMenu, Settings.PrivacyMode,
+					L.Current != UiLanguage.Chinese),
 		};
 		_tray.LeftClick += ShowSettings;
 		_tray.RightClick += ShowTrayMenu;
@@ -198,12 +199,12 @@ internal sealed class FenceManager
 		ItemOps.Opening += () => EndPeek(false);
 		if (!ApplyPeekHotkey())
 		{
-			_dispatcher.InvokeAsync(() => _tray?.ShowBalloon($"快捷键 {Settings.PeekHotkey} 已被其他程序占用", "速览的快捷键没有生效，可以在 MyDesktop 设置里换一个。"),
+			_dispatcher.InvokeAsync(() => _tray?.ShowBalloon(L.HotkeyTaken(Settings.PeekHotkey), L.PeekHotkeyNotActive),
 					DispatcherPriority.Background);
 		}
 		if (!ApplyPrivacyHotkey())
 		{
-			_dispatcher.InvokeAsync(() => _tray?.ShowBalloon($"快捷键 {Settings.PrivacyHotkey} 已被其他程序占用", "隐私模式的快捷键没有生效，可以在 MyDesktop 设置里换一个。"),
+			_dispatcher.InvokeAsync(() => _tray?.ShowBalloon(L.HotkeyTaken(Settings.PrivacyHotkey), L.PrivacyHotkeyNotActive),
 					DispatcherPriority.Background);
 		}
 		StartZOrderCheck();
@@ -221,7 +222,7 @@ internal sealed class FenceManager
 			// 商店版第一次运行默认开启了开机自启：告诉用户怎么关（改系统设置要让用户知情）；第一次使用的在欢迎语里说（ShowWelcome 排在这之后），这里不重复
 			if (AutoStart.StoreEnabledByDefault && !firstRun)
 			{
-				_tray?.ShowBalloon("已开启开机自动启动", "MyDesktop 会在登录 Windows 时自动启动。不需要的话，右键托盘图标，取消勾选「开机自动启动」。");
+				_tray?.ShowBalloon(L.AutoStartOnTitle, L.AutoStartOnHint);
 			}
 		}, DispatcherPriority.Background);
 
@@ -2423,6 +2424,10 @@ internal sealed class FenceManager
 		{
 			reasons.Add("关掉了硬件加速：已改用 CPU 绘制，但显卡驱动已经占用的内存要重启 MyDesktop 才会释放");
 		}
+		if (L.Resolve(Settings.Language, App.LanguageArgument) != L.Current)
+		{
+			reasons.Add(L.RestartReasonLanguage);
+		}
 		return reasons;
 	}
 
@@ -2756,9 +2761,9 @@ internal sealed class FenceManager
 	public bool IsSettingsOpen => _settingsWindow != null;
 
 	/// <summary>
-	/// 打开设置窗口并切到指定的页（导航里的名称）。
+	/// 打开设置窗口并切到指定的页。
 	/// </summary>
-	public void ShowSettingsPage(string page)
+	public void ShowSettingsPage(SettingsPage page)
 	{
 		ShowSettings();
 		_settingsWindow?.ShowPage(page);
@@ -2769,7 +2774,7 @@ internal sealed class FenceManager
 	/// </summary>
 	public void ShowUpdateInSettings()
 	{
-		ShowSettingsPage("关于");
+		ShowSettingsPage(SettingsPage.About);
 		_ = Updater.CheckAsync(true);
 	}
 
@@ -2782,38 +2787,39 @@ internal sealed class FenceManager
 		bool autoStart = AutoStart.IsEnabled();
 		bool allLocked = AllLocked;
 		using var menu = new NativeMenu();
-		menu.Add("新建分区", () => CreateFence(editTitle: true));
-		menu.Add("新建文件夹映射分区…", () => CreatePortalFence());
-		menu.AddSubMenu("新建智能分区", sub =>
+		var language = L.Current;
+		menu.Add(L.MenuNewZone(language), () => CreateFence(editTitle: true));
+		menu.Add(L.MenuNewFolderZone(language), () => CreatePortalFence());
+		menu.AddSubMenu(L.NewSmartZone, sub =>
 		{
 			foreach (var template in SmartTemplates.All)
 			{
 				sub.Add(template.Title, () => CreateSmartFence(template));
 			}
 			sub.AddSeparator();
-			sub.Add("自定义条件…", () => CreateSmartFence(null));
+			sub.Add(L.CustomConditions, () => CreateSmartFence(null));
 		});
-		menu.Add("一键整理桌面…", Organizer.OrganizeInteractive);
+		menu.Add(L.MenuTidyUp(language), Organizer.OrganizeInteractive);
 		menu.AddSeparator();
-		menu.AddSubMenu("双击桌面隐藏", sub =>
+		menu.AddSubMenu(L.MenuDoubleClickToHide(language), sub =>
 		{
 			foreach (var target in Enum.GetValues<HideTarget>())
 			{
 				sub.Add(target.DisplayName(), () => SetDoubleClickTarget(target), isChecked: Settings.DoubleClickTarget == target, radio: true);
 			}
 		}, enabled: Settings.DoubleClickToHide);
-		menu.Add("隐私模式", () => SetPrivacyMode(!Settings.PrivacyMode), isChecked: Settings.PrivacyMode);
-		menu.Add("锁定所有分区", () => SetAllLocked(!allLocked), isChecked: allLocked, enabled: _windows.Count > 0);
-		menu.Add("重置分区位置", ResetFencePositions, enabled: _windows.Count > 0);
+		menu.Add(L.MenuPrivacyMode(language), () => SetPrivacyMode(!Settings.PrivacyMode), isChecked: Settings.PrivacyMode);
+		menu.Add(L.LockAllZones, () => SetAllLocked(!allLocked), isChecked: allLocked, enabled: _windows.Count > 0);
+		menu.Add(L.ResetZonePositions, ResetFencePositions, enabled: _windows.Count > 0);
 		menu.AddSeparator();
-		menu.Add("设置…", ShowSettings, isDefault: true);
-		menu.Add("开机自动启动", () => SetAutoStart(!autoStart), isChecked: autoStart);
+		menu.Add(L.MenuSettings(language), ShowSettings, isDefault: true);
+		menu.Add(L.StartWithWindows, () => SetAutoStart(!autoStart), isChecked: autoStart);
 		if (!StoreEdition.IsStore)
 		{
-			menu.Add("检查更新…", ShowUpdateInSettings);
+			menu.Add(L.CheckForUpdates, ShowUpdateInSettings);
 		}
 		menu.AddSeparator();
-		menu.Add("退出", App.Current.ExitApp);
+		menu.Add(L.Exit, App.Current.ExitApp);
 		menu.Show(_tray.Handle, point);
 	}
 
@@ -2830,7 +2836,7 @@ internal sealed class FenceManager
 		catch (Exception ex)
 		{
 			Log.Warn("设置开机自启失败", ex);
-			MessageDialog.Show("开机自动启动", $"设置失败：{ex.Message}", "确定");
+			MessageDialog.Show(L.StartWithWindows, L.AutoStartFailed(ex.Message), L.Ok);
 			return false;
 		}
 	}
@@ -3337,11 +3343,7 @@ internal sealed class FenceManager
 
 	void ShowWelcome()
 	{
-		var message = "MyDesktop 用分区把桌面上的图标分门别类地收纳起来。\n\n"
-				+ "要现在按文件类型一键整理桌面吗？整理只是把图标归入各个分区，文件仍留在桌面文件夹里，不会被移动；随时可以把图标拖回桌面。\n\n"
-				+ (AutoStart.StoreEnabledByDefault ? "已开启开机自动启动。不需要的话，右键托盘图标，取消勾选「开机自动启动」。\n\n" : string.Empty)
-				+ "小提示：双击桌面空白处可以隐藏/显示所有图标和分区；右键托盘图标可以新建分区或打开设置。";
-		int choice = MessageDialog.Show("欢迎使用 MyDesktop", message, "一键整理桌面", "先创建一个空分区", "稍后");
+		int choice = MessageDialog.Show(L.WelcomeTitle, L.WelcomeMessage(AutoStart.StoreEnabledByDefault), L.WelcomeTidyUp, L.WelcomeEmptyZone, L.Later);
 		if (choice == 0)
 		{
 			Organizer.OrganizeInteractive();
@@ -3352,7 +3354,7 @@ internal sealed class FenceManager
 		}
 		else
 		{
-			_tray?.ShowBalloon("MyDesktop 已在后台运行", "右键托盘图标可以新建分区或打开设置。");
+			_tray?.ShowBalloon(L.RunningInBackgroundTitle, L.RunningInBackgroundText);
 		}
 	}
 
@@ -3411,7 +3413,7 @@ internal sealed class FenceManager
 		}
 		if (upgraded)
 		{
-			_dispatcher.InvokeAsync(() => _tray?.ShowBalloon($"MyDesktop 已更新到 {current.ToString(3)}", "新版本已安装完成，分区和设置保持不变。"), DispatcherPriority.Background);
+			_dispatcher.InvokeAsync(() => _tray?.ShowBalloon(L.UpdatedTitle(current.ToString(3)), L.UpdatedText), DispatcherPriority.Background);
 		}
 	}
 
@@ -3427,7 +3429,7 @@ internal sealed class FenceManager
 		}
 		Settings.ElevatedNoticeShown = true;
 		SaveSoon();
-		_dispatcher.InvokeAsync(() => _tray?.ShowBalloon("MyDesktop 正以管理员身份运行", "图标右键菜单会缺少火绒、WinRAR 等部分软件的菜单项。以普通权限启动即可恢复。"),
+		_dispatcher.InvokeAsync(() => _tray?.ShowBalloon(L.ElevatedTitle, L.ElevatedText),
 				DispatcherPriority.Background);
 	}
 
@@ -3450,8 +3452,7 @@ internal sealed class FenceManager
 		}
 		Settings.RuntimeNoticeDate = today;
 		SaveSoon();
-		_dispatcher.InvokeAsync(() => _tray?.ShowBalloon(".NET 运行时版本过旧",
-				$"MyDesktop 正在用 .NET 桌面运行时 {current.ToString(3)}，建议更新到 {MinimumRuntime.ToString(3)} 或更新版本。点击此处下载。",
+		_dispatcher.InvokeAsync(() => _tray?.ShowBalloon(L.RuntimeOutdatedTitle, L.RuntimeOutdatedText(current.ToString(3), MinimumRuntime.ToString(3)),
 				OpenRuntimeDownload), DispatcherPriority.Background);
 	}
 
@@ -3465,7 +3466,7 @@ internal sealed class FenceManager
 		catch (Exception ex)
 		{
 			Log.Warn("打开 .NET 运行时下载链接失败", ex);
-			MessageDialog.Show(".NET 运行时版本过旧", $"没能打开浏览器，请手动打开下面的链接下载：\n\n{RuntimeDownloadUrl}", "确定");
+			MessageDialog.Show(L.RuntimeOutdatedTitle, L.BrowserOpenFailed(RuntimeDownloadUrl), L.Ok);
 		}
 	}
 

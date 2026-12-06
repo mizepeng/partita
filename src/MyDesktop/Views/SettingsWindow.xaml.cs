@@ -75,6 +75,11 @@ internal partial class SettingsWindow : Window
 	{
 		_manager = manager;
 		InitializeComponent();
+		var navItems = NavList.Items.OfType<ListBoxItem>().ToList();
+		foreach (var page in Enum.GetValues<SettingsPage>())
+		{
+			navItems[(int)page].Content = L.SettingsPageName(page);
+		}
 		_rules = new ObservableCollection<OrganizeRule>(manager.Settings.Rules);
 		RulesList.ItemsSource = _rules;
 		_rules.CollectionChanged += (_, _) => UpdateAddFallbackButton();
@@ -102,7 +107,7 @@ internal partial class SettingsWindow : Window
 	/// </summary>
 	void BlockComboBoxWheel()
 	{
-		foreach (var box in new[] { DoubleClickTargetBox, StartupVisibilityBox, StartupHideTargetBox, TabAlignmentBox,
+		foreach (var box in new[] { LanguageBox, DoubleClickTargetBox, StartupVisibilityBox, StartupHideTargetBox, TabAlignmentBox,
 				BackgroundBox, RadiusChoiceBox, IconSizeBox, FenceFontBox, DesktopFontBox, PrivacyRevealBox, OverlaySettings.ModeBox })
 		{
 			box.PreviewMouseWheel += ComboBox_PreviewMouseWheel;
@@ -154,6 +159,8 @@ internal partial class SettingsWindow : Window
 	void LoadValues()
 	{
 		_loading = true;
+		LanguageBox.ItemsSource = Enum.GetValues<LanguagePreference>().Select(L.LanguageName).ToList();
+		LanguageBox.SelectedIndex = (int)Settings.Language;
 		AutoStartBox.IsChecked = AutoStart.IsEnabled();
 		HotkeyBox.Text = HotkeyText();
 		LoadPrivacy();
@@ -849,6 +856,26 @@ internal partial class SettingsWindow : Window
 		_manager.SaveSoon();
 	}
 
+	/// <summary>
+	/// 改界面语言：保存后，生效语言真的变了才问要不要重启（如中文 Windows 上从简体中文改成跟随系统就不用）；
+	/// 选「稍后」的话，关闭设置窗口时还会和其他要重启的改动一起再问一次（见 FenceManager.RestartReasons）。
+	/// </summary>
+	void LanguageBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+	{
+		if (_loading || LanguageBox.SelectedIndex < 0)
+		{
+			return;
+		}
+		Settings.Language = (LanguagePreference)LanguageBox.SelectedIndex;
+		_manager.SaveSoon();
+		var target = L.Resolve(Settings.Language, App.LanguageArgument);
+		if (target != L.Current
+				&& MessageDialog.Show(L.LanguageRestartTitle(target), L.LanguageRestartMessage(target), L.LanguageRestartNow(target), L.LanguageRestartLater(target)) == 0)
+		{
+			Dispatcher.BeginInvoke(App.Current.Restart);
+		}
+	}
+
 	void DoubleClickTargetBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
 	{
 		if (_loading || DoubleClickTargetBox.SelectedIndex < 0)
@@ -1282,8 +1309,8 @@ internal partial class SettingsWindow : Window
 	/// </summary>
 	void ResetPage_Click(object sender, RoutedEventArgs e)
 	{
-		if (sender is not FrameworkElement { Tag: string page }
-				|| MessageDialog.Show("恢复默认", $"把「{page}」页的设置恢复成默认值吗？", "恢复默认", "取消") != 0)
+		if (sender is not FrameworkElement { Tag: SettingsPage page }
+				|| MessageDialog.Show(L.ResetPageTitle, L.ResetPageConfirm(page), L.ResetPageButton, L.Cancel) != 0)
 		{
 			return;
 		}
@@ -1309,7 +1336,7 @@ internal partial class SettingsWindow : Window
 			return;
 		}
 		var defaults = new AppSettings();
-		foreach (var page in new[] { "常规", "桌面", "分区", "外观", "隐私模式", "角标" })
+		foreach (var page in new[] { SettingsPage.General, SettingsPage.Desktop, SettingsPage.Fences, SettingsPage.Appearance, SettingsPage.Privacy, SettingsPage.Overlays })
 		{
 			ResetPage(page, defaults);
 		}
@@ -1320,13 +1347,15 @@ internal partial class SettingsWindow : Window
 	}
 
 	/// <summary>
-	/// 把一页的设置改回默认值，并照各项改动时的做法生效。
+	/// 把一页的设置改回默认值，并照各项改动时的做法生效；只有带「恢复默认」按钮的几页，其他页没有可恢复的设置。
 	/// </summary>
-	void ResetPage(string page, AppSettings defaults)
+	void ResetPage(SettingsPage page, AppSettings defaults)
 	{
 		switch (page)
 		{
-			case "常规":
+			case SettingsPage.General:
+				// 界面语言恢复成跟随系统；生效语言变了的话，关闭设置窗口时提示重启
+				Settings.Language = defaults.Language;
 				_manager.SetAutoStart(true);
 				Settings.PeekHotkey = defaults.PeekHotkey;
 				Settings.PreviewTool = defaults.PreviewTool;
@@ -1339,7 +1368,7 @@ internal partial class SettingsWindow : Window
 					FenceManager.ApplyRenderMode(defaults.HardwareAcceleration);
 				}
 				break;
-			case "隐私模式":
+			case SettingsPage.Privacy:
 				// 还原成新装的默认值（桌面图标不打码、三种分区全打码），不是升级前的旧设置
 				Settings.PrivacyAreas = defaults.PrivacyAreas;
 				Settings.PrivacyBlurLevel = defaults.PrivacyBlurLevel;
@@ -1349,7 +1378,7 @@ internal partial class SettingsWindow : Window
 				_manager.SetPrivacyMode(defaults.PrivacyMode);
 				_manager.ApplyPrivacy();
 				break;
-			case "桌面":
+			case SettingsPage.Desktop:
 				Settings.DoubleClickToHide = defaults.DoubleClickToHide;
 				Settings.StartupVisibility = defaults.StartupVisibility;
 				Settings.StartupHideTarget = defaults.StartupHideTarget;
@@ -1363,7 +1392,7 @@ internal partial class SettingsWindow : Window
 				_manager.SetDoubleClickTarget(defaults.DoubleClickTarget);
 				_manager.ApplyMouseHookSettings();
 				break;
-			case "分区":
+			case SettingsPage.Fences:
 				bool hiddenChanged = Settings.ShowHiddenFiles != defaults.ShowHiddenFiles;
 				Settings.ExpandOnHover = defaults.ExpandOnHover;
 				Settings.FenceSingleClickOpen = defaults.FenceSingleClickOpen;
@@ -1390,7 +1419,7 @@ internal partial class SettingsWindow : Window
 					_manager.RefreshAllItems();
 				}
 				break;
-			case "外观":
+			case SettingsPage.Appearance:
 				Settings.DefaultColor = defaults.DefaultColor;
 				Settings.DefaultOpacity = defaults.DefaultOpacity;
 				Settings.ContentFollowsOpacity = defaults.ContentFollowsOpacity;
@@ -1419,7 +1448,7 @@ internal partial class SettingsWindow : Window
 					_manager.ApplyThumbnails();
 				}
 				break;
-			case "角标":
+			case SettingsPage.Overlays:
 				Settings.OverlayMode = defaults.OverlayMode;
 				Settings.ShowShortcutArrows = defaults.ShowShortcutArrows;
 				Settings.ShowShareOverlay = defaults.ShowShareOverlay;
@@ -1669,12 +1698,11 @@ internal partial class SettingsWindow : Window
 	}
 
 	/// <summary>
-	/// 切到导航里叫这个名字的页（托盘「检查更新…」、更新通知打开「关于」页）。
+	/// 切到指定的页（托盘「检查更新…」、更新通知打开「关于」页）。
 	/// </summary>
-	public void ShowPage(string page)
+	public void ShowPage(SettingsPage page)
 	{
-		var item = NavList.Items.OfType<ListBoxItem>().FirstOrDefault(i => (string)i.Content == page)
-				?? throw new ArgumentException($"设置里没有「{page}」这一页", nameof(page));
+		var item = (ListBoxItem)NavList.Items[(int)page];
 		item.IsSelected = true;
 		item.BringIntoView();
 	}

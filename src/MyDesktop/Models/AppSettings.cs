@@ -83,6 +83,19 @@ public enum HideTarget
 }
 
 /// <summary>
+/// 设置里选的界面语言；实际显示哪种由 L.Resolve 定。
+/// </summary>
+public enum LanguagePreference
+{
+	/// <summary>
+	/// 跟随 Windows 的显示语言：中文（含繁体）显示简体中文，其他显示英文。
+	/// </summary>
+	FollowSystem,
+	Chinese,
+	English,
+}
+
+/// <summary>
 /// 程序启动时图标和分区显示还是隐藏。
 /// </summary>
 public enum StartupVisibility
@@ -263,6 +276,12 @@ public sealed class PrivacyAreas
 /// </summary>
 public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 {
+	/// <summary>
+	/// 界面语言，改了要重启才生效。新装为跟随系统；配置里没有这一项的是加英文界面之前的旧配置（含旧备份），按简体中文（见 OnDeserializing），
+	/// 老用户升级后界面不变。
+	/// </summary>
+	public LanguagePreference Language { get; set; } = LanguagePreference.FollowSystem;
+
 	public bool DoubleClickToHide { get; set; } = true;
 
 	/// <summary>
@@ -496,8 +515,13 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 
 	/// <summary>
 	/// 从配置文件读入前先清掉 PrivacyAreas：读完还是空的，说明是没有这一项的旧配置（新装不经过反序列化，直接用默认值）。
+	/// 语言先设成简体中文：配置里有 Language 时读入的值会覆盖它，没有的是旧配置，保持中文。
 	/// </summary>
-	void IJsonOnDeserializing.OnDeserializing() => PrivacyAreas = null!;
+	void IJsonOnDeserializing.OnDeserializing()
+	{
+		PrivacyAreas = null!;
+		Language = LanguagePreference.Chinese;
+	}
 
 	void IJsonOnDeserialized.OnDeserialized()
 	{

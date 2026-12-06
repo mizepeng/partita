@@ -92,19 +92,33 @@ internal static class DesktopMenuServer
 	}
 
 	/// <summary>
-	/// 向主程序查询「双击桌面隐藏」的状态、是否在桌面右键菜单中显示、隐私模式是否开着；主程序没在运行或没及时响应时返回 false。
+	/// 向主程序查询「双击桌面隐藏」的状态、是否在桌面右键菜单中显示、隐私模式是否开着、界面是不是英文；主程序没在运行或没及时响应时返回 false。
 	/// </summary>
-	static bool TryQueryState(out HideTarget target, out bool doubleClickEnabled, out bool desktopMenu, out bool privacy)
+	static bool TryQueryState(out HideTarget target, out bool doubleClickEnabled, out bool desktopMenu, out bool privacy, out bool english)
 	{
 		target = HideTarget.All;
 		doubleClickEnabled = false;
 		desktopMenu = false;
 		privacy = false;
+		english = false;
 		var window = FindMainWindow();
 		return window != IntPtr.Zero
 				&& SendMessageTimeout(window, RegisterWindowMessage(AppCommands.StateMessageName), IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG,
 						StateQueryTimeoutMs, out var result) != IntPtr.Zero
-				&& AppCommands.TryDecodeState((int)result, out target, out doubleClickEnabled, out desktopMenu, out privacy);
+				&& AppCommands.TryDecodeState((int)result, out target, out doubleClickEnabled, out desktopMenu, out privacy, out english);
+	}
+
+	/// <summary>
+	/// 这次弹出的菜单用哪种语言：主程序在运行并应答时按它当时的语言（本进程可能一直开着，主程序换了语言重启后菜单要跟着换）；
+	/// 查询不到时按本进程启动时从配置里读到的语言。
+	/// </summary>
+	static UiLanguage MenuLanguage(bool known, bool english)
+	{
+		if (known)
+		{
+			return english ? UiLanguage.English : UiLanguage.Chinese;
+		}
+		return L.Current;
 	}
 
 	[ComVisible(true)]
@@ -198,7 +212,7 @@ internal static class DesktopMenuServer
 	/// </summary>
 	[ComVisible(true)]
 	[ClassInterface(ClassInterfaceType.None)]
-	sealed class RootCommand() : MenuCommand("MyDesktop"), IObjectWithSite
+	sealed class RootCommand() : MenuCommand(L.ProductName), IObjectWithSite
 	{
 		const uint SIGDN_FILESYSPATH = 0x80058000;
 		const int E_FAIL = unchecked((int)0x80004005);
@@ -254,7 +268,7 @@ internal static class DesktopMenuServer
 			// 设置里关掉桌面右键菜单后立即隐藏：后台注销扩展包要好几秒，已经启动的本服务进程也可能还在被资源管理器调用；
 			// 主程序一时没应答时照常显示
 			_flatten = items == IntPtr.Zero;
-			bool shown = (items == IntPtr.Zero ? IsDesktopSite() : IsDesktop(items)) && FindMainWindow() != IntPtr.Zero && !(TryQueryState(out _, out _, out bool desktopMenu, out _) && !desktopMenu);
+			bool shown = (items == IntPtr.Zero ? IsDesktopSite() : IsDesktop(items)) && FindMainWindow() != IntPtr.Zero && !(TryQueryState(out _, out _, out bool desktopMenu, out _, out _) && !desktopMenu);
 			state = shown ? ECS_ENABLED : ECS_HIDDEN;
 			return 0;
 		}
@@ -267,37 +281,38 @@ internal static class DesktopMenuServer
 
 		public override int EnumSubCommands(out IntPtr enumerator)
 		{
-			// 子菜单生成时取一次主程序状态，用来勾选「双击桌面隐藏」的当前选项和「隐私模式」
-			bool known = TryQueryState(out var target, out bool doubleClickEnabled, out _, out bool privacy);
+			// 子菜单生成时取一次主程序状态，用来勾选「双击桌面隐藏」的当前选项和「隐私模式」，并定这次菜单的语言
+			bool known = TryQueryState(out var target, out bool doubleClickEnabled, out _, out bool privacy, out bool english);
 			HideTarget? current = known ? target : null;
+			var language = MenuLanguage(known, english);
 			IExplorerCommand[] actions =
 			[
-				new ActionCommand("新建分区", AppCommand.NewFence, false),
-				new ActionCommand("新建文件夹映射分区…", AppCommand.NewPortalFence, false),
-				new ActionCommand("新建智能分区…", AppCommand.NewSmartFence, false),
-				new ActionCommand("一键整理桌面…", AppCommand.Organize, false),
+				new ActionCommand(L.MenuNewZone(language), AppCommand.NewFence, false),
+				new ActionCommand(L.MenuNewFolderZone(language), AppCommand.NewPortalFence, false),
+				new ActionCommand(L.MenuNewSmartZone(language), AppCommand.NewSmartFence, false),
+				new ActionCommand(L.MenuTidyUp(language), AppCommand.Organize, false),
 			];
 			if (!_flatten)
 			{
 				return Enumerate(
 				[
 					.. actions,
-					new DoubleClickMenu(current, doubleClickEnabled),
-					new PrivacyCommand(privacy, false),
-					new ActionCommand("设置…", AppCommand.ShowSettings, true),
+					new DoubleClickMenu(current, doubleClickEnabled, language),
+					new PrivacyCommand(privacy, false, language),
+					new ActionCommand(L.MenuSettings(language), AppCommand.ShowSettings, true),
 				], out enumerator);
 			}
 			// 新版右键菜单也不认 ECF_SEPARATORBEFORE，改用单独的分隔项
 			var choices = Enum.GetValues<HideTarget>()
-					.Select(t => (IExplorerCommand)new ChoiceCommand(t, t == current, $"双击桌面隐藏：{t.DisplayName()}", doubleClickEnabled));
+					.Select(t => (IExplorerCommand)new ChoiceCommand(t, t == current, L.MenuDoubleClickToHideChoice(language, t), doubleClickEnabled));
 			return Enumerate(
 			[
 				.. actions,
 				new SeparatorCommand(),
 				.. choices,
 				new SeparatorCommand(),
-				new PrivacyCommand(privacy, false),
-				new ActionCommand("设置…", AppCommand.ShowSettings, false),
+				new PrivacyCommand(privacy, false, language),
+				new ActionCommand(L.MenuSettings(language), AppCommand.ShowSettings, false),
 			], out enumerator);
 		}
 
@@ -416,7 +431,7 @@ internal static class DesktopMenuServer
 	/// </summary>
 	[ComVisible(true)]
 	[ClassInterface(ClassInterfaceType.None)]
-	sealed class FolderMenuCommand() : MenuCommand("MyDesktop")
+	sealed class FolderMenuCommand() : MenuCommand(L.ProductName)
 	{
 		public override int GetIcon(IntPtr items, out IntPtr icon)
 		{
@@ -443,7 +458,13 @@ internal static class DesktopMenuServer
 			return 0;
 		}
 
-		public override int EnumSubCommands(out IntPtr enumerator) => Enumerate([FolderCommand.Map(), FolderCommand.Smart()], out enumerator);
+		public override int EnumSubCommands(out IntPtr enumerator)
+		{
+			// 文件夹菜单在主程序没运行时也显示，查询不到就按配置里的语言
+			bool known = TryQueryState(out _, out _, out _, out _, out bool english);
+			var language = MenuLanguage(known, english);
+			return Enumerate([FolderCommand.Map(language), FolderCommand.Smart(language)], out enumerator);
+		}
 	}
 
 	/// <summary>
@@ -455,9 +476,15 @@ internal static class DesktopMenuServer
 	{
 		const uint SIGDN_FILESYSPATH = 0x80058000;
 
-		public static FolderCommand Map() => new("映射到桌面分区", MapFolderCommandId, AppCommands.MapFolderArgument, AppCommands.MapFolderData);
+		public static FolderCommand Map(UiLanguage language)
+		{
+			return new(L.MenuMapToZone(language), MapFolderCommandId, AppCommands.MapFolderArgument, AppCommands.MapFolderData);
+		}
 
-		public static FolderCommand Smart() => new("用这个文件夹新建智能分区", SmartFolderCommandId, AppCommands.SmartFolderArgument, AppCommands.SmartFolderData);
+		public static FolderCommand Smart(UiLanguage language)
+		{
+			return new(L.MenuNewSmartZoneFromFolder(language), SmartFolderCommandId, AppCommands.SmartFolderArgument, AppCommands.SmartFolderData);
+		}
 
 		public override int GetIcon(IntPtr items, out IntPtr icon)
 		{
@@ -578,7 +605,7 @@ internal static class DesktopMenuServer
 	/// </summary>
 	[ComVisible(true)]
 	[ClassInterface(ClassInterfaceType.None)]
-	sealed class PrivacyCommand(bool on, bool separatorBefore) : MenuCommand("隐私模式")
+	sealed class PrivacyCommand(bool on, bool separatorBefore, UiLanguage language) : MenuCommand(L.MenuPrivacyMode(language))
 	{
 		public override int GetState(IntPtr items, bool okToBeSlow, out uint state)
 		{
@@ -618,7 +645,7 @@ internal static class DesktopMenuServer
 	/// </summary>
 	[ComVisible(true)]
 	[ClassInterface(ClassInterfaceType.None)]
-	sealed class DoubleClickMenu(HideTarget? current, bool enabled) : MenuCommand("双击桌面隐藏")
+	sealed class DoubleClickMenu(HideTarget? current, bool enabled, UiLanguage language) : MenuCommand(L.MenuDoubleClickToHide(language))
 	{
 		public override int GetState(IntPtr items, bool okToBeSlow, out uint state)
 		{
@@ -634,7 +661,7 @@ internal static class DesktopMenuServer
 
 		public override int EnumSubCommands(out IntPtr enumerator)
 		{
-			var choices = Enum.GetValues<HideTarget>().Select(t => (IExplorerCommand)new ChoiceCommand(t, t == current, t.DisplayName(), true)).ToArray();
+			var choices = Enum.GetValues<HideTarget>().Select(t => (IExplorerCommand)new ChoiceCommand(t, t == current, L.HideTargetName(t, language), true)).ToArray();
 			return Enumerate(choices, out enumerator);
 		}
 	}

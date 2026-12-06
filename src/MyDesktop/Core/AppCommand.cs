@@ -38,25 +38,30 @@ internal static class AppCommands
 	public const string StateMessageName = "MyDesktop.State";
 
 	const int StateValid = 0x100;
+	const int StateEnglish = 0x80;
 	const int StatePrivacy = 0x40;
 	const int StateDesktopMenu = 0x20;
 	const int StateDoubleClickEnabled = 0x10;
 	const int StateTargetMask = 0xF;
 
 	/// <summary>
-	/// 编码菜单需要的状态：双击隐藏的对象、是否启用双击隐藏、是否在桌面右键菜单中显示、隐私模式是否开着；带有效位，区分「查询失败」返回的 0。
+	/// 编码菜单需要的状态：双击隐藏的对象、是否启用双击隐藏、是否在桌面右键菜单中显示、隐私模式是否开着、界面是不是英文；
+	/// 带有效位，区分「查询失败」返回的 0。右键菜单服务进程可能一直开着，菜单语言每次按这里带的主程序当时的语言，不用它自己启动时读到的。
+	/// 加英文界面之前的主程序不带英文位，菜单照旧显示中文。
 	/// </summary>
-	public static int EncodeState(HideTarget target, bool doubleClickEnabled, bool desktopMenu, bool privacy)
+	public static int EncodeState(HideTarget target, bool doubleClickEnabled, bool desktopMenu, bool privacy, bool english)
 	{
-		return StateValid | (privacy ? StatePrivacy : 0) | (desktopMenu ? StateDesktopMenu : 0) | (doubleClickEnabled ? StateDoubleClickEnabled : 0) | (int)target;
+		return StateValid | (english ? StateEnglish : 0) | (privacy ? StatePrivacy : 0) | (desktopMenu ? StateDesktopMenu : 0)
+				| (doubleClickEnabled ? StateDoubleClickEnabled : 0) | (int)target;
 	}
 
-	public static bool TryDecodeState(int value, out HideTarget target, out bool doubleClickEnabled, out bool desktopMenu, out bool privacy)
+	public static bool TryDecodeState(int value, out HideTarget target, out bool doubleClickEnabled, out bool desktopMenu, out bool privacy, out bool english)
 	{
 		target = (HideTarget)(value & StateTargetMask);
 		doubleClickEnabled = (value & StateDoubleClickEnabled) != 0;
 		desktopMenu = (value & StateDesktopMenu) != 0;
 		privacy = (value & StatePrivacy) != 0;
+		english = (value & StateEnglish) != 0;
 		return (value & StateValid) != 0 && Enum.IsDefined(target);
 	}
 
