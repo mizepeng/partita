@@ -1,11 +1,11 @@
 name: 问题反馈
-description: 报告 MyDesktop 的错误或异常表现
+description: 报告格律（原 MyDesktop）的错误或异常表现
 labels: [bug]
 body:
   - type: input
     id: version
     attributes:
-      label: MyDesktop 版本
+      label: 格律版本
       description: 在「设置 → 关于」里可以看到
       placeholder: 例如 1.0.2
     validations:

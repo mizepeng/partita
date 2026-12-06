@@ -55,12 +55,21 @@ internal enum UpdateStatus
 /// </summary>
 internal sealed class Updater
 {
-	const string LatestReleaseApi = "https://api.github.com/repos/mizepeng/my-desktop/releases/latest";
-	const string ReleasesApi = "https://api.github.com/repos/mizepeng/my-desktop/releases?per_page=30";
-	const string ReleasesPage = "https://github.com/mizepeng/my-desktop/releases/latest";
-	const string TagPathPrefix = "/mizepeng/my-desktop/releases/tag/";
-	const string DownloadBase = "https://github.com/mizepeng/my-desktop/releases/download/";
-	const string ChangelogAtTag = "https://raw.githubusercontent.com/mizepeng/my-desktop/{0}/docs/CHANGELOG.md";
+	/// <summary>
+	/// GitHub 仓库。2026-12 由 mizepeng/my-desktop 改名而来，旧地址 GitHub 会自动跳转。
+	/// </summary>
+	const string Repo = "mizepeng/partita";
+	const string LatestReleaseApi = $"https://api.github.com/repos/{Repo}/releases/latest";
+	const string ReleasesApi = $"https://api.github.com/repos/{Repo}/releases?per_page=30";
+	const string ReleasesPage = $"https://github.com/{Repo}/releases/latest";
+	const string TagPageBase = $"https://github.com/{Repo}/releases/tag/";
+	/// <summary>
+	/// 发行版页面跳转后的地址里标签前的一段。只认这一段、不认仓库名：
+	/// 1.16.3 及以前的版本写死了 /mizepeng/my-desktop/releases/tag/，仓库改名后跳转到新名字就对不上，只能退回 GitHub 接口。
+	/// </summary>
+	const string TagPathMarker = "/releases/tag/";
+	const string DownloadBase = $"https://github.com/{Repo}/releases/download/";
+	const string ChangelogAtTag = $"https://raw.githubusercontent.com/{Repo}/{{0}}/docs/CHANGELOG.md";
 	const string InstallerPrefix = "MyDesktop-Setup-";
 	const int CERT_E_UNTRUSTEDROOT = unchecked((int)0x800B0109);
 	const int ERROR_CANCELLED = 1223;
@@ -94,7 +103,7 @@ internal sealed class Updater
 	/// </summary>
 	public sealed record Release(Version Version, string Tag, string? Notes, string AssetName, string AssetUrl, long AssetSize)
 	{
-		public string PageUrl => $"https://github.com{TagPathPrefix}{Tag}";
+		public string PageUrl => $"{TagPageBase}{Tag}";
 	}
 
 	public Updater(FenceManager manager)
@@ -412,7 +421,8 @@ internal sealed class Updater
 		// HttpClient 自动跟随跳转，RequestUri 是最终到达的地址
 		var final = page.RequestMessage?.RequestUri;
 		var path = final?.AbsolutePath ?? string.Empty;
-		var tag = path.StartsWith(TagPathPrefix, StringComparison.OrdinalIgnoreCase) ? Uri.UnescapeDataString(path[TagPathPrefix.Length..]) : string.Empty;
+		var marker = path.IndexOf(TagPathMarker, StringComparison.OrdinalIgnoreCase);
+		var tag = marker >= 0 ? Uri.UnescapeDataString(path[(marker + TagPathMarker.Length)..]) : string.Empty;
 		if (!Version.TryParse(tag.TrimStart('v', 'V'), out var parsed))
 		{
 			throw new InvalidOperationException($"发行版页面跳转到了意料之外的地址：{final}");

@@ -21,7 +21,7 @@ internal partial class SettingsWindow : Window
 	/// <summary>
 	/// GitHub 上新建 Issue 的页面，先选「问题反馈」或「功能建议」模板。
 	/// </summary>
-	const string IssuesPage = "https://github.com/mizepeng/my-desktop/issues/new/choose";
+	const string IssuesPage = "https://github.com/mizepeng/partita/issues/new/choose";
 
 	/// <summary>
 	/// 「使用说明」页的一组说明，界面按 Title、Items 绑定。
