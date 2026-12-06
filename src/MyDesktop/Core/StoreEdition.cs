@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32;
+using MyDesktop.Native;
 using MyDesktop.Views;
 
 namespace MyDesktop.Core;
@@ -66,7 +67,7 @@ internal static class StoreEdition
 		}
 		// 卸载程序会删掉免费版的计划任务，先记下它开没开开机自启，换过来后照此设置
 		AutoStart.RememberFreeEdition();
-		int choice = MessageDialog.Show("MyDesktop 赞助版",
+		int choice = MessageDialog.ShowInForeground("MyDesktop 赞助版",
 				"电脑上还装着免费版 MyDesktop。两个版本不能同时使用（桌面右键菜单、开机启动会冲突），请先卸载免费版。\n\n"
 				+ "分区和设置两个版本共用：卸载最后问是否删除分区设置时选「保留」，换成赞助版后原样保留。\n\n"
 				+ "卸载完成后，从开始菜单重新打开 MyDesktop。",
@@ -80,13 +81,15 @@ internal static class StoreEdition
 		try
 		{
 			// 卸载程序要管理员权限；交给资源管理器启动，不带上本程序的包身份
+			// 资源管理器不在前台，它启动的卸载程序拿不到前台，确认框会开在别的窗口后面（Max 实测）；本进程刚被点过、有前台权限，转让出去（同 ItemOps.Open）
+			NativeMethods.AllowSetForegroundWindow(NativeMethods.ASFW_ANY);
 			ExplorerShell.Open(path, arguments, Path.GetDirectoryName(path)!);
 			Log.Info($"商店版：已打开免费版的卸载程序 {uninstaller}");
 		}
 		catch (Exception ex) when (ex is InvalidOperationException or COMException)
 		{
 			Log.Error("商店版：打开免费版的卸载程序失败", ex);
-			MessageDialog.Show("MyDesktop 赞助版", $"没能打开免费版的卸载程序：{ex.Message}\n\n请到「设置 → 应用 → 已安装的应用」里卸载「MyDesktop 桌面分区」。", "确定");
+			MessageDialog.ShowInForeground("MyDesktop 赞助版", $"没能打开免费版的卸载程序：{ex.Message}\n\n请到「设置 → 应用 → 已安装的应用」里卸载「MyDesktop 桌面分区」。", "确定");
 		}
 		return false;
 	}
