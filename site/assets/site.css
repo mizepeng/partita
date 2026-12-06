@@ -322,7 +322,14 @@ code {
 
 .hero {
 	padding: 88px 0 40px;
-	text-align: center;
+}
+
+/* 首屏左文右图：右边是五线谱上的两个小节，各放一个分区（品牌规范见 docs/dev/brand.md） */
+.hero-grid {
+	display: grid;
+	grid-template-columns: 5fr 6fr;
+	align-items: center;
+	gap: 40px;
 }
 
 .eyebrow {
@@ -362,9 +369,9 @@ code {
 }
 
 .hero .lead {
-	max-width: 680px;
+	max-width: 560px;
 	text-wrap: balance;
-	margin: 22px auto 0;
+	margin: 18px 0 0;
 	font-size: clamp(16px, 2.2vw, 19px);
 	color: var(--text-2);
 }
@@ -375,6 +382,145 @@ code {
 	justify-content: center;
 	gap: 14px;
 	margin-top: 34px;
+}
+
+.hero-text .hero-actions {
+	justify-content: flex-start;
+}
+
+.hero .hero-title {
+	margin: 26px 0 0;
+	font-size: clamp(56px, 9vw, 104px);
+	line-height: 1.05;
+	letter-spacing: 0.05em;
+	background: linear-gradient(135deg, #8db0ff 0%, #c39bff 100%);
+	-webkit-background-clip: text;
+	background-clip: text;
+	color: transparent;
+}
+
+.hero-tag {
+	margin: 14px 0 0;
+	font-family: var(--font-display);
+	font-size: clamp(22px, 3vw, 32px);
+	font-weight: 600;
+	line-height: 1.3;
+}
+
+.hero-score svg {
+	display: block;
+	width: 100%;
+	height: auto;
+	overflow: visible;
+}
+
+.hero-score text {
+	font: 600 15px var(--font);
+	fill: var(--text);
+}
+
+/* 乐章目录：小节线隔开，最后是终止线（细 + 粗） */
+.movements {
+	position: relative;
+	display: grid;
+	grid-template-columns: repeat(6, 1fr);
+	margin-top: 36px;
+	padding-right: 16px;
+	font-size: 14px;
+}
+
+.movements::after {
+	content: "";
+	position: absolute;
+	top: 0;
+	right: 0;
+	bottom: 0;
+	width: 9px;
+	background: linear-gradient(90deg, rgba(255, 255, 255, 0.4) 0 2px, transparent 2px 4px, rgba(255, 255, 255, 0.4) 4px 9px);
+}
+
+.movements a {
+	padding: 6px 12px;
+	border-left: 1px solid rgba(255, 255, 255, 0.2);
+	color: var(--text-2);
+}
+
+.movements a:hover {
+	color: var(--text);
+}
+
+.movements b,
+.tag b {
+	font-family: var(--font-display);
+	font-weight: 300;
+	color: #8fb0ff;
+}
+
+.movements b {
+	margin-right: 8px;
+	font-size: 18px;
+}
+
+/* 首屏动画：谱线画出，小节线落下，分区浮现，图标像音符一样按 115 BPM 每半拍落一个；只播一次，「减少动画」时不播（见文末） */
+.js .s-line {
+	stroke-dasharray: 2000;
+	animation: score-draw 0.9s cubic-bezier(0.4, 0, 0.2, 1) calc(var(--i) * 90ms) backwards;
+}
+
+.js .s-bar {
+	transform-box: fill-box;
+	transform-origin: top;
+	animation: score-bar 0.4s cubic-bezier(0.3, 1.3, 0.5, 1) calc(500ms + var(--i) * 130ms) backwards;
+}
+
+.js .s-zone {
+	animation: score-fade 0.45s ease-out calc(850ms + var(--i) * 120ms) backwards;
+}
+
+.js .s-note {
+	transform-box: fill-box;
+	animation: score-note 0.52s cubic-bezier(0.25, 1.45, 0.5, 1) calc(1100ms + var(--i) * 260ms) backwards;
+}
+
+.js .movements a {
+	animation: score-light 0.4s ease-out calc(2600ms + var(--i) * 130ms) backwards;
+}
+
+@keyframes score-draw {
+	from {
+		stroke-dashoffset: 2000;
+	}
+}
+
+@keyframes score-bar {
+	from {
+		transform: scaleY(0);
+		opacity: 0;
+	}
+}
+
+@keyframes score-fade {
+	from {
+		transform: translateY(10px);
+		opacity: 0;
+	}
+}
+
+@keyframes score-note {
+	0% {
+		transform: translateY(-240px);
+		opacity: 0;
+	}
+
+	30% {
+		opacity: 1;
+	}
+}
+
+@keyframes score-light {
+	from {
+		opacity: 0.35;
+	}
 }
 
 .hero-meta {
@@ -408,7 +554,7 @@ code {
 
 .hero-stage {
 	position: relative;
-	margin: 64px auto 0;
+	margin: 40px auto 0;
 	max-width: 1080px;
 	perspective: 1800px;
 }
@@ -480,7 +626,7 @@ code {
 	order: 2;
 }
 
-.feature-text .tag {
+.tag {
 	display: inline-block;
 	font-size: 13px;
 	font-weight: 600;
@@ -545,11 +691,16 @@ kbd {
 	border-radius: 6px;
 }
 
+.duo-tag {
+	margin: 112px 0 0;
+	text-align: center;
+}
+
 .duo {
 	display: grid;
 	grid-template-columns: 1fr 1fr;
 	gap: 28px;
-	margin-top: 112px;
+	margin-top: 28px;
 }
 
 .duo-item h3 {
@@ -1082,6 +1233,16 @@ a.store-slot:hover {
 	line-height: 1.3;
 }
 
+/* 反复记号：寓意一直在更新 */
+.repeat-sign {
+	display: inline-block;
+	width: 18px;
+	height: 26px;
+	margin-left: 14px;
+	vertical-align: -3px;
+	background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 26' fill='%238fb0ff'%3E%3Ccircle cx='3' cy='10' r='1.9'/%3E%3Ccircle cx='3' cy='16' r='1.9'/%3E%3Crect x='7' width='1.6' height='26'/%3E%3Crect x='11' width='5' height='26'/%3E%3C/svg%3E") no-repeat center / contain;
+}
+
 .latest p {
 	color: var(--text-2);
 }
@@ -1458,11 +1619,24 @@ html:not(.js) .faq[open] summary::after {
 /* ---------- 页脚 ---------- */
 
 .site-footer {
+	position: relative;
 	padding: 48px 0 56px;
 	border-top: 1px solid var(--border);
 	background: rgba(4, 7, 16, 0.5);
 	font-size: 14px;
 	color: var(--text-3);
+}
+
+/* 页尾的终止线：一小段谱线压在页脚上沿，以细、粗两道竖线收尾 */
+.site-footer::before {
+	content: "";
+	position: absolute;
+	top: -12px;
+	left: 50%;
+	width: 110px;
+	height: 25px;
+	transform: translateX(-50%);
+	background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 110 25'%3E%3Cdefs%3E%3ClinearGradient id='f'%3E%3Cstop offset='0' stop-color='%23fff' stop-opacity='0'/%3E%3Cstop offset='1' stop-color='%23fff' stop-opacity='0.3'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M0 .5H100M0 6.5H100M0 12.5H100M0 18.5H100M0 24.5H100' stroke='url(%23f)'/%3E%3Cg fill='%23fff' fill-opacity='0.4'%3E%3Crect x='99' width='1.5' height='25'/%3E%3Crect x='103' width='5' height='25'/%3E%3C/g%3E%3C/svg%3E") no-repeat;
 }
 
 .footer-grid {
@@ -1515,6 +1689,32 @@ html:not(.js) .faq[open] summary::after {
 /* ---------- 窄屏 ---------- */
 
 @media (max-width: 960px) {
+	.hero-grid {
+		grid-template-columns: 1fr;
+		gap: 24px;
+		text-align: center;
+	}
+
+	.hero .lead {
+		margin-left: auto;
+		margin-right: auto;
+	}
+
+	.hero-text .hero-actions {
+		justify-content: center;
+	}
+
+	.hero-score {
+		width: 100%;
+		max-width: 560px;
+		margin: 0 auto;
+	}
+
+	.movements {
+		grid-template-columns: repeat(3, 1fr);
+		row-gap: 8px;
+	}
+
 	.feature,
 	.latest {
 		grid-template-columns: 1fr;
@@ -1591,6 +1791,10 @@ html:not(.js) .faq[open] summary::after {
 		padding-top: 56px;
 	}
 
+	.movements {
+		grid-template-columns: repeat(2, 1fr);
+	}
+
 	.hero-stage {
 		margin-top: 40px;
 	}
@@ -1600,7 +1804,7 @@ html:not(.js) .faq[open] summary::after {
 	}
 
 	.feature + .feature,
-	.duo {
+	.duo-tag {
 		margin-top: 72px;
 	}
 

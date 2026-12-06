@@ -53,6 +53,17 @@ internal partial class MessageDialog : Window
 		return dialog._result;
 	}
 
+	/// <summary>
+	/// 同 Show，但顶上加品牌页眉（程序图标和一行五线谱）：只给第一次运行的欢迎语用，其他对话框保持原样。
+	/// </summary>
+	public static int ShowWelcome(string title, string message, params string[] buttons)
+	{
+		var dialog = Create(title, message, buttons);
+		dialog.BrandHeader.Visibility = Visibility.Visible;
+		dialog.ShowDialog();
+		return dialog._result;
+	}
+
 	static MessageDialog Create(string title, string message, string[] buttons)
 	{
 		var dialog = new MessageDialog { Title = title };

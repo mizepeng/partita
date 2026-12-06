@@ -1873,6 +1873,8 @@ internal partial class FenceWindow : Window
 		bool crumbs = _subFolder != null && !tabbed && !vertical;
 		TabStrip.Visibility = !tabbed ? Visibility.Collapsed : show ? Visibility.Visible : Visibility.Hidden;
 		SingleTitleHost.Visibility = tabbed ? Visibility.Collapsed : show ? Visibility.Visible : Visibility.Hidden;
+		// 标题后面的谱线跟着标题显示、隐藏；标签页的谱线由标签条自己画
+		TitleStaff.Visibility = SingleTitleHost.Visibility;
 		TitleText.Visibility = tabbed || vertical || crumbs ? Visibility.Collapsed : show ? Visibility.Visible : Visibility.Hidden;
 		Breadcrumb.Visibility = !crumbs ? Visibility.Collapsed : show ? Visibility.Visible : Visibility.Hidden;
 		VerticalTitleText.Visibility = !tabbed && vertical && show ? Visibility.Visible : Visibility.Collapsed;
@@ -2144,6 +2146,10 @@ internal partial class FenceWindow : Window
 		double content = Settings.ContentFollowsOpacity ? Math.Max(0.1, opacity) : 1;
 		ContentHost.Opacity = content;
 		TitleContent.Opacity = content;
+		// 五线谱装饰（设置「外观」里的三个开关），往下继承给标题后的谱线、标签条和图标面板
+		StaffDecoration.SetTitle(this, Settings.StaffInTitleBar);
+		StaffDecoration.SetTabBars(this, Settings.BarLinesBetweenTabs);
+		StaffDecoration.SetContent(this, Settings.StaffBehindIcons);
 		UpdateRollVisuals();
 	}
 
@@ -2985,8 +2991,35 @@ internal partial class FenceWindow : Window
 	void ShowTitleButtons(bool visible)
 	{
 		var animation = new DoubleAnimation(visible ? 1 : 0, TimeSpan.FromMilliseconds(visible ? 0 : 200));
+		if (!visible)
+		{
+			// 按钮淡出完了标题栏谱线再伸过去，不从还没淡完的按钮底下穿过；淡出途中又出现的话不伸
+			animation.Completed += (_, _) =>
+			{
+				if (TitleButtons.Opacity == 0)
+				{
+					SetStaffReach(true);
+				}
+			};
+		}
 		TitleButtons.BeginAnimation(OpacityProperty, animation);
+		if (visible)
+		{
+			SetStaffReach(false);
+		}
 	}
+
+	// 五线谱装饰：标题栏按钮藏着时（平时）谱线伸进按钮那一列、铺到标题栏右端，按钮出现时收回到按钮前
+	bool _staffReach = true;
+
+	void SetStaffReach(bool reach)
+	{
+		_staffReach = reach;
+		StaffDecoration.SetTitleOverhang(TitleContent, reach ? TitleButtons.ActualWidth : 0);
+	}
+
+	// 按钮多了少了（映射分区的筛选按钮）时按新的宽度重算谱线能伸多远
+	void TitleButtons_SizeChanged(object sender, SizeChangedEventArgs e) => SetStaffReach(_staffReach);
 
 	bool IsEditing() => TitleEditor.IsVisible || FilterBox.IsKeyboardFocusWithin || _items.Any(i => i.IsRenaming);
 

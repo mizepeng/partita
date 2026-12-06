@@ -614,6 +614,33 @@
 						</CheckBox>
 					</Border>
 
+					<!-- 五线谱装饰（品牌规范 docs/dev/brand.md）：三个开关，默认都关 -->
+					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionStaff}" />
+					<Border Style="{StaticResource Card}">
+						<CheckBox x:Name="StaffInTitleBarBox" Click="Setting_Changed">
+							<StackPanel>
+								<TextBlock Text="{x:Static core:L.StaffInTitleBarLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.StaffInTitleBarHint}" />
+							</StackPanel>
+						</CheckBox>
+					</Border>
+					<Border Style="{StaticResource Card}">
+						<CheckBox x:Name="BarLinesBetweenTabsBox" Click="Setting_Changed">
+							<StackPanel>
+								<TextBlock Text="{x:Static core:L.BarLinesBetweenTabsLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.BarLinesBetweenTabsHint}" />
+							</StackPanel>
+						</CheckBox>
+					</Border>
+					<Border Style="{StaticResource Card}">
+						<CheckBox x:Name="StaffBehindIconsBox" Click="Setting_Changed">
+							<StackPanel>
+								<TextBlock Text="{x:Static core:L.StaffBehindIconsLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.StaffBehindIconsHint}" />
+							</StackPanel>
+						</CheckBox>
+					</Border>
+
 					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionAnimation}" />
 					<Border Style="{StaticResource Card}">
 						<CheckBox x:Name="FlightAnimationBox" Click="Setting_Changed">

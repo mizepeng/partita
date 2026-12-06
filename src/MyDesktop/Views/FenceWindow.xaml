@@ -19,6 +19,7 @@
 		SnapsToDevicePixels="True"
 		TextOptions.TextFormattingMode="Display"
 		local:TextShadow.UseGdi="True"
+		local:StaffDecoration.Brush="{DynamicResource FenceForeground}"
 		FontSize="12">
 
 	<Window.Resources>
@@ -40,8 +41,9 @@
 		<Style TargetType="ScrollBar" BasedOn="{StaticResource FenceScrollBar}" />
 		<Style TargetType="ToolTip" BasedOn="{StaticResource GdiToolTip}" />
 
+		<!-- 图标视图：照常按行排，开了五线谱装饰时每一行后面画一组谱线（见 StaffWrapPanel） -->
 		<ItemsPanelTemplate x:Key="IconsPanel">
-			<WrapPanel Orientation="Horizontal" />
+			<local:StaffWrapPanel Orientation="Horizontal" />
 		</ItemsPanelTemplate>
 
 		<!-- 自由摆放：图标放在各自的格子里，可以留空（见 FreeGridPanel） -->
@@ -344,44 +346,48 @@
 									Opacity="0.8"
 									Foreground="{DynamicResource FenceForeground}" />
 						</StackPanel>
-						<!-- 单分区标题与密码锁按钮：左对齐收缩到标题宽度，锁按钮放在标题左侧；标题过长时 DockPanel 受限于这一列宽度，标题自动省略、锁按钮不会被挤出 -->
-						<DockPanel x:Name="SingleTitleHost" Grid.Column="1" HorizontalAlignment="Left">
-							<!-- 上了密码锁的单分区：锁着时点一下验证，解锁后点一下立即锁上；合并成标签页后改到各自标签上 -->
-							<Button x:Name="LockButton"
-									Margin="-3,0,3,0"
-									VerticalAlignment="Center"
-									Style="{StaticResource FenceInlineLockButton}"
-									Content="&#xE72E;"
-									Visibility="Collapsed"
-									Click="LockButton_Click" />
-							<Grid>
-								<local:TextShadow Shadow="{DynamicResource TextShadow}" IsTitle="True">
-									<TextBlock x:Name="TitleText"
-											VerticalAlignment="Center"
-											FontSize="{DynamicResource TitleFontSize}"
-											FontWeight="SemiBold"
-											TextTrimming="CharacterEllipsis"
-											Foreground="{DynamicResource FenceForeground}" />
-								</local:TextShadow>
-								<!-- 映射分区进入子文件夹后的标题：每一级都能点，点了回到那一级（内容在代码里按路径生成）；左边抵消每一级的内边距，文字和标题对齐 -->
-								<local:BreadcrumbPanel x:Name="Breadcrumb" Margin="-5,0,0,0" VerticalAlignment="Center" Visibility="Collapsed" />
-								<!-- 左右收起时的竖排标题：标题栏整体旋转 90°，这里再转回来，每个字一行、正立。
-									不用 GDI 画法：GDI 位图贴在转过的坐标里会被转倒、裁掉（贴左边缘时标题错乱，Max 实测），竖排就用 WPF 画 -->
-								<local:TextShadow Shadow="{DynamicResource TextShadow}" IsTitle="True" local:TextShadow.UseGdi="False">
-									<TextBlock x:Name="VerticalTitleText"
-											HorizontalAlignment="Left"
-											VerticalAlignment="Center"
-											Visibility="Collapsed"
-											FontSize="{DynamicResource TitleFontSize}"
-											FontWeight="SemiBold"
-											TextAlignment="Center"
-											Foreground="{DynamicResource FenceForeground}">
-										<TextBlock.LayoutTransform>
-											<RotateTransform Angle="-90" />
-										</TextBlock.LayoutTransform>
-									</TextBlock>
-								</local:TextShadow>
-							</Grid>
+						<!-- 单分区的标题和后面的五线谱装饰：标题靠左，谱线铺满剩下的地方（StaffLines，开关在设置「外观」里，关着时什么都不画） -->
+						<DockPanel x:Name="TitleRow" Grid.Column="1">
+							<!-- 单分区标题与密码锁按钮：左对齐收缩到标题宽度，锁按钮放在标题左侧；标题过长时 DockPanel 受限于这一列宽度，标题自动省略、锁按钮不会被挤出 -->
+							<DockPanel x:Name="SingleTitleHost" DockPanel.Dock="Left" HorizontalAlignment="Left">
+								<!-- 上了密码锁的单分区：锁着时点一下验证，解锁后点一下立即锁上；合并成标签页后改到各自标签上 -->
+								<Button x:Name="LockButton"
+										Margin="-3,0,3,0"
+										VerticalAlignment="Center"
+										Style="{StaticResource FenceInlineLockButton}"
+										Content="&#xE72E;"
+										Visibility="Collapsed"
+										Click="LockButton_Click" />
+								<Grid>
+									<local:TextShadow Shadow="{DynamicResource TextShadow}" IsTitle="True">
+										<TextBlock x:Name="TitleText"
+												VerticalAlignment="Center"
+												FontSize="{DynamicResource TitleFontSize}"
+												FontWeight="SemiBold"
+												TextTrimming="CharacterEllipsis"
+												Foreground="{DynamicResource FenceForeground}" />
+									</local:TextShadow>
+									<!-- 映射分区进入子文件夹后的标题：每一级都能点，点了回到那一级（内容在代码里按路径生成）；左边抵消每一级的内边距，文字和标题对齐 -->
+									<local:BreadcrumbPanel x:Name="Breadcrumb" Margin="-5,0,0,0" VerticalAlignment="Center" Visibility="Collapsed" />
+									<!-- 左右收起时的竖排标题：标题栏整体旋转 90°，这里再转回来，每个字一行、正立。
+										不用 GDI 画法：GDI 位图贴在转过的坐标里会被转倒、裁掉（贴左边缘时标题错乱，Max 实测），竖排就用 WPF 画 -->
+									<local:TextShadow Shadow="{DynamicResource TextShadow}" IsTitle="True" local:TextShadow.UseGdi="False">
+										<TextBlock x:Name="VerticalTitleText"
+												HorizontalAlignment="Left"
+												VerticalAlignment="Center"
+												Visibility="Collapsed"
+												FontSize="{DynamicResource TitleFontSize}"
+												FontWeight="SemiBold"
+												TextAlignment="Center"
+												Foreground="{DynamicResource FenceForeground}">
+											<TextBlock.LayoutTransform>
+												<RotateTransform Angle="-90" />
+											</TextBlock.LayoutTransform>
+										</TextBlock>
+									</local:TextShadow>
+								</Grid>
+							</DockPanel>
+							<local:StaffLines x:Name="TitleStaff" Margin="12,0,0,0" />
 						</DockPanel>
 						<!-- 合并成标签页后，标题换成各成员分区的标签；竖放标题栏时标签文字竖排。
 							左边抵消标题留的 10 的边距，和上下一样离标题栏边缘 4；右边再空 4，加上标签自己的 4，和右侧按钮隔开 8。
@@ -545,7 +551,7 @@
 									Foreground="#FF1F1F1F"
 									Text="{x:Static core:L.FilterPlaceholder}" />
 						</Grid>
-						<StackPanel x:Name="TitleButtons" Grid.Column="2" Orientation="Horizontal" Opacity="0">
+						<StackPanel x:Name="TitleButtons" Grid.Column="2" Orientation="Horizontal" Opacity="0" SizeChanged="TitleButtons_SizeChanged">
 							<Button x:Name="FilterButton"
 									Style="{StaticResource FenceTitleButton}"
 									Content="&#xE721;"

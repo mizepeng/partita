@@ -174,6 +174,9 @@ internal partial class SettingsWindow : Window
 		AutoOrganizeBox.IsChecked = Settings.AutoOrganize;
 		TextShadowBox.IsChecked = Settings.TextShadow;
 		ContentOpacityBox.IsChecked = Settings.ContentFollowsOpacity;
+		StaffInTitleBarBox.IsChecked = Settings.StaffInTitleBar;
+		BarLinesBetweenTabsBox.IsChecked = Settings.BarLinesBetweenTabs;
+		StaffBehindIconsBox.IsChecked = Settings.StaffBehindIcons;
 		BackgroundBox.ItemsSource = Enum.GetValues<BackgroundEffect>().Select(b => b.DisplayName()).ToList();
 		BackgroundBox.SelectedIndex = (int)Settings.DefaultBackground;
 		BorderBox.IsChecked = Settings.DefaultBorder;
@@ -738,6 +741,13 @@ internal partial class SettingsWindow : Window
 		bool contentOpacity = ContentOpacityBox.IsChecked == true;
 		bool contentOpacityChanged = Settings.ContentFollowsOpacity != contentOpacity;
 		Settings.ContentFollowsOpacity = contentOpacity;
+		bool staffTitle = StaffInTitleBarBox.IsChecked == true;
+		bool staffBars = BarLinesBetweenTabsBox.IsChecked == true;
+		bool staffIcons = StaffBehindIconsBox.IsChecked == true;
+		bool staffChanged = Settings.StaffInTitleBar != staffTitle || Settings.BarLinesBetweenTabs != staffBars || Settings.StaffBehindIcons != staffIcons;
+		Settings.StaffInTitleBar = staffTitle;
+		Settings.BarLinesBetweenTabs = staffBars;
+		Settings.StaffBehindIcons = staffIcons;
 		bool desktopMenu = DesktopMenuBox.IsChecked == true;
 		bool desktopMenuChanged = Settings.DesktopContextMenu != desktopMenu;
 		bool names = ShowIconNamesBox.IsChecked == true;
@@ -774,7 +784,7 @@ internal partial class SettingsWindow : Window
 		{
 			_manager.RefreshAllItems();
 		}
-		if (shadowChanged || borderChanged || contentOpacityChanged)
+		if (shadowChanged || borderChanged || contentOpacityChanged || staffChanged)
 		{
 			_manager.RefreshAllAppearance();
 		}
@@ -1395,6 +1405,9 @@ internal partial class SettingsWindow : Window
 				Settings.DefaultColor = defaults.DefaultColor;
 				Settings.DefaultOpacity = defaults.DefaultOpacity;
 				Settings.ContentFollowsOpacity = defaults.ContentFollowsOpacity;
+				Settings.StaffInTitleBar = defaults.StaffInTitleBar;
+				Settings.BarLinesBetweenTabs = defaults.BarLinesBetweenTabs;
+				Settings.StaffBehindIcons = defaults.StaffBehindIcons;
 				Settings.DefaultBackground = defaults.DefaultBackground;
 				Settings.BlurRadius = defaults.BlurRadius;
 				_manager.Wallpaper.BlurRadius = defaults.BlurRadius;

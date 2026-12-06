@@ -3,9 +3,9 @@
 
 A desktop organizer for Windows 11 (Windows 10 users can try it at their own risk), formerly called MyDesktop. Partita sorts your desktop icons into translucent zones to keep the desktop tidy. The icons are only shown in a different place: the files always stay on your desktop, and when you exit Partita the desktop goes back to how it was.
 
-![Partita desktop overview: shortcuts, documents, archives and programs sorted into zones, with the Downloads folder shown on the right](docs/images/overview.jpg)
+![Partita desktop overview: shortcuts, documents, archives and programs sorted into zones, with the Downloads folder shown on the right](docs/images/en/overview.jpg)
 
-*The images are made from the project's demo assets and show the Chinese interface; file names and layouts are examples.*
+*The images are made from the project's demo assets; file names and layouts are examples.*
 
 ## 1. Features
 
@@ -15,19 +15,19 @@ A desktop organizer for Windows 11 (Windows 10 users can try it at their own ris
 
 Drag a zone onto another zone's title bar to merge them. Hover over or click a tab to switch between documents, pictures and media; hold Shift and drag a tab to reorder it or split it back into its own zone.
 
-![Tabs: documents, pictures and media merged into one zone, with the Pictures tab shown](docs/images/tabs.jpg)
+![Tabs: documents, pictures and media merged into one zone, with the Pictures tab shown](docs/images/en/tabs.jpg)
 
 **Peek: see the desktop in one keystroke and find any icon by name**
 
 Press Ctrl+Alt+Space and all zones and desktop icons float above the current window, together with a search box. Type a name to find icons on the desktop and in zones (Chinese names can also be found by pinyin or initials), and press Enter to open one. Search results also show which zone each icon is in. Press Esc or click an empty area to go back.
 
-![Search: typing jsb finds Notepad and shows that it is in the Shortcuts zone](docs/images/search.jpg)
+![Search: typing note finds Notepad and Meeting Notes and shows which zone each one is in](docs/images/en/search.jpg)
 
 **Folder zones: keep frequently used folders right on the desktop**
 
 Turn a folder such as Downloads into a zone and see its files and pictures directly. Double-click a folder to go into it, and click any part of the path in the title bar to go back.
 
-![Folder zone: browsing the 2026 folder under Pictures in the Downloads zone, with a clickable path in the title bar](docs/images/folder.jpg)
+![Folder zone: browsing the 2026 folder under Pictures in the Downloads zone, with a clickable path in the title bar](docs/images/en/folder.jpg)
 
 ### 1.2 All features
 

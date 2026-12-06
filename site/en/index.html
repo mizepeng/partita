@@ -19,24 +19,86 @@
 	<main>
 		<section class="hero">
 			<div class="wrap">
-				<a class="eyebrow" href="changelog/">
-					<span class="dot"></span>
-					<span>Desktop organizer for Windows 11</span>
-					<span data-rel-ready hidden>· Latest <span data-rel="version"></span></span>
-				</a>
-				<h1>Bring <span class="grad-text">order</span> to your desktop</h1>
-				<p class="lead">Partita sorts your desktop icons into translucent zones and tidies up a cluttered desktop in one click. Icons are only shown in a different place, and your files stay on the desktop. Quit Partita and your desktop goes back to how it was.</p>
-				<div class="hero-actions">
-					<a class="btn btn-primary" href="https://github.com/mizepeng/partita/releases/latest" data-rel="download">
-						<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a1 1 0 0 1 1 1v9.6l3.3-3.3a1 1 0 1 1 1.4 1.4l-5 5a1 1 0 0 1-1.4 0l-5-5a1 1 0 1 1 1.4-1.4l3.3 3.3V4a1 1 0 0 1 1-1zM5 19h14a1 1 0 1 1 0 2H5a1 1 0 1 1 0-2z"/></svg>
-						Free download
-					</a>
-					<a class="btn btn-ghost" href="#features">See what it does</a>
+				<div class="hero-grid">
+					<div class="hero-text">
+						<a class="eyebrow" href="changelog/">
+							<span class="dot"></span>
+							<span>Desktop organizer for Windows 11</span>
+							<span data-rel-ready hidden>· Latest <span data-rel="version"></span></span>
+						</a>
+						<h1 class="hero-title">Partita</h1>
+						<p class="hero-tag">Your desktop, in perfect measure.</p>
+						<p class="lead">Sort desktop icons into translucent zones with one click. Your files never leave the desktop, and quitting Partita puts everything back.</p>
+						<div class="hero-actions">
+							<a class="btn btn-primary" href="https://github.com/mizepeng/partita/releases/latest" data-rel="download">
+								<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a1 1 0 0 1 1 1v9.6l3.3-3.3a1 1 0 1 1 1.4 1.4l-5 5a1 1 0 0 1-1.4 0l-5-5a1 1 0 1 1 1.4-1.4l3.3 3.3V4a1 1 0 0 1 1-1zM5 19h14a1 1 0 1 1 0 2H5a1 1 0 1 1 0-2z"/></svg>
+								Free download
+							</a>
+							<a class="btn btn-ghost" href="#features">See what it does</a>
+						</div>
+						<p class="hero-meta">
+							<span>Free</span><span>Auto-updates</span><span>English and Chinese</span><span>Windows 11 64-bit</span><span data-rel-ready hidden><span data-rel="version"></span> · <span data-rel="size"></span></span>
+						</p>
+					</div>
+					<div class="hero-score" aria-hidden="true">
+						<svg viewBox="0 0 600 400" overflow="visible">
+							<defs>
+								<linearGradient id="score-line" x1="-700" y1="0" x2="600" y2="0" gradientUnits="userSpaceOnUse">
+									<stop offset="0" stop-color="#fff" stop-opacity="0"/>
+									<stop offset="0.5" stop-color="#fff" stop-opacity="0"/>
+									<stop offset="0.62" stop-color="#fff" stop-opacity="0.2"/>
+									<stop offset="1" stop-color="#fff" stop-opacity="0.2"/>
+								</linearGradient>
+							</defs>
+							<g stroke="url(#score-line)" stroke-width="1.5">
+								<path class="s-line" style="--i:0" d="M-700 150H1300"/>
+								<path class="s-line" style="--i:1" d="M-700 182H1300"/>
+								<path class="s-line" style="--i:2" d="M-700 214H1300"/>
+								<path class="s-line" style="--i:3" d="M-700 246H1300"/>
+								<path class="s-line" style="--i:4" d="M-700 278H1300"/>
+							</g>
+							<g fill="#fff" fill-opacity="0.55">
+								<rect class="s-bar" style="--i:0" x="16" y="104" width="2" height="220"/>
+								<rect class="s-bar" style="--i:1" x="300" y="104" width="2" height="220"/>
+								<rect class="s-bar" style="--i:2" x="578" y="104" width="2" height="220"/>
+								<rect class="s-bar" style="--i:2" x="584" y="104" width="7" height="220"/>
+							</g>
+							<g class="s-zone" style="--i:0">
+								<rect x="34" y="92" width="250" height="244" rx="16" fill="#fff" fill-opacity="0.07" stroke="#fff" stroke-opacity="0.16"/>
+								<text x="52" y="121">Shortcuts</text>
+							</g>
+							<g fill="#fff" fill-opacity="0.9">
+								<g class="s-note" style="--i:0"><rect x="62" y="232" width="52" height="52" rx="12.48" fill="#3B82F6"/><circle cx="88" cy="258" r="10.4"/><rect x="56" y="294" width="64" height="7" rx="3.5" fill-opacity="0.25"/></g>
+								<g class="s-note" style="--i:1"><rect x="138" y="232" width="52" height="52" rx="12.48" fill="#22C55E"/><rect x="152.56" y="246.56" width="22.88" height="22.88" rx="4.16"/><rect x="132" y="294" width="64" height="7" rx="3.5" fill-opacity="0.25"/></g>
+								<g class="s-note" style="--i:2"><rect x="214" y="232" width="52" height="52" rx="12.48" fill="#F59E0B"/><path d="M229.6 267.36L240 247.6L250.4 267.36Z"/><rect x="208" y="294" width="64" height="7" rx="3.5" fill-opacity="0.25"/></g>
+								<g class="s-note" style="--i:3"><rect x="62" y="140" width="52" height="52" rx="12.48" fill="#EF4444"/><circle cx="88" cy="166" r="10.4"/><rect x="56" y="202" width="64" height="7" rx="3.5" fill-opacity="0.25"/></g>
+								<g class="s-note" style="--i:4"><rect x="138" y="140" width="52" height="52" rx="12.48" fill="#8B5CF6"/><rect x="152.56" y="154.56" width="22.88" height="22.88" rx="4.16"/><rect x="132" y="202" width="64" height="7" rx="3.5" fill-opacity="0.25"/></g>
+								<g class="s-note" style="--i:5"><rect x="214" y="140" width="52" height="52" rx="12.48" fill="#06B6D4"/><path d="M229.6 175.36L240 155.6L250.4 175.36Z"/><rect x="208" y="202" width="64" height="7" rx="3.5" fill-opacity="0.25"/></g>
+							</g>
+							<g class="s-zone" style="--i:1">
+								<rect x="318" y="92" width="250" height="244" rx="16" fill="#fff" fill-opacity="0.07" stroke="#fff" stroke-opacity="0.16"/>
+								<text x="336" y="121">Documents</text>
+							</g>
+							<g fill="#fff" fill-opacity="0.9">
+								<g class="s-note" style="--i:6"><rect x="346" y="232" width="52" height="52" rx="12.48" fill="#F97316"/><circle cx="372" cy="258" r="10.4"/><rect x="340" y="294" width="64" height="7" rx="3.5" fill-opacity="0.25"/></g>
+								<g class="s-note" style="--i:7"><rect x="422" y="232" width="52" height="52" rx="12.48" fill="#10B981"/><rect x="436.56" y="246.56" width="22.88" height="22.88" rx="4.16"/><rect x="416" y="294" width="64" height="7" rx="3.5" fill-opacity="0.25"/></g>
+								<g class="s-note" style="--i:8"><rect x="498" y="232" width="52" height="52" rx="12.48" fill="#6366F1"/><path d="M513.6 267.36L524 247.6L534.4 267.36Z"/><rect x="492" y="294" width="64" height="7" rx="3.5" fill-opacity="0.25"/></g>
+								<g class="s-note" style="--i:9"><rect x="346" y="140" width="52" height="52" rx="12.48" fill="#EC4899"/><circle cx="372" cy="166" r="10.4"/><rect x="340" y="202" width="64" height="7" rx="3.5" fill-opacity="0.25"/></g>
+								<g class="s-note" style="--i:10"><rect x="422" y="140" width="52" height="52" rx="12.48" fill="#14B8A6"/><rect x="436.56" y="154.56" width="22.88" height="22.88" rx="4.16"/><rect x="416" y="202" width="64" height="7" rx="3.5" fill-opacity="0.25"/></g>
+								<g class="s-note" style="--i:11"><rect x="498" y="140" width="52" height="52" rx="12.48" fill="#EAB308"/><path d="M513.6 175.36L524 155.6L534.4 175.36Z"/><rect x="492" y="202" width="64" height="7" rx="3.5" fill-opacity="0.25"/></g>
+							</g>
+						</svg>
+					</div>
 				</div>
-				<p class="hero-meta">
-					<span>Free</span><span>Auto-updates</span><span>English and Chinese</span><span>Windows 11 64-bit</span><span data-rel-ready hidden><span data-rel="version"></span> · <span data-rel="size"></span></span>
-				</p>
-				<div class="hero-stage">
+				<nav class="movements" aria-label="Six movements">
+					<a href="#demo" style="--i:0"><b>I</b>Zones · Tidy up</a>
+					<a href="#tabs" style="--i:1"><b>II</b>Tabs</a>
+					<a href="#peek" style="--i:2"><b>III</b>Peek and search</a>
+					<a href="#folder" style="--i:3"><b>IV</b>Folder zones</a>
+					<a href="#privacy" style="--i:4"><b>V</b>Privacy mode</a>
+					<a href="#rollup" style="--i:5"><b>VI</b>Roll up and hide</a>
+				</nav>
+				<div class="hero-stage" id="demo">
 					<div class="screen">
 						<video data-autoplay muted loop playsinline preload="auto" poster="../assets/video/hero.jpg" src="../assets/video/hero.mp4" aria-label="Demo: right-click the desktop and choose tidy up, and icons fly into zones for shortcuts, folders, documents, pictures and more"></video>
 					</div>
@@ -52,9 +114,9 @@
 					<p>Opening, right-click menus, renaming, copy and paste, box selection and drag and drop all work just like on the Windows desktop, and you can drag icons freely between zones, the desktop and File Explorer. The demos show the Chinese interface. <a href="#" data-cfg="intro" hidden>Watch the full introduction on Bilibili (Chinese) →</a></p>
 				</div>
 
-				<div class="feature reveal">
+				<div class="feature reveal" id="tabs">
 					<div class="feature-text">
-						<span class="tag">Tabs</span>
+						<span class="tag"><b>II</b> · Tabs</span>
 						<h3>Several zones, one spot</h3>
 						<p>Drop a zone onto another zone's title bar to combine them into tabs and free up desktop space.</p>
 						<ul>
@@ -68,9 +130,9 @@
 					</div>
 				</div>
 
-				<div class="feature flip reveal">
+				<div class="feature flip reveal" id="peek">
 					<div class="feature-text">
-						<span class="tag">Peek and search</span>
+						<span class="tag"><b>III</b> · Peek and search</span>
 						<h3>Find files on your desktop without switching windows</h3>
 						<p>Press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd> and your zones and desktop icons float above the current window, with a search box ready.</p>
 						<ul>
@@ -84,9 +146,9 @@
 					</div>
 				</div>
 
-				<div class="feature reveal">
+				<div class="feature reveal" id="folder">
 					<div class="feature-text">
-						<span class="tag">Folder zones</span>
+						<span class="tag"><b>IV</b> · Folder zones</span>
 						<h3>Your favorite folders, right on the desktop</h3>
 						<p>Show folders like Downloads as zones and see what's inside without opening File Explorer.</p>
 						<ul>
@@ -100,9 +162,9 @@
 					</div>
 				</div>
 
-				<div class="feature flip reveal">
+				<div class="feature flip reveal" id="privacy">
 					<div class="feature-text">
-						<span class="tag">Privacy mode</span>
+						<span class="tag"><b>V</b> · Privacy mode</span>
 						<h3>Share your screen, not your private stuff</h3>
 						<p>Press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd> and icons turn into matching blobs of color while names and zone titles are blurred. Point at an item to reveal it.</p>
 						<ul>
@@ -116,6 +178,7 @@
 					</div>
 				</div>
 
+				<p class="duo-tag reveal" id="rollup"><span class="tag"><b>VI</b> · Roll up and hide</span></p>
 				<div class="duo">
 					<div class="duo-item reveal">
 						<div class="screen">
@@ -304,7 +367,7 @@
 				<div class="latest reveal">
 					<div>
 						<div class="section-head" style="text-align:left;margin:0"><div class="kicker">Latest changes</div></div>
-						<h2>Always improving</h2>
+						<h2>Always improving<span class="repeat-sign" aria-hidden="true"></span></h2>
 						<p>Most improvements come from user feedback. Release notes are written in Chinese, and new features get a demo video on Bilibili.</p>
 						<div class="hero-actions" style="justify-content:flex-start;margin-top:22px">
 							<a class="btn btn-ghost" href="changelog/">Full changelog</a>

@@ -19,24 +19,86 @@
 	<main>
 		<section class="hero">
 			<div class="wrap">
-				<a class="eyebrow" href="changelog/">
-					<span class="dot"></span>
-					<span>Windows 11 桌面整理工具</span>
-					<span data-rel-ready hidden>· 最新 <span data-rel="version"></span></span>
-				</a>
-				<h1>让桌面<span class="grad-text">井井有条</span></h1>
-				<p class="lead">用半透明的分区把桌面图标分门别类地收纳起来，一键就能把杂乱的桌面理清楚。图标只是换个地方显示，文件始终留在桌面上；退出格律，桌面就恢复原样。</p>
-				<div class="hero-actions">
-					<a class="btn btn-primary" href="https://github.com/mizepeng/partita/releases/latest" data-rel="download">
-						<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a1 1 0 0 1 1 1v9.6l3.3-3.3a1 1 0 1 1 1.4 1.4l-5 5a1 1 0 0 1-1.4 0l-5-5a1 1 0 1 1 1.4-1.4l3.3 3.3V4a1 1 0 0 1 1-1zM5 19h14a1 1 0 1 1 0 2H5a1 1 0 1 1 0-2z"/></svg>
-						免费下载
-					</a>
-					<a class="btn btn-ghost" href="#features">看看能做什么</a>
+				<div class="hero-grid">
+					<div class="hero-text">
+						<a class="eyebrow" href="changelog/">
+							<span class="dot"></span>
+							<span>Windows 11 桌面整理工具</span>
+							<span data-rel-ready hidden>· 最新 <span data-rel="version"></span></span>
+						</a>
+						<h1 class="hero-title">格律</h1>
+						<p class="hero-tag">给桌面定个格律</p>
+						<p class="lead">用半透明的分区把桌面图标分门别类地收好，一键整理，各归其位。文件始终留在桌面上，退出格律就恢复原样。</p>
+						<div class="hero-actions">
+							<a class="btn btn-primary" href="https://github.com/mizepeng/partita/releases/latest" data-rel="download">
+								<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a1 1 0 0 1 1 1v9.6l3.3-3.3a1 1 0 1 1 1.4 1.4l-5 5a1 1 0 0 1-1.4 0l-5-5a1 1 0 1 1 1.4-1.4l3.3 3.3V4a1 1 0 0 1 1-1zM5 19h14a1 1 0 1 1 0 2H5a1 1 0 1 1 0-2z"/></svg>
+								免费下载
+							</a>
+							<a class="btn btn-ghost" href="#features">看看能做什么</a>
+						</div>
+						<p class="hero-meta">
+							<span>免费</span><span>自动更新</span><span>中英双语</span><span>Windows 11 64 位</span><span data-rel-ready hidden><span data-rel="version"></span> · <span data-rel="size"></span></span>
+						</p>
+					</div>
+					<div class="hero-score" aria-hidden="true">
+						<svg viewBox="0 0 600 400" overflow="visible">
+							<defs>
+								<linearGradient id="score-line" x1="-700" y1="0" x2="600" y2="0" gradientUnits="userSpaceOnUse">
+									<stop offset="0" stop-color="#fff" stop-opacity="0"/>
+									<stop offset="0.5" stop-color="#fff" stop-opacity="0"/>
+									<stop offset="0.62" stop-color="#fff" stop-opacity="0.2"/>
+									<stop offset="1" stop-color="#fff" stop-opacity="0.2"/>
+								</linearGradient>
+							</defs>
+							<g stroke="url(#score-line)" stroke-width="1.5">
+								<path class="s-line" style="--i:0" d="M-700 150H1300"/>
+								<path class="s-line" style="--i:1" d="M-700 182H1300"/>
+								<path class="s-line" style="--i:2" d="M-700 214H1300"/>
+								<path class="s-line" style="--i:3" d="M-700 246H1300"/>
+								<path class="s-line" style="--i:4" d="M-700 278H1300"/>
+							</g>
+							<g fill="#fff" fill-opacity="0.55">
+								<rect class="s-bar" style="--i:0" x="16" y="104" width="2" height="220"/>
+								<rect class="s-bar" style="--i:1" x="300" y="104" width="2" height="220"/>
+								<rect class="s-bar" style="--i:2" x="578" y="104" width="2" height="220"/>
+								<rect class="s-bar" style="--i:2" x="584" y="104" width="7" height="220"/>
+							</g>
+							<g class="s-zone" style="--i:0">
+								<rect x="34" y="92" width="250" height="244" rx="16" fill="#fff" fill-opacity="0.07" stroke="#fff" stroke-opacity="0.16"/>
+								<text x="52" y="121">快捷方式</text>
+							</g>
+							<g fill="#fff" fill-opacity="0.9">
+								<g class="s-note" style="--i:0"><rect x="62" y="232" width="52" height="52" rx="12.48" fill="#3B82F6"/><circle cx="88" cy="258" r="10.4"/><rect x="56" y="294" width="64" height="7" rx="3.5" fill-opacity="0.25"/></g>
+								<g class="s-note" style="--i:1"><rect x="138" y="232" width="52" height="52" rx="12.48" fill="#22C55E"/><rect x="152.56" y="246.56" width="22.88" height="22.88" rx="4.16"/><rect x="132" y="294" width="64" height="7" rx="3.5" fill-opacity="0.25"/></g>
+								<g class="s-note" style="--i:2"><rect x="214" y="232" width="52" height="52" rx="12.48" fill="#F59E0B"/><path d="M229.6 267.36L240 247.6L250.4 267.36Z"/><rect x="208" y="294" width="64" height="7" rx="3.5" fill-opacity="0.25"/></g>
+								<g class="s-note" style="--i:3"><rect x="62" y="140" width="52" height="52" rx="12.48" fill="#EF4444"/><circle cx="88" cy="166" r="10.4"/><rect x="56" y="202" width="64" height="7" rx="3.5" fill-opacity="0.25"/></g>
+								<g class="s-note" style="--i:4"><rect x="138" y="140" width="52" height="52" rx="12.48" fill="#8B5CF6"/><rect x="152.56" y="154.56" width="22.88" height="22.88" rx="4.16"/><rect x="132" y="202" width="64" height="7" rx="3.5" fill-opacity="0.25"/></g>
+								<g class="s-note" style="--i:5"><rect x="214" y="140" width="52" height="52" rx="12.48" fill="#06B6D4"/><path d="M229.6 175.36L240 155.6L250.4 175.36Z"/><rect x="208" y="202" width="64" height="7" rx="3.5" fill-opacity="0.25"/></g>
+							</g>
+							<g class="s-zone" style="--i:1">
+								<rect x="318" y="92" width="250" height="244" rx="16" fill="#fff" fill-opacity="0.07" stroke="#fff" stroke-opacity="0.16"/>
+								<text x="336" y="121">文档</text>
+							</g>
+							<g fill="#fff" fill-opacity="0.9">
+								<g class="s-note" style="--i:6"><rect x="346" y="232" width="52" height="52" rx="12.48" fill="#F97316"/><circle cx="372" cy="258" r="10.4"/><rect x="340" y="294" width="64" height="7" rx="3.5" fill-opacity="0.25"/></g>
+								<g class="s-note" style="--i:7"><rect x="422" y="232" width="52" height="52" rx="12.48" fill="#10B981"/><rect x="436.56" y="246.56" width="22.88" height="22.88" rx="4.16"/><rect x="416" y="294" width="64" height="7" rx="3.5" fill-opacity="0.25"/></g>
+								<g class="s-note" style="--i:8"><rect x="498" y="232" width="52" height="52" rx="12.48" fill="#6366F1"/><path d="M513.6 267.36L524 247.6L534.4 267.36Z"/><rect x="492" y="294" width="64" height="7" rx="3.5" fill-opacity="0.25"/></g>
+								<g class="s-note" style="--i:9"><rect x="346" y="140" width="52" height="52" rx="12.48" fill="#EC4899"/><circle cx="372" cy="166" r="10.4"/><rect x="340" y="202" width="64" height="7" rx="3.5" fill-opacity="0.25"/></g>
+								<g class="s-note" style="--i:10"><rect x="422" y="140" width="52" height="52" rx="12.48" fill="#14B8A6"/><rect x="436.56" y="154.56" width="22.88" height="22.88" rx="4.16"/><rect x="416" y="202" width="64" height="7" rx="3.5" fill-opacity="0.25"/></g>
+								<g class="s-note" style="--i:11"><rect x="498" y="140" width="52" height="52" rx="12.48" fill="#EAB308"/><path d="M513.6 175.36L524 155.6L534.4 175.36Z"/><rect x="492" y="202" width="64" height="7" rx="3.5" fill-opacity="0.25"/></g>
+							</g>
+						</svg>
+					</div>
 				</div>
-				<p class="hero-meta">
-					<span>免费</span><span>自动更新</span><span>中英双语</span><span>Windows 11 64 位</span><span data-rel-ready hidden><span data-rel="version"></span> · <span data-rel="size"></span></span>
-				</p>
-				<div class="hero-stage">
+				<nav class="movements" aria-label="六个乐章">
+					<a href="#demo" style="--i:0"><b>I</b>分区 · 一键整理</a>
+					<a href="#tabs" style="--i:1"><b>II</b>标签页</a>
+					<a href="#peek" style="--i:2"><b>III</b>速览与搜索</a>
+					<a href="#folder" style="--i:3"><b>IV</b>文件夹映射</a>
+					<a href="#privacy" style="--i:4"><b>V</b>隐私模式</a>
+					<a href="#rollup" style="--i:5"><b>VI</b>卷起与隐藏</a>
+				</nav>
+				<div class="hero-stage" id="demo">
 					<div class="screen">
 						<video data-autoplay muted loop playsinline preload="auto" poster="assets/video/hero.jpg" src="assets/video/hero.mp4" aria-label="演示：右键桌面选择一键整理，图标飞进快捷方式、文件夹、文档、图片等分区"></video>
 					</div>
@@ -52,9 +114,9 @@
 					<p>打开、右键菜单、重命名、复制粘贴、框选、拖放都和系统桌面一样，图标还能在分区、桌面和资源管理器之间随意拖动。<a href="#" data-cfg="intro" hidden>去 B 站看完整介绍视频 →</a></p>
 				</div>
 
-				<div class="feature reveal">
+				<div class="feature reveal" id="tabs">
 					<div class="feature-text">
-						<span class="tag">标签页</span>
+						<span class="tag"><b>II</b> · 标签页</span>
 						<h3>几个分区，共用一块地方</h3>
 						<p>把一个分区拖到另一个分区的标题栏上松手，就合并成带标签的分区，省出桌面空间。</p>
 						<ul>
@@ -68,9 +130,9 @@
 					</div>
 				</div>
 
-				<div class="feature flip reveal">
+				<div class="feature flip reveal" id="peek">
 					<div class="feature-text">
-						<span class="tag">速览与搜索</span>
+						<span class="tag"><b>III</b> · 速览与搜索</span>
 						<h3>不切窗口，也能找到桌面上的文件</h3>
 						<p>按 <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd>，分区和桌面图标浮到当前窗口上面，同时弹出搜索框。</p>
 						<ul>
@@ -84,9 +146,9 @@
 					</div>
 				</div>
 
-				<div class="feature reveal">
+				<div class="feature reveal" id="folder">
 					<div class="feature-text">
-						<span class="tag">文件夹映射</span>
+						<span class="tag"><b>IV</b> · 文件夹映射</span>
 						<h3>常用文件夹，直接放在桌面上</h3>
 						<p>把「下载」等常用文件夹映射成分区，不用打开资源管理器就能看到里面的文件。</p>
 						<ul>
@@ -100,9 +162,9 @@
 					</div>
 				</div>
 
-				<div class="feature flip reveal">
+				<div class="feature flip reveal" id="privacy">
 					<div class="feature-text">
-						<span class="tag">隐私模式</span>
+						<span class="tag"><b>V</b> · 隐私模式</span>
 						<h3>共享屏幕，也不怕露隐私</h3>
 						<p>按 <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd>，图标换成同色的色团，名称和分区标题模糊打码；鼠标指着哪个就露出哪个。</p>
 						<ul>
@@ -116,6 +178,7 @@
 					</div>
 				</div>
 
+				<p class="duo-tag reveal" id="rollup"><span class="tag"><b>VI</b> · 卷起与隐藏</span></p>
 				<div class="duo">
 					<div class="duo-item reveal">
 						<div class="screen">
@@ -304,7 +367,7 @@
 				<div class="latest reveal">
 					<div>
 						<div class="section-head" style="text-align:left;margin:0"><div class="kicker">最近更新</div></div>
-						<h2>一直在更新</h2>
+						<h2>一直在更新<span class="repeat-sign" aria-hidden="true"></span></h2>
 						<p>大部分改进都来自用户的反馈。新功能上线时，B 站上会有一期更新视频，演示怎么用。</p>
 						<div class="hero-actions" style="justify-content:flex-start;margin-top:22px">
 							<a class="btn btn-ghost" href="changelog/">完整更新日志</a>

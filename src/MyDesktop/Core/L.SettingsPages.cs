@@ -235,6 +235,22 @@ internal static partial class L
 
 	public static string TextShadowHint => T("在浅色壁纸上让文件名更清晰", "Makes file names easier to read on light wallpapers");
 
+	public static string SectionStaff => T("五线谱装饰", "Staff lines");
+
+	public static string StaffInTitleBarLabel => T("标题栏谱线", "Staff lines in the title bar");
+
+	public static string StaffInTitleBarHint => T("分区标题后面空出来的地方画一行淡淡的五线谱，末尾是和程序图标里一样的一小段音符；标签平分标题栏时没有空位，不画",
+			"Draws faint staff lines after the zone title, ending with the same little melody as the app icon. Not shown when tabs share the title bar width equally");
+
+	public static string BarLinesBetweenTabsLabel => T("标签之间的小节线", "Bar lines between tabs");
+
+	public static string BarLinesBetweenTabsHint => T("合并成标签页的分区，在相邻两个标签之间画一道细竖线", "Draws a thin vertical line between neighboring tabs");
+
+	public static string StaffBehindIconsLabel => T("图标后面的谱线", "Staff lines behind icons");
+
+	public static string StaffBehindIconsHint => T("图标视图里每一行图标后面画一组五线谱，图标像音符一样落在谱上，行尾空着时补一小段音符；列表和详细信息视图不画",
+			"Each row of icons sits on a staff, like notes, with a short melody where the row has room. Not shown in list and details views");
+
 	public static string SectionAnimation => T("动画", "Animation");
 
 	public static string FlightAnimationLabel => T("图标飞入动画", "Icon fly-in animation");

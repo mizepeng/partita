@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 
 namespace MyDesktop.Views;
 
@@ -7,10 +8,14 @@ namespace MyDesktop.Views;
 /// 自由摆放的图标视图（FenceSettings.FreeLayout）：图标排在一样大的格子里，每个图标放在自己记下的格子（FenceItem.FreeColumn、FreeRow），
 /// 中间可以留空。没记格子的（新放进来的）接在最后一个记了格子的图标后面依次排，不去填用户特意留的空格；
 /// 分区变窄、记下的列放不下时暂时也按没记格子排，记录不变，分区改回原来的宽度后回到原处。
+/// 五线谱装饰（StaffDecoration.Content）开着时和图标视图一样，在有图标的每一行后面画一组五线谱。
 /// </summary>
 internal sealed class FreeGridPanel : Panel
 {
 	readonly Dictionary<UIElement, (int Column, int Row)> _cells = [];
+
+	// 有图标的各行的顶边和最右边那个图标的右边（排列后算好），画五线谱用
+	List<(double Top, double End)> _rows = [];
 
 	/// <summary>
 	/// 格子的宽高（DIP），按最大的图标算；没有图标时为 0。
@@ -84,6 +89,25 @@ internal sealed class FreeGridPanel : Panel
 				child.Arrange(new Rect(cell.Column * CellWidth, cell.Row * CellHeight, CellWidth, child.DesiredSize.Height));
 			}
 		}
+		// 图标换了格子而面板大小没变时不会重画，五线谱开着就要求重画（重画只在下一次渲染，不会再触发排版）
+		var rows = StaffDecoration.Rows(InternalChildren);
+		if (StaffDecoration.GetContent(this) && !rows.SequenceEqual(_rows))
+		{
+			InvalidateVisual();
+		}
+		_rows = rows;
 		return finalSize;
 	}
+
+	protected override void OnRender(DrawingContext dc)
+	{
+		base.OnRender(dc);
+		if (StaffDecoration.GetContent(this))
+		{
+			StaffDecoration.DrawContentRows(dc, this, _rows);
+		}
+	}
+
+	// 谱线只是装饰，不接收鼠标：面板没有背景时自己画的只有谱线，跳过命中测试，鼠标照常落到后面（图标照常命中）
+	protected override HitTestResult? HitTestCore(PointHitTestParameters hitTestParameters) => Background is null ? null : base.HitTestCore(hitTestParameters);
 }

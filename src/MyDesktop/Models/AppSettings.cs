@@ -654,6 +654,22 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 	/// </summary>
 	public bool ContentFollowsOpacity { get; set; }
 
+	/// <summary>
+	/// 五线谱装饰（品牌规范 docs/dev/brand.md，见 Views/StaffDecoration）：分区标题后面空出来的地方画一行淡淡的五线谱，末尾一组 logo 音符和一道小节线；
+	/// 标签平分标题栏时没有空位，不画。默认关。
+	/// </summary>
+	public bool StaffInTitleBar { get; set; }
+
+	/// <summary>
+	/// 五线谱装饰：标签页相邻两个标签之间画一道细竖线（小节线）。默认关。
+	/// </summary>
+	public bool BarLinesBetweenTabs { get; set; }
+
+	/// <summary>
+	/// 五线谱装饰：图标视图（含自由摆放）每一行图标后面画一组五线谱，图标像音符落在谱上，行尾空着时补一组 logo 音符；列表、详细信息视图不画。默认关。
+	/// </summary>
+	public bool StaffBehindIcons { get; set; }
+
 	public double CornerRadius { get; set; } = 8;
 
 	public IconSizeMode DefaultIconSize { get; set; } = IconSizeMode.Medium;

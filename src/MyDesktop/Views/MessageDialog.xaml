@@ -16,7 +16,26 @@
 			<RowDefinition Height="*" />
 			<RowDefinition Height="Auto" />
 		</Grid.RowDefinitions>
-		<TextBlock x:Name="HeaderText" Margin="0,0,0,12" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap" />
+		<StackPanel>
+			<!-- 欢迎语的页眉：程序图标后面接一行淡淡的五线谱（品牌规范见 docs/dev/brand.md），只有 ShowWelcome 显示；静态，不播动画 -->
+			<Grid x:Name="BrandHeader" Margin="0,0,0,14" Visibility="Collapsed">
+				<Grid.ColumnDefinitions>
+					<ColumnDefinition Width="Auto" />
+					<ColumnDefinition Width="*" />
+				</Grid.ColumnDefinitions>
+				<Image Width="48" Height="48" Source="/Assets/app.png" RenderOptions.BitmapScalingMode="HighQuality" />
+				<Path Grid.Column="1"
+						Height="25"
+						Margin="12,0,0,0"
+						VerticalAlignment="Center"
+						Stretch="Fill"
+						StrokeThickness="1"
+						Opacity="0.16"
+						Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Window}}"
+						Data="M0,0 H1 M0,6 H1 M0,12 H1 M0,18 H1 M0,24 H1" />
+			</Grid>
+			<TextBlock x:Name="HeaderText" Margin="0,0,0,12" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap" />
+		</StackPanel>
 		<!-- 说明最多显示 20 行，再长（如新版本的更新说明）就在这里滚动；屏幕矮时窗口另有限高（见构造函数），这里跟着变矮。
 			Fluent 的滚动条（宽 12）叠在内容上：向右伸进边距 16、内容右边留出 16，文字排版不变，滚动条落在边距里不压字 -->
 		<ScrollViewer Grid.Row="1" MaxHeight="420" Margin="0,0,-16,0" Padding="0,0,16,0" Focusable="False" VerticalScrollBarVisibility="Auto">

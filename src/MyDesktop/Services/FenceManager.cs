@@ -3333,7 +3333,7 @@ internal sealed class FenceManager
 
 	void ShowWelcome()
 	{
-		int choice = MessageDialog.Show(L.WelcomeTitle, L.WelcomeMessage(AutoStart.StoreEnabledByDefault), L.WelcomeTidyUp, L.WelcomeEmptyZone, L.Later);
+		int choice = MessageDialog.ShowWelcome(L.WelcomeTitle, L.WelcomeMessage(AutoStart.StoreEnabledByDefault), L.WelcomeTidyUp, L.WelcomeEmptyZone, L.Later);
 		if (choice == 0)
 		{
 			Organizer.OrganizeInteractive();
