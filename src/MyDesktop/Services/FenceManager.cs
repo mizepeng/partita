@@ -1986,6 +1986,8 @@ internal sealed class FenceManager
 			{
 				if (fencesHidden)
 				{
+					// 藏起来的分区不留选择，和桌面图标层、切走的标签页一样
+					window.ClearSelection();
 					window.FadeOut();
 				}
 				else
