@@ -1,4 +1,4 @@
-# 官网：组装 site/ 并部署到 GitHub Pages（https://mizepeng.github.io/my-desktop/）
+# 官网：组装 site/ 并部署到 GitHub Pages（https://mizepeng.github.io/partita/）
 # 发布 Release、推送改了官网相关文件的提交到 main 时自动运行，也可以在 Actions 页手动运行；组装步骤和本机预览一样，见 site/Build-Site.ps1 开头
 name: 官网
 

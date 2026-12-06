@@ -18,7 +18,7 @@
 	上线（由开发者本人操作，只需做一次）：
 	  1. 把含 site/ 和 .github/workflows/site.yml 的提交合进 main 并推送；
 	  2. 打开 GitHub 仓库的 Settings → Pages，Build and deployment 的 Source 选「GitHub Actions」；
-	  3. 在 Actions 页手动运行一次「官网」工作流，完成后网址是 https://mizepeng.github.io/my-desktop/ 。
+	  3. 在 Actions 页手动运行一次「官网」工作流，完成后网址是 https://mizepeng.github.io/partita/ 。
 	之后每次发布 Release，或者推送到 main 的提交改了 site/、更新日志、致谢、程序图标，网站都会自动重新部署。
 
 	中英双语：中文页面在 site/ 根目录，英文页面在 site/en/ 下，两边一一对应，改一边要同步另一边；
@@ -40,7 +40,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $repoRoot = Split-Path $PSScriptRoot -Parent
-$repoName = 'mizepeng/my-desktop'
+$repoName = 'mizepeng/partita'
 $Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
 
 # 输出目录会被整个清空重建，不能指到仓库或 site 目录本身

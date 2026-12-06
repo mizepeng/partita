@@ -9,7 +9,7 @@
  * 站点配置：有了国内下载、商店页面的链接后填在这里，对应的按钮会自动出现；留空时不显示。
  */
 const SITE = {
-	repo: "https://github.com/mizepeng/my-desktop",
+	repo: "https://github.com/mizepeng/partita",
 	bilibili: "https://space.bilibili.com/40760541",
 	// 首页「看完整介绍视频」的链接：B 站上的 MyDesktop 介绍视频
 	introVideo: "https://www.bilibili.com/video/BV1SppP6pEUB/",
