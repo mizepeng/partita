@@ -5,7 +5,7 @@ namespace MyDesktop.Core;
 /// </summary>
 internal static partial class L
 {
-	public static string SettingsTitle => T($"{ProductName} 设置", $"{ProductName} settings");
+	public static string SettingsTitle => T($"{ProductName}设置", $"{ProductName} settings");
 
 	public static string PageGeneral => T("常规", "General");
 
@@ -47,7 +47,7 @@ internal static partial class L
 
 	public static string HardwareAccelerationLabel => T("硬件加速", "Hardware acceleration");
 
-	public static string HardwareAccelerationHint => T($"用显卡绘制分区、桌面图标、搜索框和动画，效果更流畅，但会提高显卡负载和内存占用。关掉后立即改用 CPU 绘制，但显卡驱动已经占用的内存要重启 {ProductName} 软件才会释放（不用重启电脑）",
+	public static string HardwareAccelerationHint => T($"用显卡绘制分区、桌面图标、搜索框和动画，效果更流畅，但会提高显卡负载和内存占用。关掉后立即改用 CPU 绘制，但显卡驱动已经占用的内存要重启{ProductName}软件才会释放（不用重启电脑）",
 			"Uses the graphics card to draw zones, desktop icons, the search box and animations for smoother results, at the cost of more GPU load and memory. Turning it off "
 			+ $"switches to the CPU right away, but memory already held by the graphics driver is freed only after {ProductName} restarts (no PC restart needed).");
 
@@ -66,7 +66,7 @@ internal static partial class L
 
 	public static string StartupVisibilityLabel => T("启动时", "At startup");
 
-	public static string StartupVisibilityHint => T($"开机或重新打开 {ProductName} 时显示还是隐藏；隐藏后双击桌面空白处恢复",
+	public static string StartupVisibilityHint => T($"开机或重新打开{ProductName}时显示还是隐藏；隐藏后双击桌面空白处恢复",
 			$"Whether to show or hide them when Windows starts or {ProductName} reopens. When hidden, double-click empty desktop space to show them.");
 
 	public static string DrawToCreateLabel => T("在桌面上用左键框选后新建分区", "Draw a box on the desktop to create a zone");
@@ -83,7 +83,7 @@ internal static partial class L
 
 	public static string SectionContextMenu => T("右键菜单", "Context menu");
 
-	public static string ShowInDesktopMenuLabel => T($"在桌面右键菜单中显示 {ProductName}", $"Show {ProductName} in the desktop context menu");
+	public static string ShowInDesktopMenuLabel => T($"在桌面右键菜单中显示{ProductName}", $"Show {ProductName} in the desktop context menu");
 
 	public static string ShowInDesktopMenuHint => T("只在桌面空白处右键时出现；用安装包安装时，Windows 11 的新式菜单里也会出现",
 			"Appears only when you right-click empty desktop space. When installed with the installer, it also appears in the new Windows 11 menu.");
@@ -414,7 +414,7 @@ internal static partial class L
 
 	public static string PageCredits => T("致谢", "Credits");
 
-	public static string CreditsHint => T($"{ProductName} 能有今天的样子，离不开下面这些用户：他们报告问题后耐心地发日志、一遍遍帮忙测试，或者提出了被采纳的好建议。谢谢你们！",
+	public static string CreditsHint => T($"{ProductName}能有今天的样子，离不开下面这些用户：他们报告问题后耐心地发日志、一遍遍帮忙测试，或者提出了被采纳的好建议。谢谢你们！",
 			$"{ProductName} wouldn't be what it is without these users. They reported problems and patiently sent logs, tested again and again, or suggested great ideas that were "
 			+ "adopted. Thank you!");
 
@@ -424,7 +424,7 @@ internal static partial class L
 
 	public static string SponsorThanksTitle => T("感谢你的赞助", "Thank you for your support");
 
-	public static string SponsorThanksNote => T($"谢谢你愿意为 {ProductName} 付费。每一份赞助，都是我继续把它打磨下去的底气。",
+	public static string SponsorThanksNote => T($"谢谢你愿意为{ProductName}付费。每一份赞助，都是我继续把它打磨下去的底气。",
 			$"Thank you for choosing to pay for {ProductName}. Every bit of support gives me the confidence to keep polishing it.");
 
 	public static string SectionUpdates => T("更新", "Updates");
@@ -437,7 +437,7 @@ internal static partial class L
 
 	public static string UpdateNotesMissingPrefix => T("暂时取不到这次的更新内容，可以", "The release notes aren't available right now. You can ");
 
-	public static string UpdateInstallHint => T($"下载完成后会自动安装并退出 {ProductName}，装完自动重新启动；系统会弹出管理员确认",
+	public static string UpdateInstallHint => T($"下载完成后会自动安装并退出{ProductName}，装完自动重新启动；系统会弹出管理员确认",
 			$"After downloading, {ProductName} installs the update, closes and starts again. Windows asks for administrator permission.");
 
 	public static string InstallUpdate => T("立即更新", "Update now");

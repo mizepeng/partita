@@ -131,7 +131,7 @@ internal static partial class L
 
 	public static string CannotLockNoHello(string reason)
 	{
-		return T($"解锁方式选的是 Windows Hello，但{reason}，也没有设备用密码，上了锁就打不开了。\n\n可以在 Windows 设置里设置 Windows Hello，或者在 {ProductName} 设置的「隐私模式」页改用密码解锁、设一个备用密码。",
+		return T($"解锁方式选的是 Windows Hello，但{reason}，也没有设备用密码，上了锁就打不开了。\n\n可以在 Windows 设置里设置 Windows Hello，或者在{ProductName}设置的「隐私模式」页改用密码解锁、设一个备用密码。",
 				$"Zones are set to unlock with Windows Hello, but {LowerFirst(reason)}, and there's no backup password, so a locked zone couldn't be opened.\n\n"
 				+ $"Set up Windows Hello in Windows Settings, or on the Privacy mode page in {ProductName} settings, switch to a password or set a backup password.");
 	}
@@ -141,7 +141,7 @@ internal static partial class L
 
 	public static string HelloUnavailableNoPassword(string reason)
 	{
-		return T($"Windows Hello 现在用不了：{reason}。\n\n设置好 Windows Hello 后再试；或者在 {ProductName} 设置的「隐私模式」页设一个备用密码，用密码解锁。",
+		return T($"Windows Hello 现在用不了：{reason}。\n\n设置好 Windows Hello 后再试；或者在{ProductName}设置的「隐私模式」页设一个备用密码，用密码解锁。",
 				$"Windows Hello isn't available right now: {LowerFirst(reason)}.\n\nTry again after setting up Windows Hello, or set a backup password on the Privacy mode page in "
 				+ $"{ProductName} settings to unlock with a password.");
 	}

@@ -6,7 +6,7 @@ namespace MyDesktop.Core;
 internal static partial class L
 {
 	// 开机自启（商店版的清单启动任务开不了的原因，接在 AutoStartFailed 后面显示）
-	public static string StartupTaskDisabledByUser => T($"已在任务管理器的「启动应用」里被关掉，只能在那里重新启用 {ProductName}",
+	public static string StartupTaskDisabledByUser => T($"已在任务管理器的「启动应用」里被关掉，只能在那里重新启用{ProductName}",
 			$"It was turned off under Startup apps in Task Manager; {ProductName} can only be turned back on there");
 
 	public static string StartupTaskDisabledByPolicy => T("被组策略禁止", "It's blocked by Group Policy");
@@ -16,7 +16,7 @@ internal static partial class L
 	/// <summary>
 	/// 开机自启计划任务的说明，在任务计划程序里显示；任务名是标识，不翻译（见 AutoStart.TaskPrefix）。
 	/// </summary>
-	public static string StartupTaskDescription => T($"登录 Windows 时启动 {ProductName}（等资源管理器的桌面就绪后由它启动主程序）",
+	public static string StartupTaskDescription => T($"登录 Windows 时启动{ProductName}（等资源管理器的桌面就绪后由它启动主程序）",
 			$"Starts {ProductName} when you sign in to Windows (it starts the main program once the File Explorer desktop is ready)");
 
 	public static string RunCommandTooLong => T("开机自启命令超过 Windows Run 项的 260 字符限制，请缩短程序路径或数据目录",
@@ -31,9 +31,9 @@ internal static partial class L
 	// 配置文件
 	public static string SettingsFileEmpty(string file) => T($"配置文件内容为空：{file}", $"The settings file is empty: {file}");
 
-	public static string NotSettingsFile => T($"这不是 {ProductName} 的配置文件", $"This isn't a {ProductName} settings file");
+	public static string NotSettingsFile => T($"这不是{ProductName}的配置文件", $"This isn't a {ProductName} settings file");
 
-	public static string NotSettingsFileOrDamaged => T($"这不是 {ProductName} 的配置文件，或者文件已损坏", $"This isn't a {ProductName} settings file, or the file is damaged");
+	public static string NotSettingsFileOrDamaged => T($"这不是{ProductName}的配置文件，或者文件已损坏", $"This isn't a {ProductName} settings file, or the file is damaged");
 
 	/// <summary>
 	/// 文件夹名替换掉非法字符后什么都不剩时用的名字。

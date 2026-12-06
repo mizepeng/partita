@@ -44,7 +44,7 @@ internal static partial class L
 
 	public static string LanguageTitle => T("界面语言", "Display language");
 
-	public static string LanguageHint => T($"改了要重启 {ProductName} 才生效。跟随系统：Windows 显示语言是中文时用简体中文，其他语言用英文",
+	public static string LanguageHint => T($"改了要重启{ProductName}才生效。跟随系统：Windows 显示语言是中文时用简体中文，其他语言用英文",
 			$"Takes effect after {ProductName} restarts. Follow system uses Simplified Chinese when the Windows display language is Chinese, and English otherwise.");
 
 	/// <summary>
@@ -63,26 +63,27 @@ internal static partial class L
 	/// <summary>
 	/// 改了界面语言后问要不要重启：用切换后的语言写，选错了语言的人也看得懂。
 	/// </summary>
-	public static string LanguageRestartTitle(UiLanguage target) => Pick(target, $"重启 {ProductName}", $"Restart {ProductName}");
+	public static string LanguageRestartTitle(UiLanguage target) => Pick(target, $"重启{ProductNameFor(target)}", $"Restart {ProductNameFor(target)}");
 
 	public static string LanguageRestartMessage(UiLanguage target)
 	{
-		return Pick(target, $"界面语言要重启 {ProductName} 才能切换。只是关掉再打开 {ProductName}，几秒钟就好，不会重启电脑。现在重启吗？",
-				$"{ProductName} needs to restart to switch the display language. It only closes and reopens {ProductName}, which takes a few seconds; your PC won't restart. Restart now?");
+		var name = ProductNameFor(target);
+		return Pick(target, $"界面语言要重启{name}才能切换。只是关掉再打开{name}，几秒钟就好，不会重启电脑。现在重启吗？",
+				$"{name} needs to restart to switch the display language. It only closes and reopens {name}, which takes a few seconds; your PC won't restart. Restart now?");
 	}
 
 	public static string LanguageRestartNow(UiLanguage target) => Pick(target, "现在重启", "Restart now");
 
 	public static string LanguageRestartLater(UiLanguage target) => Pick(target, "稍后", "Later");
 
-	public static string RestartReasonOverlays => T($"取消勾选的角标处理程序：角标已不再显示，但已经载入的扩展要重启 {ProductName} 才会卸载",
+	public static string RestartReasonOverlays => T($"取消勾选的角标处理程序：角标已不再显示，但已经载入的扩展要重启{ProductName}才会卸载",
 			$"Unchecked overlay handlers: the overlays are no longer shown, but extensions that are already loaded are unloaded only after {ProductName} restarts");
 
-	public static string RestartReasonHardware => T($"关掉了硬件加速：已改用 CPU 绘制，但显卡驱动已经占用的内存要重启 {ProductName} 才会释放",
+	public static string RestartReasonHardware => T($"关掉了硬件加速：已改用 CPU 绘制，但显卡驱动已经占用的内存要重启{ProductName}才会释放",
 			$"Hardware acceleration turned off: drawing now uses the CPU, but memory already held by the graphics driver is freed only after {ProductName} restarts");
 
 	/// <summary>
 	/// 关闭设置窗口时列出的「要重启才生效」的一项。
 	/// </summary>
-	public static string RestartReasonLanguage => T($"界面语言：要重启 {ProductName} 才会切换", $"Display language: switches after {ProductName} restarts");
+	public static string RestartReasonLanguage => T($"界面语言：要重启{ProductName}才会切换", $"Display language: switches after {ProductName} restarts");
 }

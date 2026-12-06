@@ -222,7 +222,7 @@
 					<Border Style="{StaticResource Card}">
 						<DockPanel>
 							<ComboBox x:Name="DoubleClickTargetBox"
-									Width="150"
+									Width="170"
 									VerticalAlignment="Center"
 									DockPanel.Dock="Right"
 									IsEnabled="{Binding IsChecked, ElementName=DoubleClickBox}"
@@ -238,8 +238,8 @@
 					<Border Style="{StaticResource Card}" IsEnabled="{Binding IsChecked, ElementName=DoubleClickBox}">
 						<DockPanel>
 							<StackPanel VerticalAlignment="Center" DockPanel.Dock="Right" Orientation="Horizontal">
-								<ComboBox x:Name="StartupVisibilityBox" Width="150" SelectionChanged="StartupBox_SelectionChanged" />
-								<ComboBox x:Name="StartupHideTargetBox" Width="150" Margin="8,0,0,0" SelectionChanged="StartupBox_SelectionChanged" />
+								<ComboBox x:Name="StartupVisibilityBox" Width="170" SelectionChanged="StartupBox_SelectionChanged" />
+								<ComboBox x:Name="StartupHideTargetBox" Width="170" Margin="8,0,0,0" SelectionChanged="StartupBox_SelectionChanged" />
 							</StackPanel>
 							<StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
 								<TextBlock Text="{x:Static core:L.StartupVisibilityLabel}" />
@@ -421,7 +421,7 @@
 							<TextBlock Text="{x:Static core:L.SnapGapLabel}" />
 							<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.SnapGapHint}" />
 							<DockPanel Margin="0,8,0,0">
-								<TextBlock x:Name="SnapGapText" Width="52" VerticalAlignment="Center" DockPanel.Dock="Right" TextAlignment="Right" />
+								<TextBlock x:Name="SnapGapText" Width="64" VerticalAlignment="Center" DockPanel.Dock="Right" TextAlignment="Right" />
 								<Slider x:Name="SnapGapSlider" IsSnapToTickEnabled="True" Maximum="24" Minimum="0" TickFrequency="2" ValueChanged="SnapGapSlider_ValueChanged" />
 							</DockPanel>
 						</StackPanel>
@@ -501,7 +501,7 @@
 					<Border Style="{StaticResource Card}">
 						<StackPanel>
 							<DockPanel>
-								<ComboBox x:Name="BackgroundBox" Width="190" DockPanel.Dock="Right" SelectionChanged="BackgroundBox_SelectionChanged" />
+								<ComboBox x:Name="BackgroundBox" Width="220" DockPanel.Dock="Right" SelectionChanged="BackgroundBox_SelectionChanged" />
 								<TextBlock VerticalAlignment="Center" Text="{x:Static core:L.MenuBackgroundEffect}" />
 							</DockPanel>
 							<TextBlock x:Name="BackgroundHint" Margin="0,6,0,0" Style="{StaticResource Hint}" />
@@ -532,7 +532,7 @@
 							</DockPanel>
 							<!-- 系统亚克力只能用 DWM 窗口圆角的三档 -->
 							<DockPanel x:Name="RadiusChoicePanel">
-								<ComboBox x:Name="RadiusChoiceBox" Width="150" DockPanel.Dock="Right" SelectionChanged="RadiusChoiceBox_SelectionChanged" />
+								<ComboBox x:Name="RadiusChoiceBox" Width="170" DockPanel.Dock="Right" SelectionChanged="RadiusChoiceBox_SelectionChanged" />
 								<TextBlock VerticalAlignment="Center" Style="{StaticResource Hint}" Text="{x:Static core:L.AcrylicRadiusHint}" />
 							</DockPanel>
 						</StackPanel>
@@ -541,7 +541,7 @@
 					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionIconsAndText}" />
 					<Border Style="{StaticResource Card}">
 						<DockPanel>
-							<ComboBox x:Name="IconSizeBox" Width="150" DockPanel.Dock="Right" SelectionChanged="IconSizeBox_SelectionChanged" />
+							<ComboBox x:Name="IconSizeBox" Width="170" DockPanel.Dock="Right" SelectionChanged="IconSizeBox_SelectionChanged" />
 							<TextBlock VerticalAlignment="Center" Text="{x:Static core:L.DefaultIconSizeLabel}" />
 						</DockPanel>
 					</Border>
@@ -731,7 +731,7 @@
 					<Border Style="{StaticResource Card}">
 						<DockPanel>
 							<ComboBox x:Name="PrivacyRevealBox"
-									Width="170"
+									Width="220"
 									VerticalAlignment="Center"
 									DockPanel.Dock="Right"
 									SelectionChanged="PrivacyOption_Changed" />

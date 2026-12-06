@@ -29,17 +29,17 @@ internal static partial class L
 	public static string ExeFilter => T("可执行文件 (*.exe)|*.exe|所有文件 (*.*)|*.*", "Programs (*.exe)|*.exe|All files (*.*)|*.*");
 
 	// 关闭设置窗口时提示重启
-	public static string RestartAppTitle => T($"重启 {ProductName} 软件", $"Restart {ProductName}");
+	public static string RestartAppTitle => T($"重启{ProductName}软件", $"Restart {ProductName}");
 
 	public static string RestartAppMessage(IEnumerable<string> reasons)
 	{
 		var list = string.Join("\n", reasons.Select(r => $"· {r}"));
-		return T($"这次改的设置已经生效，但下面这些要重启 {ProductName} 软件才能完全清掉：\n\n{list}\n\n只是关掉再打开 {ProductName}，几秒钟就好，不会重启电脑。现在重启 {ProductName} 吗？",
+		return T($"这次改的设置已经生效，但下面这些要重启{ProductName}软件才能完全清掉：\n\n{list}\n\n只是关掉再打开{ProductName}，几秒钟就好，不会重启电脑。现在重启{ProductName}吗？",
 				$"Your changes have taken effect, but these are fully cleared only after {ProductName} restarts:\n\n{list}\n\n"
 				+ $"This only closes and reopens {ProductName}, which takes a few seconds; your PC won't restart. Restart {ProductName} now?");
 	}
 
-	public static string RestartAppNow => T($"现在重启 {ProductName}", $"Restart {ProductName} now");
+	public static string RestartAppNow => T($"现在重启{ProductName}", $"Restart {ProductName} now");
 
 	// 快捷键
 	public static string HotkeyNotSet => T("未设置", "Not set");
@@ -153,9 +153,9 @@ internal static partial class L
 	// 备份
 	public static string ExportSettingsTitle => T("导出当前配置", "Export settings");
 
-	public static string ExportFileName(DateTime date) => T($"{ProductName} 配置 {date:yyyy-MM-dd}.json", $"{ProductName} settings {date:yyyy-MM-dd}.json");
+	public static string ExportFileName(DateTime date) => T($"{ProductName}配置 {date:yyyy-MM-dd}.json", $"{ProductName} settings {date:yyyy-MM-dd}.json");
 
-	public static string SettingsFileFilter => T($"{ProductName} 配置 (*.json)|*.json", $"{ProductName} settings (*.json)|*.json");
+	public static string SettingsFileFilter => T($"{ProductName}配置 (*.json)|*.json", $"{ProductName} settings (*.json)|*.json");
 
 	public static string ExportFailed(string error) => T($"导出失败：{error}", $"Couldn't export: {error}");
 
@@ -216,7 +216,7 @@ internal static partial class L
 
 	public static string UpdateNotificationBody(string current) => T($"当前版本 {current}，点击查看更新内容并更新。", $"You have version {current}. Click for details and to update.");
 
-	public static string UpdateFailedTitle => T($"{ProductName} 更新失败", $"{ProductName} update failed");
+	public static string UpdateFailedTitle => T($"{ProductName}更新失败", $"{ProductName} update failed");
 
 	public static string UpdateFailedBody(string reason) => T($"{reason}\n点击查看详情。", $"{reason}\nClick for details.");
 
@@ -230,7 +230,7 @@ internal static partial class L
 
 	public static string UpdateConfirmInstaller => T("正在启动安装程序，请在系统弹出的确认里点「是」", "Starting the installer. Click Yes when Windows asks for permission.");
 
-	public static string UpdateInstallerStarted => T($"安装程序已启动，{ProductName} 即将退出，装完会自动重新启动",
+	public static string UpdateInstallerStarted => T($"安装程序已启动，{ProductName}即将退出，装完会自动重新启动",
 			$"The installer has started. {ProductName} will close now and start again after the update.");
 
 	public static string UpdateInstallCanceled => T("已取消安装，可以再点「立即更新」", "Installation canceled. You can click Update now again.");
@@ -300,7 +300,7 @@ internal static partial class L
 						"Press the Peek shortcut (Ctrl+Alt+Space by default; change it on the General page) to bring zones and desktop icons above the current window with a "
 						+ "search box. "
 						+ "Type a name to find an icon and press Enter to open it; press Esc or click an empty area to exit."),
-				T($"桌面空白处的右键菜单里有 {ProductName} 子菜单", $"Right-clicking empty desktop space shows a {ProductName} submenu"),
+				T($"桌面空白处的右键菜单里有{ProductName}子菜单", $"Right-clicking empty desktop space shows a {ProductName} submenu"),
 			]),
 		];
 	}

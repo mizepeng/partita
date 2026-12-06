@@ -10,9 +10,9 @@ internal static partial class L
 	/// </summary>
 	public static string ListSeparator => T("、", ", ");
 
-	public static string FenceWindowTitle => T($"{ProductName} 分区", $"{ProductName} zone");
+	public static string FenceWindowTitle => T($"{ProductName}分区", $"{ProductName} zone");
 
-	public static string DesktopLayerTitle => T($"{ProductName} 桌面图标", $"{ProductName} desktop icons");
+	public static string DesktopLayerTitle => T($"{ProductName}桌面图标", $"{ProductName} desktop icons");
 
 	public static string NewFenceTitle => T("新建分区", "New zone");
 
@@ -195,7 +195,7 @@ internal static partial class L
 		return T($"全部跟随全局设置…（单独改过 {customized} 项）", customized == 1 ? "Use global settings for all… (1 changed)" : $"Use global settings for all… ({customized} changed)");
 	}
 
-	public static string MenuAppSettings => T($"{ProductName} 设置…", $"{ProductName} settings…");
+	public static string MenuAppSettings => T($"{ProductName}设置…", $"{ProductName} settings…");
 
 	public static string MenuDeleteFence => T("删除分区…", "Delete zone…");
 

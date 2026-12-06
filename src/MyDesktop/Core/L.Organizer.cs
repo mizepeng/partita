@@ -100,7 +100,7 @@ internal static partial class L
 	// 快捷方式分类表文件开头的说明（生成时按当时的界面语言写）
 	public static string[] CategoryFileHeader =>
 	[
-		T($"// {ProductName} 快捷方式分类表：整理规则里的「快捷方式类别」按这里的列表归类快捷方式。",
+		T($"// {ProductName}快捷方式分类表：整理规则里的「快捷方式类别」按这里的列表归类快捷方式。",
 				$"// {ProductName} shortcut category list: rules with a \"shortcut category\" sort shortcuts by the lists here."),
 		T("// 格式：\"类别名\": [ \"目标程序\", ... ]，可以增删类别和程序，保存后下次整理生效。",
 				"// Format: \"Category\": [ \"Program\", ... ]. Add or remove categories and programs freely; changes apply the next time you tidy up."),

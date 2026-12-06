@@ -74,9 +74,9 @@ internal static partial class L
 	{
 		return reveal switch
 		{
-			PrivacyReveal.Hover => T("鼠标指着时露出", "Reveal on hover"),
-			PrivacyReveal.DesktopActive => T("桌面在前台时露出", "Reveal when the desktop is active"),
-			PrivacyReveal.Never => T("一直不露出", "Never reveal"),
+			PrivacyReveal.Hover => T("鼠标指着时露出", "On hover"),
+			PrivacyReveal.DesktopActive => T("桌面在前台时露出", "When the desktop is active"),
+			PrivacyReveal.Never => T("一直不露出", "Never"),
 		};
 	}
 

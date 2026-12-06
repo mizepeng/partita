@@ -21,9 +21,9 @@ internal static partial class L
 
 	public static string HotkeyTaken(string hotkey) => T($"快捷键 {hotkey} 已被其他程序占用", $"The shortcut {hotkey} is used by another app");
 
-	public static string PeekHotkeyNotActive => T($"速览的快捷键没有生效，可以在 {ProductName} 设置里换一个。", $"The Peek shortcut isn't working. You can choose another one in {ProductName} settings.");
+	public static string PeekHotkeyNotActive => T($"速览的快捷键没有生效，可以在{ProductName}设置里换一个。", $"The Peek shortcut isn't working. You can choose another one in {ProductName} settings.");
 
-	public static string PrivacyHotkeyNotActive => T($"隐私模式的快捷键没有生效，可以在 {ProductName} 设置里换一个。",
+	public static string PrivacyHotkeyNotActive => T($"隐私模式的快捷键没有生效，可以在{ProductName}设置里换一个。",
 			$"The privacy mode shortcut isn't working. You can choose another one in {ProductName} settings.");
 
 	public static string AutoStartOnTitle => T("已开启开机自动启动", "Start with Windows is on");
@@ -31,21 +31,21 @@ internal static partial class L
 	/// <summary>
 	/// 商店版默认开启开机自启时告诉用户怎么关（通知和欢迎语共用）。
 	/// </summary>
-	public static string AutoStartOnHint => T($"{ProductName} 会在登录 Windows 时自动启动。不需要的话，右键托盘图标，取消勾选「开机自动启动」。",
+	public static string AutoStartOnHint => T($"{ProductName}会在登录 Windows 时自动启动。不需要的话，右键托盘图标，取消勾选「开机自动启动」。",
 			$"{ProductName} starts when you sign in to Windows. To turn this off, right-click the tray icon and uncheck \"Start with Windows\".");
 
-	public static string RunningInBackgroundTitle => T($"{ProductName} 已在后台运行", $"{ProductName} is running in the background");
+	public static string RunningInBackgroundTitle => T($"{ProductName}已在后台运行", $"{ProductName} is running in the background");
 
 	public static string RunningInBackgroundText => T("右键托盘图标可以新建分区或打开设置。", "Right-click the tray icon to create a zone or open settings.");
 
-	public static string WelcomeTitle => T($"欢迎使用 {ProductName}", $"Welcome to {ProductName}");
+	public static string WelcomeTitle => T($"欢迎使用{ProductName}", $"Welcome to {ProductName}");
 
 	/// <summary>
 	/// 第一次运行的欢迎语；商店版默认开了开机自启时插一段怎么关。
 	/// </summary>
 	public static string WelcomeMessage(bool autoStartOn)
 	{
-		return T($"{ProductName} 用分区把桌面上的图标分门别类地收纳起来。\n\n"
+		return T($"{ProductName}用分区把桌面上的图标分门别类地收纳起来。\n\n"
 						+ "要现在按文件类型一键整理桌面吗？整理只是把图标归入各个分区，文件仍留在桌面文件夹里，不会被移动；随时可以把图标拖回桌面。\n\n"
 						+ (autoStartOn ? "已开启开机自动启动。不需要的话，右键托盘图标，取消勾选「开机自动启动」。\n\n" : string.Empty)
 						+ "小提示：双击桌面空白处可以隐藏/显示所有图标和分区；右键托盘图标可以新建分区或打开设置。",
@@ -60,18 +60,18 @@ internal static partial class L
 
 	public static string WelcomeEmptyZone => T("先创建一个空分区", "Create an empty zone");
 
-	public static string UpdatedTitle(string version) => T($"{ProductName} 已更新到 {version}", $"{ProductName} has been updated to {version}");
+	public static string UpdatedTitle(string version) => T($"{ProductName}已更新到 {version}", $"{ProductName} has been updated to {version}");
 
 	public static string UpdatedText => T("新版本已安装完成，分区和设置保持不变。", "The new version is installed. Your zones and settings are unchanged.");
 
-	public static string ElevatedTitle => T($"{ProductName} 正以管理员身份运行", $"{ProductName} is running as administrator");
+	public static string ElevatedTitle => T($"{ProductName}正以管理员身份运行", $"{ProductName} is running as administrator");
 
 	public static string ElevatedText => T("图标右键菜单会缺少火绒、WinRAR 等部分软件的菜单项。以普通权限启动即可恢复。",
 			"Icon context menus will be missing items from some apps, such as WinRAR. Start it without administrator rights to get them back.");
 
 	public static string RuntimeOutdatedTitle => T(".NET 运行时版本过旧", ".NET runtime is out of date");
 
-	public static string RuntimeOutdatedText(string current, string minimum) => T($"{ProductName} 正在用 .NET 桌面运行时 {current}，建议更新到 {minimum} 或更新版本。点击此处下载。",
+	public static string RuntimeOutdatedText(string current, string minimum) => T($"{ProductName}正在用 .NET 桌面运行时 {current}，建议更新到 {minimum} 或更新版本。点击此处下载。",
 			$"{ProductName} is using .NET Desktop Runtime {current}. Update to {minimum} or later. Click here to download it.");
 
 	public static string BrowserOpenFailed(string url) => T($"没能打开浏览器，请手动打开下面的链接下载：\n\n{url}", $"Couldn't open the browser. Open this link to download it:\n\n{url}");
