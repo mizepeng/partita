@@ -89,7 +89,8 @@ internal sealed class Updater
 	CancellationTokenSource? _downloadCancel;
 
 	/// <summary>
-	/// 一个发行版。Notes 为 null 表示这次取不到发行说明（更新日志和 GitHub 接口都没读到），不同于发行说明本身为空。
+	/// 一个发行版。Notes 为 null 表示这次取不到发行说明（更新日志和 GitHub 接口都没读到），不同于发行说明本身为空；
+	/// 英文界面有意不取发行说明（见 ShowsNotes），Notes 为空字符串。
 	/// </summary>
 	public sealed record Release(Version Version, string Tag, string? Notes, string AssetName, string AssetUrl, long AssetSize)
 	{
@@ -121,6 +122,11 @@ internal sealed class Updater
 	/// 当前程序的版本（主、次、修订三段）。
 	/// </summary>
 	public static Version CurrentVersion => Normalize(typeof(App).Assembly.GetName().Version ?? new Version(0, 0, 0));
+
+	/// <summary>
+	/// 是否取、显示发行说明：发行说明和更新日志只有中文，英文界面不为它们额外请求，「关于」页只给「Release notes (Chinese)」按钮打开发行版页面。
+	/// </summary>
+	public static bool ShowsNotes => L.Current == UiLanguage.Chinese;
 
 	public UpdateStatus Status { get; private set; }
 
@@ -202,7 +208,7 @@ internal sealed class Updater
 		catch (Exception ex)
 		{
 			Log.Warn("检查更新失败", ex);
-			Fail($"无法获取最新版本信息：{ex.Message}", null);
+			Fail(L.UpdateCheckFailed(ex.Message), null);
 			return;
 		}
 		RecordCheck();
@@ -248,8 +254,7 @@ internal sealed class Updater
 			SetState(UpdateStatus.Available, release);
 		}
 		// 点通知时打开「关于」页重新检查一次，不用这次的结果：通知可能隔了很久才点，这期间接口限流多半已经恢复、也可能又发了新版本
-		_manager.ShowNotification($"MyDesktop {release.Version.ToString(3)} 已发布", $"当前版本 {CurrentVersion.ToString(3)}，点击查看更新内容并更新。",
-				_manager.ShowUpdateInSettings);
+		_manager.ShowNotification(L.UpdateNotificationTitle(release.Version.ToString(3)), L.UpdateNotificationBody(CurrentVersion.ToString(3)), _manager.ShowUpdateInSettings);
 	}
 
 	void RecordCheck()
@@ -266,7 +271,7 @@ internal sealed class Updater
 		SetState(UpdateStatus.Failed, release, reason);
 		if (!_manager.IsSettingsOpen)
 		{
-			_manager.ShowNotification("MyDesktop 更新失败", $"{reason}\n点击查看详情。", () => _manager.ShowSettingsPage("关于"));
+			_manager.ShowNotification(L.UpdateFailedTitle, L.UpdateFailedBody(reason), () => _manager.ShowSettingsPage(SettingsPage.About));
 		}
 	}
 
@@ -303,7 +308,7 @@ internal sealed class Updater
 		_manager.Settings.SkippedVersion = release.Tag;
 		_manager.SaveSoon();
 		Log.Info($"跳过版本 {release.Tag}");
-		SetState(UpdateStatus.Idle, null, $"已跳过 {release.Tag}");
+		SetState(UpdateStatus.Idle, null, L.UpdateSkipped(release.Tag));
 	}
 
 	/// <summary>
@@ -366,7 +371,7 @@ internal sealed class Updater
 		using var response = await Http.GetAsync(LatestReleaseApi);
 		if (IsRateLimited(response))
 		{
-			throw new InvalidOperationException($"GitHub 接口被限流（{DescribeRateLimit(response)}）");
+			throw new InvalidOperationException(L.GitHubRateLimited(DescribeRateLimit(response)));
 		}
 		response.EnsureSuccessStatusCode();
 		using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
@@ -381,8 +386,8 @@ internal sealed class Updater
 			var name = asset.GetProperty("name").GetString() ?? string.Empty;
 			if (name.StartsWith(InstallerPrefix, StringComparison.OrdinalIgnoreCase) && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
 			{
-				var notes = root.TryGetProperty("body", out var body) ? FormatNotes(body.GetString() ?? string.Empty) : string.Empty;
-				if (Normalize(version) > CurrentVersion)
+				var notes = ShowsNotes && root.TryGetProperty("body", out var body) ? FormatNotes(body.GetString() ?? string.Empty) : string.Empty;
+				if (ShowsNotes && Normalize(version) > CurrentVersion)
 				{
 					notes = await NotesSinceAsync(Normalize(version), notes);
 				}
@@ -422,11 +427,11 @@ internal sealed class Updater
 			throw new InvalidOperationException($"{tag} 的安装包 {name} 不存在或无法访问（{(int)asset.StatusCode} {asset.ReasonPhrase}）");
 		}
 		long size = asset.Content.Headers.ContentLength ?? throw new InvalidOperationException($"取不到 {tag} 安装包的大小");
-		// 不比当前版本新时用不到发行说明，不去读，免得把「没有比当前更新的条目」误记成读不到更新日志
+		// 不比当前版本新时用不到发行说明，不去读，免得把「没有比当前更新的条目」误记成读不到更新日志；英文界面也不读（见 ShowsNotes）
 		bool newer = version > CurrentVersion;
-		var notes = newer ? await NotesFromChangelogAsync(tag, version) : string.Empty;
+		var notes = newer && ShowsNotes ? await NotesFromChangelogAsync(tag, version) : string.Empty;
 		Log.Info($"从发行版页面取到最新版本 {tag}，安装包 {url}（{size} 字节），"
-				+ (!newer ? "不比当前版本新" : notes == null ? "发行说明需到发行版页面查看" : "发行说明取自该标签的更新日志"));
+				+ (!newer ? "不比当前版本新" : !ShowsNotes ? "英文界面不取发行说明" : notes == null ? "发行说明需到发行版页面查看" : "发行说明取自该标签的更新日志"));
 		return new Release(version, tag, notes, name, url, size);
 	}
 
@@ -488,14 +493,14 @@ internal sealed class Updater
 	static bool IsRateLimited(HttpResponseMessage response) => response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests;
 
 	/// <summary>
-	/// 日志里写明限流的状态码和额度恢复时间（取自 X-RateLimit-Reset）。
+	/// 写明限流的状态码和额度恢复时间（取自 X-RateLimit-Reset）；手动检查失败时会显示给用户。
 	/// </summary>
 	static string DescribeRateLimit(HttpResponseMessage response)
 	{
 		var text = $"{(int)response.StatusCode} {response.ReasonPhrase}";
 		if (response.Headers.TryGetValues("X-RateLimit-Reset", out var values) && long.TryParse(values.FirstOrDefault(), out var reset))
 		{
-			text += $"，额度在 {DateTimeOffset.FromUnixTimeSeconds(reset).LocalDateTime:HH:mm} 恢复";
+			text += L.RateLimitResetsAt(DateTimeOffset.FromUnixTimeSeconds(reset).LocalDateTime);
 		}
 		return text;
 	}
@@ -613,13 +618,13 @@ internal sealed class Updater
 			{
 				Log.Info($"取消下载更新 {release.Tag}");
 				_releaseFromManual = true;
-				SetState(UpdateStatus.Available, release, "已取消下载");
+				SetState(UpdateStatus.Available, release, L.UpdateDownloadCanceled);
 				return;
 			}
 			catch (Exception ex)
 			{
 				Log.Warn("下载更新失败", ex);
-				Fail($"下载安装包失败：{ex.Message}", release);
+				Fail(L.UpdateDownloadFailed(ex.Message), release);
 				return;
 			}
 			finally
@@ -632,28 +637,28 @@ internal sealed class Updater
 		{
 			Log.Warn($"安装包签名校验未通过：{file}");
 			TryDelete(file);
-			Fail("下载的安装包没有通过签名校验，已删除。", release);
+			Fail(L.UpdateSignatureFailed, release);
 			return;
 		}
-		SetState(UpdateStatus.Installing, release, "正在启动安装程序，请在系统弹出的确认里点「是」");
+		SetState(UpdateStatus.Installing, release, L.UpdateConfirmInstaller);
 		try
 		{
 			// 安装程序需要管理员权限，系统会弹出确认；它会先让本程序正常退出，装完再重新启动
 			Process.Start(new ProcessStartInfo(file, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /autoupdate=1") { UseShellExecute = true })?.Dispose();
 			Log.Info($"开始安装更新 {release.Tag}");
-			SetState(UpdateStatus.Installing, release, "安装程序已启动，MyDesktop 即将退出，装完会自动重新启动");
+			SetState(UpdateStatus.Installing, release, L.UpdateInstallerStarted);
 		}
 		catch (Win32Exception ex) when (ex.NativeErrorCode == ERROR_CANCELLED)
 		{
 			// 用户在管理员确认里点了「否」：退回可以再点「立即更新」的状态，下载好的安装包留着
 			Log.Info($"在管理员确认里取消了安装更新 {release.Tag}");
 			_releaseFromManual = true;
-			SetState(UpdateStatus.Available, release, "已取消安装，可以再点「立即更新」");
+			SetState(UpdateStatus.Available, release, L.UpdateInstallCanceled);
 		}
 		catch (Exception ex)
 		{
 			Log.Warn("启动安装程序失败", ex);
-			Fail($"无法启动安装程序：{ex.Message}", release);
+			Fail(L.UpdateInstallerFailed(ex.Message), release);
 		}
 	}
 

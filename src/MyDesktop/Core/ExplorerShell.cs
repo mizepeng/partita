@@ -29,7 +29,7 @@ internal static class ExplorerShell
 			Marshal.ThrowExceptionForHR(result);
 			if (result != 0 || desktop == null)
 			{
-				throw new InvalidOperationException("资源管理器的桌面尚未就绪，请稍后重试");
+				throw new InvalidOperationException(L.DesktopNotReadyRetry);
 			}
 			document = ((dynamic)desktop).Document;
 			application = ((dynamic)document).Application;

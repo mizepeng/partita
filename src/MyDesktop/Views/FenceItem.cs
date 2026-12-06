@@ -156,7 +156,12 @@ public sealed class FenceItem : INotifyPropertyChanged
 	/// <summary>
 	/// 详细信息视图里的修改日期；此电脑这类系统图标没有。
 	/// </summary>
-	public string ModifiedText => IsVirtual ? string.Empty : $"{Modified:yyyy/M/d HH:mm}";
+	public string ModifiedText => IsVirtual ? string.Empty : FormatModified(Modified);
+
+	/// <summary>
+	/// 修改日期的显示格式：固定的短模板，不跟系统自定义的短日期格式（曾因此闪退）；分区详细信息视图量日期列宽也用它。
+	/// </summary>
+	public static string FormatModified(DateTime time) => $"{time:yyyy/M/d HH:mm}";
 
 	/// <summary>
 	/// 详细信息视图里的大小；文件夹和系统图标不显示。
@@ -207,13 +212,13 @@ public sealed class FenceItem : INotifyPropertyChanged
 			var lines = new List<string> { DisplayName };
 			if (!string.IsNullOrEmpty(TypeName))
 			{
-				lines.Add($"类型：{TypeName}");
+				lines.Add(L.ItemToolTipType(TypeName));
 			}
 			if (!IsFolder)
 			{
-				lines.Add($"大小：{FormatSize(Size)}");
+				lines.Add(L.ItemToolTipSize(FormatSize(Size)));
 			}
-			lines.Add($"修改日期：{Modified:yyyy/M/d HH:mm}");
+			lines.Add(L.ItemToolTipModified(FormatModified(Modified)));
 			return string.Join("\n", lines);
 		}
 	}
@@ -318,7 +323,7 @@ public sealed class FenceItem : INotifyPropertyChanged
 	{
 		return bytes switch
 		{
-			< 1024 => $"{bytes} 字节",
+			< 1024 => L.Bytes(bytes),
 			< 1024 * 1024 => $"{bytes / 1024.0:0.#} KB",
 			< 1024L * 1024 * 1024 => $"{bytes / 1048576.0:0.#} MB",
 			_ => $"{bytes / 1073741824.0:0.##} GB",

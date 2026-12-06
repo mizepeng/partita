@@ -23,6 +23,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
+# 中英双语不齐（XAML 写死中文、缺译文、resw 缺键等）时不打包
+& (Join-Path $root 'tools\Check-I18n.ps1')
 $output = Join-Path $root 'dist\商店版'
 $staging = Join-Path $output '暂存'
 if (Test-Path $staging) {
@@ -151,16 +153,19 @@ finally {
 	$png.Dispose()
 }
 
-# resources.pri：清单里不带限定的图标名（Assets\Square44x44Logo.png）由它按文件名里的 scale、targetsize、altform 选用。
-# 只索引图标：发布目录里的运行时文件（如 zh-Hans 卫星程序集目录）会被当成语言限定的资源
+# resources.pri：清单里不带限定的图标名（Assets\Square44x44Logo.png）由它按文件名里的 scale、targetsize、altform 选用，
+# ms-resource: 引用的显示名、说明按目录名的语言取自 installer\Store\Strings\<语言>\Resources.resw。
+# 只索引图标和这些文字：发布目录里的运行时文件（如 zh-Hans 卫星程序集目录）会被当成语言限定的资源
 $priRoot = Join-Path $output 'pri'
 if (Test-Path $priRoot) {
 	Remove-Item $priRoot -Recurse -Force
 }
 New-Item -ItemType Directory $priRoot | Out-Null
 Copy-Item $assets $priRoot -Recurse
+Copy-Item (Join-Path $PSScriptRoot 'Store\Strings') $priRoot -Recurse
 $priConfig = Join-Path $output 'priconfig.xml'
-& $makepri createconfig /cf $priConfig /dq zh-CN /pv 10.0.0 /o | Out-Null
+# 默认语言英文，和清单 Resources 的第一种一致
+& $makepri createconfig /cf $priConfig /dq en-US /pv 10.0.0 /o | Out-Null
 if ($LASTEXITCODE -ne 0) { throw '生成 priconfig.xml 失败（makepri）' }
 # 默认配置会按语言、缩放比例拆出 resources.scale-*.pri 这类资源包（给应用包集用），单个包要全部放进 resources.pri
 $config = New-Object Xml.XmlDocument

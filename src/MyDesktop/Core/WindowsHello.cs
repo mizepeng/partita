@@ -118,22 +118,22 @@ static class WindowsHello
 
 	public static string Describe(Availability availability) => availability switch
 	{
-		Availability.Available => "可以使用",
-		Availability.DeviceNotPresent => "这台电脑没有可用的 Windows Hello 设备",
-		Availability.NotConfiguredForUser => "还没有设置 Windows Hello（PIN、指纹或人脸）",
-		Availability.DisabledByPolicy => "Windows Hello 被组策略禁用了",
-		Availability.DeviceBusy => "Windows Hello 设备正忙",
+		Availability.Available => L.HelloAvailable,
+		Availability.DeviceNotPresent => L.HelloDeviceNotPresent,
+		Availability.NotConfiguredForUser => L.HelloNotConfigured,
+		Availability.DisabledByPolicy => L.HelloDisabledByPolicy,
+		Availability.DeviceBusy => L.HelloDeviceBusy,
 	};
 
 	public static string Describe(Result result) => result switch
 	{
-		Result.Verified => "验证通过",
-		Result.DeviceNotPresent => "这台电脑没有可用的 Windows Hello 设备",
-		Result.NotConfiguredForUser => "还没有设置 Windows Hello（PIN、指纹或人脸）",
-		Result.DisabledByPolicy => "Windows Hello 被组策略禁用了",
-		Result.DeviceBusy => "Windows Hello 设备正忙",
-		Result.RetriesExhausted => "验证失败次数太多",
-		Result.Canceled => "取消了验证",
+		Result.Verified => L.HelloVerified,
+		Result.DeviceNotPresent => L.HelloDeviceNotPresent,
+		Result.NotConfiguredForUser => L.HelloNotConfigured,
+		Result.DisabledByPolicy => L.HelloDisabledByPolicy,
+		Result.DeviceBusy => L.HelloDeviceBusy,
+		Result.RetriesExhausted => L.HelloRetriesExhausted,
+		Result.Canceled => L.HelloCanceled,
 	};
 
 	/// <summary>

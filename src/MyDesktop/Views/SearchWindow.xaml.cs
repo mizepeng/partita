@@ -210,13 +210,13 @@ internal partial class SearchWindow : Window
 					.ToList();
 			if (frequent.Count > 0)
 			{
-				rows.Add(new Row { Header = "常用" });
+				rows.Add(new Row { Header = L.SearchFrequent });
 				rows.AddRange(frequent.Select(entry => new Row { Entry = entry }));
 			}
 			if (_entries.Count > 0)
 			{
 				int shown = Math.Min(_entries.Count, MaxBrowseRows - frequent.Count);
-				rows.Add(new Row { Header = "全部" });
+				rows.Add(new Row { Header = L.SearchAll });
 				rows.AddRange(_entries.Take(shown).Select(entry => new Row { Entry = entry }));
 				more = _entries.Count - shown;
 			}
@@ -237,7 +237,7 @@ internal partial class SearchWindow : Window
 		ResultsList.SelectedItem = rows.FirstOrDefault(r => r.IsSelectable);
 		ResultsList.Visibility = rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 		NoResultText.Visibility = query.Length > 0 && rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-		MoreText.Text = $"还有 {more} 个图标，输入名称或拼音查找";
+		MoreText.Text = L.SearchMore(more);
 		MoreText.Visibility = more > 0 ? Visibility.Visible : Visibility.Collapsed;
 		// 桌面上一个图标都没有、也没输入时只留搜索框
 		ResultsPanel.Visibility = query.Length == 0 && rows.Count == 0 ? Visibility.Collapsed : Visibility.Visible;

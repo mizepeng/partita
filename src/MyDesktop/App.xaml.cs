@@ -26,6 +26,16 @@ public partial class App : Application
 	Mutex? _mutex;
 	bool _ownsMutex;
 
+	/// <summary>
+	/// 命令行 --lang 的值（开发测试用，优先于设置、不保存），重启时原样带上。
+	/// </summary>
+	static string? _languageArgument;
+
+	/// <summary>
+	/// 命令行 --lang 的值，没给时为 null（设置里改语言时据此判断生效语言变没变）。
+	/// </summary>
+	internal static string? LanguageArgument => _languageArgument;
+
 	public static new App Current => (App)Application.Current;
 
 	internal FenceManager? Manager { get; private set; }
@@ -35,6 +45,9 @@ public partial class App : Application
 		base.OnStartup(e);
 		var command = ParseArguments(e.Args);
 		Log.Init(AppPaths.DataDir);
+		// 早于下面的几条提示（开机跳板等不到桌面、商店版要先卸载免费版、文件夹转交失败）定下界面语言；
+		// App.xaml 和它合并的资源字典里不能引用 L，否则 InitializeComponent 时就会取文字，要把这里挪到 Program.Main 创建 App 之前
+		L.Init(L.Resolve(SettingsStore.ReadLanguage(), _languageArgument));
 		if (command == AppCommand.Exit)
 		{
 			ExitRunningInstance();
@@ -120,6 +133,11 @@ public partial class App : Application
 				start.ArgumentList.Add("--data");
 				start.ArgumentList.Add(AppPaths.DataDir);
 			}
+			if (_languageArgument != null)
+			{
+				start.ArgumentList.Add("--lang");
+				start.ArgumentList.Add(_languageArgument);
+			}
 			Process.Start(start)?.Dispose();
 		}
 		catch (Exception ex)
@@ -189,7 +207,7 @@ public partial class App : Application
 	}
 
 	/// <summary>
-	/// 解析 --data（数据目录）与 --command（桌面右键菜单发来的命令）。
+	/// 解析 --data（数据目录）、--command（桌面右键菜单发来的命令）与 --lang（界面语言，开发测试用）。
 	/// </summary>
 	static AppCommand? ParseArguments(string[] args)
 	{
@@ -203,6 +221,12 @@ public partial class App : Application
 			else if (string.Equals(args[i], "--command", StringComparison.OrdinalIgnoreCase))
 			{
 				command = AppCommands.Parse(args[i + 1]);
+			}
+			else if (string.Equals(args[i], "--lang", StringComparison.OrdinalIgnoreCase))
+			{
+				// 先校验，写错了在启动时就抛出
+				L.ParseArgument(args[i + 1]);
+				_languageArgument = args[i + 1];
 			}
 		}
 		return command;
@@ -238,7 +262,7 @@ public partial class App : Application
 			if (DateTime.UtcNow >= deadline)
 			{
 				Log.Warn($"没能把文件夹交给正在运行的 MyDesktop（{(smart ? "新建智能分区" : "映射分区")}）：{string.Join("、", folders)}");
-				MessageDialog.Show(smart ? "新建智能分区" : "映射到桌面分区", "MyDesktop 正在运行，但没有响应。请稍后再试。", "确定");
+				MessageDialog.Show(smart ? L.NewSmartZone : L.MapToDesktopZone, L.InstanceNotResponding, L.Ok);
 				return;
 			}
 			Thread.Sleep(500);

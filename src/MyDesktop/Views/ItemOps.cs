@@ -397,7 +397,7 @@ internal static class ItemOps
 			catch (Exception ex)
 			{
 				Log.Warn($"打开失败：{item.FullPath}", ex);
-				MessageDialog.Show("打开失败", $"无法打开「{item.DisplayName}」：\n{ex.Message}", "确定");
+				MessageDialog.Show(L.OpenFailedTitle, L.OpenFailed(item.DisplayName, ex.Message), L.Ok);
 			}
 		}
 	}
@@ -500,11 +500,7 @@ internal static class ItemOps
 		if (mixed)
 		{
 			// 系统的文件删除确认框只统计真实文件；混选时先确认完整范围，再分别执行两类操作
-			var fileAction = permanent ? "被永久删除，无法从回收站恢复" : "被移入回收站";
-			var message = $"确定删除这 {paths.Count + shellItems.Count} 项吗？\n\n"
-					+ $"• {paths.Count} 个文件或文件夹将{fileAction}。\n"
-					+ $"• {shellItems.Count} 个系统图标仅从桌面移除，系统功能不受影响。";
-			if (MessageDialog.Show("删除多个项目", message, "删除", "取消") != 0)
+			if (MessageDialog.Show(L.DeleteMixedTitle, L.DeleteMixedConfirm(paths.Count, shellItems.Count, permanent), L.Delete, L.Cancel) != 0)
 			{
 				return;
 			}
@@ -718,7 +714,7 @@ internal static class ItemOps
 		}
 		if (target.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
 		{
-			MessageDialog.Show("重命名", "文件名不能包含下列任何字符：\n\\ / : * ? \" < > |", "确定");
+			MessageDialog.Show(L.RenameTitle, L.RenameInvalidChars, L.Ok);
 			return null;
 		}
 		var directory = Path.GetDirectoryName(item.FullPath);
@@ -798,7 +794,7 @@ internal static class ItemOps
 		catch (Exception ex)
 		{
 			Log.Error("拖放文件失败", ex);
-			MessageDialog.Show("拖放失败", ex.Message, "确定");
+			MessageDialog.Show(L.DropFailedTitle, ex.Message, L.Ok);
 			return [];
 		}
 	}

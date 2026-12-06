@@ -161,9 +161,10 @@ internal sealed class FenceManager
 	public void Start(bool firstRun)
 	{
 		FilePreview.ScheduleInstallCheck();
-		_tray = new TrayIcon("MyDesktop 桌面分区", AppCommands.MessageName, AppCommands.StateMessageName)
+		_tray = new TrayIcon(L.ProductFullName, AppCommands.MessageName, AppCommands.StateMessageName)
 		{
-			StateProvider = () => AppCommands.EncodeState(Settings.DoubleClickTarget, Settings.DoubleClickToHide, Settings.DesktopContextMenu, Settings.PrivacyMode),
+			StateProvider = () => AppCommands.EncodeState(Settings.DoubleClickTarget, Settings.DoubleClickToHide, Settings.DesktopContextMenu, Settings.PrivacyMode,
+					L.Current != UiLanguage.Chinese),
 		};
 		_tray.LeftClick += ShowSettings;
 		_tray.RightClick += ShowTrayMenu;
@@ -198,12 +199,12 @@ internal sealed class FenceManager
 		ItemOps.Opening += () => EndPeek(false);
 		if (!ApplyPeekHotkey())
 		{
-			_dispatcher.InvokeAsync(() => _tray?.ShowBalloon($"快捷键 {Settings.PeekHotkey} 已被其他程序占用", "速览的快捷键没有生效，可以在 MyDesktop 设置里换一个。"),
+			_dispatcher.InvokeAsync(() => _tray?.ShowBalloon(L.HotkeyTaken(Settings.PeekHotkey), L.PeekHotkeyNotActive),
 					DispatcherPriority.Background);
 		}
 		if (!ApplyPrivacyHotkey())
 		{
-			_dispatcher.InvokeAsync(() => _tray?.ShowBalloon($"快捷键 {Settings.PrivacyHotkey} 已被其他程序占用", "隐私模式的快捷键没有生效，可以在 MyDesktop 设置里换一个。"),
+			_dispatcher.InvokeAsync(() => _tray?.ShowBalloon(L.HotkeyTaken(Settings.PrivacyHotkey), L.PrivacyHotkeyNotActive),
 					DispatcherPriority.Background);
 		}
 		StartZOrderCheck();
@@ -221,7 +222,7 @@ internal sealed class FenceManager
 			// 商店版第一次运行默认开启了开机自启：告诉用户怎么关（改系统设置要让用户知情）；第一次使用的在欢迎语里说（ShowWelcome 排在这之后），这里不重复
 			if (AutoStart.StoreEnabledByDefault && !firstRun)
 			{
-				_tray?.ShowBalloon("已开启开机自动启动", "MyDesktop 会在登录 Windows 时自动启动。不需要的话，右键托盘图标，取消勾选「开机自动启动」。");
+				_tray?.ShowBalloon(L.AutoStartOnTitle, L.AutoStartOnHint);
 			}
 		}, DispatcherPriority.Background);
 
@@ -530,7 +531,7 @@ internal sealed class FenceManager
 		{
 			ToggleHidden();
 		}
-		title ??= UniqueTitle("新建分区");
+		title ??= UniqueTitle(L.NewFenceTitle);
 		var model = new FenceSettings
 		{
 			Title = title,
@@ -562,14 +563,14 @@ internal sealed class FenceManager
 
 	public void CreatePortalFence(FenceWindow? near = null, RECT? bounds = null)
 	{
-		var folder = PickFolder("选择要映射到分区的文件夹", null);
-		if (folder == null || !CheckPortalFolder("新建映射分区", folder))
+		var folder = PickFolder(L.PickPortalFolder, null);
+		if (folder == null || !CheckPortalFolder(L.NewPortalFenceTitle, folder))
 		{
 			return;
 		}
 		if (IsFolderUsed(folder, null))
 		{
-			MessageDialog.Show("新建映射分区", "这个文件夹已经有对应的分区了。", "确定");
+			MessageDialog.Show(L.NewPortalFenceTitle, L.FolderAlreadyMapped, L.Ok);
 			return;
 		}
 		var name = Path.GetFileName(PathUtil.Normalize(folder));
@@ -583,7 +584,7 @@ internal sealed class FenceManager
 	{
 		var items = SmartTemplates.All.Select(t => new ExtraMenuItem(t.Title, () => CreateSmartFence(t, near, bounds))).ToList();
 		items.Add(ExtraMenuItem.Separator);
-		items.Add(new ExtraMenuItem("自定义条件…", () => CreateSmartFence(null, near, bounds)));
+		items.Add(new ExtraMenuItem(L.CustomConditions, () => CreateSmartFence(null, near, bounds)));
 		return items;
 	}
 
@@ -602,7 +603,7 @@ internal sealed class FenceManager
 			{
 				(title, folder, filter) = (UniqueTitle(template.Title), template.Folder(), template.Filter());
 			}
-			else if (SmartFenceDialog.Show(UniqueTitle(sourceFolder != null ? FolderTitle(sourceFolder) : "智能分区"), sourceFolder ?? SmartTemplates.Downloads,
+			else if (SmartFenceDialog.Show(UniqueTitle(sourceFolder != null ? FolderTitle(sourceFolder) : L.SmartFenceDefaultTitle), sourceFolder ?? SmartTemplates.Downloads,
 					new SmartFilter { ModifiedWithinDays = 7 }, true) is { } result)
 			{
 				(title, folder, filter) = (result.Title, result.Folder, result.Filter);
@@ -615,12 +616,12 @@ internal sealed class FenceManager
 		catch (Exception ex)
 		{
 			Log.Warn("新建智能分区时取来源文件夹失败", ex);
-			MessageDialog.Show("新建智能分区", $"取不到来源文件夹：{ex.Message}", "确定");
+			MessageDialog.Show(L.NewSmartFenceTitle, L.SmartSourceUnavailable(ex.Message), L.Ok);
 			return;
 		}
 		if (!Directory.Exists(folder))
 		{
-			MessageDialog.Show("新建智能分区", $"来源文件夹不存在：{folder}", "确定");
+			MessageDialog.Show(L.NewSmartFenceTitle, L.SmartSourceMissing(folder), L.Ok);
 			return;
 		}
 		var window = CreateFence(title, folder, near, bounds: bounds, smart: filter);
@@ -695,7 +696,7 @@ internal sealed class FenceManager
 		}
 		if (notFolders.Count > 0)
 		{
-			MessageDialog.Show("新建智能分区", $"只能用文件夹新建智能分区，下面这些不是文件夹：\n\n{string.Join("\n", notFolders)}", "确定");
+			MessageDialog.Show(L.NewSmartFenceTitle, L.SmartNotFolders(notFolders), L.Ok);
 		}
 	}
 
@@ -704,7 +705,7 @@ internal sealed class FenceManager
 	/// </summary>
 	public async Task MapFoldersAsync(IReadOnlyList<string> folders)
 	{
-		const string title = "映射到桌面分区";
+		var title = L.MapToDesktopZone;
 		var notFolders = new List<string>();
 		foreach (var folder in folders)
 		{
@@ -721,7 +722,7 @@ internal sealed class FenceManager
 			if (existing != null && WindowOf(existing.Id) is FenceWindow window)
 			{
 				await LocateFenceAsync(window);
-				MessageDialog.Show(title, $"「{folder}」已经映射成分区「{existing.Title}」了。", "确定");
+				MessageDialog.Show(title, L.AlreadyMapped(folder, existing.Title), L.Ok);
 				continue;
 			}
 			var name = Path.GetFileName(PathUtil.Normalize(folder));
@@ -731,7 +732,7 @@ internal sealed class FenceManager
 		}
 		if (notFolders.Count > 0)
 		{
-			MessageDialog.Show(title, $"只能把文件夹映射成分区，下面这些不是文件夹：\n\n{string.Join("\n", notFolders)}", "确定");
+			MessageDialog.Show(title, L.MapNotFolders(notFolders), L.Ok);
 		}
 	}
 
@@ -750,14 +751,14 @@ internal sealed class FenceManager
 
 	public void ChangePortalFolder(FenceWindow window)
 	{
-		var folder = PickFolder("选择要映射的文件夹", window.Model.FolderPath);
-		if (folder == null || PathUtil.AreEqual(folder, window.Model.FolderPath) || !CheckPortalFolder("更换映射文件夹", folder))
+		var folder = PickFolder(L.PickNewPortalFolder, window.Model.FolderPath);
+		if (folder == null || PathUtil.AreEqual(folder, window.Model.FolderPath) || !CheckPortalFolder(L.ChangePortalFolderTitle, folder))
 		{
 			return;
 		}
 		if (IsFolderUsed(folder, window.Model))
 		{
-			MessageDialog.Show("更换映射文件夹", "这个文件夹已经有对应的分区了。", "确定");
+			MessageDialog.Show(L.ChangePortalFolderTitle, L.FolderAlreadyMapped, L.Ok);
 			return;
 		}
 		window.Model.FolderPath = folder;
@@ -779,14 +780,11 @@ internal sealed class FenceManager
 	public void DeleteFence(FenceWindow window)
 	{
 		var model = window.Model;
-		var message = model.IsPortal
-				? $"确定删除映射分区「{model.Title}」吗？\n\n只删除分区本身，被映射的文件夹及其中的文件不受影响。"
-				: $"确定删除分区「{model.Title}」吗？\n\n分区中的图标会回到桌面上，文件不受影响。";
-		if (MessageDialog.Show("删除分区", message, "删除", "取消") != 0)
+		if (MessageDialog.Show(L.DeleteFenceTitle, L.DeleteFenceConfirm(model.Title, model.IsPortal), L.Delete, L.Cancel) != 0)
 		{
 			return;
 		}
-		if (!SettingsBackup.CreateBefore(Settings, BackupReason.DeleteFence, "删除分区", false))
+		if (!SettingsBackup.CreateBefore(Settings, BackupReason.DeleteFence, L.DeleteFenceTitle, false))
 		{
 			return;
 		}
@@ -963,26 +961,24 @@ internal sealed class FenceManager
 			rules.Add(new OrganizeRule { Name = title, Extensions = string.Join("; ", extensions), MatchFolders = folders, FenceId = window.Model.Id });
 			if (extensions.Count > 0)
 			{
-				lines.Add($"    · 扩展名为 {string.Join("、", extensions)} 的文件");
+				lines.Add(L.AddRuleExtensions(extensions));
 			}
 			if (folders)
 			{
-				lines.Add("    · 所有文件夹");
+				lines.Add(L.AddRuleFolders);
 			}
 		}
 		if (targets.Count > 0)
 		{
 			rules.Add(new OrganizeRule { Name = title, TargetPatterns = string.Join("; ", targets), FenceId = window.Model.Id });
-			lines.Add($"    · 指向 {string.Join("、", targets)} 的快捷方式");
+			lines.Add(L.AddRuleTargets(targets));
 		}
 		if (rules.Count == 0)
 		{
-			MessageDialog.Show("添加整理规则", "这些图标既没有扩展名也不是能读出目标的快捷方式，没法按类型建规则。", "确定");
+			MessageDialog.Show(L.AddRuleTitle, L.AddRuleNoType, L.Ok);
 			return;
 		}
-		var message = $"以后整理桌面时，下面这些项目归入「{title}」分区：\n\n{string.Join("\n", lines)}\n\n"
-				+ "新规则排在整理规则的最前面，可以在设置的「整理规则」里修改。已经在桌面上的图标不受影响，下次一键整理或自动整理新文件时才按它归入。";
-		if (MessageDialog.Show("添加整理规则", message, "添加规则", "取消") != 0)
+		if (MessageDialog.Show(L.AddRuleTitle, L.AddRuleConfirm(title, lines), L.AddRuleButton, L.Cancel) != 0)
 		{
 			return;
 		}
@@ -1590,17 +1586,19 @@ internal sealed class FenceManager
 
 	public bool IsCut(string path) => _cutPaths.Contains(path);
 
+	static (string Name, string Hex)[]? _highlightColors;
+
 	/// <summary>
-	/// 高亮可选的颜色（#RRGGBB）和名称。
+	/// 高亮可选的颜色（#RRGGBB）和名称；名称按界面语言，第一次用到时生成。
 	/// </summary>
-	static readonly (string Name, string Hex)[] HighlightColors =
+	static (string Name, string Hex)[] HighlightColors => _highlightColors ??=
 	[
-		("红色", "#E5484D"),
-		("橙色", "#F76B15"),
-		("黄色", "#FFC53D"),
-		("绿色", "#30A46C"),
-		("蓝色", "#0090FF"),
-		("紫色", "#8E4EC6"),
+		(L.HighlightRed, "#E5484D"),
+		(L.HighlightOrange, "#F76B15"),
+		(L.HighlightYellow, "#FFC53D"),
+		(L.HighlightGreen, "#30A46C"),
+		(L.HighlightBlue, "#0090FF"),
+		(L.HighlightPurple, "#8E4EC6"),
 	];
 
 	readonly Dictionary<string, Brush> _highlightBrushes = new(StringComparer.OrdinalIgnoreCase);
@@ -1637,12 +1635,12 @@ internal sealed class FenceManager
 		var children = HighlightColors
 				.Select(c => new ExtraMenuItem(c.Name, () => SetHighlight(paths, c.Hex), Swatch: Appearance.ParseColor(c.Hex, Colors.Transparent),
 						Checked: string.Equals(shared, c.Hex, StringComparison.OrdinalIgnoreCase), Radio: true))
-				.Append(new ExtraMenuItem("自定义颜色…", () => PickHighlight(owner, paths, shared),
+				.Append(new ExtraMenuItem(L.MenuCustomColor, () => PickHighlight(owner, paths, shared),
 						Swatch: customShared ? Appearance.ParseColor(shared, Colors.Transparent) : null, Checked: customShared, Radio: true))
 				.Append(ExtraMenuItem.Separator)
-				.Append(new ExtraMenuItem("取消高亮", () => SetHighlight(paths, null), Enabled: current.Any(h => h != null)))
+				.Append(new ExtraMenuItem(L.RemoveHighlight, () => SetHighlight(paths, null), Enabled: current.Any(h => h != null)))
 				.ToList();
-		return new ExtraMenuItem("高亮", Children: children);
+		return new ExtraMenuItem(L.Highlight, Children: children);
 	}
 
 	/// <summary>
@@ -2232,16 +2230,16 @@ internal sealed class FenceManager
 			Action? chosen = null;
 			using (var menu = new NativeMenu())
 			{
-				menu.Add("创建分区", () => chosen = CreateDesktop, isDefault: true);
-				menu.Add("创建映射分区…", () => chosen = CreatePortal);
-				menu.AddSubMenu("创建智能分区", sub =>
+				menu.Add(L.DrawCreateFence, () => chosen = CreateDesktop, isDefault: true);
+				menu.Add(L.DrawCreatePortalFence, () => chosen = CreatePortal);
+				menu.AddSubMenu(L.DrawCreateSmartFence, sub =>
 				{
 					foreach (var template in SmartTemplates.All)
 					{
 						sub.Add(template.Title, () => chosen = () => CreateSmartFence(template, bounds: bounds));
 					}
 					sub.AddSeparator();
-					sub.Add("自定义条件…", () => chosen = () => CreateSmartFence(null, bounds: bounds));
+					sub.Add(L.CustomConditions, () => chosen = () => CreateSmartFence(null, bounds: bounds));
 				});
 				if (_mouse != null)
 				{
@@ -2417,11 +2415,15 @@ internal sealed class FenceManager
 		var reasons = new List<string>();
 		if (IconOverlayHandlers.HasUnusedLoaded())
 		{
-			reasons.Add("取消勾选的角标处理程序：角标已不再显示，但已经载入的扩展要重启 MyDesktop 才会卸载");
+			reasons.Add(L.RestartReasonOverlays);
 		}
 		if (_startedWithHardware && !Settings.HardwareAcceleration)
 		{
-			reasons.Add("关掉了硬件加速：已改用 CPU 绘制，但显卡驱动已经占用的内存要重启 MyDesktop 才会释放");
+			reasons.Add(L.RestartReasonHardware);
+		}
+		if (L.Resolve(Settings.Language, App.LanguageArgument) != L.Current)
+		{
+			reasons.Add(L.RestartReasonLanguage);
 		}
 		return reasons;
 	}
@@ -2516,16 +2518,13 @@ internal sealed class FenceManager
 		{
 			return;
 		}
-		var message = $"把分区「{model.Title}」的外观应用到其他 {others.Count} 个分区？\n\n"
-				+ "会照搬背景颜色、不透明度、背景效果、边框、图标大小和是否显示图标名称；各分区的位置、大小、名称和里面的内容不变。\n\n"
-				+ "应用前会自动备份当前配置，可以在设置里恢复。";
-		if (MessageDialog.Show("外观应用到所有分区", message, "应用", "取消") != 0)
+		if (MessageDialog.Show(L.ApplyAppearanceTitle, L.ApplyAppearanceConfirm(model.Title, others.Count), L.Apply, L.Cancel) != 0)
 		{
 			return;
 		}
 		// 开着的不透明度对话框按取消处理，免得之后取消时把照搬来的不透明度改回去
 		CloseOpacityDialogs();
-		if (!SettingsBackup.CreateBefore(Settings, BackupReason.ApplyAppearance, "外观应用到所有分区", true))
+		if (!SettingsBackup.CreateBefore(Settings, BackupReason.ApplyAppearance, L.ApplyAppearanceTitle, true))
 		{
 			return;
 		}
@@ -2606,15 +2605,14 @@ internal sealed class FenceManager
 		catch (Exception ex)
 		{
 			Log.Warn($"读取配置文件失败：{file}", ex);
-			MessageDialog.Show("恢复配置", $"无法读取这个配置文件：{ex.Message}", "确定");
+			MessageDialog.Show(L.RestoreSettingsTitle, L.RestoreUnreadable(ex.Message), L.Ok);
 			return;
 		}
-		var message = "将用这份配置替换当前的全部分区和设置，程序会重新启动。\n\n当前配置会先自动备份一份，恢复错了可以再恢复回来。";
-		if (MessageDialog.Show("恢复配置", message, "恢复并重启", "取消") != 0)
+		if (MessageDialog.Show(L.RestoreSettingsTitle, L.RestoreConfirm, L.RestoreAndRestart, L.Cancel) != 0)
 		{
 			return;
 		}
-		if (!SettingsBackup.CreateBefore(Settings, BackupReason.Restore, "恢复配置", false))
+		if (!SettingsBackup.CreateBefore(Settings, BackupReason.Restore, L.RestoreSettingsTitle, false))
 		{
 			return;
 		}
@@ -2756,9 +2754,9 @@ internal sealed class FenceManager
 	public bool IsSettingsOpen => _settingsWindow != null;
 
 	/// <summary>
-	/// 打开设置窗口并切到指定的页（导航里的名称）。
+	/// 打开设置窗口并切到指定的页。
 	/// </summary>
-	public void ShowSettingsPage(string page)
+	public void ShowSettingsPage(SettingsPage page)
 	{
 		ShowSettings();
 		_settingsWindow?.ShowPage(page);
@@ -2769,7 +2767,7 @@ internal sealed class FenceManager
 	/// </summary>
 	public void ShowUpdateInSettings()
 	{
-		ShowSettingsPage("关于");
+		ShowSettingsPage(SettingsPage.About);
 		_ = Updater.CheckAsync(true);
 	}
 
@@ -2782,38 +2780,39 @@ internal sealed class FenceManager
 		bool autoStart = AutoStart.IsEnabled();
 		bool allLocked = AllLocked;
 		using var menu = new NativeMenu();
-		menu.Add("新建分区", () => CreateFence(editTitle: true));
-		menu.Add("新建文件夹映射分区…", () => CreatePortalFence());
-		menu.AddSubMenu("新建智能分区", sub =>
+		var language = L.Current;
+		menu.Add(L.MenuNewZone(language), () => CreateFence(editTitle: true));
+		menu.Add(L.MenuNewFolderZone(language), () => CreatePortalFence());
+		menu.AddSubMenu(L.NewSmartZone, sub =>
 		{
 			foreach (var template in SmartTemplates.All)
 			{
 				sub.Add(template.Title, () => CreateSmartFence(template));
 			}
 			sub.AddSeparator();
-			sub.Add("自定义条件…", () => CreateSmartFence(null));
+			sub.Add(L.CustomConditions, () => CreateSmartFence(null));
 		});
-		menu.Add("一键整理桌面…", Organizer.OrganizeInteractive);
+		menu.Add(L.MenuTidyUp(language), Organizer.OrganizeInteractive);
 		menu.AddSeparator();
-		menu.AddSubMenu("双击桌面隐藏", sub =>
+		menu.AddSubMenu(L.MenuDoubleClickToHide(language), sub =>
 		{
 			foreach (var target in Enum.GetValues<HideTarget>())
 			{
 				sub.Add(target.DisplayName(), () => SetDoubleClickTarget(target), isChecked: Settings.DoubleClickTarget == target, radio: true);
 			}
 		}, enabled: Settings.DoubleClickToHide);
-		menu.Add("隐私模式", () => SetPrivacyMode(!Settings.PrivacyMode), isChecked: Settings.PrivacyMode);
-		menu.Add("锁定所有分区", () => SetAllLocked(!allLocked), isChecked: allLocked, enabled: _windows.Count > 0);
-		menu.Add("重置分区位置", ResetFencePositions, enabled: _windows.Count > 0);
+		menu.Add(L.MenuPrivacyMode(language), () => SetPrivacyMode(!Settings.PrivacyMode), isChecked: Settings.PrivacyMode);
+		menu.Add(L.LockAllZones, () => SetAllLocked(!allLocked), isChecked: allLocked, enabled: _windows.Count > 0);
+		menu.Add(L.ResetZonePositions, ResetFencePositions, enabled: _windows.Count > 0);
 		menu.AddSeparator();
-		menu.Add("设置…", ShowSettings, isDefault: true);
-		menu.Add("开机自动启动", () => SetAutoStart(!autoStart), isChecked: autoStart);
+		menu.Add(L.MenuSettings(language), ShowSettings, isDefault: true);
+		menu.Add(L.StartWithWindows, () => SetAutoStart(!autoStart), isChecked: autoStart);
 		if (!StoreEdition.IsStore)
 		{
-			menu.Add("检查更新…", ShowUpdateInSettings);
+			menu.Add(L.CheckForUpdates, ShowUpdateInSettings);
 		}
 		menu.AddSeparator();
-		menu.Add("退出", App.Current.ExitApp);
+		menu.Add(L.Exit, App.Current.ExitApp);
 		menu.Show(_tray.Handle, point);
 	}
 
@@ -2830,7 +2829,7 @@ internal sealed class FenceManager
 		catch (Exception ex)
 		{
 			Log.Warn("设置开机自启失败", ex);
-			MessageDialog.Show("开机自动启动", $"设置失败：{ex.Message}", "确定");
+			MessageDialog.Show(L.StartWithWindows, L.AutoStartFailed(ex.Message), L.Ok);
 			return false;
 		}
 	}
@@ -2924,8 +2923,7 @@ internal sealed class FenceManager
 			{
 				return true;
 			}
-			var stored = PasswordDialog.AskNew("设置分区密码",
-					"上了密码锁的分区要输入这个密码才显示里面的图标，卷起或鼠标离开后自动重新锁上。所有分区共用这一个密码，可以在设置的「隐私模式」页修改，也可以改用 Windows Hello 解锁。", null);
+			var stored = PasswordDialog.AskNew(L.SetFencePasswordTitle, L.SetFencePasswordFirst, null);
 			if (stored == null)
 			{
 				return false;
@@ -2941,7 +2939,7 @@ internal sealed class FenceManager
 			return true;
 		}
 		Log.Warn($"上密码锁失败：解锁方式是 Windows Hello，但{WindowsHello.Describe(availability)}，也没有备用密码");
-		MessageDialog.Show("没法上锁", $"解锁方式选的是 Windows Hello，但{WindowsHello.Describe(availability)}，也没有设备用密码，上了锁就打不开了。\n\n可以在 Windows 设置里设置 Windows Hello，或者在 MyDesktop 设置的「隐私模式」页改用密码解锁、设一个备用密码。", "确定");
+		MessageDialog.Show(L.CannotLockTitle, L.CannotLockNoHello(WindowsHello.Describe(availability)), L.Ok);
 		return false;
 	}
 
@@ -3062,9 +3060,9 @@ internal sealed class FenceManager
 		Log.Warn($"Windows Hello 用不了：{reason}；{(Settings.FenceLockPassword != null ? "改用备用密码" : "没有备用密码")}");
 		if (Settings.FenceLockPassword is string stored)
 		{
-			return PasswordDialog.Verify(title, $"Windows Hello 现在用不了（{reason}），请输入备用密码。", stored);
+			return PasswordDialog.Verify(title, L.HelloFallbackToPassword(reason), stored);
 		}
-		MessageDialog.Show(title, $"Windows Hello 现在用不了：{reason}。\n\n设置好 Windows Hello 后再试；或者在 MyDesktop 设置的「隐私模式」页设一个备用密码，用密码解锁。", "确定");
+		MessageDialog.Show(title, L.HelloUnavailableNoPassword(reason), L.Ok);
 		return false;
 	}
 
@@ -3076,7 +3074,7 @@ internal sealed class FenceManager
 		var (work, scale) = GetMonitorWorkArea(MonitorFromPoint(NativeMethods.GetCursorPos(), MONITOR_DEFAULTTONEAREST));
 		var owner = new Window
 		{
-			Title = "MyDesktop",
+			Title = L.ProductName,
 			WindowStyle = WindowStyle.None,
 			AllowsTransparency = true,
 			Background = Brushes.Transparent,
@@ -3108,10 +3106,10 @@ internal sealed class FenceManager
 				var availability = await WindowsHello.CheckAvailabilityAsync();
 				if (availability != WindowsHello.Availability.Available)
 				{
-					MessageDialog.Show("Windows Hello 用不了", $"{WindowsHello.Describe(availability)}。可以在 Windows 设置 → 账户 → 登录选项里设置 PIN、指纹或人脸。", "确定");
+					MessageDialog.Show(L.HelloUnavailableTitle, L.HelloSetupHint(WindowsHello.Describe(availability)), L.Ok);
 					return false;
 				}
-				var result = await WindowsHello.RequestVerificationAsync(owner, "验证一次，之后分区密码锁用 Windows Hello 解锁");
+				var result = await WindowsHello.RequestVerificationAsync(owner, L.HelloVerifyToSwitch);
 				if (result != WindowsHello.Result.Verified)
 				{
 					Log.Info($"改用 Windows Hello 解锁未完成：{WindowsHello.Describe(result)}");
@@ -3137,10 +3135,8 @@ internal sealed class FenceManager
 	public bool ChangeFenceLockPassword()
 	{
 		bool change = Settings.FenceLockPassword != null;
-		var stored = PasswordDialog.AskNew(change ? "修改分区密码" : "设置分区密码",
-				Settings.FenceLockMethod == FenceLockMethod.WindowsHello
-						? "解锁方式是 Windows Hello，这个密码在 Hello 用不了时备用。所有分区共用这一个密码。"
-						: "上了密码锁的分区要输入这个密码才显示里面的图标。所有分区共用这一个密码。", Settings.FenceLockPassword);
+		var stored = PasswordDialog.AskNew(change ? L.ChangeFencePasswordTitle : L.SetFencePasswordTitle,
+				Settings.FenceLockMethod == FenceLockMethod.WindowsHello ? L.FencePasswordBackup : L.FencePasswordMain, Settings.FenceLockPassword);
 		if (stored == null)
 		{
 			return false;
@@ -3158,7 +3154,7 @@ internal sealed class FenceManager
 	{
 		bool hello = Settings.FenceLockMethod == FenceLockMethod.WindowsHello;
 		if (Settings.FenceLockPassword is not string stored
-				|| !PasswordDialog.Verify("清除分区密码", hello ? "输入当前密码。清除后 Windows Hello 用不了时就没有备用的解锁办法了。" : "输入当前密码。清除后所有分区的密码锁一起取消。", stored))
+				|| !PasswordDialog.Verify(L.ClearFencePasswordTitle, L.ClearFencePasswordMessage(hello), stored))
 		{
 			return false;
 		}
@@ -3326,22 +3322,18 @@ internal sealed class FenceManager
 		// 上了密码锁的分区里的图标不进搜索（解锁着也不进：速览不经过分区本身，没法跟着它重新锁上）
 		foreach (var window in _windows.Where(w => !w.Model.IsPortal && !w.Model.PasswordLocked))
 		{
-			entries.AddRange(window.Items.Select(item => new SearchWindow.Entry(item, $"分区：{window.Model.Title}", PrivacyArea.DesktopFences)));
+			entries.AddRange(window.Items.Select(item => new SearchWindow.Entry(item, L.SearchSourceFence(window.Model.Title), PrivacyArea.DesktopFences)));
 		}
 		if (_takeover != null)
 		{
-			entries.AddRange(_takeover.LooseItems.Select(item => new SearchWindow.Entry(item, "桌面", PrivacyArea.DesktopIcons)));
+			entries.AddRange(_takeover.LooseItems.Select(item => new SearchWindow.Entry(item, L.SearchSourceDesktop, PrivacyArea.DesktopIcons)));
 		}
 		return entries;
 	}
 
 	void ShowWelcome()
 	{
-		var message = "MyDesktop 用分区把桌面上的图标分门别类地收纳起来。\n\n"
-				+ "要现在按文件类型一键整理桌面吗？整理只是把图标归入各个分区，文件仍留在桌面文件夹里，不会被移动；随时可以把图标拖回桌面。\n\n"
-				+ (AutoStart.StoreEnabledByDefault ? "已开启开机自动启动。不需要的话，右键托盘图标，取消勾选「开机自动启动」。\n\n" : string.Empty)
-				+ "小提示：双击桌面空白处可以隐藏/显示所有图标和分区；右键托盘图标可以新建分区或打开设置。";
-		int choice = MessageDialog.Show("欢迎使用 MyDesktop", message, "一键整理桌面", "先创建一个空分区", "稍后");
+		int choice = MessageDialog.Show(L.WelcomeTitle, L.WelcomeMessage(AutoStart.StoreEnabledByDefault), L.WelcomeTidyUp, L.WelcomeEmptyZone, L.Later);
 		if (choice == 0)
 		{
 			Organizer.OrganizeInteractive();
@@ -3352,7 +3344,7 @@ internal sealed class FenceManager
 		}
 		else
 		{
-			_tray?.ShowBalloon("MyDesktop 已在后台运行", "右键托盘图标可以新建分区或打开设置。");
+			_tray?.ShowBalloon(L.RunningInBackgroundTitle, L.RunningInBackgroundText);
 		}
 	}
 
@@ -3363,7 +3355,9 @@ internal sealed class FenceManager
 	/// <summary>
 	/// 升级上来的配置第一次启动时补上快捷方式分类规则，插在「快捷方式」规则前面，用户原有的规则、顺序和内容都不动；
 	/// 同名的、同一类别已经有规则的跳过。找不到名为「快捷方式」的规则（删了或改了名）时不插，不猜位置。
-	/// 只做一次（CategoryRulesMigrated），之后用户删掉这几条也不再加回来。新装的默认规则里已经有，直接记为做过。
+	/// 只做一次（CategoryRulesMigrated），之后用户删掉这几条也不再加回来。
+	/// 新装第一次启动时配置里的默认规则还不含按类别的规则（属性初始化不读分类表），在这里按分类表换成完整的默认规则。
+	/// 类别名按分类表选（ShortcutCategories.DefaultRuleCategories）：表不存在时升级补规则用中文（按名为「快捷方式」的规则探测，只针对中文旧配置），新装用界面语言。
 	/// </summary>
 	void MigrateCategoryRules(bool firstRun)
 	{
@@ -3373,8 +3367,21 @@ internal sealed class FenceManager
 		}
 		Settings.CategoryRulesMigrated = true;
 		SaveSoon();
+		List<string> categories;
+		try
+		{
+			categories = ShortcutCategories.DefaultRuleCategories(firstRun ? L.Current : UiLanguage.Chinese);
+		}
+		catch (InvalidDataException ex)
+		{
+			// 启动不能因此中断；分类表的问题一键整理前会提示，修好后可以在设置「整理规则」页「添加分类规则」补上
+			Log.Warn("补快捷方式分类规则：分类表读不出来，这次不补按类别的规则", ex);
+			return;
+		}
 		if (firstRun)
 		{
+			Settings.Rules = OrganizeRule.CreateDefaults(categories);
+			Log.Info($"新装：默认整理规则按分类表加上类别 {(categories.Count > 0 ? string.Join("、", categories) : "无")}");
 			return;
 		}
 		var rules = Settings.Rules;
@@ -3383,10 +3390,10 @@ internal sealed class FenceManager
 		int index = rules.FindIndex(r => !r.IsFallback && r.Name == "快捷方式");
 		if (index < 0)
 		{
-			Log.Info($"补快捷方式分类规则：没有名为「快捷方式」的规则（可能删了或改了名），不插入 {string.Join("、", OrganizeRule.DefaultShortcutCategories.Keys)}");
+			Log.Info($"补快捷方式分类规则：没有名为「快捷方式」的规则（可能删了或改了名），不插入 {string.Join("、", categories)}");
 			return;
 		}
-		foreach (var category in OrganizeRule.DefaultShortcutCategories.Keys)
+		foreach (var category in categories)
 		{
 			if (rules.Any(r => r.Name == category || string.Equals(r.ShortcutCategory.Trim(), category, StringComparison.OrdinalIgnoreCase)))
 			{
@@ -3411,7 +3418,7 @@ internal sealed class FenceManager
 		}
 		if (upgraded)
 		{
-			_dispatcher.InvokeAsync(() => _tray?.ShowBalloon($"MyDesktop 已更新到 {current.ToString(3)}", "新版本已安装完成，分区和设置保持不变。"), DispatcherPriority.Background);
+			_dispatcher.InvokeAsync(() => _tray?.ShowBalloon(L.UpdatedTitle(current.ToString(3)), L.UpdatedText), DispatcherPriority.Background);
 		}
 	}
 
@@ -3427,7 +3434,7 @@ internal sealed class FenceManager
 		}
 		Settings.ElevatedNoticeShown = true;
 		SaveSoon();
-		_dispatcher.InvokeAsync(() => _tray?.ShowBalloon("MyDesktop 正以管理员身份运行", "图标右键菜单会缺少火绒、WinRAR 等部分软件的菜单项。以普通权限启动即可恢复。"),
+		_dispatcher.InvokeAsync(() => _tray?.ShowBalloon(L.ElevatedTitle, L.ElevatedText),
 				DispatcherPriority.Background);
 	}
 
@@ -3450,8 +3457,7 @@ internal sealed class FenceManager
 		}
 		Settings.RuntimeNoticeDate = today;
 		SaveSoon();
-		_dispatcher.InvokeAsync(() => _tray?.ShowBalloon(".NET 运行时版本过旧",
-				$"MyDesktop 正在用 .NET 桌面运行时 {current.ToString(3)}，建议更新到 {MinimumRuntime.ToString(3)} 或更新版本。点击此处下载。",
+		_dispatcher.InvokeAsync(() => _tray?.ShowBalloon(L.RuntimeOutdatedTitle, L.RuntimeOutdatedText(current.ToString(3), MinimumRuntime.ToString(3)),
 				OpenRuntimeDownload), DispatcherPriority.Background);
 	}
 
@@ -3465,7 +3471,7 @@ internal sealed class FenceManager
 		catch (Exception ex)
 		{
 			Log.Warn("打开 .NET 运行时下载链接失败", ex);
-			MessageDialog.Show(".NET 运行时版本过旧", $"没能打开浏览器，请手动打开下面的链接下载：\n\n{RuntimeDownloadUrl}", "确定");
+			MessageDialog.Show(L.RuntimeOutdatedTitle, L.BrowserOpenFailed(RuntimeDownloadUrl), L.Ok);
 		}
 	}
 
@@ -4143,7 +4149,7 @@ internal sealed class FenceManager
 		{
 			return true;
 		}
-		MessageDialog.Show(title, "桌面上的图标请直接拖进普通分区收纳，不需要映射桌面文件夹。", "确定");
+		MessageDialog.Show(title, L.NoDesktopPortal, L.Ok);
 		return false;
 	}
 

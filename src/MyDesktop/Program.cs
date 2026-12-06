@@ -1,4 +1,5 @@
 using MyDesktop.Core;
+using MyDesktop.Services;
 
 namespace MyDesktop;
 
@@ -19,6 +20,8 @@ internal static class Program
 		if (args.Contains(DesktopMenuServer.Argument, StringComparer.OrdinalIgnoreCase))
 		{
 			Log.Init(AppPaths.DataDir);
+			// 主程序没在运行时菜单按配置里的语言显示；在运行时每次弹菜单都按主程序当时的语言（见 DesktopMenuServer.MenuLanguage）
+			L.Init(L.Resolve(SettingsStore.ReadLanguage(), null));
 			DesktopMenuServer.Run();
 			return;
 		}

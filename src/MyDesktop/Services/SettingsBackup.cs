@@ -25,15 +25,7 @@ public sealed record BackupEntry(string File, DateTime Time, BackupReason Reason
 {
 	public string TimeText => Time.ToString("yyyy-MM-dd HH:mm:ss");
 
-	public string ReasonText => Reason switch
-	{
-		BackupReason.Manual => "手动备份",
-		BackupReason.Organize => "一键整理前自动备份",
-		BackupReason.DeleteFence => "删除分区前自动备份",
-		BackupReason.Restore => "恢复配置前自动备份",
-		BackupReason.ApplyAppearance => "外观应用到所有分区前自动备份",
-		BackupReason.ResetAll => "恢复全部默认设置前自动备份",
-	};
+	public string ReasonText => L.BackupReasonText(Reason);
 }
 
 /// <summary>
@@ -55,7 +47,7 @@ internal static class SettingsBackup
 		{
 			return true;
 		}
-		MessageDialog.Show("备份配置", $"备份当前配置失败：{ex.Message}\n\n请检查数据目录 {Folder} 是否可写。", "确定");
+		MessageDialog.Show(L.BackupTitle, L.BackupFailed(ex.Message, Folder), L.Ok);
 		return false;
 	}
 
@@ -72,10 +64,9 @@ internal static class SettingsBackup
 		}
 		if (canContinue)
 		{
-			return MessageDialog.Show(title, $"自动备份当前配置失败：{ex.Message}\n\n继续的话，这次操作之前没有备份可以恢复。", "不备份，继续", "取消") == 0;
+			return MessageDialog.Show(title, L.AutoBackupFailedContinue(ex.Message), L.ContinueWithoutBackup, L.Cancel) == 0;
 		}
-		MessageDialog.Show(title, $"自动备份当前配置失败，为了安全这次没有继续：{ex.Message}\n\n"
-				+ $"可以检查数据目录 {Folder} 是否可写，或先在设置 →「备份」里用「导出当前配置」另存一份。", "确定");
+		MessageDialog.Show(title, L.AutoBackupFailedStopped(ex.Message, Folder), L.Ok);
 		return false;
 	}
 

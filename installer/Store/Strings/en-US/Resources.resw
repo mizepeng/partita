@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 商店版清单（installer\Store\AppxManifest.xml）里 ms-resource: 引用的文字，en-US、zh-CN 两份的键要一致（tools\Check-I18n.ps1 会检查）。
+	AppDisplayName 必须是 Partner Center 里给这个应用保留了的名字 -->
+<root>
+	<resheader name="resmimetype">
+		<value>text/microsoft-resx</value>
+	</resheader>
+	<resheader name="version">
+		<value>2.0</value>
+	</resheader>
+	<resheader name="reader">
+		<value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+	</resheader>
+	<resheader name="writer">
+		<value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+	</resheader>
+	<data name="AppDisplayName" xml:space="preserve">
+		<value>Partita</value>
+	</data>
+	<data name="AppDescription" xml:space="preserve">
+		<value>Desktop zones for Windows 11</value>
+	</data>
+	<data name="StartupTaskDisplayName" xml:space="preserve">
+		<value>Partita</value>
+	</data>
+</root>

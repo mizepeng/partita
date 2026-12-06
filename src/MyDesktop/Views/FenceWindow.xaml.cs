@@ -259,7 +259,7 @@ internal partial class FenceWindow : Window
 
 		public string Title => window.Model.Title;
 
-		public string ToolTipText => $"{window.Model.Title}\n按住 Shift 拖动标签可以调整顺序，拖出标题栏就拆成独立分区";
+		public string ToolTipText => L.TabToolTip(window.Model.Title);
 
 		public string VerticalTitle => ToVerticalText(window.Model.Title);
 
@@ -280,7 +280,7 @@ internal partial class FenceWindow : Window
 
 		public string LockGlyph => window.IsLockedAway ? "\uE72E" : "\uE785";
 
-		public string LockToolTip => window.IsLockedAway ? "验证后显示内容" : "立即锁上";
+		public string LockToolTip => L.LockToolTip(window.IsLockedAway);
 
 		/// <summary>
 		/// 这个分区的密码锁状态变了，原地刷新对应标签上的锁图标，不重建整条标签。
@@ -956,7 +956,7 @@ internal partial class FenceWindow : Window
 			GridHintText.Inlines.Add(HintRun(columns.ToString(), columnsFit && !allFit));
 			GridHintText.Inlines.Add(new Run(" × "));
 		}
-		GridHintText.Inlines.Add(HintRun(list ? $"{rows} 行" : rows.ToString(), rowsFit && !allFit));
+		GridHintText.Inlines.Add(HintRun(list ? L.GridHintRows(rows) : rows.ToString(), rowsFit && !allFit));
 		GridHint.Visibility = Visibility.Visible;
 	}
 
@@ -1686,7 +1686,7 @@ internal partial class FenceWindow : Window
 		var edge = Model.RollEdge;
 		ApplyTitlePlacement(edge);
 		RollButton.Content = Model.RolledUp ? "" : "";
-		RollButton.ToolTip = Model.RolledUp ? "固定展开" : "卷起";
+		RollButton.ToolTip = L.RollToolTip(Model.RolledUp);
 		double radius = Math.Max(0, Radius - 1);
 		TitleBar.CornerRadius = collapsed ? new CornerRadius(radius) : edge switch
 		{
@@ -2404,8 +2404,8 @@ internal partial class FenceWindow : Window
 	(double Date, double Type, double Size) AutoDetailsWidths()
 	{
 		var typeface = new Typeface(FontFamily, FontStyle, FontWeight, FontStretch);
-		var text = new FormattedText("2026/12/28 23:59", CultureInfo.CurrentCulture, FlowDirection.LeftToRight, typeface, FontSize, Brushes.Black,
-				VisualTreeHelper.GetDpi(this).PixelsPerDip);
+		var text = new FormattedText(FenceItem.FormatModified(new DateTime(2026, 12, 28, 23, 59, 0)), CultureInfo.CurrentCulture, FlowDirection.LeftToRight, typeface, FontSize,
+				Brushes.Black, VisualTreeHelper.GetDpi(this).PixelsPerDip);
 		// 左边距 12（DetailsInfoText），右边再留 8，免得紧贴下一列
 		double date = Math.Ceiling(12 + text.WidthIncludingTrailingWhitespace + 8);
 		double scale = FontSize / 12;
@@ -2641,7 +2641,7 @@ internal partial class FenceWindow : Window
 		FilterButton.Visibility = Model.IsPortal && !IsLockedAway ? Visibility.Visible : Visibility.Collapsed;
 		LockButton.Visibility = Model.PasswordLocked && !tabbed ? Visibility.Visible : Visibility.Collapsed;
 		LockButton.Content = IsLockedAway ? "\uE72E" : "\uE785";
-		LockButton.ToolTip = IsLockedAway ? "验证后显示内容" : "立即锁上";
+		LockButton.ToolTip = L.LockToolTip(IsLockedAway);
 		// 竖放的标题栏整体转了 90°，锁图标转回来保持正立
 		LockButton.LayoutTransform = _titleEdge is RollEdge.Left or RollEdge.Right ? new RotateTransform(-90) : Transform.Identity;
 		bool portal = Model.IsPortal && !tabbed;
@@ -3124,11 +3124,11 @@ internal partial class FenceWindow : Window
 		}
 		ApplyCutState();
 		ApplyHighlights();
-		EmptyHint.Text = loaded > 0 && _filter.Length > 0 ? $"没有名称匹配「{FilterBox.Text.Trim()}」的项目"
-				: IsDesktopFence ? "把桌面图标拖到这里"
-				: !_folderExisted ? $"文件夹不存在\n{CurrentFolder}"
-				: ActiveSmart != null ? "没有符合条件的文件"
-				: "拖放文件到这里";
+		EmptyHint.Text = loaded > 0 && _filter.Length > 0 ? L.EmptyNoFilterMatch(FilterBox.Text.Trim())
+				: IsDesktopFence ? L.EmptyDesktopFence
+				: !_folderExisted ? L.EmptyFolderMissing(CurrentFolder)
+				: ActiveSmart != null ? L.EmptySmartFence
+				: L.EmptyFolderFence;
 		EmptyHint.Visibility = fresh.Count == 0 && !IsLockedAway ? Visibility.Visible : Visibility.Collapsed;
 	}
 
@@ -4315,20 +4315,20 @@ internal partial class FenceWindow : Window
 		var separator = ExtraMenuItem.Separator;
 		var items = new List<ExtraMenuItem>
 		{
-			new("新建", Children:
+			new(L.MenuNew, Children:
 			[
-				new("分区", () => _manager.CreateFence(near: this, editTitle: true)),
-				new("文件夹映射分区…", () => _manager.CreatePortalFence(this)),
-				new("智能分区", Children: _manager.SmartFenceMenuItems(this, null)),
+				new(L.MenuNewFenceShort, () => _manager.CreateFence(near: this, editTitle: true)),
+				new(L.MenuNewPortalFence, () => _manager.CreatePortalFence(this)),
+				new(L.MenuNewSmartFenceShort, Children: _manager.SmartFenceMenuItems(this, null)),
 			]),
 			separator,
 		};
 		if (!inShellMenu)
 		{
-			items.Add(new("粘贴\tCtrl+V", PasteFromClipboard, Enabled: folderExists && !IsLockedAway && ItemOps.ClipboardHasFiles()));
-			items.Add(new("新建文件夹", NewFolder, Enabled: folderExists && !IsLockedAway));
+			items.Add(new(L.MenuPaste, PasteFromClipboard, Enabled: folderExists && !IsLockedAway && ItemOps.ClipboardHasFiles()));
+			items.Add(new(L.MenuNewFolder, NewFolder, Enabled: folderExists && !IsLockedAway));
 		}
-		items.Add(new("刷新\tF5", RefreshByUser));
+		items.Add(new(L.MenuRefresh, RefreshByUser));
 		items.Add(separator);
 
 		bool free = Model.FreeLayout;
@@ -4337,26 +4337,26 @@ internal partial class FenceWindow : Window
 				.Select(field => new ExtraMenuItem(field.DisplayName(), () => SetSort(field, Model.SortDescending), Checked: !free && Model.SortBy == field, Radio: true))
 				.ToList();
 		// 自由摆放只在图标视图里起作用，选了它会切到图标视图
-		sort.Add(new("自由摆放（可以留空格）", SetFreeLayout, Checked: free, Radio: true));
+		sort.Add(new(L.MenuFreeLayout, SetFreeLayout, Checked: free, Radio: true));
 		sort.Add(separator);
-		sort.Add(new("递增", () => SetSort(Model.SortBy, false), Checked: !Model.SortDescending, Radio: true, Enabled: !custom));
-		sort.Add(new("递减", () => SetSort(Model.SortBy, true), Checked: Model.SortDescending, Radio: true, Enabled: !custom));
+		sort.Add(new(L.MenuAscending, () => SetSort(Model.SortBy, false), Checked: !Model.SortDescending, Radio: true, Enabled: !custom));
+		sort.Add(new(L.MenuDescending, () => SetSort(Model.SortBy, true), Checked: Model.SortDescending, Radio: true, Enabled: !custom));
 		if (free)
 		{
 			sort.Add(separator);
-			sort.Add(new("去掉空格，重新排紧", CompactFreeLayout, Enabled: Model.FreeCells.Count > 0));
+			sort.Add(new(L.MenuCompactLayout, CompactFreeLayout, Enabled: Model.FreeCells.Count > 0));
 		}
-		items.Add(new("排序方式", Children: sort));
+		items.Add(new(L.MenuSortBy, Children: sort));
 
 		var view = Enum.GetValues<IconSizeMode>()
 				.Select(size => new ExtraMenuItem(size.DisplayName(), () => SetView(FenceView.Icons, size), Checked: Model.View == FenceView.Icons && EffectiveIconSize == size, Radio: true))
 				.ToList();
-		view.Add(new("列表", () => SetView(FenceView.List, Model.IconSize), Checked: Model.View == FenceView.List, Radio: true));
-		view.Add(new("详细信息", () => SetView(FenceView.Details, Model.IconSize), Checked: Model.View == FenceView.Details, Radio: true));
+		view.Add(new(L.MenuList, () => SetView(FenceView.List, Model.IconSize), Checked: Model.View == FenceView.List, Radio: true));
+		view.Add(new(L.MenuDetails, () => SetView(FenceView.Details, Model.IconSize), Checked: Model.View == FenceView.Details, Radio: true));
 		view.Add(separator);
 		// 上面选了图标大小就是单独设置，勾上这一项清掉，改回跟随设置里的默认图标大小
-		view.Add(new("图标大小跟随全局", () => SetView(Model.View, null), Checked: Model.IconSize == null));
-		items.Add(new("查看", Children: view));
+		view.Add(new(L.MenuIconSizeFollowGlobal, () => SetView(Model.View, null), Checked: Model.IconSize == null));
+		items.Add(new(L.MenuView, Children: view));
 
 		// 颜色、不透明度、背景效果、边框、图标名称都收进「外观」
 		var appearance = new List<ExtraMenuItem>();
@@ -4365,17 +4365,17 @@ internal partial class FenceWindow : Window
 						Checked: string.Equals(Model.Color, preset.Hex, StringComparison.OrdinalIgnoreCase), Radio: true))
 				.ToList();
 		colors.Add(separator);
-		colors.Add(new("自定义颜色…", PickCustomColor));
-		colors.Add(new("跟随全局", () => SetColor(null), Checked: Model.Color == null, Radio: true));
-		appearance.Add(new("背景颜色", Children: colors));
+		colors.Add(new(L.MenuCustomColor, PickCustomColor));
+		colors.Add(new(L.MenuFollowGlobal, () => SetColor(null), Checked: Model.Color == null, Radio: true));
+		appearance.Add(new(L.MenuBackgroundColor, Children: colors));
 
 		// 单独设置的不透明度在对话框里用滑块精确调整；以前的预设档存的就是对应的小数（如 25% 存成 0.25），滑块直接显示成同样的百分比
 		double opacityPercent = Math.Round(Math.Clamp(Model.Opacity ?? Settings.DefaultOpacity, 0, 1) * 100);
-		appearance.Add(new("不透明度", Children:
+		appearance.Add(new(L.MenuOpacity, Children:
 		[
-			new($"调整…（当前 {opacityPercent:0}%）", PickOpacity, Checked: Model.Opacity != null, Radio: true),
+			new(L.MenuAdjustOpacity(opacityPercent), PickOpacity, Checked: Model.Opacity != null, Radio: true),
 			separator,
-			new("跟随全局", () =>
+			new(L.MenuFollowGlobal, () =>
 			{
 				CloseOpacityDialog();
 				SetOpacity(null);
@@ -4386,88 +4386,88 @@ internal partial class FenceWindow : Window
 				.Select(effect => new ExtraMenuItem(effect.DisplayName(), () => SetBackground(effect), Checked: Model.Background == effect, Radio: true))
 				.ToList();
 		effects.Add(separator);
-		effects.Add(new("跟随全局", () => SetBackground(null), Checked: Model.Background == null, Radio: true));
-		appearance.Add(new("背景效果", Children: effects));
+		effects.Add(new(L.MenuFollowGlobal, () => SetBackground(null), Checked: Model.Background == null, Radio: true));
+		appearance.Add(new(L.MenuBackgroundEffect, Children: effects));
 
-		appearance.Add(new("边框", Children:
+		appearance.Add(new(L.MenuBorder, Children:
 		[
-			new("显示", () => SetBorder(true), Checked: Model.Border == true, Radio: true),
-			new("不显示", () => SetBorder(false), Checked: Model.Border == false, Radio: true),
+			new(L.MenuShow, () => SetBorder(true), Checked: Model.Border == true, Radio: true),
+			new(L.MenuHide, () => SetBorder(false), Checked: Model.Border == false, Radio: true),
 			separator,
-			new("跟随全局", () => SetBorder(null), Checked: Model.Border == null, Radio: true),
+			new(L.MenuFollowGlobal, () => SetBorder(null), Checked: Model.Border == null, Radio: true),
 		]));
 		// 只在图标视图里起作用；列表、详细信息视图总是显示名称
-		appearance.Add(new("图标名称", Children:
+		appearance.Add(new(L.MenuIconNames, Children:
 		[
-			new("显示", () => SetShowIconNames(true), Checked: Model.ShowIconNames == true, Radio: true),
-			new("不显示", () => SetShowIconNames(false), Checked: Model.ShowIconNames == false, Radio: true),
+			new(L.MenuShow, () => SetShowIconNames(true), Checked: Model.ShowIconNames == true, Radio: true),
+			new(L.MenuHide, () => SetShowIconNames(false), Checked: Model.ShowIconNames == false, Radio: true),
 			separator,
-			new("跟随全局", () => SetShowIconNames(null), Checked: Model.ShowIconNames == null, Radio: true),
+			new(L.MenuFollowGlobal, () => SetShowIconNames(null), Checked: Model.ShowIconNames == null, Radio: true),
 		]));
 		appearance.Add(separator);
-		appearance.Add(new("应用到所有分区…", () => _manager.ApplyAppearanceToAll(this), Enabled: Settings.Fences.Count > 1));
-		items.Add(new("外观", Children: appearance));
+		appearance.Add(new(L.MenuApplyToAll, () => _manager.ApplyAppearanceToAll(this), Enabled: Settings.Fences.Count > 1));
+		items.Add(new(L.MenuAppearance, Children: appearance));
 		items.Add(separator);
-		items.Add(new("重命名分区", BeginTitleEdit));
+		items.Add(new(L.MenuRenameFence, BeginTitleEdit));
 		var tabs = _manager.TabsOf(this);
 		if (tabs.Count > 1)
 		{
 			int index = tabs.IndexOf(this);
 			bool vertical = _titleEdge is RollEdge.Left or RollEdge.Right;
-			items.Add(new("标签页", Children:
+			items.Add(new(L.MenuTabs, Children:
 			[
-				new(vertical ? "上移" : "左移", () => _manager.MoveTab(this, index - 1), Enabled: !Model.Locked && index > 0),
-				new(vertical ? "下移" : "右移", () => _manager.MoveTab(this, index + 1), Enabled: !Model.Locked && index < tabs.Count - 1),
+				new(L.MenuMoveTabBack(vertical), () => _manager.MoveTab(this, index - 1), Enabled: !Model.Locked && index > 0),
+				new(L.MenuMoveTabForward(vertical), () => _manager.MoveTab(this, index + 1), Enabled: !Model.Locked && index < tabs.Count - 1),
 				separator,
-				new("拆分为独立分区", () => _manager.DetachTab(this, null), Enabled: !Model.Locked),
+				new(L.MenuDetachTab, () => _manager.DetachTab(this, null), Enabled: !Model.Locked),
 			]));
 		}
-		items.Add(new(Model.RolledUp ? "展开分区" : "卷起分区", ToggleRollUp));
+		items.Add(new(L.MenuRollUp(Model.RolledUp), ToggleRollUp));
 		// 卷起方向、卷起后自动隐藏、标题栏收进「卷起与标题栏」
 		var edges = new List<ExtraMenuItem>
 		{
-			new("自动（按贴着的屏幕边）", () => SetRollDirection(null), Checked: Model.RollDirection == null, Radio: true),
+			new(L.MenuRollAuto, () => SetRollDirection(null), Checked: Model.RollDirection == null, Radio: true),
 			separator,
 		};
 		edges.AddRange(Enum.GetValues<RollEdge>().Select(edge => new ExtraMenuItem(edge.DisplayName(), () => SetRollDirection(edge), Checked: Model.RollDirection == edge, Radio: true)));
-		var roll = new List<ExtraMenuItem> { new("卷起方向", Children: edges) };
+		var roll = new List<ExtraMenuItem> { new(L.MenuRollDirection, Children: edges) };
 		// 隐藏了标题栏的分区卷起后总是藏起来，这一项不起作用
-		roll.Add(new(ShowsTitleBar ? "卷起后自动隐藏标题栏" : "卷起后自动隐藏标题栏（不显示标题栏时不可用）", Enabled: ShowsTitleBar, Children:
+		roll.Add(new(ShowsTitleBar ? L.MenuAutoHideTitleBar : L.MenuAutoHideTitleBarUnavailable, Enabled: ShowsTitleBar, Children:
 		[
-			new("开启", () => SetAutoHide(true), Checked: Model.AutoHide == true, Radio: true),
-			new("关闭", () => SetAutoHide(false), Checked: Model.AutoHide == false, Radio: true),
+			new(L.MenuOn, () => SetAutoHide(true), Checked: Model.AutoHide == true, Radio: true),
+			new(L.MenuOff, () => SetAutoHide(false), Checked: Model.AutoHide == false, Radio: true),
 			separator,
-			new(Settings.AutoHide ? "跟随全局（开启）" : "跟随全局（关闭）", () => SetAutoHide(null), Checked: Model.AutoHide == null, Radio: true),
+			new(L.MenuFollowGlobalState(Settings.AutoHide), () => SetAutoHide(null), Checked: Model.AutoHide == null, Radio: true),
 		]));
-		roll.Add(new("标题栏", Children:
+		roll.Add(new(L.MenuTitleBar, Children:
 		[
-			new("显示", () => SetShowTitleBar(true), Checked: Model.ShowTitleBar == true, Radio: true),
-			new("隐藏（按住 Alt 拖动分区）", () => SetShowTitleBar(false), Checked: Model.ShowTitleBar == false, Radio: true),
+			new(L.MenuShow, () => SetShowTitleBar(true), Checked: Model.ShowTitleBar == true, Radio: true),
+			new(L.MenuTitleBarHidden, () => SetShowTitleBar(false), Checked: Model.ShowTitleBar == false, Radio: true),
 			separator,
-			new(Settings.ShowTitleBars ? "跟随全局（显示）" : "跟随全局（隐藏）", () => SetShowTitleBar(null), Checked: Model.ShowTitleBar == null, Radio: true),
+			new(L.MenuFollowGlobalShown(Settings.ShowTitleBars), () => SetShowTitleBar(null), Checked: Model.ShowTitleBar == null, Radio: true),
 		]));
-		items.Add(new("卷起与标题栏", Children: roll));
-		items.Add(new("锁定", Children:
+		items.Add(new(L.MenuRollAndTitleBar, Children: roll));
+		items.Add(new(L.MenuLock, Children:
 		[
-			new("锁定位置和大小", ToggleLock, Checked: Model.Locked),
-			new("密码锁（验证后才显示内容）", TogglePasswordLock, Checked: Model.PasswordLocked),
+			new(L.MenuLockPosition, ToggleLock, Checked: Model.Locked),
+			new(L.MenuPasswordLock, TogglePasswordLock, Checked: Model.PasswordLocked),
 		]));
 		if (Model.IsPortal)
 		{
-			items.Add(new("文件夹", Children:
+			items.Add(new(L.MenuFolder, Children:
 			[
-				new("在资源管理器中打开", OpenFolderInExplorer, Enabled: folderExists && !IsLockedAway),
-				new("复制文件夹路径", CopyFolderPath),
+				new(L.MenuOpenInExplorer, OpenFolderInExplorer, Enabled: folderExists && !IsLockedAway),
+				new(L.MenuCopyFolderPath, CopyFolderPath),
 				Model.Smart != null
-						? new("修改筛选条件…", () => _manager.EditSmartFence(this))
-						: new("更换映射文件夹…", () => _manager.ChangePortalFolder(this)),
+						? new(L.MenuEditSmartFilter, () => _manager.EditSmartFence(this))
+						: new(L.MenuChangePortalFolder, () => _manager.ChangePortalFolder(this)),
 			]));
 		}
 		items.Add(separator);
 		var customized = CustomizedSettings();
-		items.Add(new(customized.Count == 0 ? "全部跟随全局设置" : $"全部跟随全局设置…（单独改过 {customized.Count} 项）", FollowGlobalSettings, Enabled: customized.Count > 0));
-		items.Add(new("MyDesktop 设置…", _manager.ShowSettings));
-		items.Add(new("删除分区…", () => _manager.DeleteFence(this)));
+		items.Add(new(L.MenuFollowGlobalAll(customized.Count), FollowGlobalSettings, Enabled: customized.Count > 0));
+		items.Add(new(L.MenuAppSettings, _manager.ShowSettings));
+		items.Add(new(L.MenuDeleteFence, () => _manager.DeleteFence(this)));
 		return items;
 	}
 
@@ -4487,23 +4487,23 @@ internal partial class FenceWindow : Window
 			var extras = new List<ExtraMenuItem> { _manager.HighlightMenu(_hwnd, paths) };
 			if (desktop)
 			{
-				extras.Add(new ExtraMenuItem("移出分区", () => _manager.AssignToFence(null, paths)));
+				extras.Add(new ExtraMenuItem(L.MenuMoveOutOfFence, () => _manager.AssignToFence(null, paths)));
 			}
 			else
 			{
-				extras.Add(new ExtraMenuItem("移回桌面", () => MoveToDesktop(paths)));
+				extras.Add(new ExtraMenuItem(L.MenuMoveToDesktop, () => MoveToDesktop(paths)));
 			}
 			// 置顶只管本分区里选中的；自由摆放时位置由格子决定，子文件夹里不记顺序，都不显示
 			var own = items.Where(_items.Contains).Select(OrderKey).ToList();
 			if (own.Count > 0 && !UsesFreeLayout && _subFolder == null)
 			{
 				bool allPinned = own.All(k => Model.Pinned.Contains(k, StringComparer.OrdinalIgnoreCase));
-				extras.Add(new ExtraMenuItem(allPinned ? "取消置顶" : "在分区里置顶", () => SetPinned(own, !allPinned)));
+				extras.Add(new ExtraMenuItem(L.MenuPin(allPinned), () => SetPinned(own, !allPinned)));
 			}
 			// 映射分区显示的是文件夹本身，整理规则只往桌面分区里归
 			if (!Model.IsPortal)
 			{
-				extras.Add(new ExtraMenuItem("以后把这类文件都放到这里…", () => _manager.AddRuleFromItems(this, paths)));
+				extras.Add(new ExtraMenuItem(L.MenuAddRuleFromItems, () => _manager.AddRuleFromItems(this, paths)));
 			}
 			ItemOps.ShowContextMenu(_hwnd, items, desktop, point, extras, verb =>
 			{
@@ -4580,35 +4580,35 @@ internal partial class FenceWindow : Window
 		var names = new List<string>();
 		if (Model.Color != null)
 		{
-			names.Add("背景颜色");
+			names.Add(L.MenuBackgroundColor);
 		}
 		if (Model.Opacity != null)
 		{
-			names.Add("不透明度");
+			names.Add(L.MenuOpacity);
 		}
 		if (Model.Background != null)
 		{
-			names.Add("背景效果");
+			names.Add(L.MenuBackgroundEffect);
 		}
 		if (Model.Border != null)
 		{
-			names.Add("边框");
+			names.Add(L.MenuBorder);
 		}
 		if (Model.IconSize != null)
 		{
-			names.Add("图标大小");
+			names.Add(L.MenuIconSize);
 		}
 		if (Model.ShowIconNames != null)
 		{
-			names.Add("图标名称");
+			names.Add(L.MenuIconNames);
 		}
 		if (Model.ShowTitleBar != null)
 		{
-			names.Add("标题栏");
+			names.Add(L.MenuTitleBar);
 		}
 		if (Model.AutoHide != null)
 		{
-			names.Add("卷起后自动隐藏标题栏");
+			names.Add(L.MenuAutoHideTitleBar);
 		}
 		return names;
 	}
@@ -4621,7 +4621,7 @@ internal partial class FenceWindow : Window
 	{
 		var custom = CustomizedSettings();
 		if (custom.Count == 0
-				|| MessageDialog.Show("全部跟随全局设置", $"「{Model.Title}」单独改过这些设置：\n\n{string.Join("\n", custom.Select(name => $"• {name}"))}\n\n都改回跟随全局设置吗？", "跟随全局", "取消") != 0)
+				|| MessageDialog.Show(L.FollowGlobalTitle, L.FollowGlobalConfirm(Model.Title, custom), L.FollowGlobalButton, L.Cancel) != 0)
 		{
 			return;
 		}
@@ -4794,7 +4794,7 @@ internal partial class FenceWindow : Window
 			}
 			else
 			{
-				if (IsLockedAway && !await VerifyLockAsync("取消密码锁", $"验证后取消「{Model.Title}」的密码锁。"))
+				if (IsLockedAway && !await VerifyLockAsync(L.RemovePasswordLockTitle, L.RemovePasswordLockMessage(Model.Title)))
 				{
 					return;
 				}
@@ -4808,7 +4808,7 @@ internal partial class FenceWindow : Window
 		catch (Exception ex)
 		{
 			Log.Error("开关分区密码锁失败", ex);
-			MessageDialog.Show("密码锁", $"开关密码锁时出错：{ex.Message}", "确定");
+			MessageDialog.Show(L.PasswordLockTitle, L.PasswordLockToggleFailed(ex.Message), L.Ok);
 		}
 	}
 
@@ -4883,7 +4883,7 @@ internal partial class FenceWindow : Window
 		try
 		{
 			// 验证框开着时又点了别的分区，只解开最后点的那个（见 FenceManager.VerifyFenceLockAsync），提示里不写分区名
-			if (!IsLockedAway || !await VerifyLockAsync("解锁分区", "验证后查看分区里的内容。"))
+			if (!IsLockedAway || !await VerifyLockAsync(L.UnlockFenceTitle, L.UnlockFenceMessage))
 			{
 				return;
 			}
@@ -4891,7 +4891,7 @@ internal partial class FenceWindow : Window
 		catch (Exception ex)
 		{
 			Log.Error("验证分区密码锁失败", ex);
-			MessageDialog.Show("解锁分区", $"验证时出错：{ex.Message}", "确定");
+			MessageDialog.Show(L.UnlockFenceTitle, L.VerifyFailed(ex.Message), L.Ok);
 			return;
 		}
 		_unlocked = true;
@@ -5088,14 +5088,14 @@ internal partial class FenceWindow : Window
 
 	void NewFolder()
 	{
-		var path = PathUtil.UniquePath(TargetFolder, "新建文件夹");
+		var path = PathUtil.UniquePath(TargetFolder, L.NewFolderName);
 		try
 		{
 			Directory.CreateDirectory(path);
 		}
 		catch (Exception ex)
 		{
-			MessageDialog.Show("新建文件夹", $"创建失败：{ex.Message}", "确定");
+			MessageDialog.Show(L.MenuNewFolder, L.NewFolderFailed(ex.Message), L.Ok);
 			return;
 		}
 		if (IsDesktopFence)
@@ -5855,9 +5855,8 @@ internal partial class FenceWindow : Window
 		{
 			return;
 		}
-		var names = string.Join("、", hidden.Take(3)) + (hidden.Count > 3 ? $" 等 {hidden.Count} 项" : string.Empty);
 		Log.Info($"拖进智能分区「{Model.Title}」的 {hidden.Count} 项不符合筛选条件，已放入 {folder}：{string.Join("、", hidden)}");
-		_manager.ShowNotice($"已放入 {folder}", $"{names} 不符合「{Model.Title}」的筛选条件，不在分区里显示。");
+		_manager.ShowNotice(L.SmartDropHiddenTitle(folder), L.SmartDropHiddenText(hidden, Model.Title));
 	}
 
 	static string[]? GetDropPaths(IDataObject data)

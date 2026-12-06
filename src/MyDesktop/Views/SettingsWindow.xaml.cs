@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Markup;
@@ -27,39 +28,12 @@ internal partial class SettingsWindow : Window
 	/// </summary>
 	internal sealed record HelpSection(string Title, string[] Items);
 
-	static readonly HelpSection[] Help =
-	[
-		new("收纳图标",
-		[
-			"把桌面上的图标拖进分区即可收纳，从分区拖回桌面即可还原；文件始终留在桌面文件夹里，退出后桌面保持原样",
-			"拖入时按住 Ctrl 为复制，按住 Alt 为创建快捷方式",
-			"在分区内拖动图标可以自由调整顺序",
-		]),
-		new("新建分区",
-		[
-			"用左键在桌面空白处拖出选框，松开后在选框旁点「创建分区」或「创建映射分区」",
-			"框住图标时只是选中它们；按住 Alt 框选，新建的分区会把框住的图标一起收进去",
-		]),
-		new("调整分区",
-		[
-			"拖动标题栏移动分区、拖动边缘调整大小（会按整行整列吸附），双击标题栏卷起/展开",
-			"把一个分区拖到另一个分区的标题栏上松手，就合并成标签页；按住 Shift 拖动标签可以调整顺序，拖出标题栏就拆成独立分区",
-			"右键分区空白处或点击标题栏的「⋯」打开分区菜单，可修改颜色、排序、视图等；映射分区的菜单里可以复制文件夹路径",
-		]),
-		new("文件操作",
-		[
-			"右键文件弹出系统右键菜单",
-			"想突出重要的文件，右键选「高亮」给它铺上一种颜色，分区和桌面上的图标都可以",
-			"F2 重命名，Delete 删除到回收站",
-			"想单击就打开图标，分区里的在「分区」页、桌面上的在「桌面」页分别打开「单击打开」",
-		]),
-		new("桌面与搜索",
-		[
-			"双击桌面空白处可以一键隐藏/显示图标和分区；隐藏哪些可以在「桌面」页、托盘菜单或桌面右键菜单里选",
-			"按速览快捷键（默认 Ctrl+Alt+Space，可在「常规」里修改），分区和桌面图标浮到当前窗口上面，同时弹出搜索框：输入名称、全拼或首字母找到图标，回车打开；按 Esc 或点空白处退出",
-			"桌面空白处的右键菜单里有 MyDesktop 子菜单",
-		]),
-	];
+	static HelpSection[]? _help;
+
+	/// <summary>
+	/// 「使用说明」页的内容，按界面语言，第一次用到时生成。
+	/// </summary>
+	static HelpSection[] Help => _help ??= L.HelpSections().Select(s => new HelpSection(s.Title, s.Items)).ToArray();
 
 	readonly FenceManager _manager;
 	readonly ObservableCollection<OrganizeRule> _rules;
@@ -75,10 +49,17 @@ internal partial class SettingsWindow : Window
 	{
 		_manager = manager;
 		InitializeComponent();
+		var navItems = NavList.Items.OfType<ListBoxItem>().ToList();
+		foreach (var page in Enum.GetValues<SettingsPage>())
+		{
+			navItems[(int)page].Content = L.SettingsPageName(page);
+		}
 		_rules = new ObservableCollection<OrganizeRule>(manager.Settings.Rules);
 		RulesList.ItemsSource = _rules;
 		_rules.CollectionChanged += (_, _) => UpdateAddFallbackButton();
 		UpdateAddFallbackButton();
+		// 在记事本里改完分类表切回来时，按新的表重新判断各条规则的类别提示
+		Activated += (_, _) => RefreshCategoryHints();
 		OverlaySettings.Bind(manager);
 		LoadValues();
 		BlockComboBoxWheel();
@@ -102,7 +83,7 @@ internal partial class SettingsWindow : Window
 	/// </summary>
 	void BlockComboBoxWheel()
 	{
-		foreach (var box in new[] { DoubleClickTargetBox, StartupVisibilityBox, StartupHideTargetBox, TabAlignmentBox,
+		foreach (var box in new[] { LanguageBox, DoubleClickTargetBox, StartupVisibilityBox, StartupHideTargetBox, TabAlignmentBox,
 				BackgroundBox, RadiusChoiceBox, IconSizeBox, FenceFontBox, DesktopFontBox, PrivacyRevealBox, OverlaySettings.ModeBox })
 		{
 			box.PreviewMouseWheel += ComboBox_PreviewMouseWheel;
@@ -154,6 +135,8 @@ internal partial class SettingsWindow : Window
 	void LoadValues()
 	{
 		_loading = true;
+		LanguageBox.ItemsSource = Enum.GetValues<LanguagePreference>().Select(L.LanguageName).ToList();
+		LanguageBox.SelectedIndex = (int)Settings.Language;
 		AutoStartBox.IsChecked = AutoStart.IsEnabled();
 		HotkeyBox.Text = HotkeyText();
 		LoadPrivacy();
@@ -215,7 +198,7 @@ internal partial class SettingsWindow : Window
 		BuildColorSwatches();
 		UpdateColorPreview();
 		var version = typeof(App).Assembly.GetName().Version;
-		VersionText.Text = $"版本 {version?.ToString(3)}";
+		VersionText.Text = L.VersionLabel(version?.ToString(3) ?? string.Empty);
 		DataDirText.Text = AppPaths.DataDir;
 		HelpList.ItemsSource = Help;
 		LoadThanks();
@@ -255,7 +238,7 @@ internal partial class SettingsWindow : Window
 	void ApplyPreviewToolStates(IReadOnlyList<DetectedPreviewTool> detected)
 	{
 		var auto = FilePreview.ResolveAuto(detected);
-		PreviewAutoStatus.Text = auto != null ? $"当前：{auto.Name}（{auto.StatusText}）" : "未检测到已安装的预览工具";
+		PreviewAutoStatus.Text = auto != null ? L.PreviewAutoCurrent(auto.Name, auto.StatusText) : L.PreviewAutoNone;
 		ApplyToolRadioState(PreviewQuickLookRadio, PreviewQuickLookStatus, detected.First(t => t.Provider == PreviewProvider.QuickLook), PreviewProvider.QuickLook);
 		ApplyToolRadioState(PreviewPeekRadio, PreviewPeekStatus, detected.First(t => t.Provider == PreviewProvider.PowerToysPeek), PreviewProvider.PowerToysPeek);
 		ApplyToolRadioState(PreviewSeerRadio, PreviewSeerStatus, detected.First(t => t.Provider == PreviewProvider.Seer), PreviewProvider.Seer);
@@ -299,8 +282,8 @@ internal partial class SettingsWindow : Window
 	{
 		var dialog = new OpenFileDialog
 		{
-			Title = "选择预览程序",
-			Filter = "可执行文件 (*.exe)|*.exe|所有文件 (*.*)|*.*",
+			Title = L.PickPreviewProgram,
+			Filter = L.ExeFilter,
 		};
 		if (dialog.ShowDialog(this) != true)
 		{
@@ -341,10 +324,7 @@ internal partial class SettingsWindow : Window
 		var reasons = _manager.RestartReasons().Except(_restartReasons).ToList();
 		if (reasons.Count > 0)
 		{
-			string message = "这次改的设置已经生效，但下面这些要重启 MyDesktop 软件才能完全清掉：\n\n"
-					+ string.Join("\n", reasons.Select(r => $"· {r}"))
-					+ "\n\n只是关掉再打开 MyDesktop，几秒钟就好，不会重启电脑。现在重启 MyDesktop 吗？";
-			_restart = MessageDialog.Show("重启 MyDesktop 软件", message, "现在重启 MyDesktop", "稍后") == 0;
+			_restart = MessageDialog.Show(L.RestartAppTitle, L.RestartAppMessage(reasons), L.RestartAppNow, L.Later) == 0;
 		}
 	}
 
@@ -402,13 +382,13 @@ internal partial class SettingsWindow : Window
 		}
 	}
 
-	string HotkeyText() => string.IsNullOrEmpty(Settings.PeekHotkey) ? "未设置" : Settings.PeekHotkey;
+	string HotkeyText() => string.IsNullOrEmpty(Settings.PeekHotkey) ? L.HotkeyNotSet : Settings.PeekHotkey;
 
 	void HotkeyBox_GotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
 	{
 		_capturingHotkey = true;
 		_manager.SuspendPeekHotkey();
-		HotkeyBox.Text = "请按下组合键";
+		HotkeyBox.Text = L.HotkeyPress;
 	}
 
 	/// <summary>
@@ -439,7 +419,7 @@ internal partial class SettingsWindow : Window
 		if (!hotkey.IsValid)
 		{
 			// 只按了修饰键，或少了 Ctrl、Alt、Win：先显示已按下的修饰键，等用户按全
-			HotkeyBox.Text = Keyboard.Modifiers == ModifierKeys.None ? "请按下组合键" : Hotkey.ModifiersText(Keyboard.Modifiers);
+			HotkeyBox.Text = Keyboard.Modifiers == ModifierKeys.None ? L.HotkeyPress : Hotkey.ModifiersText(Keyboard.Modifiers);
 			return;
 		}
 		Settings.PeekHotkey = hotkey.ToString();
@@ -463,7 +443,7 @@ internal partial class SettingsWindow : Window
 	void ApplyHotkey()
 	{
 		bool ok = _manager.ApplyPeekHotkey();
-		HotkeyStatus.Text = $"{Settings.PeekHotkey} 已被其他程序占用，请换一个组合键";
+		HotkeyStatus.Text = L.HotkeyInUse(Settings.PeekHotkey);
 		HotkeyStatus.Visibility = ok ? Visibility.Collapsed : Visibility.Visible;
 	}
 
@@ -497,12 +477,10 @@ internal partial class SettingsWindow : Window
 	{
 		bool hasPassword = Settings.FenceLockPassword != null;
 		bool hello = Settings.FenceLockMethod == FenceLockMethod.WindowsHello;
-		FenceLockPasswordButton.Content = hasPassword ? hello ? "修改备用密码" : "修改密码" : hello ? "设置备用密码" : "设置密码";
+		FenceLockPasswordButton.Content = L.FenceLockPasswordButton(hasPassword, hello);
 		ClearFenceLockPasswordButton.IsEnabled = hasPassword;
 		int locked = Settings.Fences.Count(f => f.PasswordLocked);
-		string lockedText = locked == 0 ? "还没有分区上锁" : $"{locked} 个分区上了密码锁";
-		FenceLockStatus.Text = hello ? $"用 Windows Hello 解锁，{(hasPassword ? "设了备用密码" : "没设备用密码")}，{lockedText}"
-				: !hasPassword ? "还没设密码" : $"已设密码，{lockedText}";
+		FenceLockStatus.Text = L.FenceLockStatus(hello, hasPassword, locked);
 		_fenceLockLoading = true;
 		FenceLockMethodBox.SelectedIndex = (int)Settings.FenceLockMethod;
 		// 配置里手动改成了列表里没有的秒数时，按原值加一项显示
@@ -534,7 +512,7 @@ internal partial class SettingsWindow : Window
 		{
 			Log.Warn("检查 Windows Hello 是否可用失败", ex);
 			FenceLockHelloItem.IsEnabled = Settings.FenceLockMethod == FenceLockMethod.WindowsHello;
-			ShowHelloStatus($"检查 Windows Hello 时出错：{ex.Message}");
+			ShowHelloStatus(L.HelloCheckFailed(ex.Message));
 			return;
 		}
 		bool available = availability == WindowsHello.Availability.Available;
@@ -547,12 +525,12 @@ internal partial class SettingsWindow : Window
 		else if (Settings.FenceLockMethod == FenceLockMethod.WindowsHello)
 		{
 			ShowHelloStatus(Settings.FenceLockPassword != null
-					? $"Windows Hello 现在用不了：{WindowsHello.Describe(availability)}，解锁时会改用备用密码"
-					: $"Windows Hello 现在用不了：{WindowsHello.Describe(availability)}，又没设备用密码，上了锁的分区暂时打不开");
+					? L.HelloUnavailableUseBackup(WindowsHello.Describe(availability))
+					: L.HelloUnavailableNoBackup(WindowsHello.Describe(availability)));
 		}
 		else
 		{
-			ShowHelloStatus($"Windows Hello 不可选：{WindowsHello.Describe(availability)}");
+			ShowHelloStatus(L.HelloNotSelectable(WindowsHello.Describe(availability)));
 		}
 	}
 
@@ -567,9 +545,9 @@ internal partial class SettingsWindow : Window
 
 	static string RelockDelayText(double seconds) => seconds switch
 	{
-		0 => "离开就锁",
-		>= 60 when seconds % 60 == 0 => $"{seconds / 60:0} 分钟",
-		_ => $"{seconds:0.#} 秒",
+		0 => L.RelockImmediately,
+		>= 60 when seconds % 60 == 0 => L.Minutes(seconds / 60),
+		_ => L.Seconds(seconds),
 	};
 
 	void FenceRelockBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -596,7 +574,7 @@ internal partial class SettingsWindow : Window
 		catch (Exception ex)
 		{
 			Log.Error("更换分区密码锁的解锁方式失败", ex);
-			MessageDialog.Show("解锁方式", $"更换时出错：{ex.Message}", "确定");
+			MessageDialog.Show(L.LockMethodTitle, L.LockMethodChangeFailed(ex.Message), L.Ok);
 		}
 		// 没换成（取消、验证没通过、Hello 用不了）时下拉框回到原来的选项
 		LoadFenceLock();
@@ -685,13 +663,13 @@ internal partial class SettingsWindow : Window
 		PrivacyNothingHint.Visibility = any ? Visibility.Collapsed : Visibility.Visible;
 	}
 
-	string PrivacyHotkeyText() => string.IsNullOrEmpty(Settings.PrivacyHotkey) ? "未设置" : Settings.PrivacyHotkey;
+	string PrivacyHotkeyText() => string.IsNullOrEmpty(Settings.PrivacyHotkey) ? L.HotkeyNotSet : Settings.PrivacyHotkey;
 
 	void PrivacyHotkeyBox_GotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
 	{
 		_capturingHotkey = true;
 		_manager.SuspendPrivacyHotkey();
-		PrivacyHotkeyBox.Text = "请按下组合键";
+		PrivacyHotkeyBox.Text = L.HotkeyPress;
 	}
 
 	/// <summary>
@@ -722,7 +700,7 @@ internal partial class SettingsWindow : Window
 		if (!hotkey.IsValid)
 		{
 			// 只按了修饰键，或少了 Ctrl、Alt、Win：先显示已按下的修饰键，等用户按全
-			PrivacyHotkeyBox.Text = Keyboard.Modifiers == ModifierKeys.None ? "请按下组合键" : Hotkey.ModifiersText(Keyboard.Modifiers);
+			PrivacyHotkeyBox.Text = Keyboard.Modifiers == ModifierKeys.None ? L.HotkeyPress : Hotkey.ModifiersText(Keyboard.Modifiers);
 			return;
 		}
 		Settings.PrivacyHotkey = hotkey.ToString();
@@ -741,7 +719,7 @@ internal partial class SettingsWindow : Window
 	void ApplyPrivacyHotkey()
 	{
 		bool ok = _manager.ApplyPrivacyHotkey();
-		PrivacyHotkeyStatus.Text = $"{Settings.PrivacyHotkey} 已被其他程序占用，请换一个组合键";
+		PrivacyHotkeyStatus.Text = L.HotkeyInUse(Settings.PrivacyHotkey);
 		PrivacyHotkeyStatus.Visibility = ok ? Visibility.Collapsed : Visibility.Visible;
 	}
 
@@ -847,6 +825,26 @@ internal partial class SettingsWindow : Window
 			_manager.ApplyThumbnails();
 		}
 		_manager.SaveSoon();
+	}
+
+	/// <summary>
+	/// 改界面语言：保存后，生效语言真的变了才问要不要重启（如中文 Windows 上从简体中文改成跟随系统就不用）；
+	/// 选「稍后」的话，关闭设置窗口时还会和其他要重启的改动一起再问一次（见 FenceManager.RestartReasons）。
+	/// </summary>
+	void LanguageBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+	{
+		if (_loading || LanguageBox.SelectedIndex < 0)
+		{
+			return;
+		}
+		Settings.Language = (LanguagePreference)LanguageBox.SelectedIndex;
+		_manager.SaveSoon();
+		var target = L.Resolve(Settings.Language, App.LanguageArgument);
+		if (target != L.Current
+				&& MessageDialog.Show(L.LanguageRestartTitle(target), L.LanguageRestartMessage(target), L.LanguageRestartNow(target), L.LanguageRestartLater(target)) == 0)
+		{
+			Dispatcher.BeginInvoke(App.Current.Restart);
+		}
 	}
 
 	void DoubleClickTargetBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -1118,7 +1116,9 @@ internal partial class SettingsWindow : Window
 	/// <summary>
 	/// 系统亚克力的三档圆角（DWM 窗口圆角）：名称和对应的圆角大小。
 	/// </summary>
-	static readonly (string Name, double Radius)[] RadiusChoices = [("直角", 0), ("小圆角", 4), ("圆角", 8)];
+	static (string Name, double Radius)[] RadiusChoices => _radiusChoices ??= [(L.RadiusSquare, 0), (L.RadiusSmall, 4), (L.RadiusRound, 8)];
+
+	static (string Name, double Radius)[]? _radiusChoices;
 
 	void RadiusChoiceBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
 	{
@@ -1165,13 +1165,7 @@ internal partial class SettingsWindow : Window
 	/// </summary>
 	void UpdateBlurControls()
 	{
-		BackgroundHint.Text = Settings.DefaultBackground switch
-		{
-			BackgroundEffect.Translucent => "只有背景颜色，后面的壁纸原样透出来",
-			BackgroundEffect.Blur => "分区后面的壁纸模糊后透出来，不透明度越低越通透；用动态壁纸或视频壁纸时自动改为半透明",
-			BackgroundEffect.Acrylic => "由系统实时模糊，动态壁纸、视频壁纸也能透出来；用的是系统未公开的功能，可能有显示问题，以后的 Windows 版本也可能失效；"
-					+ "圆角只有直角、小圆角、圆角三档。系统关掉透明效果或开着节电模式时没有模糊",
-		};
+		BackgroundHint.Text = L.BackgroundEffectHint(Settings.DefaultBackground);
 		bool acrylic = Settings.DefaultBackground == BackgroundEffect.Acrylic;
 		RadiusSliderPanel.Visibility = acrylic ? Visibility.Collapsed : Visibility.Visible;
 		RadiusChoicePanel.Visibility = acrylic ? Visibility.Visible : Visibility.Collapsed;
@@ -1198,19 +1192,20 @@ internal partial class SettingsWindow : Window
 	List<string?> _fontSources = [];
 
 	/// <summary>
-	/// 列出本机已安装的字体，按中文名称（没有时用英文名）排序。
+	/// 列出本机已安装的字体，按界面语言的名称排序：中文界面先取中文名、英文界面先取英文名，没有时用另一种，都没有用字体源名。
 	/// </summary>
 	void LoadFonts()
 	{
 		var zh = XmlLanguage.GetLanguage("zh-cn");
 		var en = XmlLanguage.GetLanguage("en-us");
+		var (first, second) = L.Current == UiLanguage.Chinese ? (zh, en) : (en, zh);
 		var fonts = Fonts.SystemFontFamilies
-				.Select(f => (Source: f.Source, Name: f.FamilyNames.TryGetValue(zh, out var name) || f.FamilyNames.TryGetValue(en, out name) ? name : f.Source))
+				.Select(f => (Source: f.Source, Name: f.FamilyNames.TryGetValue(first, out var name) || f.FamilyNames.TryGetValue(second, out name) ? name : f.Source))
 				.DistinctBy(f => f.Source, StringComparer.OrdinalIgnoreCase)
 				.OrderBy(f => f.Name, StringComparer.CurrentCulture)
 				.ToList();
 		_fontSources = [null, .. fonts.Select(f => (string?)f.Source)];
-		var names = new[] { "系统默认" }.Concat(fonts.Select(f => f.Name)).ToList();
+		var names = new[] { L.SystemDefaultFont }.Concat(fonts.Select(f => f.Name)).ToList();
 		FenceFontBox.ItemsSource = names;
 		DesktopFontBox.ItemsSource = names;
 		FenceFontBox.SelectedIndex = FontIndex(Settings.FenceFontFamily);
@@ -1251,10 +1246,10 @@ internal partial class SettingsWindow : Window
 		OpacityText.Text = $"{OpacitySlider.Value:0}%";
 		RadiusText.Text = $"{RadiusSlider.Value:0}";
 		BlurRadiusText.Text = $"{BlurRadiusSlider.Value:0}";
-		SnapGapText.Text = SnapGapSlider.Value == 0 ? "紧贴" : $"{SnapGapSlider.Value:0}";
-		TabHoverDelayText.Text = TabHoverDelaySlider.Value == 0 ? "立即" : $"{TabHoverDelaySlider.Value:0} 毫秒";
-		CollapseDelayText.Text = $"{CollapseDelaySlider.Value:0} 毫秒";
-		AutoHideRevealDelayText.Text = AutoHideRevealDelaySlider.Value == 0 ? "立即" : $"{AutoHideRevealDelaySlider.Value:0} 毫秒";
+		SnapGapText.Text = SnapGapSlider.Value == 0 ? L.SnapGapTouching : $"{SnapGapSlider.Value:0}";
+		TabHoverDelayText.Text = TabHoverDelaySlider.Value == 0 ? L.Immediately : L.Milliseconds(TabHoverDelaySlider.Value);
+		CollapseDelayText.Text = L.Milliseconds(CollapseDelaySlider.Value);
+		AutoHideRevealDelayText.Text = AutoHideRevealDelaySlider.Value == 0 ? L.Immediately : L.Milliseconds(AutoHideRevealDelaySlider.Value);
 	}
 
 	void IconSizeBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -1270,7 +1265,7 @@ internal partial class SettingsWindow : Window
 
 	void ResetAppearance_Click(object sender, RoutedEventArgs e)
 	{
-		if (MessageDialog.Show("重置外观", "所有分区单独设置的颜色、不透明度、背景效果、边框、图标大小和图标名称都将清除，改用默认外观。", "全部重置", "取消") == 0)
+		if (MessageDialog.Show(L.ResetAppearanceTitle, L.ResetAppearanceConfirm, L.ResetAllAppearance, L.Cancel) == 0)
 		{
 			_manager.ResetAllAppearance();
 		}
@@ -1282,8 +1277,8 @@ internal partial class SettingsWindow : Window
 	/// </summary>
 	void ResetPage_Click(object sender, RoutedEventArgs e)
 	{
-		if (sender is not FrameworkElement { Tag: string page }
-				|| MessageDialog.Show("恢复默认", $"把「{page}」页的设置恢复成默认值吗？", "恢复默认", "取消") != 0)
+		if (sender is not FrameworkElement { Tag: SettingsPage page }
+				|| MessageDialog.Show(L.ResetPageTitle, L.ResetPageConfirm(page), L.ResetPageButton, L.Cancel) != 0)
 		{
 			return;
 		}
@@ -1298,35 +1293,41 @@ internal partial class SettingsWindow : Window
 	/// </summary>
 	void ResetAll_Click(object sender, RoutedEventArgs e)
 	{
-		if (MessageDialog.Show("恢复全部默认设置", "常规、桌面、分区、外观、隐私模式、角标各页的选项和整理规则都将恢复成默认值，自己加的整理规则会被删除。\n\n已经建好的分区、分区里的图标和各分区单独设置的外观都不受影响。\n\n恢复前会自动备份一份，可以在「备份」页的备份列表里找回。",
-				"全部恢复", "取消") != 0)
+		if (MessageDialog.Show(L.ResetAllTitle, L.ResetAllConfirm, L.ResetAllButtonShort, L.Cancel) != 0)
+		{
+			return;
+		}
+		// 先算好默认规则：分类表读不出来时什么都不改
+		if (DefaultRules() is not { } rules)
 		{
 			return;
 		}
 		SaveRules();
-		if (!SettingsBackup.CreateBefore(Settings, BackupReason.ResetAll, "恢复全部默认设置", false))
+		if (!SettingsBackup.CreateBefore(Settings, BackupReason.ResetAll, L.ResetAllTitle, false))
 		{
 			return;
 		}
 		var defaults = new AppSettings();
-		foreach (var page in new[] { "常规", "桌面", "分区", "外观", "隐私模式", "角标" })
+		foreach (var page in new[] { SettingsPage.General, SettingsPage.Desktop, SettingsPage.Fences, SettingsPage.Appearance, SettingsPage.Privacy, SettingsPage.Overlays })
 		{
 			ResetPage(page, defaults);
 		}
-		ResetRulesToDefaults();
+		ReplaceRules(rules);
 		_manager.SaveSoon();
 		LoadValues();
 		LoadBackups();
 	}
 
 	/// <summary>
-	/// 把一页的设置改回默认值，并照各项改动时的做法生效。
+	/// 把一页的设置改回默认值，并照各项改动时的做法生效；只有带「恢复默认」按钮的几页，其他页没有可恢复的设置。
 	/// </summary>
-	void ResetPage(string page, AppSettings defaults)
+	void ResetPage(SettingsPage page, AppSettings defaults)
 	{
 		switch (page)
 		{
-			case "常规":
+			case SettingsPage.General:
+				// 界面语言恢复成跟随系统；生效语言变了的话，关闭设置窗口时提示重启
+				Settings.Language = defaults.Language;
 				_manager.SetAutoStart(true);
 				Settings.PeekHotkey = defaults.PeekHotkey;
 				Settings.PreviewTool = defaults.PreviewTool;
@@ -1339,7 +1340,7 @@ internal partial class SettingsWindow : Window
 					FenceManager.ApplyRenderMode(defaults.HardwareAcceleration);
 				}
 				break;
-			case "隐私模式":
+			case SettingsPage.Privacy:
 				// 还原成新装的默认值（桌面图标不打码、三种分区全打码），不是升级前的旧设置
 				Settings.PrivacyAreas = defaults.PrivacyAreas;
 				Settings.PrivacyBlurLevel = defaults.PrivacyBlurLevel;
@@ -1349,7 +1350,7 @@ internal partial class SettingsWindow : Window
 				_manager.SetPrivacyMode(defaults.PrivacyMode);
 				_manager.ApplyPrivacy();
 				break;
-			case "桌面":
+			case SettingsPage.Desktop:
 				Settings.DoubleClickToHide = defaults.DoubleClickToHide;
 				Settings.StartupVisibility = defaults.StartupVisibility;
 				Settings.StartupHideTarget = defaults.StartupHideTarget;
@@ -1363,7 +1364,7 @@ internal partial class SettingsWindow : Window
 				_manager.SetDoubleClickTarget(defaults.DoubleClickTarget);
 				_manager.ApplyMouseHookSettings();
 				break;
-			case "分区":
+			case SettingsPage.Fences:
 				bool hiddenChanged = Settings.ShowHiddenFiles != defaults.ShowHiddenFiles;
 				Settings.ExpandOnHover = defaults.ExpandOnHover;
 				Settings.FenceSingleClickOpen = defaults.FenceSingleClickOpen;
@@ -1390,7 +1391,7 @@ internal partial class SettingsWindow : Window
 					_manager.RefreshAllItems();
 				}
 				break;
-			case "外观":
+			case SettingsPage.Appearance:
 				Settings.DefaultColor = defaults.DefaultColor;
 				Settings.DefaultOpacity = defaults.DefaultOpacity;
 				Settings.ContentFollowsOpacity = defaults.ContentFollowsOpacity;
@@ -1419,7 +1420,7 @@ internal partial class SettingsWindow : Window
 					_manager.ApplyThumbnails();
 				}
 				break;
-			case "角标":
+			case SettingsPage.Overlays:
 				Settings.OverlayMode = defaults.OverlayMode;
 				Settings.ShowShortcutArrows = defaults.ShowShortcutArrows;
 				Settings.ShowShareOverlay = defaults.ShowShareOverlay;
@@ -1457,7 +1458,7 @@ internal partial class SettingsWindow : Window
 	void AddRule_Click(object sender, RoutedEventArgs e)
 	{
 		// 扩展名留空，由输入框里的提示文字说明格式；预填示例会被当成能匹配所有文件
-		var rule = new OrganizeRule { Name = "新规则" };
+		var rule = new OrganizeRule { Name = L.NewRuleName };
 		// 新规则放在兜底规则之前，否则永远匹配不到
 		int fallbackIndex = _rules.ToList().FindIndex(r => r.IsFallback);
 		if (fallbackIndex >= 0)
@@ -1480,7 +1481,7 @@ internal partial class SettingsWindow : Window
 		{
 			return;
 		}
-		var fallback = OrganizeRule.CreateDefaults().Single(r => r.IsFallback);
+		var fallback = OrganizeRule.CreateDefaults([]).Single(r => r.IsFallback);
 		_rules.Add(fallback);
 		SaveRules();
 	}
@@ -1508,17 +1509,17 @@ internal partial class SettingsWindow : Window
 	/// </summary>
 	void AddCategoryRules_Click(object sender, RoutedEventArgs e)
 	{
-		var names = ShortcutCategories.Names();
+		var names = ShortcutCategories.Names(_rules);
 		if (ShortcutCategories.LastError is string error)
 		{
-			MessageDialog.Show("添加分类规则", $"快捷方式分类表读不出来：\n\n{error}\n\n请先改好 {ShortcutCategories.FilePath}。", "确定");
+			MessageDialog.Show(L.AddCategoryRules, L.CategoryTableUnreadable(ShortcutCategories.FilePath, error), L.Ok);
 			return;
 		}
 		var existing = _rules.Select(r => r.ShortcutCategory.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
 		var added = OrganizeRule.CreateCategoryRules(names.Where(n => !existing.Contains(n)));
 		if (added.Count == 0)
 		{
-			MessageDialog.Show("添加分类规则", "分类表里的每个类别都已经有规则了。", "确定");
+			MessageDialog.Show(L.AddCategoryRules, L.AllCategoriesHaveRules, L.Ok);
 			return;
 		}
 		var list = _rules.ToList();
@@ -1539,33 +1540,69 @@ internal partial class SettingsWindow : Window
 		Log.Info($"添加分类规则：{string.Join("、", added.Select(r => r.Name))}");
 	}
 
+	/// <summary>
+	/// 重新判断每条规则下的「分类表里没有这个类别」提示；只刷新提示的绑定，不重建列表，输入框的焦点和光标不受影响。
+	/// </summary>
+	void RefreshCategoryHints()
+	{
+		foreach (var rule in _rules)
+		{
+			if (RulesList.ItemContainerGenerator.ContainerFromItem(rule) is ContentPresenter presenter
+					&& presenter.ContentTemplate?.FindName("CategoryMissing", presenter) is TextBlock hint)
+			{
+				BindingOperations.GetBindingExpression(hint, VisibilityProperty)?.UpdateTarget();
+			}
+		}
+	}
+
 	void EditCategories_Click(object sender, RoutedEventArgs e)
 	{
 		try
 		{
-			var file = ShortcutCategories.EnsureFile();
+			var file = ShortcutCategories.EnsureFile(_rules);
 			ExplorerShell.Open("notepad.exe", $"\"{file}\"", Path.GetDirectoryName(file)!);
 		}
 		catch (Exception ex)
 		{
 			Log.Warn("打开快捷方式分类表失败", ex);
-			MessageDialog.Show("编辑分类表", $"打不开分类表：{ex.Message}", "确定");
+			MessageDialog.Show(L.EditCategoriesTitle, L.EditCategoriesFailed(ex.Message), L.Ok);
 		}
 	}
 
 	void ResetRules_Click(object sender, RoutedEventArgs e)
 	{
-		if (MessageDialog.Show("恢复默认规则", "当前规则将被替换为默认规则，确定吗？", "恢复默认", "取消") != 0)
+		if (MessageDialog.Show(L.ResetRules, L.ResetRulesConfirm, L.ResetPageButton, L.Cancel) != 0)
 		{
 			return;
 		}
-		ResetRulesToDefaults();
+		if (DefaultRules() is { } rules)
+		{
+			ReplaceRules(rules);
+		}
 	}
 
-	void ResetRulesToDefaults()
+	/// <summary>
+	/// 算出整份默认规则（按快捷方式类别的规则用分类表里实际有的类别名，见 ShortcutCategories.DefaultRuleCategories）。
+	/// 分类表读不出来时提示用户并返回 null，调用方不要动原有规则。
+	/// </summary>
+	List<OrganizeRule>? DefaultRules()
+	{
+		try
+		{
+			return OrganizeRule.CreateDefaults(ShortcutCategories.DefaultRuleCategories(L.Current));
+		}
+		catch (InvalidDataException ex)
+		{
+			Log.Warn("恢复默认规则：快捷方式分类表读不出来，不替换规则", ex);
+			MessageDialog.Show(L.ResetRules, ex.Message, L.Ok);
+			return null;
+		}
+	}
+
+	void ReplaceRules(List<OrganizeRule> rules)
 	{
 		_rules.Clear();
-		foreach (var rule in OrganizeRule.CreateDefaults())
+		foreach (var rule in rules)
 		{
 			_rules.Add(rule);
 		}
@@ -1597,9 +1634,9 @@ internal partial class SettingsWindow : Window
 		SaveRules();
 		var dialog = new SaveFileDialog
 		{
-			Title = "导出当前配置",
-			FileName = $"MyDesktop 配置 {DateTime.Now:yyyy-MM-dd}.json",
-			Filter = "MyDesktop 配置 (*.json)|*.json",
+			Title = L.ExportSettingsTitle,
+			FileName = L.ExportFileName(DateTime.Now),
+			Filter = L.SettingsFileFilter,
 		};
 		if (dialog.ShowDialog(this) != true)
 		{
@@ -1612,7 +1649,7 @@ internal partial class SettingsWindow : Window
 		catch (Exception ex)
 		{
 			Log.Warn($"导出配置失败：{dialog.FileName}", ex);
-			MessageDialog.Show("导出当前配置", $"导出失败：{ex.Message}", "确定");
+			MessageDialog.Show(L.ExportSettingsTitle, L.ExportFailed(ex.Message), L.Ok);
 		}
 	}
 
@@ -1620,8 +1657,8 @@ internal partial class SettingsWindow : Window
 	{
 		var dialog = new OpenFileDialog
 		{
-			Title = "从文件恢复配置",
-			Filter = "MyDesktop 配置 (*.json)|*.json",
+			Title = L.ImportSettingsTitle,
+			Filter = L.SettingsFileFilter,
 		};
 		if (dialog.ShowDialog(this) == true)
 		{
@@ -1669,12 +1706,11 @@ internal partial class SettingsWindow : Window
 	}
 
 	/// <summary>
-	/// 切到导航里叫这个名字的页（托盘「检查更新…」、更新通知打开「关于」页）。
+	/// 切到指定的页（托盘「检查更新…」、更新通知打开「关于」页）。
 	/// </summary>
-	public void ShowPage(string page)
+	public void ShowPage(SettingsPage page)
 	{
-		var item = NavList.Items.OfType<ListBoxItem>().FirstOrDefault(i => (string)i.Content == page)
-				?? throw new ArgumentException($"设置里没有「{page}」这一页", nameof(page));
+		var item = (ListBoxItem)NavList.Items[(int)page];
 		item.IsSelected = true;
 		item.BringIntoView();
 	}
@@ -1696,18 +1732,18 @@ internal partial class SettingsWindow : Window
 		UpdateStatusRun.Text = status switch
 		{
 			UpdateStatus.Idle => updater.Message ?? LastCheckText(),
-			UpdateStatus.Checking => "正在检查…",
-			UpdateStatus.UpToDate => $"已是最新版本 {Updater.CurrentVersion.ToString(3)}",
-			UpdateStatus.Available => updater.Message ?? $"发现新版本 {updater.Latest?.Version.ToString(3)}",
-			UpdateStatus.Downloading => $"正在下载 {updater.Latest?.Version.ToString(3)}",
-			UpdateStatus.Verifying => "正在核对安装包的签名…",
-			UpdateStatus.Installing => updater.Message ?? "正在启动安装程序…",
+			UpdateStatus.Checking => L.UpdateChecking,
+			UpdateStatus.UpToDate => L.UpdateUpToDate(Updater.CurrentVersion.ToString(3)),
+			UpdateStatus.Available => updater.Message ?? L.UpdateFound(updater.Latest?.Version.ToString(3)),
+			UpdateStatus.Downloading => L.UpdateDownloading(updater.Latest?.Version.ToString(3)),
+			UpdateStatus.Verifying => L.UpdateVerifying,
+			UpdateStatus.Installing => updater.Message ?? L.UpdateStartingInstaller,
 			UpdateStatus.Failed => $"{updater.Message} ",
 		};
 		UpdateReleasesLink.Inlines.Clear();
 		if (status == UpdateStatus.Failed)
 		{
-			UpdateReleasesLink.Inlines.Add("打开发行版页面");
+			UpdateReleasesLink.Inlines.Add(L.OpenReleasesPage);
 		}
 		var release = updater.Latest;
 		UpdateAvailableCard.Visibility = release != null ? Visibility.Visible : Visibility.Collapsed;
@@ -1716,15 +1752,17 @@ internal partial class SettingsWindow : Window
 			_shownNotes = null;
 			return;
 		}
-		UpdateVersionText.Text = $"MyDesktop {release.Version.ToString(3)}（当前版本 {Updater.CurrentVersion.ToString(3)}）";
+		UpdateVersionText.Text = L.UpdateVersionTitle(release.Version.ToString(3), Updater.CurrentVersion.ToString(3));
 		if (release != _shownNotes)
 		{
 			_shownNotes = release;
 			MessageDialog.FillMessage(UpdateNotesPanel, release.Notes ?? string.Empty);
 			UpdateNotesScroll.ScrollToTop();
 		}
-		UpdateNotesScroll.Visibility = string.IsNullOrEmpty(release.Notes) ? Visibility.Collapsed : Visibility.Visible;
-		UpdateNotesMissing.Visibility = release.Notes == null ? Visibility.Visible : Visibility.Collapsed;
+		bool showsNotes = Updater.ShowsNotes;
+		UpdateNotesScroll.Visibility = showsNotes && !string.IsNullOrEmpty(release.Notes) ? Visibility.Visible : Visibility.Collapsed;
+		UpdateNotesMissing.Visibility = showsNotes && release.Notes == null ? Visibility.Visible : Visibility.Collapsed;
+		UpdateNotesButton.Visibility = showsNotes ? Visibility.Collapsed : Visibility.Visible;
 		bool waiting = status is UpdateStatus.Available or UpdateStatus.Failed;
 		UpdateActions.Visibility = waiting ? Visibility.Visible : Visibility.Collapsed;
 		UpdateProgressPanel.Visibility = waiting ? Visibility.Collapsed : Visibility.Visible;
@@ -1733,7 +1771,7 @@ internal partial class SettingsWindow : Window
 		// 校验、启动安装只要一会儿，进度条停在满格
 		UpdateProgressBar.Value = downloading ? updater.Progress : 1;
 		double total = release.AssetSize / 1048576.0;
-		UpdateProgressText.Text = downloading ? $"{total * updater.Progress:0.0} / {total:0.0} MB" : status == UpdateStatus.Verifying ? "下载完成" : string.Empty;
+		UpdateProgressText.Text = downloading ? $"{total * updater.Progress:0.0} / {total:0.0} MB" : status == UpdateStatus.Verifying ? L.UpdateDownloaded : string.Empty;
 	}
 
 	/// <summary>
@@ -1743,15 +1781,9 @@ internal partial class SettingsWindow : Window
 	{
 		if (Settings.LastUpdateCheck is not DateTime last)
 		{
-			return "尚未检查";
+			return L.UpdateNeverChecked;
 		}
-		var day = (DateTime.Today - last.Date).Days switch
-		{
-			0 => "今天",
-			1 => "昨天",
-			_ => last.Year == DateTime.Today.Year ? $"{last.Month} 月 {last.Day} 日" : $"{last.Year} 年 {last.Month} 月 {last.Day} 日",
-		};
-		return $"上次检查：{day} {last:HH:mm}";
+		return L.UpdateLastChecked(last);
 	}
 
 	/// <summary>
@@ -1763,14 +1795,14 @@ internal partial class SettingsWindow : Window
 		{
 			var people = ThanksList.Load();
 			ThanksItems.ItemsSource = people;
-			ThanksLinkText.Text = $"感谢 {people.Count} 位用户的帮助 →";
+			ThanksLinkText.Text = L.ThanksLink(people.Count);
 		}
 		catch (Exception ex)
 		{
 			Log.Error("读取致谢名单失败", ex);
-			ThanksError.Text = $"致谢名单读取失败：{ex.Message}";
+			ThanksError.Text = L.ThanksLoadFailed(ex.Message);
 			ThanksError.Visibility = Visibility.Visible;
-			ThanksLinkText.Text = "致谢名单读取失败 →";
+			ThanksLinkText.Text = L.ThanksLoadFailedLink;
 		}
 	}
 

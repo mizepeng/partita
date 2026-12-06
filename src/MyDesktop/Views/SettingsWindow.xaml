@@ -3,8 +3,9 @@
 		xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
 		xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
 		xmlns:local="clr-namespace:MyDesktop.Views"
+		xmlns:core="clr-namespace:MyDesktop.Core"
 		ThemeMode="System"
-		Title="MyDesktop 设置"
+		Title="{x:Static core:L.SettingsTitle}"
 		Width="840"
 		Height="620"
 		MinWidth="700"
@@ -43,6 +44,7 @@
 				</Trigger>
 			</Style.Triggers>
 		</Style>
+		<local:MissingCategoryConverter x:Key="MissingCategory" />
 		<!-- 左侧导航：主题自带的列表项是直角，改成和卡片一样的圆角。
 			Fluent 的滚动条（宽 12）叠在内容右侧、不占宽度，较大缩放下导航放不下出现滚动条时会压住选中项：项目右边留出 16（12 + 4）。
 			留在项目的 Margin 上而不是列表的 Padding 上：Padding 经主题模板传给哪一层说不准，放到外层的话滚动条也跟着左移，照样压住 -->
@@ -61,7 +63,7 @@
 		<DockPanel Margin="12,18,0,16">
 			<StackPanel Margin="8,0,0,18" DockPanel.Dock="Top" Orientation="Horizontal">
 				<Image Width="30" Height="30" Source="/Assets/app.png" RenderOptions.BitmapScalingMode="HighQuality" />
-				<TextBlock Margin="10,0,0,0" VerticalAlignment="Center" FontSize="18" FontWeight="SemiBold" Text="MyDesktop" />
+				<TextBlock Margin="10,0,0,0" VerticalAlignment="Center" FontSize="18" FontWeight="SemiBold" Text="{x:Static core:L.ProductName}" />
 			</StackPanel>
 			<ListBox x:Name="NavList"
 					Background="Transparent"
@@ -69,18 +71,19 @@
 					ScrollViewer.HorizontalScrollBarVisibility="Disabled"
 					ItemContainerStyle="{StaticResource NavItem}"
 					SelectionChanged="NavList_SelectionChanged">
-				<ListBoxItem Content="常规" IsSelected="True" />
-				<ListBoxItem Content="桌面" />
-				<ListBoxItem Content="分区" />
-				<ListBoxItem Content="外观" />
-				<ListBoxItem Content="隐私模式" />
-				<ListBoxItem Content="角标" />
-				<ListBoxItem Content="整理规则" />
-				<ListBoxItem Content="备份" />
-				<ListBoxItem Content="恢复默认" />
-				<ListBoxItem Content="使用说明" />
-				<ListBoxItem x:Name="ThanksNavItem" Content="致谢" />
-				<ListBoxItem Content="关于" />
+				<!-- 顺序与 SettingsPage 的数值一致，名字由构造函数按 SettingsPage 填（L.SettingsPageName） -->
+				<ListBoxItem IsSelected="True" />
+				<ListBoxItem />
+				<ListBoxItem />
+				<ListBoxItem />
+				<ListBoxItem />
+				<ListBoxItem />
+				<ListBoxItem />
+				<ListBoxItem />
+				<ListBoxItem />
+				<ListBoxItem />
+				<ListBoxItem x:Name="ThanksNavItem" />
+				<ListBoxItem />
 			</ListBox>
 		</DockPanel>
 
@@ -89,19 +92,30 @@
 
 				<!-- 常规 -->
 				<StackPanel x:Name="GeneralPage">
-					<TextBlock Style="{StaticResource PageTitle}" Text="常规" />
+					<TextBlock Style="{StaticResource PageTitle}" Text="{x:Static core:L.PageGeneral}" />
 
-					<TextBlock Style="{StaticResource SectionTitle}" Text="启动" />
+					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.LanguageSection}" />
+					<Border Style="{StaticResource Card}">
+						<DockPanel>
+							<ComboBox x:Name="LanguageBox" Width="150" VerticalAlignment="Center" DockPanel.Dock="Right" SelectionChanged="LanguageBox_SelectionChanged" />
+							<StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
+								<TextBlock Text="{x:Static core:L.LanguageTitle}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.LanguageHint}" />
+							</StackPanel>
+						</DockPanel>
+					</Border>
+
+					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionStartup}" />
 					<Border Style="{StaticResource Card}">
 						<CheckBox x:Name="AutoStartBox" Click="AutoStartBox_Click">
 							<StackPanel>
-								<TextBlock Text="开机自动启动" />
-								<TextBlock Style="{StaticResource Hint}" Text="登录 Windows 后自动显示分区" />
+								<TextBlock Text="{x:Static core:L.AutoStartLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.AutoStartHint}" />
 							</StackPanel>
 						</CheckBox>
 					</Border>
 
-					<TextBlock Style="{StaticResource SectionTitle}" Text="搜索" />
+					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionSearch}" />
 					<Border Style="{StaticResource Card}">
 						<DockPanel>
 							<StackPanel VerticalAlignment="Center" DockPanel.Dock="Right" Orientation="Horizontal">
@@ -114,31 +128,31 @@
 										GotKeyboardFocus="HotkeyBox_GotKeyboardFocus"
 										LostKeyboardFocus="HotkeyBox_LostKeyboardFocus"
 										PreviewKeyDown="HotkeyBox_PreviewKeyDown" />
-								<Button Margin="8,0,0,0" Content="清除" Click="ClearHotkey_Click" />
+								<Button Margin="8,0,0,0" Content="{x:Static core:L.Clear}" Click="ClearHotkey_Click" />
 							</StackPanel>
 							<StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
-								<TextBlock Text="速览的快捷键" />
-								<TextBlock Style="{StaticResource Hint}" Text="把所有分区和桌面图标浮到当前窗口上面，同时弹出搜索框（支持全拼和首字母）；按 Esc、点空白处或打开图标后恢复" />
+								<TextBlock Text="{x:Static core:L.PeekHotkeyLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.PeekHotkeyHint}" />
 								<TextBlock x:Name="HotkeyStatus" Style="{StaticResource Hint}" Foreground="{DynamicResource SystemFillColorCautionBrush}" Visibility="Collapsed" />
 							</StackPanel>
 						</DockPanel>
 					</Border>
 
-					<TextBlock Style="{StaticResource SectionTitle}" Text="文件预览" />
+					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionPreview}" />
 					<Border Style="{StaticResource Card}">
 						<StackPanel>
 							<DockPanel>
-								<Button VerticalAlignment="Center" Content="重新检测" DockPanel.Dock="Right" Click="RefreshPreviewTools_Click" />
+								<Button VerticalAlignment="Center" Content="{x:Static core:L.Redetect}" DockPanel.Dock="Right" Click="RefreshPreviewTools_Click" />
 								<StackPanel Margin="0,0,12,0">
-									<TextBlock Text="空格预览文件" />
-									<TextBlock Style="{StaticResource Hint}" Text="选中分区或桌面里的图标后按空格键，调用第三方预览工具查看内容（装了多个时同时只能启用一个，不影响第三方软件自己的快捷键）" />
+									<TextBlock Text="{x:Static core:L.SpacePreviewLabel}" />
+									<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.SpacePreviewHint}" />
 								</StackPanel>
 							</DockPanel>
 							<StackPanel Margin="0,12,0,0">
-								<RadioButton x:Name="PreviewNoneRadio" Margin="0,0,0,6" GroupName="PreviewTool" Content="关闭" Click="PreviewTool_Click" />
+								<RadioButton x:Name="PreviewNoneRadio" Margin="0,0,0,6" GroupName="PreviewTool" Content="{x:Static core:L.PreviewOff}" Click="PreviewTool_Click" />
 								<RadioButton x:Name="PreviewAutoRadio" Margin="0,0,0,6" GroupName="PreviewTool" Click="PreviewTool_Click">
 									<StackPanel Orientation="Horizontal">
-										<TextBlock Text="自动选择" />
+										<TextBlock Text="{x:Static core:L.PreviewAuto}" />
 										<TextBlock x:Name="PreviewAutoStatus" Margin="10,0,0,0" VerticalAlignment="Center" FontSize="12" Opacity="0.65" />
 									</StackPanel>
 								</RadioButton>
@@ -160,16 +174,16 @@
 										<TextBlock x:Name="PreviewSeerStatus" Margin="10,0,0,0" VerticalAlignment="Center" FontSize="12" Opacity="0.65" />
 									</StackPanel>
 								</RadioButton>
-								<RadioButton x:Name="PreviewCustomRadio" GroupName="PreviewTool" Content="自定义程序" Click="PreviewTool_Click" />
+								<RadioButton x:Name="PreviewCustomRadio" GroupName="PreviewTool" Content="{x:Static core:L.PreviewCustom}" Click="PreviewTool_Click" />
 							</StackPanel>
 							<StackPanel x:Name="PreviewCustomPanel" Margin="24,10,0,0" Visibility="Collapsed">
 								<DockPanel>
-									<Button Margin="8,0,0,0" Content="浏览…" DockPanel.Dock="Right" Click="BrowseCustomPreview_Click" />
+									<Button Margin="8,0,0,0" Content="{x:Static core:L.Browse}" DockPanel.Dock="Right" Click="BrowseCustomPreview_Click" />
 									<TextBox x:Name="CustomPreviewPathBox"
 											VerticalContentAlignment="Center"
 											LostFocus="CustomPreview_LostFocus" />
 								</DockPanel>
-								<TextBlock Style="{StaticResource Hint}" Margin="0,6,0,4" Text="命令行参数（{path} 会替换为选中文件的路径，默认 &quot;{path}&quot;）" />
+								<TextBlock Style="{StaticResource Hint}" Margin="0,6,0,4" Text="{x:Static core:L.PreviewArgsHint}" />
 								<TextBox x:Name="CustomPreviewArgsBox"
 										VerticalContentAlignment="Center"
 										LostFocus="CustomPreview_LostFocus" />
@@ -177,42 +191,46 @@
 						</StackPanel>
 					</Border>
 
-					<TextBlock Style="{StaticResource SectionTitle}" Text="性能" />
+					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionPerformance}" />
 					<Border Style="{StaticResource Card}">
 						<CheckBox x:Name="HardwareAccelerationBox" Click="Setting_Changed">
 							<StackPanel>
-								<TextBlock Text="硬件加速" />
-								<TextBlock Style="{StaticResource Hint}" Text="用显卡绘制分区、桌面图标、搜索框和动画，效果更流畅，但会提高显卡负载和内存占用。关掉后立即改用 CPU 绘制，但显卡驱动已经占用的内存要重启 MyDesktop 软件才会释放（不用重启电脑）" />
+								<TextBlock Text="{x:Static core:L.HardwareAccelerationLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.HardwareAccelerationHint}" />
 							</StackPanel>
 						</CheckBox>
 					</Border>
 					<!-- 这一页的设置恢复成默认值（见 ResetPage_Click） -->
 					<Border Style="{StaticResource Card}" Margin="0,16,0,4">
 						<DockPanel>
-							<Button VerticalAlignment="Center" Content="恢复默认" DockPanel.Dock="Right" Tag="常规" Click="ResetPage_Click" />
-							<TextBlock VerticalAlignment="Center" Text="把这一页的设置恢复成默认值" />
+							<Button VerticalAlignment="Center"
+									Content="{x:Static core:L.ResetPageButton}"
+									DockPanel.Dock="Right"
+									Tag="{x:Static local:SettingsPage.General}"
+									Click="ResetPage_Click" />
+							<TextBlock VerticalAlignment="Center" Text="{x:Static core:L.ResetPageLabel}" />
 						</DockPanel>
 					</Border>
 				</StackPanel>
 
 				<!-- 桌面 -->
 				<StackPanel x:Name="DesktopPage" Visibility="Collapsed">
-					<TextBlock Style="{StaticResource PageTitle}" Text="桌面" />
-					<TextBlock Style="{StaticResource Hint}" Text="在桌面空白处和桌面图标上的操作。" />
+					<TextBlock Style="{StaticResource PageTitle}" Text="{x:Static core:L.PageDesktop}" />
+					<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.DesktopPageHint}" />
 
-					<TextBlock Style="{StaticResource SectionTitle}" Text="鼠标操作" />
+					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionMouse}" />
 					<Border Style="{StaticResource Card}">
 						<DockPanel>
 							<ComboBox x:Name="DoubleClickTargetBox"
-									Width="150"
+									Width="170"
 									VerticalAlignment="Center"
 									DockPanel.Dock="Right"
 									IsEnabled="{Binding IsChecked, ElementName=DoubleClickBox}"
 									SelectionChanged="DoubleClickTargetBox_SelectionChanged" />
 							<CheckBox x:Name="DoubleClickBox" Click="Setting_Changed">
 								<StackPanel>
-									<TextBlock Text="双击桌面空白处隐藏/显示" />
-									<TextBlock Style="{StaticResource Hint}" Text="再次双击即可恢复；隐藏哪些也可以在托盘菜单和桌面右键菜单里选" />
+									<TextBlock Text="{x:Static core:L.DoubleClickHideLabel}" />
+									<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.DoubleClickHideHint}" />
 								</StackPanel>
 							</CheckBox>
 						</DockPanel>
@@ -220,76 +238,80 @@
 					<Border Style="{StaticResource Card}" IsEnabled="{Binding IsChecked, ElementName=DoubleClickBox}">
 						<DockPanel>
 							<StackPanel VerticalAlignment="Center" DockPanel.Dock="Right" Orientation="Horizontal">
-								<ComboBox x:Name="StartupVisibilityBox" Width="150" SelectionChanged="StartupBox_SelectionChanged" />
-								<ComboBox x:Name="StartupHideTargetBox" Width="150" Margin="8,0,0,0" SelectionChanged="StartupBox_SelectionChanged" />
+								<ComboBox x:Name="StartupVisibilityBox" Width="170" SelectionChanged="StartupBox_SelectionChanged" />
+								<ComboBox x:Name="StartupHideTargetBox" Width="170" Margin="8,0,0,0" SelectionChanged="StartupBox_SelectionChanged" />
 							</StackPanel>
 							<StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
-								<TextBlock Text="启动时" />
-								<TextBlock Style="{StaticResource Hint}" Text="开机或重新打开 MyDesktop 时显示还是隐藏；隐藏后双击桌面空白处恢复" />
+								<TextBlock Text="{x:Static core:L.StartupVisibilityLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.StartupVisibilityHint}" />
 							</StackPanel>
 						</DockPanel>
 					</Border>
 					<Border Style="{StaticResource Card}">
 						<CheckBox x:Name="DrawToCreateBox" Click="Setting_Changed">
 							<StackPanel>
-								<TextBlock Text="在桌面上用左键框选后新建分区" />
-								<TextBlock Style="{StaticResource Hint}" Text="用左键在桌面空白处拖出选框，松开后在选框旁选择创建分区或映射分区；框住图标时只是选中，按住 Alt 框选才新建分区并收进这些图标" />
+								<TextBlock Text="{x:Static core:L.DrawToCreateLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.DrawToCreateHint}" />
 							</StackPanel>
 						</CheckBox>
 					</Border>
 					<Border Style="{StaticResource Card}">
 						<CheckBox x:Name="DesktopSingleClickOpenBox" Click="Setting_Changed">
 							<StackPanel>
-								<TextBlock Text="单击打开桌面图标" />
-								<TextBlock Style="{StaticResource Hint}" Text="只管没放进分区的桌面图标，分区里的在「分区」页单独设置；按住 Ctrl 或 Shift 单击仍是多选，改名用 F2 或右键菜单" />
+								<TextBlock Text="{x:Static core:L.SingleClickDesktopLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.SingleClickDesktopHint}" />
 							</StackPanel>
 						</CheckBox>
 					</Border>
 
-					<TextBlock Style="{StaticResource SectionTitle}" Text="右键菜单" />
+					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionContextMenu}" />
 					<Border Style="{StaticResource Card}">
 						<CheckBox x:Name="DesktopMenuBox" Click="Setting_Changed">
 							<StackPanel>
-								<TextBlock Text="在桌面右键菜单中显示 MyDesktop" />
-								<TextBlock Style="{StaticResource Hint}" Text="只在桌面空白处右键时出现；用安装包安装时，Windows 11 的新式菜单里也会出现" />
+								<TextBlock Text="{x:Static core:L.ShowInDesktopMenuLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.ShowInDesktopMenuHint}" />
 							</StackPanel>
 						</CheckBox>
 					</Border>
 					<!-- 这一页的设置恢复成默认值（见 ResetPage_Click） -->
 					<Border Style="{StaticResource Card}" Margin="0,16,0,4">
 						<DockPanel>
-							<Button VerticalAlignment="Center" Content="恢复默认" DockPanel.Dock="Right" Tag="桌面" Click="ResetPage_Click" />
-							<TextBlock VerticalAlignment="Center" Text="把这一页的设置恢复成默认值" />
+							<Button VerticalAlignment="Center"
+									Content="{x:Static core:L.ResetPageButton}"
+									DockPanel.Dock="Right"
+									Tag="{x:Static local:SettingsPage.Desktop}"
+									Click="ResetPage_Click" />
+							<TextBlock VerticalAlignment="Center" Text="{x:Static core:L.ResetPageLabel}" />
 						</DockPanel>
 					</Border>
 				</StackPanel>
 
 				<!-- 分区 -->
 				<StackPanel x:Name="FencesPage" Visibility="Collapsed">
-					<TextBlock Style="{StaticResource PageTitle}" Text="分区" />
+					<TextBlock Style="{StaticResource PageTitle}" Text="{x:Static core:L.PageZones}" />
 
-					<TextBlock Style="{StaticResource SectionTitle}" Text="图标" />
+					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionIcons}" />
 					<Border Style="{StaticResource Card}">
 						<CheckBox x:Name="FenceSingleClickOpenBox" Click="Setting_Changed">
 							<StackPanel>
-								<TextBlock Text="单击打开分区里的图标" />
-								<TextBlock Style="{StaticResource Hint}" Text="桌面上没放进分区的图标在「桌面」页单独设置；按住 Ctrl 或 Shift 单击仍是多选，改名用 F2 或右键菜单" />
+								<TextBlock Text="{x:Static core:L.SingleClickFenceLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.SingleClickFenceHint}" />
 							</StackPanel>
 						</CheckBox>
 					</Border>
 
-					<TextBlock Style="{StaticResource SectionTitle}" Text="卷起与展开" />
+					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionRollUp}" />
 					<Border Style="{StaticResource Card}">
 						<CheckBox x:Name="ExpandOnHoverBox" Click="Setting_Changed">
 							<StackPanel>
-								<TextBlock Text="卷起的分区在鼠标悬停时自动展开" />
-								<TextBlock Style="{StaticResource Hint}" Text="双击分区标题栏可以卷起或展开分区" />
+								<TextBlock Text="{x:Static core:L.HoverExpandLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.HoverExpandHint}" />
 							</StackPanel>
 						</CheckBox>
 					</Border>
 					<Border Style="{StaticResource Card}">
 						<StackPanel>
-							<TextBlock Text="鼠标移开后多久收起" />
+							<TextBlock Text="{x:Static core:L.CollapseDelayLabel}" />
 							<DockPanel Margin="0,8,0,0">
 								<TextBlock x:Name="CollapseDelayText" Width="72" VerticalAlignment="Center" DockPanel.Dock="Right" TextAlignment="Right" />
 								<Slider x:Name="CollapseDelaySlider" IsSnapToTickEnabled="True" Maximum="2000" Minimum="100" TickFrequency="100" ValueChanged="CollapseDelaySlider_ValueChanged" />
@@ -299,32 +321,32 @@
 					<Border Style="{StaticResource Card}">
 						<CheckBox x:Name="ShowTitleBarsBox" Click="AutoHide_Changed">
 							<StackPanel>
-								<TextBlock Text="显示分区标题栏" />
-								<TextBlock Style="{StaticResource Hint}" Text="总开关，默认开启。关掉后标题栏一直藏着（卷起后也一样），图标占满整个分区；按住 Alt 在分区里拖动来移动它，右键空白处打开分区菜单，按速览快捷键时露出来。单个分区可在分区菜单「卷起与标题栏 → 标题栏」里另外设置" />
+								<TextBlock Text="{x:Static core:L.ShowTitleBarsLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.ShowTitleBarsHint}" />
 							</StackPanel>
 						</CheckBox>
 					</Border>
 					<Border Style="{StaticResource Card}">
 						<CheckBox x:Name="AutoHideBox" Click="AutoHide_Changed">
 							<StackPanel>
-								<TextBlock Text="卷起的分区自动隐藏标题栏" />
-								<TextBlock Style="{StaticResource Hint}" Text="显示标题栏时才可以设置：卷起后连收起的那一条标题栏也藏起来，鼠标移到原来的位置时再展开，按速览快捷键时露出来。单个分区可在分区菜单「卷起与标题栏 → 卷起后自动隐藏标题栏」里另外设置" />
+								<TextBlock Text="{x:Static core:L.AutoHideLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.AutoHideHint}" />
 							</StackPanel>
 						</CheckBox>
 					</Border>
 					<Border Style="{StaticResource Card}">
 						<CheckBox x:Name="AutoHideLineBox" Click="AutoHide_Changed">
 							<StackPanel>
-								<TextBlock Text="隐藏后留一道细线" />
-								<TextBlock Style="{StaticResource Hint}" Text="在藏起来的分区收向的一侧画一道细线，提示分区藏在这里" />
+								<TextBlock Text="{x:Static core:L.AutoHideLineLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.AutoHideLineHint}" />
 							</StackPanel>
 						</CheckBox>
 					</Border>
 					<Border Style="{StaticResource Card}" IsEnabled="{Binding IsChecked, ElementName=AutoHideLineBox}">
 						<DockPanel>
-							<TextBlock VerticalAlignment="Center" Text="细线颜色" />
+							<TextBlock VerticalAlignment="Center" Text="{x:Static core:L.AutoHideLineColorLabel}" />
 							<StackPanel DockPanel.Dock="Right" HorizontalAlignment="Right" Orientation="Horizontal">
-								<Button Padding="2" Click="AutoHideLineColor_Click" ToolTip="选择颜色">
+								<Button Padding="2" Click="AutoHideLineColor_Click" ToolTip="{x:Static core:L.PickColor}">
 									<Border x:Name="AutoHideLineColorPreview" Width="24" Height="24" BorderBrush="#40808080" BorderThickness="1" CornerRadius="4" />
 								</Button>
 								<TextBox x:Name="AutoHideLineColorBox" Width="120" Margin="8,0,0,0" VerticalContentAlignment="Center" KeyDown="AutoHideLineColorBox_KeyDown" LostFocus="AutoHideLineColorBox_LostFocus" />
@@ -333,7 +355,7 @@
 					</Border>
 					<Border Style="{StaticResource Card}">
 						<StackPanel>
-							<TextBlock Text="鼠标停留多久后呼出隐藏的分区" />
+							<TextBlock Text="{x:Static core:L.AutoHideRevealDelayLabel}" />
 							<DockPanel Margin="0,8,0,0">
 								<TextBlock x:Name="AutoHideRevealDelayText" Width="72" VerticalAlignment="Center" DockPanel.Dock="Right" TextAlignment="Right" />
 								<Slider x:Name="AutoHideRevealDelaySlider" IsSnapToTickEnabled="True" Maximum="1000" Minimum="0" TickFrequency="50" ValueChanged="AutoHideRevealDelaySlider_ValueChanged" />
@@ -341,12 +363,12 @@
 						</StackPanel>
 					</Border>
 
-					<TextBlock Style="{StaticResource SectionTitle}" Text="标签页" />
+					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionTabs}" />
 					<Border Style="{StaticResource Card}">
 						<CheckBox x:Name="TabsFillBox" Click="TabSetting_Changed">
 							<StackPanel>
-								<TextBlock Text="标签平分标题栏的宽度" />
-								<TextBlock Style="{StaticResource Hint}" Text="名称在各自那一格里居中，鼠标不用移很远就能点到" />
+								<TextBlock Text="{x:Static core:L.TabsFillLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.TabsFillHint}" />
 							</StackPanel>
 						</CheckBox>
 					</Border>
@@ -354,22 +376,22 @@
 						<DockPanel>
 							<ComboBox x:Name="TabAlignmentBox" Width="150" VerticalAlignment="Center" DockPanel.Dock="Right" SelectionChanged="TabAlignmentBox_SelectionChanged" />
 							<StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
-								<TextBlock Text="标签靠哪一边排" />
-								<TextBlock Style="{StaticResource Hint}" Text="不平分宽度时生效" />
+								<TextBlock Text="{x:Static core:L.TabAlignmentLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.TabAlignmentHint}" />
 							</StackPanel>
 						</DockPanel>
 					</Border>
 					<Border Style="{StaticResource Card}">
 						<CheckBox x:Name="SwitchTabOnHoverBox" Click="TabSetting_Changed">
 							<StackPanel>
-								<TextBlock Text="鼠标停在标签上时切换" />
-								<TextBlock Style="{StaticResource Hint}" Text="关闭后点击标签切换；在标签上滚动滚轮也能切换" />
+								<TextBlock Text="{x:Static core:L.TabHoverLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.TabHoverHint}" />
 							</StackPanel>
 						</CheckBox>
 					</Border>
 					<Border Style="{StaticResource Card}" IsEnabled="{Binding IsChecked, ElementName=SwitchTabOnHoverBox}">
 						<StackPanel>
-							<TextBlock Text="停留多久切换" />
+							<TextBlock Text="{x:Static core:L.TabHoverDelayLabel}" />
 							<DockPanel Margin="0,8,0,0">
 								<TextBlock x:Name="TabHoverDelayText" Width="72" VerticalAlignment="Center" DockPanel.Dock="Right" TextAlignment="Right" />
 								<Slider x:Name="TabHoverDelaySlider" IsSnapToTickEnabled="True" Maximum="1000" Minimum="0" TickFrequency="50" ValueChanged="TabHoverDelaySlider_ValueChanged" />
@@ -377,87 +399,91 @@
 						</StackPanel>
 					</Border>
 
-					<TextBlock Style="{StaticResource SectionTitle}" Text="移动与调整大小" />
+					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionMoveResize}" />
 					<Border Style="{StaticResource Card}">
 						<CheckBox x:Name="SnapBox" Click="Setting_Changed">
 							<StackPanel>
-								<TextBlock Text="移动或调整分区时自动吸附对齐" />
-								<TextBlock Style="{StaticResource Hint}" Text="吸附到屏幕边缘和相邻的分区" />
+								<TextBlock Text="{x:Static core:L.SnapLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.SnapHint}" />
 							</StackPanel>
 						</CheckBox>
 					</Border>
 					<Border Style="{StaticResource Card}">
 						<CheckBox x:Name="SnapGridBox" Click="Setting_Changed">
 							<StackPanel>
-								<TextBlock Text="调整大小时按图标整行整列吸附" />
-								<TextBlock Style="{StaticResource Hint}" Text="分区尺寸恰好容纳一行、两行……图标时会吸住" />
+								<TextBlock Text="{x:Static core:L.SnapGridLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.SnapGridHint}" />
 							</StackPanel>
 						</CheckBox>
 					</Border>
 					<Border Style="{StaticResource Card}" IsEnabled="{Binding IsChecked, ElementName=SnapBox}">
 						<StackPanel>
-							<TextBlock Text="吸附时分区之间的间距" />
-							<TextBlock Style="{StaticResource Hint}" Text="设为 0 时相邻分区紧贴在一起" />
+							<TextBlock Text="{x:Static core:L.SnapGapLabel}" />
+							<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.SnapGapHint}" />
 							<DockPanel Margin="0,8,0,0">
-								<TextBlock x:Name="SnapGapText" Width="52" VerticalAlignment="Center" DockPanel.Dock="Right" TextAlignment="Right" />
+								<TextBlock x:Name="SnapGapText" Width="64" VerticalAlignment="Center" DockPanel.Dock="Right" TextAlignment="Right" />
 								<Slider x:Name="SnapGapSlider" IsSnapToTickEnabled="True" Maximum="24" Minimum="0" TickFrequency="2" ValueChanged="SnapGapSlider_ValueChanged" />
 							</DockPanel>
 						</StackPanel>
 					</Border>
 
-					<TextBlock Style="{StaticResource SectionTitle}" Text="映射分区" />
+					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.FolderZones}" />
 					<Border Style="{StaticResource Card}">
 						<CheckBox x:Name="ShowHiddenBox" Click="Setting_Changed">
 							<StackPanel>
-								<TextBlock Text="在映射分区中显示隐藏文件" />
-								<TextBlock Style="{StaticResource Hint}" Text="桌面上的图标跟随资源管理器「查看 → 隐藏的项目」的设置" />
+								<TextBlock Text="{x:Static core:L.ShowHiddenLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.ShowHiddenHint}" />
 							</StackPanel>
 						</CheckBox>
 					</Border>
 					<Border Style="{StaticResource Card}">
 						<CheckBox x:Name="PortalExplorerBox" Click="Setting_Changed">
 							<StackPanel>
-								<TextBlock Text="双击映射分区里的文件夹时用资源管理器打开" />
-								<TextBlock Style="{StaticResource Hint}" Text="关闭时在分区里进入这个文件夹，按 Backspace 或标题栏的返回按钮回到上一级" />
+								<TextBlock Text="{x:Static core:L.OpenFoldersInExplorerLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.OpenFoldersInExplorerHint}" />
 							</StackPanel>
 						</CheckBox>
 					</Border>
 
-					<TextBlock Style="{StaticResource SectionTitle}" Text="分区管理" />
+					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionManageZones}" />
 					<Border Style="{StaticResource Card}">
 						<WrapPanel>
-							<Button Margin="0,0,8,0" Content="新建分区" Click="NewFence_Click" />
-							<Button Margin="0,0,8,0" Content="新建文件夹映射分区…" Click="NewPortal_Click" />
-							<Button Content="一键整理桌面…" Click="Organize_Click" />
+							<Button Margin="0,0,8,0" Content="{x:Static core:L.NewFenceTitle}" Click="NewFence_Click" />
+							<Button Margin="0,0,8,0" Content="{x:Static core:L.NewPortalFenceButton}" Click="NewPortal_Click" />
+							<Button Content="{x:Static core:L.TidyUpButton}" Click="Organize_Click" />
 						</WrapPanel>
 					</Border>
 					<!-- 这一页的设置恢复成默认值（见 ResetPage_Click） -->
 					<Border Style="{StaticResource Card}" Margin="0,16,0,4">
 						<DockPanel>
-							<Button VerticalAlignment="Center" Content="恢复默认" DockPanel.Dock="Right" Tag="分区" Click="ResetPage_Click" />
-							<TextBlock VerticalAlignment="Center" Text="把这一页的设置恢复成默认值" />
+							<Button VerticalAlignment="Center"
+									Content="{x:Static core:L.ResetPageButton}"
+									DockPanel.Dock="Right"
+									Tag="{x:Static local:SettingsPage.Fences}"
+									Click="ResetPage_Click" />
+							<TextBlock VerticalAlignment="Center" Text="{x:Static core:L.ResetPageLabel}" />
 						</DockPanel>
 					</Border>
 				</StackPanel>
 
 				<!-- 外观 -->
 				<StackPanel x:Name="AppearancePage" Visibility="Collapsed">
-					<TextBlock Style="{StaticResource PageTitle}" Text="外观" />
-					<TextBlock Style="{StaticResource Hint}" Text="以下是所有分区的默认外观。单个分区可以在它的右键菜单里单独设置颜色、不透明度、背景效果、边框、图标大小和是否显示图标名称。" />
+					<TextBlock Style="{StaticResource PageTitle}" Text="{x:Static core:L.PageAppearance}" />
+					<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.AppearancePageHint}" />
 
-					<TextBlock Style="{StaticResource SectionTitle}" Text="背景颜色" />
+					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.MenuBackgroundColor}" />
 					<Border Style="{StaticResource Card}">
 						<StackPanel>
 							<WrapPanel x:Name="ColorPanel" />
 							<StackPanel Margin="0,6,0,0" Orientation="Horizontal">
-								<TextBlock VerticalAlignment="Center" Text="自定义" />
+								<TextBlock VerticalAlignment="Center" Text="{x:Static core:L.CustomColorLabel}" />
 								<Border x:Name="ColorPreview" Width="28" Height="28" Margin="12,0,8,0" BorderBrush="#40808080" BorderThickness="1" CornerRadius="4" />
 								<TextBox x:Name="ColorBox" Width="120" VerticalContentAlignment="Center" KeyDown="ColorBox_KeyDown" LostFocus="ColorBox_LostFocus" />
 							</StackPanel>
 						</StackPanel>
 					</Border>
 
-					<TextBlock Style="{StaticResource SectionTitle}" Text="背景不透明度" />
+					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionOpacity}" />
 					<Border Style="{StaticResource Card}">
 						<DockPanel>
 							<TextBlock x:Name="OpacityText" Width="52" VerticalAlignment="Center" DockPanel.Dock="Right" TextAlignment="Right" />
@@ -467,16 +493,16 @@
 					<Border Style="{StaticResource Card}">
 						<CheckBox x:Name="ContentOpacityBox" Click="Setting_Changed">
 							<StackPanel>
-								<TextBlock Text="图标和文字也跟着变淡" />
-								<TextBlock Style="{StaticResource Hint}" Text="打开后分区里的图标、名称和标题按背景的不透明度一起变淡，整体统一（最低 10%）；关闭时不透明度只管背景。单独设置过不透明度的分区按它自己的值" />
+								<TextBlock Text="{x:Static core:L.FadeContentLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.FadeContentHint}" />
 							</StackPanel>
 						</CheckBox>
 					</Border>
 					<Border Style="{StaticResource Card}">
 						<StackPanel>
 							<DockPanel>
-								<ComboBox x:Name="BackgroundBox" Width="190" DockPanel.Dock="Right" SelectionChanged="BackgroundBox_SelectionChanged" />
-								<TextBlock VerticalAlignment="Center" Text="背景效果" />
+								<ComboBox x:Name="BackgroundBox" Width="220" DockPanel.Dock="Right" SelectionChanged="BackgroundBox_SelectionChanged" />
+								<TextBlock VerticalAlignment="Center" Text="{x:Static core:L.MenuBackgroundEffect}" />
 							</DockPanel>
 							<TextBlock x:Name="BackgroundHint" Margin="0,6,0,0" Style="{StaticResource Hint}" />
 						</StackPanel>
@@ -485,19 +511,19 @@
 						<StackPanel>
 							<DockPanel>
 								<TextBlock x:Name="BlurRadiusText" Width="52" VerticalAlignment="Center" DockPanel.Dock="Right" TextAlignment="Right" />
-								<TextBlock Width="80" VerticalAlignment="Center" DockPanel.Dock="Left" Text="模糊程度" />
+								<TextBlock Width="80" VerticalAlignment="Center" DockPanel.Dock="Left" Text="{x:Static core:L.BlurLabel}" />
 								<Slider x:Name="BlurRadiusSlider" IsSnapToTickEnabled="True" Maximum="12" Minimum="1" TickFrequency="1" ValueChanged="BlurRadiusSlider_ValueChanged" />
 							</DockPanel>
-							<TextBlock x:Name="BlurRadiusHint" Style="{StaticResource Hint}" Text="只对毛玻璃有效，系统亚克力的模糊程度是固定的" />
+							<TextBlock x:Name="BlurRadiusHint" Style="{StaticResource Hint}" Text="{x:Static core:L.BlurRadiusHint}" />
 						</StackPanel>
 					</Border>
 					<Border Style="{StaticResource Card}">
 						<CheckBox x:Name="BorderBox" Click="Setting_Changed">
-							<TextBlock Text="显示分区边框" />
+							<TextBlock Text="{x:Static core:L.ShowBorderLabel}" />
 						</CheckBox>
 					</Border>
 
-					<TextBlock Style="{StaticResource SectionTitle}" Text="圆角大小" />
+					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionCornerRadius}" />
 					<Border Style="{StaticResource Card}">
 						<StackPanel>
 							<DockPanel x:Name="RadiusSliderPanel">
@@ -506,17 +532,17 @@
 							</DockPanel>
 							<!-- 系统亚克力只能用 DWM 窗口圆角的三档 -->
 							<DockPanel x:Name="RadiusChoicePanel">
-								<ComboBox x:Name="RadiusChoiceBox" Width="150" DockPanel.Dock="Right" SelectionChanged="RadiusChoiceBox_SelectionChanged" />
-								<TextBlock VerticalAlignment="Center" Style="{StaticResource Hint}" Text="系统亚克力只有三档圆角" />
+								<ComboBox x:Name="RadiusChoiceBox" Width="170" DockPanel.Dock="Right" SelectionChanged="RadiusChoiceBox_SelectionChanged" />
+								<TextBlock VerticalAlignment="Center" Style="{StaticResource Hint}" Text="{x:Static core:L.AcrylicRadiusHint}" />
 							</DockPanel>
 						</StackPanel>
 					</Border>
 
-					<TextBlock Style="{StaticResource SectionTitle}" Text="图标与文字" />
+					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionIconsAndText}" />
 					<Border Style="{StaticResource Card}">
 						<DockPanel>
-							<ComboBox x:Name="IconSizeBox" Width="150" DockPanel.Dock="Right" SelectionChanged="IconSizeBox_SelectionChanged" />
-							<TextBlock VerticalAlignment="Center" Text="默认图标大小" />
+							<ComboBox x:Name="IconSizeBox" Width="170" DockPanel.Dock="Right" SelectionChanged="IconSizeBox_SelectionChanged" />
+							<TextBlock VerticalAlignment="Center" Text="{x:Static core:L.DefaultIconSizeLabel}" />
 						</DockPanel>
 					</Border>
 					<Border Style="{StaticResource Card}">
@@ -524,8 +550,8 @@
 							<DockPanel>
 								<ComboBox x:Name="FenceFontBox" Width="220" VerticalAlignment="Center" DockPanel.Dock="Right" SelectionChanged="FontBox_SelectionChanged" />
 								<StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
-									<TextBlock Text="分区文字" />
-									<TextBlock Style="{StaticResource Hint}" Text="字号是图标名称的大小，分区标题和标签跟着变" />
+									<TextBlock Text="{x:Static core:L.FenceFontLabel}" />
+									<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.FenceFontHint}" />
 								</StackPanel>
 							</DockPanel>
 							<DockPanel Margin="0,8,0,0">
@@ -539,8 +565,8 @@
 							<DockPanel>
 								<ComboBox x:Name="DesktopFontBox" Width="220" VerticalAlignment="Center" DockPanel.Dock="Right" SelectionChanged="FontBox_SelectionChanged" />
 								<StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
-									<TextBlock Text="桌面图标文字" />
-									<TextBlock Style="{StaticResource Hint}" Text="没放进分区的桌面图标；字号太大时名称可能压到下一行图标" />
+									<TextBlock Text="{x:Static core:L.DesktopFontLabel}" />
+									<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.DesktopFontHint}" />
 								</StackPanel>
 							</DockPanel>
 							<DockPanel Margin="0,8,0,0">
@@ -552,25 +578,29 @@
 					<Border Style="{StaticResource Card}">
 						<CheckBox x:Name="FollowTextScaleBox" Click="Setting_Changed">
 							<StackPanel>
-								<TextBlock Text="字号跟随系统的文本大小" />
-								<TextBlock Style="{StaticResource Hint}" Text="Windows「设置 → 辅助功能 → 文本大小」调大后，分区和桌面图标的文字按同样的比例放大，系统改了立即生效；和显示缩放是两回事" />
+								<TextBlock Text="{x:Static core:L.FollowTextScaleLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.FollowTextScaleHint}" />
 							</StackPanel>
 						</CheckBox>
 					</Border>
 					<Border Style="{StaticResource Card}">
 						<CheckBox x:Name="ShowIconNamesBox" Click="Setting_Changed">
 							<StackPanel>
-								<TextBlock Text="显示图标名称" />
-								<TextBlock Style="{StaticResource Hint}" Text="分区的图标视图里在图标下面显示名称；关掉后只显示图标、排得更紧凑，鼠标停在图标上仍能看到名称。单个分区可以在它的右键菜单「图标名称」里单独设置" />
+								<TextBlock Text="{x:Static core:L.ShowIconNamesLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.ShowIconNamesHint}" />
 							</StackPanel>
 						</CheckBox>
 					</Border>
 					<Border Style="{StaticResource Card}">
 						<StackPanel>
-							<TextBlock Text="显示缩略图的扩展名" />
-							<TextBlock Style="{StaticResource Hint}" Text="列表里的扩展名显示内容预览，其他文件显示类型图标，文件夹始终显示图标。用空格或逗号分隔，不区分大小写，带不带点都行；清空则所有文件都显示图标" />
+							<TextBlock Text="{x:Static core:L.ThumbnailExtensionsLabel}" />
+							<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.ThumbnailExtensionsHint}" />
 							<DockPanel Margin="0,8,0,0">
-								<Button Margin="8,0,0,0" VerticalAlignment="Center" Content="恢复默认" DockPanel.Dock="Right" Click="ResetThumbnailExtensions_Click" />
+								<Button Margin="8,0,0,0"
+										VerticalAlignment="Center"
+										Content="{x:Static core:L.ResetPageButton}"
+										DockPanel.Dock="Right"
+										Click="ResetThumbnailExtensions_Click" />
 								<TextBox x:Name="ThumbnailExtensionsBox" VerticalContentAlignment="Center" KeyDown="ThumbnailExtensionsBox_KeyDown" LostFocus="ThumbnailExtensionsBox_LostFocus" />
 							</DockPanel>
 						</StackPanel>
@@ -578,102 +608,106 @@
 					<Border Style="{StaticResource Card}">
 						<CheckBox x:Name="TextShadowBox" Click="Setting_Changed">
 							<StackPanel>
-								<TextBlock Text="文字阴影" />
-								<TextBlock Style="{StaticResource Hint}" Text="在浅色壁纸上让文件名更清晰" />
+								<TextBlock Text="{x:Static core:L.TextShadowLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.TextShadowHint}" />
 							</StackPanel>
 						</CheckBox>
 					</Border>
 
-					<TextBlock Style="{StaticResource SectionTitle}" Text="动画" />
+					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionAnimation}" />
 					<Border Style="{StaticResource Card}">
 						<CheckBox x:Name="FlightAnimationBox" Click="Setting_Changed">
 							<StackPanel>
-								<TextBlock Text="图标飞入动画" />
-								<TextBlock Style="{StaticResource Hint}" Text="开机启动、整理桌面时图标从桌面飞进分区，删除分区时飞回桌面；关掉后图标直接出现在新位置" />
+								<TextBlock Text="{x:Static core:L.FlightAnimationLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.FlightAnimationHint}" />
 							</StackPanel>
 						</CheckBox>
 					</Border>
 					<Border Style="{StaticResource Card}">
 						<DockPanel>
-							<Button VerticalAlignment="Center" Content="全部重置" DockPanel.Dock="Right" Click="ResetAppearance_Click" />
+							<Button VerticalAlignment="Center" Content="{x:Static core:L.ResetAllAppearance}" DockPanel.Dock="Right" Click="ResetAppearance_Click" />
 							<StackPanel Margin="0,0,12,0">
-								<TextBlock Text="所有分区改用默认外观" />
-								<TextBlock Style="{StaticResource Hint}" Text="清除各分区单独设置的颜色、不透明度、背景效果、边框、图标大小和图标名称" />
+								<TextBlock Text="{x:Static core:L.ResetAppearanceLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.ResetAppearanceHint}" />
 							</StackPanel>
 						</DockPanel>
 					</Border>
 					<!-- 这一页的设置恢复成默认值（见 ResetPage_Click） -->
 					<Border Style="{StaticResource Card}" Margin="0,16,0,4">
 						<DockPanel>
-							<Button VerticalAlignment="Center" Content="恢复默认" DockPanel.Dock="Right" Tag="外观" Click="ResetPage_Click" />
-							<TextBlock VerticalAlignment="Center" Text="把这一页的设置恢复成默认值" />
+							<Button VerticalAlignment="Center"
+									Content="{x:Static core:L.ResetPageButton}"
+									DockPanel.Dock="Right"
+									Tag="{x:Static local:SettingsPage.Appearance}"
+									Click="ResetPage_Click" />
+							<TextBlock VerticalAlignment="Center" Text="{x:Static core:L.ResetPageLabel}" />
 						</DockPanel>
 					</Border>
 				</StackPanel>
 
 				<!-- 隐私 -->
 				<StackPanel x:Name="PrivacyPage" Visibility="Collapsed">
-					<TextBlock Style="{StaticResource PageTitle}" Text="隐私模式" />
+					<TextBlock Style="{StaticResource PageTitle}" Text="{x:Static core:L.MenuPrivacyModeLabel}" />
 					<Border Style="{StaticResource Card}">
 						<CheckBox x:Name="PrivacyModeBox" Click="PrivacyModeBox_Click">
 							<StackPanel>
-								<TextBlock Text="隐私模式" />
-								<TextBlock Style="{StaticResource Hint}" Text="把桌面和分区里的图标换成同色的色团、名称和分区标题模糊打码，适合共享屏幕、录屏或身边有人时；托盘菜单和桌面右键菜单里也能开关" />
+								<TextBlock Text="{x:Static core:L.MenuPrivacyModeLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.PrivacyModeHint}" />
 							</StackPanel>
 						</CheckBox>
 					</Border>
 					<!-- 打码哪些内容：每个区域一张卡片（Max 2026-12-05 定为矩阵），区域按图标画在哪个窗口判定 -->
-					<TextBlock Style="{StaticResource SectionTitle}" Text="打码哪些内容" />
+					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionPrivacyWhat}" />
 					<Border Style="{StaticResource Card}">
 						<DockPanel>
 							<StackPanel VerticalAlignment="Center" DockPanel.Dock="Right" Orientation="Horizontal">
-								<CheckBox x:Name="PrivacyDesktopIconsIconsBox" Content="图标图片" Click="PrivacyOption_Changed" />
-								<CheckBox x:Name="PrivacyDesktopIconsNamesBox" Margin="12,0,0,0" Content="图标名称" Click="PrivacyOption_Changed" />
+								<CheckBox x:Name="PrivacyDesktopIconsIconsBox" Content="{x:Static core:L.PrivacyIcons}" Click="PrivacyOption_Changed" />
+								<CheckBox x:Name="PrivacyDesktopIconsNamesBox" Margin="12,0,0,0" Content="{x:Static core:L.MenuIconNames}" Click="PrivacyOption_Changed" />
 								<!-- 散放图标没有分区标题；占住位置，和下面几张卡片的勾选框对齐 -->
-								<CheckBox Margin="12,0,0,0" Content="分区标题" Visibility="Hidden" />
+								<CheckBox Margin="12,0,0,0" Content="{x:Static core:L.PrivacyTitles}" Visibility="Hidden" />
 							</StackPanel>
 							<StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
-								<TextBlock Text="桌面图标" />
-								<TextBlock Style="{StaticResource Hint}" Text="桌面上没有放进分区的图标；速览的搜索框里来自桌面的那几行也按这里打码" />
+								<TextBlock Text="{x:Static core:L.PrivacyDesktopIcons}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.PrivacyDesktopIconsHint}" />
 							</StackPanel>
 						</DockPanel>
 					</Border>
 					<Border Style="{StaticResource Card}">
 						<DockPanel>
 							<StackPanel VerticalAlignment="Center" DockPanel.Dock="Right" Orientation="Horizontal">
-								<CheckBox x:Name="PrivacyDesktopFencesIconsBox" Content="图标图片" Click="PrivacyOption_Changed" />
-								<CheckBox x:Name="PrivacyDesktopFencesNamesBox" Margin="12,0,0,0" Content="图标名称" Click="PrivacyOption_Changed" />
-								<CheckBox x:Name="PrivacyDesktopFencesTitlesBox" Margin="12,0,0,0" Content="分区标题" Click="PrivacyOption_Changed" />
+								<CheckBox x:Name="PrivacyDesktopFencesIconsBox" Content="{x:Static core:L.PrivacyIcons}" Click="PrivacyOption_Changed" />
+								<CheckBox x:Name="PrivacyDesktopFencesNamesBox" Margin="12,0,0,0" Content="{x:Static core:L.MenuIconNames}" Click="PrivacyOption_Changed" />
+								<CheckBox x:Name="PrivacyDesktopFencesTitlesBox" Margin="12,0,0,0" Content="{x:Static core:L.PrivacyTitles}" Click="PrivacyOption_Changed" />
 							</StackPanel>
 							<StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
-								<TextBlock Text="桌面分区" />
-								<TextBlock Style="{StaticResource Hint}" Text="收纳桌面图标的分区；速览的搜索框里来自分区的那几行也按这里打码" />
+								<TextBlock Text="{x:Static core:L.PrivacyDesktopFences}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.PrivacyDesktopFencesHint}" />
 							</StackPanel>
 						</DockPanel>
 					</Border>
 					<Border Style="{StaticResource Card}">
 						<DockPanel>
 							<StackPanel VerticalAlignment="Center" DockPanel.Dock="Right" Orientation="Horizontal">
-								<CheckBox x:Name="PrivacyPortalFencesIconsBox" Content="图标图片" Click="PrivacyOption_Changed" />
-								<CheckBox x:Name="PrivacyPortalFencesNamesBox" Margin="12,0,0,0" Content="图标名称" Click="PrivacyOption_Changed" />
-								<CheckBox x:Name="PrivacyPortalFencesTitlesBox" Margin="12,0,0,0" Content="分区标题" Click="PrivacyOption_Changed" />
+								<CheckBox x:Name="PrivacyPortalFencesIconsBox" Content="{x:Static core:L.PrivacyIcons}" Click="PrivacyOption_Changed" />
+								<CheckBox x:Name="PrivacyPortalFencesNamesBox" Margin="12,0,0,0" Content="{x:Static core:L.MenuIconNames}" Click="PrivacyOption_Changed" />
+								<CheckBox x:Name="PrivacyPortalFencesTitlesBox" Margin="12,0,0,0" Content="{x:Static core:L.PrivacyTitles}" Click="PrivacyOption_Changed" />
 							</StackPanel>
 							<StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
-								<TextBlock Text="映射分区" />
-								<TextBlock Style="{StaticResource Hint}" Text="显示某个文件夹内容的分区" />
+								<TextBlock Text="{x:Static core:L.FolderZones}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.PrivacyPortalFencesHint}" />
 							</StackPanel>
 						</DockPanel>
 					</Border>
 					<Border Style="{StaticResource Card}">
 						<DockPanel>
 							<StackPanel VerticalAlignment="Center" DockPanel.Dock="Right" Orientation="Horizontal">
-								<CheckBox x:Name="PrivacySmartFencesIconsBox" Content="图标图片" Click="PrivacyOption_Changed" />
-								<CheckBox x:Name="PrivacySmartFencesNamesBox" Margin="12,0,0,0" Content="图标名称" Click="PrivacyOption_Changed" />
-								<CheckBox x:Name="PrivacySmartFencesTitlesBox" Margin="12,0,0,0" Content="分区标题" Click="PrivacyOption_Changed" />
+								<CheckBox x:Name="PrivacySmartFencesIconsBox" Content="{x:Static core:L.PrivacyIcons}" Click="PrivacyOption_Changed" />
+								<CheckBox x:Name="PrivacySmartFencesNamesBox" Margin="12,0,0,0" Content="{x:Static core:L.MenuIconNames}" Click="PrivacyOption_Changed" />
+								<CheckBox x:Name="PrivacySmartFencesTitlesBox" Margin="12,0,0,0" Content="{x:Static core:L.PrivacyTitles}" Click="PrivacyOption_Changed" />
 							</StackPanel>
 							<StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
-								<TextBlock Text="智能分区" />
-								<TextBlock Style="{StaticResource Hint}" Text="按条件筛选文件夹内容的分区" />
+								<TextBlock Text="{x:Static core:L.PrivacySmartFences}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.PrivacySmartFencesHint}" />
 							</StackPanel>
 						</DockPanel>
 					</Border>
@@ -681,29 +715,29 @@
 							Margin="0,0,0,4"
 							Style="{StaticResource Hint}"
 							Foreground="{DynamicResource SystemFillColorCautionBrush}"
-							Text="没有勾选任何内容时，打开隐私模式也不会打码"
+							Text="{x:Static core:L.PrivacyNothingChecked}"
 							Visibility="Collapsed" />
-					<TextBlock Style="{StaticResource SectionTitle}" Text="其他设置" />
+					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionOther}" />
 					<Border Style="{StaticResource Card}">
 						<StackPanel>
 							<DockPanel>
 								<TextBlock x:Name="PrivacyBlurLevelText" Width="52" VerticalAlignment="Center" DockPanel.Dock="Right" TextAlignment="Right" />
-								<TextBlock Width="80" VerticalAlignment="Center" DockPanel.Dock="Left" Text="模糊程度" />
+								<TextBlock Width="80" VerticalAlignment="Center" DockPanel.Dock="Left" Text="{x:Static core:L.BlurLabel}" />
 								<Slider x:Name="PrivacyBlurLevelSlider" IsSnapToTickEnabled="True" Maximum="10" Minimum="1" TickFrequency="1" ValueChanged="PrivacyBlurLevelSlider_ValueChanged" />
 							</DockPanel>
-							<TextBlock Style="{StaticResource Hint}" Text="只管名称和分区标题，越往右越模糊；太轻时还能认出单词的轮廓" />
+							<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.PrivacyBlurHint}" />
 						</StackPanel>
 					</Border>
 					<Border Style="{StaticResource Card}">
 						<DockPanel>
 							<ComboBox x:Name="PrivacyRevealBox"
-									Width="170"
+									Width="220"
 									VerticalAlignment="Center"
 									DockPanel.Dock="Right"
 									SelectionChanged="PrivacyOption_Changed" />
 							<StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
-								<TextBlock Text="什么时候露出来" />
-								<TextBlock Style="{StaticResource Hint}" Text="鼠标指着时：桌面和分区里都是指着哪个图标露出哪个，指着标题栏露出分区标题，搜索框露出选中的那一行；桌面在前台时：点了桌面、分区或打开速览时全部露出" />
+								<TextBlock Text="{x:Static core:L.PrivacyRevealLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.PrivacyRevealHint}" />
 							</StackPanel>
 						</DockPanel>
 					</Border>
@@ -719,11 +753,11 @@
 										GotKeyboardFocus="PrivacyHotkeyBox_GotKeyboardFocus"
 										LostKeyboardFocus="PrivacyHotkeyBox_LostKeyboardFocus"
 										PreviewKeyDown="PrivacyHotkeyBox_PreviewKeyDown" />
-								<Button Margin="8,0,0,0" Content="清除" Click="ClearPrivacyHotkey_Click" />
+								<Button Margin="8,0,0,0" Content="{x:Static core:L.Clear}" Click="ClearPrivacyHotkey_Click" />
 							</StackPanel>
 							<StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
-								<TextBlock Text="开关隐私模式的快捷键" />
-								<TextBlock Style="{StaticResource Hint}" Text="开会、共享屏幕前按一下就打开，再按一下关掉" />
+								<TextBlock Text="{x:Static core:L.PrivacyHotkeyLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.PrivacyHotkeyHint}" />
 								<TextBlock x:Name="PrivacyHotkeyStatus" Style="{StaticResource Hint}" Foreground="{DynamicResource SystemFillColorCautionBrush}" Visibility="Collapsed" />
 							</StackPanel>
 						</DockPanel>
@@ -736,12 +770,12 @@
 									VerticalAlignment="Center"
 									DockPanel.Dock="Right"
 									SelectionChanged="FenceLockMethodBox_SelectionChanged">
-								<ComboBoxItem Content="密码" />
+								<ComboBoxItem Content="{x:Static core:L.LockMethodPassword}" />
 								<ComboBoxItem x:Name="FenceLockHelloItem" Content="Windows Hello" />
 							</ComboBox>
 							<StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
-								<TextBlock Text="分区密码锁的解锁方式" />
-								<TextBlock Style="{StaticResource Hint}" Text="Windows Hello 用 PIN、指纹或人脸验证，验证框由系统显示；选它时密码是可选的备用，Hello 用不了时改用密码解锁" />
+								<TextBlock Text="{x:Static core:L.LockMethodLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.LockMethodHint}" />
 								<TextBlock x:Name="FenceLockHelloStatus" Style="{StaticResource Hint}" Foreground="{DynamicResource SystemFillColorCautionBrush}" Visibility="Collapsed" />
 							</StackPanel>
 						</DockPanel>
@@ -750,11 +784,14 @@
 						<DockPanel>
 							<StackPanel VerticalAlignment="Center" DockPanel.Dock="Right" Orientation="Horizontal">
 								<Button x:Name="FenceLockPasswordButton" Click="FenceLockPasswordButton_Click" />
-								<Button x:Name="ClearFenceLockPasswordButton" Margin="8,0,0,0" Content="清除密码" Click="ClearFenceLockPasswordButton_Click" />
+								<Button x:Name="ClearFenceLockPasswordButton"
+										Margin="8,0,0,0"
+										Content="{x:Static core:L.ClearPassword}"
+										Click="ClearFenceLockPasswordButton_Click" />
 							</StackPanel>
 							<StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
-								<TextBlock Text="分区密码锁" />
-								<TextBlock Style="{StaticResource Hint}" Text="在分区的右键菜单里勾选「密码锁」，这个分区要验证后才显示里面的图标，卷起或鼠标离开分区后自动重新锁上，速览也搜不到它里面的图标；所有分区共用一个密码，配置里只存校验值、不存密码。用密码解锁时，清除密码会取消所有分区的密码锁" />
+								<TextBlock Text="{x:Static core:L.PasswordLockLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.PasswordLockHint}" />
 								<TextBlock x:Name="FenceLockStatus" Style="{StaticResource Hint}" />
 							</StackPanel>
 						</DockPanel>
@@ -767,48 +804,56 @@
 									DockPanel.Dock="Right"
 									SelectionChanged="FenceRelockBox_SelectionChanged" />
 							<StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
-								<TextBlock Text="鼠标离开后多久重新锁上" />
-								<TextBlock Style="{StaticResource Hint}" Text="解锁的分区在鼠标离开这么久之后重新锁上；卷起分区时总是立即锁上" />
+								<TextBlock Text="{x:Static core:L.RelockDelayLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.RelockDelayHint}" />
 							</StackPanel>
 						</DockPanel>
 					</Border>
 					<!-- 这一页的设置恢复成默认值（见 ResetPage_Click） -->
 					<Border Style="{StaticResource Card}" Margin="0,16,0,4">
 						<DockPanel>
-							<Button VerticalAlignment="Center" Content="恢复默认" DockPanel.Dock="Right" Tag="隐私模式" Click="ResetPage_Click" />
-							<TextBlock VerticalAlignment="Center" Text="把这一页的设置恢复成默认值" />
+							<Button VerticalAlignment="Center"
+									Content="{x:Static core:L.ResetPageButton}"
+									DockPanel.Dock="Right"
+									Tag="{x:Static local:SettingsPage.Privacy}"
+									Click="ResetPage_Click" />
+							<TextBlock VerticalAlignment="Center" Text="{x:Static core:L.ResetPageLabel}" />
 						</DockPanel>
 					</Border>
 				</StackPanel>
 
 				<!-- 角标 -->
 				<StackPanel x:Name="OverlaysPage" Visibility="Collapsed">
-					<TextBlock Style="{StaticResource PageTitle}" Text="角标" />
+					<TextBlock Style="{StaticResource PageTitle}" Text="{x:Static core:L.PageOverlays}" />
 					<local:OverlaySettingsPage x:Name="OverlaySettings" />
 					<!-- 这一页的设置恢复成默认值（见 ResetPage_Click） -->
 					<Border Style="{StaticResource Card}" Margin="0,16,0,4">
 						<DockPanel>
-							<Button VerticalAlignment="Center" Content="恢复默认" DockPanel.Dock="Right" Tag="角标" Click="ResetPage_Click" />
-							<TextBlock VerticalAlignment="Center" Text="把这一页的设置恢复成默认值" />
+							<Button VerticalAlignment="Center"
+									Content="{x:Static core:L.ResetPageButton}"
+									DockPanel.Dock="Right"
+									Tag="{x:Static local:SettingsPage.Overlays}"
+									Click="ResetPage_Click" />
+							<TextBlock VerticalAlignment="Center" Text="{x:Static core:L.ResetPageLabel}" />
 						</DockPanel>
 					</Border>
 				</StackPanel>
 
 				<!-- 整理规则 -->
 				<StackPanel x:Name="RulesPage" Visibility="Collapsed">
-					<TextBlock Style="{StaticResource PageTitle}" Text="整理规则" />
-					<TextBlock Style="{StaticResource Hint}" Text="一键整理时，桌面上的图标按下列规则从上到下匹配，归入同名分区（不存在时自动创建）。只是归类显示，文件仍留在桌面文件夹里。每条规则可以按扩展名、名称、快捷方式目标、快捷方式类别匹配：同一栏里用分号分隔的多个值满足一个即可，填了的几栏都要满足，留空的栏不参与。" />
+					<TextBlock Style="{StaticResource PageTitle}" Text="{x:Static core:L.PageRules}" />
+					<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.RulesPageHint}" />
 
 					<Border Margin="0,16,0,4" Style="{StaticResource Card}">
 						<CheckBox x:Name="AutoOrganizeBox" Click="Setting_Changed">
 							<StackPanel>
-								<TextBlock Text="自动整理新文件" />
-								<TextBlock Style="{StaticResource Hint}" Text="桌面上新出现的文件（如刚下载、刚保存的文件）几秒后自动按规则归入分区" />
+								<TextBlock Text="{x:Static core:L.AutoOrganizeLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.AutoOrganizeHint}" />
 							</StackPanel>
 						</CheckBox>
 					</Border>
 
-					<TextBlock Style="{StaticResource SectionTitle}" Text="规则列表" />
+					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionRuleList}" />
 					<ItemsControl x:Name="RulesList">
 						<ItemsControl.ItemTemplate>
 							<DataTemplate>
@@ -832,39 +877,79 @@
 												VerticalAlignment="Center"
 												IsHitTestVisible="False"
 												Opacity="0.5"
-												Text="扩展名，用分号分隔，例如 .jpg; .png"
+												Text="{x:Static core:L.RuleExtensionsPlaceholder}"
 												Visibility="Collapsed" />
 										<TextBlock x:Name="ExtensionsHint" Grid.Column="1" Margin="4,0" VerticalAlignment="Center" Opacity="0.7" Visibility="Collapsed" />
-										<Button Grid.Column="2" Margin="8,0,0,0" Content="&#xE74D;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" ToolTip="删除规则" Click="DeleteRule_Click" />
+										<Button Grid.Column="2"
+												Margin="8,0,0,0"
+												Content="&#xE74D;"
+												FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+												ToolTip="{x:Static core:L.DeleteRule}"
+												Click="DeleteRule_Click" />
 										<!-- 扩展名以外的条件：名称、快捷方式目标、快捷方式类别，兜底规则不显示 -->
 										<Grid x:Name="MoreConditions" Grid.Row="1" Grid.Column="1" Margin="0,6,0,0">
 											<Grid.ColumnDefinitions>
 												<ColumnDefinition Width="*" />
 												<ColumnDefinition Width="*" />
-												<ColumnDefinition Width="110" />
+												<ColumnDefinition Width="140" />
 											</Grid.ColumnDefinitions>
+											<Grid.RowDefinitions>
+												<RowDefinition Height="Auto" />
+												<RowDefinition Height="Auto" />
+											</Grid.RowDefinitions>
 											<TextBox x:Name="NameBox"
 													Margin="0,0,6,0"
 													VerticalContentAlignment="Center"
 													Text="{Binding NamePatterns, UpdateSourceTrigger=PropertyChanged}"
-													ToolTip="名称条件，分号分隔。带 * 或 ? 的是通配符（如 *报告*、截图??），不带的是包含（名称里有这段文字就算）。不区分大小写。"
+													ToolTip="{x:Static core:L.RuleNameTip}"
 													LostFocus="Rule_LostFocus" />
-											<TextBlock x:Name="NamePlaceholder" Margin="12,0" VerticalAlignment="Center" IsHitTestVisible="False" Opacity="0.5" Text="名称，可用通配符" Visibility="Collapsed" />
+											<TextBlock x:Name="NamePlaceholder"
+													Margin="12,0"
+													VerticalAlignment="Center"
+													IsHitTestVisible="False"
+													Opacity="0.5"
+													Text="{x:Static core:L.RuleNamePlaceholder}"
+													Visibility="Collapsed" />
 											<TextBox x:Name="TargetBox"
 													Grid.Column="1"
 													Margin="0,0,6,0"
 													VerticalContentAlignment="Center"
 													Text="{Binding TargetPatterns, UpdateSourceTrigger=PropertyChanged}"
-													ToolTip="快捷方式指向的程序，分号分隔，只对快捷方式起作用。写 exe 名（如 photoshop.exe、*code*.exe）按程序名匹配；含 \ / : 的按完整目标匹配（如 D:\Games\*、steam://*）。"
+													ToolTip="{x:Static core:L.RuleTargetTip}"
 													LostFocus="Rule_LostFocus" />
-											<TextBlock x:Name="TargetPlaceholder" Grid.Column="1" Margin="12,0" VerticalAlignment="Center" IsHitTestVisible="False" Opacity="0.5" Text="快捷方式指向的程序" Visibility="Collapsed" />
+											<TextBlock x:Name="TargetPlaceholder"
+													Grid.Column="1"
+													Margin="12,0"
+													VerticalAlignment="Center"
+													IsHitTestVisible="False"
+													Opacity="0.5"
+													Text="{x:Static core:L.RuleTargetPlaceholder}"
+													Visibility="Collapsed" />
 											<TextBox x:Name="CategoryBox"
 													Grid.Column="2"
 													VerticalContentAlignment="Center"
 													Text="{Binding ShortcutCategory, UpdateSourceTrigger=PropertyChanged}"
-													ToolTip="快捷方式分类表里的类别名（如 游戏），目标程序在分类表的这个类别里才算。点下面的「编辑分类表…」修改分类表。"
+													ToolTip="{x:Static core:L.RuleCategoryTip}"
 													LostFocus="Rule_LostFocus" />
-											<TextBlock x:Name="CategoryPlaceholder" Grid.Column="2" Margin="12,0" VerticalAlignment="Center" IsHitTestVisible="False" Opacity="0.5" Text="快捷方式类别" Visibility="Collapsed" />
+											<TextBlock x:Name="CategoryPlaceholder"
+													Grid.Column="2"
+													Margin="12,0"
+													VerticalAlignment="Center"
+													IsHitTestVisible="False"
+													Opacity="0.5"
+													Text="{x:Static core:L.RuleCategoryPlaceholder}"
+													Visibility="Collapsed" />
+											<!-- 类别名在分类表里找不到（改过分类表、恢复了旧备份等），这条规则匹配不到任何快捷方式 -->
+											<TextBlock x:Name="CategoryMissing"
+													Grid.Row="1"
+													Grid.ColumnSpan="3"
+													Margin="0,4,0,0"
+													FontSize="12"
+													Foreground="{DynamicResource SystemFillColorCautionBrush}"
+													Text="{x:Static core:L.CategoryMissingHint}"
+													TextAlignment="Right"
+													TextWrapping="Wrap"
+													Visibility="{Binding Text, ElementName=CategoryBox, Converter={StaticResource MissingCategory}}" />
 										</Grid>
 									</Grid>
 								</Border>
@@ -886,13 +971,13 @@
 										<Setter TargetName="ExtensionsBox" Property="Visibility" Value="Collapsed" />
 										<Setter TargetName="ExtensionsPlaceholder" Property="Visibility" Value="Collapsed" />
 										<Setter TargetName="ExtensionsHint" Property="Visibility" Value="Visible" />
-										<Setter TargetName="ExtensionsHint" Property="Text" Value="桌面上的所有文件夹" />
+										<Setter TargetName="ExtensionsHint" Property="Text" Value="{x:Static core:L.RuleFoldersHint}" />
 									</DataTrigger>
 									<DataTrigger Binding="{Binding IsFallback}" Value="True">
 										<Setter TargetName="ExtensionsBox" Property="Visibility" Value="Collapsed" />
 										<Setter TargetName="ExtensionsPlaceholder" Property="Visibility" Value="Collapsed" />
 										<Setter TargetName="ExtensionsHint" Property="Visibility" Value="Visible" />
-										<Setter TargetName="ExtensionsHint" Property="Text" Value="其他规则都没有匹配到的项目" />
+										<Setter TargetName="ExtensionsHint" Property="Text" Value="{x:Static core:L.RuleFallbackHint}" />
 										<Setter TargetName="MoreConditions" Property="Visibility" Value="Collapsed" />
 									</DataTrigger>
 								</DataTemplate.Triggers>
@@ -900,45 +985,51 @@
 						</ItemsControl.ItemTemplate>
 					</ItemsControl>
 					<WrapPanel Margin="0,8,0,0">
-						<Button Margin="0,0,8,0" Content="添加规则" Click="AddRule_Click" />
+						<Button Margin="0,0,8,0" Content="{x:Static core:L.AddRuleButton}" Click="AddRule_Click" />
 						<Button x:Name="AddFallbackRuleButton"
 								Margin="0,0,8,0"
-								Content="添加兜底规则"
-								ToolTip="收纳其他规则都没有匹配到的项目，固定排在最后"
+								Content="{x:Static core:L.AddFallbackRule}"
+								ToolTip="{x:Static core:L.AddFallbackRuleTip}"
 								Click="AddFallbackRule_Click" />
-						<Button Margin="0,0,8,0" Content="恢复默认规则" Click="ResetRules_Click" />
-						<Button Margin="0,0,8,0" Content="立即整理桌面…" Click="Organize_Click" />
+						<Button Margin="0,0,8,0" Content="{x:Static core:L.ResetRules}" Click="ResetRules_Click" />
+						<Button Margin="0,0,8,0" Content="{x:Static core:L.TidyUpNow}" Click="Organize_Click" />
 					</WrapPanel>
-					<TextBlock Style="{StaticResource SectionTitle}" Text="快捷方式分类表" />
-					<TextBlock Style="{StaticResource Hint}" Text="内置一份常见软件的分类（设计、社交、下载、多媒体、开发、游戏），按快捷方式指向的程序归类，识别不到的仍归入「快捷方式」。分类表是数据目录里的 shortcut-categories.json，可以自己增删类别和程序，保存后下次整理生效。" />
+					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionCategories}" />
+					<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.CategoriesHint}" />
 					<WrapPanel Margin="0,8,0,0">
 						<Button Margin="0,0,8,0"
-								Content="添加分类规则"
-								ToolTip="为分类表里还没有规则的类别各建一条规则，排在「快捷方式」规则前面"
+								Content="{x:Static core:L.AddCategoryRules}"
+								ToolTip="{x:Static core:L.AddCategoryRulesTip}"
 								Click="AddCategoryRules_Click" />
-						<Button Content="编辑分类表…" Click="EditCategories_Click" />
+						<Button Content="{x:Static core:L.EditCategories}" Click="EditCategories_Click" />
 					</WrapPanel>
 				</StackPanel>
 
 				<!-- 备份 -->
 				<StackPanel x:Name="BackupPage" Visibility="Collapsed">
-					<TextBlock Style="{StaticResource PageTitle}" Text="备份" />
-					<TextBlock Style="{StaticResource Hint}" Text="备份包含全部分区（位置、成员、外观）和所有设置。一键整理、删除分区、恢复配置之前会自动备份一份，只保留最近 30 份。恢复后程序会重新启动。" />
+					<TextBlock Style="{StaticResource PageTitle}" Text="{x:Static core:L.PageBackup}" />
+					<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.BackupPageHint}" />
 					<WrapPanel Margin="0,16,0,0">
-						<Button Margin="0,0,8,0" Content="立即备份" Click="BackupNow_Click" />
-						<Button Margin="0,0,8,0" Content="导出当前配置…" Click="ExportSettings_Click" />
-						<Button Content="从文件恢复…" Click="ImportSettings_Click" />
+						<Button Margin="0,0,8,0" Content="{x:Static core:L.BackupNow}" Click="BackupNow_Click" />
+						<Button Margin="0,0,8,0" Content="{x:Static core:L.ExportSettingsButton}" Click="ExportSettings_Click" />
+						<Button Content="{x:Static core:L.ImportSettingsButton}" Click="ImportSettings_Click" />
 					</WrapPanel>
 
-					<TextBlock Style="{StaticResource SectionTitle}" Text="备份列表" />
-					<TextBlock x:Name="NoBackupText" Style="{StaticResource Hint}" Text="还没有备份" />
+					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionBackups}" />
+					<TextBlock x:Name="NoBackupText" Style="{StaticResource Hint}" Text="{x:Static core:L.NoBackups}" />
 					<ItemsControl x:Name="BackupList">
 						<ItemsControl.ItemTemplate>
 							<DataTemplate>
 								<Border Style="{StaticResource Card}">
 									<DockPanel>
-										<Button Margin="8,0,0,0" VerticalAlignment="Center" Content="&#xE74D;" DockPanel.Dock="Right" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" ToolTip="删除这份备份" Click="DeleteBackup_Click" />
-										<Button VerticalAlignment="Center" Content="恢复" DockPanel.Dock="Right" Click="RestoreBackup_Click" />
+										<Button Margin="8,0,0,0"
+												VerticalAlignment="Center"
+												Content="&#xE74D;"
+												DockPanel.Dock="Right"
+												FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+												ToolTip="{x:Static core:L.DeleteBackup}"
+												Click="DeleteBackup_Click" />
+										<Button VerticalAlignment="Center" Content="{x:Static core:L.Restore}" DockPanel.Dock="Right" Click="RestoreBackup_Click" />
 										<StackPanel Margin="0,0,12,0">
 											<TextBlock Text="{Binding TimeText}" />
 											<TextBlock Style="{StaticResource Hint}" Text="{Binding ReasonText}" />
@@ -952,14 +1043,14 @@
 
 				<!-- 恢复默认 -->
 				<StackPanel x:Name="ResetDefaultsPage" Visibility="Collapsed">
-					<TextBlock Style="{StaticResource PageTitle}" Text="恢复默认" />
-					<TextBlock Style="{StaticResource Hint}" Text="将各项设置恢复成默认值。恢复前会自动备份当前配置，可在「备份」页找回。" />
+					<TextBlock Style="{StaticResource PageTitle}" Text="{x:Static core:L.ResetPageButton}" />
+					<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.ResetPageHint}" />
 					<Border Style="{StaticResource Card}" Margin="0,16,0,4">
 						<DockPanel>
-							<Button VerticalAlignment="Center" Content="恢复全部默认设置…" DockPanel.Dock="Right" Click="ResetAll_Click" />
+							<Button VerticalAlignment="Center" Content="{x:Static core:L.ResetAllButton}" DockPanel.Dock="Right" Click="ResetAll_Click" />
 							<StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
-								<TextBlock Text="恢复全部默认设置" />
-								<TextBlock Style="{StaticResource Hint}" Text="常规、桌面、分区、外观、隐私模式、角标各页的选项和整理规则恢复成默认值；已经建好的分区、分区里的图标和各分区单独设置的外观都不受影响。恢复前自动备份一份" />
+								<TextBlock Text="{x:Static core:L.ResetAllTitle}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.ResetAllHint}" />
 							</StackPanel>
 						</DockPanel>
 					</Border>
@@ -967,7 +1058,7 @@
 
 				<!-- 使用说明 -->
 				<StackPanel x:Name="HelpPage" Visibility="Collapsed">
-					<TextBlock Style="{StaticResource PageTitle}" Text="使用说明" />
+					<TextBlock Style="{StaticResource PageTitle}" Text="{x:Static core:L.PageHelp}" />
 					<!-- 每组一个小标题加一张卡片；列表项前是强调色圆点，折行后和上一行文字对齐 -->
 					<ItemsControl x:Name="HelpList">
 						<ItemsControl.ItemTemplate>
@@ -1003,8 +1094,8 @@
 
 				<!-- 致谢：名单来自打包进程序的 THANKS.md（见 Core/ThanksList） -->
 				<StackPanel x:Name="ThanksPage" Visibility="Collapsed">
-					<TextBlock Style="{StaticResource PageTitle}" Text="致谢" />
-					<TextBlock Style="{StaticResource Hint}" Text="MyDesktop 能有今天的样子，离不开下面这些用户：他们报告问题后耐心地发日志、一遍遍帮忙测试，或者提出了被采纳的好建议。谢谢你们！" />
+					<TextBlock Style="{StaticResource PageTitle}" Text="{x:Static core:L.PageCredits}" />
+					<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.CreditsHint}" />
 					<TextBlock x:Name="ThanksError"
 							Margin="0,12,0,0"
 							Style="{StaticResource Hint}"
@@ -1034,7 +1125,7 @@
 
 				<!-- 关于 -->
 				<StackPanel x:Name="AboutPage" Visibility="Collapsed">
-					<TextBlock Style="{StaticResource PageTitle}" Text="关于" />
+					<TextBlock Style="{StaticResource PageTitle}" Text="{x:Static core:L.PageAbout}" />
 					<!-- 赞助版（商店版）多出光晕、徽章、感谢语和彩虹描边，免费版都折叠着；动画见 SettingsWindow.Sponsor.cs -->
 					<Grid Margin="0,12,0,4">
 						<Border x:Name="AboutCard" Margin="0" Style="{StaticResource Card}">
@@ -1056,7 +1147,7 @@
 									</Grid>
 									<StackPanel Margin="16,0,0,0" VerticalAlignment="Center">
 										<StackPanel Orientation="Horizontal">
-											<TextBlock FontSize="18" FontWeight="SemiBold" Text="MyDesktop 桌面分区" />
+											<TextBlock FontSize="18" FontWeight="SemiBold" Text="{x:Static core:L.ProductFullName}" />
 											<!-- 徽章的投影单独放在文字下面一层：效果加在含文字的元素上，文字要先画进中间位图，笔画发虚 -->
 											<Grid x:Name="SponsorBadge" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Collapsed" RenderTransformOrigin="0.5,0.5">
 												<Grid.RenderTransform>
@@ -1075,7 +1166,7 @@
 															<GradientStop Offset="1" Color="#4FB6FF" />
 														</LinearGradientBrush>
 													</Border.Background>
-													<TextBlock FontSize="12" FontWeight="SemiBold" Foreground="White" Text="♥ 赞助版" />
+													<TextBlock FontSize="12" FontWeight="SemiBold" Foreground="White" Text="{x:Static core:L.SponsorBadge}" />
 												</Border>
 											</Grid>
 										</StackPanel>
@@ -1108,7 +1199,7 @@
 											</TextBlock.RenderTransform>
 										</TextBlock>
 										<!-- 彩虹字：渐变铺两倍宽、重复，扫光时平移一整段，停下后和开始时一样 -->
-										<TextBlock Margin="8,0,0,0" VerticalAlignment="Center" FontSize="16" FontWeight="SemiBold" Text="感谢你的赞助">
+										<TextBlock Margin="8,0,0,0" VerticalAlignment="Center" FontSize="16" FontWeight="SemiBold" Text="{x:Static core:L.SponsorThanksTitle}">
 											<TextBlock.Foreground>
 												<LinearGradientBrush x:Name="SponsorRainbowText" StartPoint="-1,0.5" EndPoint="1,0.5" SpreadMethod="Repeat">
 													<LinearGradientBrush.RelativeTransform>
@@ -1118,7 +1209,7 @@
 											</TextBlock.Foreground>
 										</TextBlock>
 									</StackPanel>
-									<TextBlock x:Name="SponsorNote" Margin="0,6,0,0" LineHeight="24.5" TextWrapping="Wrap" Text="谢谢你愿意为 MyDesktop 付费。每一份赞助，都是我继续把它打磨下去的底气。">
+									<TextBlock x:Name="SponsorNote" Margin="0,6,0,0" LineHeight="24.5" TextWrapping="Wrap" Text="{x:Static core:L.SponsorThanksNote}">
 										<TextBlock.RenderTransform>
 											<TranslateTransform />
 										</TextBlock.RenderTransform>
@@ -1130,16 +1221,20 @@
 						<Border x:Name="SponsorRing" Margin="-1" BorderThickness="1.5" CornerRadius="7" IsHitTestVisible="False" Visibility="Collapsed" />
 					</Grid>
 
-					<TextBlock Style="{StaticResource SectionTitle}" Text="更新" />
+					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionUpdates}" />
 					<!-- 检查、下载的结果都在这里显示，不弹对话框（见 Services/Updater 和 RenderUpdate） -->
 					<Border x:Name="UpdateCard" Style="{StaticResource Card}">
 						<StackPanel>
 							<DockPanel>
-								<Button x:Name="CheckUpdateButton" VerticalAlignment="Center" Content="检查更新" DockPanel.Dock="Right" Click="CheckUpdate_Click" />
+								<Button x:Name="CheckUpdateButton"
+										VerticalAlignment="Center"
+										Content="{x:Static core:L.CheckUpdate}"
+										DockPanel.Dock="Right"
+										Click="CheckUpdate_Click" />
 								<CheckBox x:Name="AutoUpdateBox" Margin="0,0,12,0" Click="Setting_Changed">
 									<StackPanel>
-										<TextBlock Text="自动检查更新" />
-										<TextBlock Style="{StaticResource Hint}" Text="启动后和之后每天检查一次新版本，有新版本时在通知区提示" />
+										<TextBlock Text="{x:Static core:L.AutoUpdateLabel}" />
+										<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.AutoUpdateHint}" />
 									</StackPanel>
 								</CheckBox>
 							</DockPanel>
@@ -1148,7 +1243,7 @@
 								<ProgressBar x:Name="UpdateCheckingBar" Width="64" Margin="0,0,10,0" VerticalAlignment="Center" Visibility="Collapsed" />
 								<TextBlock x:Name="UpdateStatusText" VerticalAlignment="Center" FontSize="12" TextWrapping="Wrap">
 									<Run x:Name="UpdateStatusRun" />
-									<Hyperlink x:Name="UpdateReleasesLink" Click="OpenReleasesPage_Click">打开发行版页面</Hyperlink>
+									<Hyperlink x:Name="UpdateReleasesLink" Click="OpenReleasesPage_Click"><Run Text="{x:Static core:L.OpenReleasesPage}" /></Hyperlink>
 								</TextBlock>
 							</DockPanel>
 						</StackPanel>
@@ -1163,18 +1258,35 @@
 								<StackPanel x:Name="UpdateNotesPanel" />
 							</ScrollViewer>
 							<TextBlock x:Name="UpdateNotesMissing" Margin="0,10,0,0" TextWrapping="Wrap" Visibility="Collapsed">
-								<Run Text="暂时取不到这次的更新内容，可以" />
-								<Hyperlink Click="OpenReleaseNotes_Click">到发行版页面查看</Hyperlink>
+								<Run Text="{x:Static core:L.UpdateNotesMissingPrefix}" />
+								<Hyperlink Click="OpenReleaseNotes_Click"><Run Text="{x:Static core:L.ViewOnReleasesPage}" /></Hyperlink>
 							</TextBlock>
+							<!-- 英文界面不取中文的更新内容，只给打开这一版发行版页面的按钮（见 Updater.ShowsNotes） -->
+							<Button x:Name="UpdateNotesButton"
+									Margin="0,10,0,0"
+									HorizontalAlignment="Left"
+									Content="{x:Static core:L.ReleaseNotesChinese}"
+									Visibility="Collapsed"
+									Click="OpenReleaseNotes_Click" />
 							<StackPanel x:Name="UpdateActions" Margin="0,12,0,0">
-								<TextBlock Style="{StaticResource Hint}" Text="下载完成后会自动安装并退出 MyDesktop，装完自动重新启动；系统会弹出管理员确认" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.UpdateInstallHint}" />
 								<StackPanel Margin="0,8,0,0" Orientation="Horizontal">
-									<Button x:Name="InstallUpdateButton" MinWidth="96" Style="{DynamicResource AccentButtonStyle}" Content="立即更新" Click="InstallUpdate_Click" />
-									<Button x:Name="SkipUpdateButton" MinWidth="96" Margin="8,0,0,0" Content="跳过此版本" Click="SkipUpdate_Click" />
+									<Button x:Name="InstallUpdateButton"
+											MinWidth="96"
+											Style="{DynamicResource AccentButtonStyle}"
+											Content="{x:Static core:L.InstallUpdate}"
+											Click="InstallUpdate_Click" />
+									<Button x:Name="SkipUpdateButton" MinWidth="96" Margin="8,0,0,0" Content="{x:Static core:L.SkipUpdate}" Click="SkipUpdate_Click" />
 								</StackPanel>
 							</StackPanel>
 							<DockPanel x:Name="UpdateProgressPanel" Margin="0,12,0,0" Visibility="Collapsed">
-								<Button x:Name="CancelUpdateButton" MinWidth="96" Margin="12,0,0,0" VerticalAlignment="Center" Content="取消" DockPanel.Dock="Right" Click="CancelUpdate_Click" />
+								<Button x:Name="CancelUpdateButton"
+										MinWidth="96"
+										Margin="12,0,0,0"
+										VerticalAlignment="Center"
+										Content="{x:Static core:L.Cancel}"
+										DockPanel.Dock="Right"
+										Click="CancelUpdate_Click" />
 								<StackPanel VerticalAlignment="Center">
 									<TextBlock x:Name="UpdateProgressText" Style="{StaticResource Hint}" />
 									<ProgressBar x:Name="UpdateProgressBar" Margin="0,6,0,0" Maximum="1" />
@@ -1185,29 +1297,29 @@
 					<!-- 商店版由 Microsoft Store 更新，代替上面两张卡片（见 Core/StoreEdition） -->
 					<Border x:Name="StoreUpdateCard" Style="{StaticResource Card}" Visibility="Collapsed">
 						<StackPanel>
-							<TextBlock Text="由 Microsoft Store 自动更新" />
-							<TextBlock Style="{StaticResource Hint}" Text="也可以在 Microsoft Store 的「库」里手动获取更新" />
+							<TextBlock Text="{x:Static core:L.StoreUpdatesLabel}" />
+							<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.StoreUpdatesHint}" />
 						</StackPanel>
 					</Border>
 
-					<TextBlock Style="{StaticResource SectionTitle}" Text="数据" />
+					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionData}" />
 					<Border Style="{StaticResource Card}">
 						<DockPanel>
-							<Button VerticalAlignment="Center" Content="打开" DockPanel.Dock="Right" Click="OpenDataDir_Click" />
+							<Button VerticalAlignment="Center" Content="{x:Static core:L.Open}" DockPanel.Dock="Right" Click="OpenDataDir_Click" />
 							<StackPanel Margin="0,0,12,0">
-								<TextBlock Text="配置与日志目录" />
+								<TextBlock Text="{x:Static core:L.DataDirLabel}" />
 								<TextBlock x:Name="DataDirText" Style="{StaticResource Hint}" />
 							</StackPanel>
 						</DockPanel>
 					</Border>
 
-					<TextBlock Style="{StaticResource SectionTitle}" Text="反馈" />
+					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionFeedback}" />
 					<Border Style="{StaticResource Card}">
 						<DockPanel>
-							<Button VerticalAlignment="Center" Content="反馈问题" DockPanel.Dock="Right" Click="Feedback_Click" />
+							<Button VerticalAlignment="Center" Content="{x:Static core:L.FeedbackButton}" DockPanel.Dock="Right" Click="Feedback_Click" />
 							<StackPanel Margin="0,0,12,0">
-								<TextBlock Text="遇到问题或有建议" />
-								<TextBlock Style="{StaticResource Hint}" Text="在 GitHub 上提交；报告问题时附上上面目录里的 app.log，更容易查清原因" />
+								<TextBlock Text="{x:Static core:L.FeedbackLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.FeedbackHint}" />
 							</StackPanel>
 						</DockPanel>
 					</Border>

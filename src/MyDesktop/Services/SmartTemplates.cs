@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using MyDesktop.Core;
 using MyDesktop.Models;
 
 namespace MyDesktop.Services;
@@ -27,7 +28,7 @@ internal static class SmartTemplates
 			try
 			{
 				Marshal.ThrowExceptionForHR(result);
-				return Marshal.PtrToStringUni(pointer) ?? throw new InvalidOperationException("取不到「下载」文件夹的位置");
+				return Marshal.PtrToStringUni(pointer) ?? throw new InvalidOperationException(L.DownloadsFolderUnavailable);
 			}
 			finally
 			{
@@ -36,13 +37,18 @@ internal static class SmartTemplates
 		}
 	}
 
-	public static readonly IReadOnlyList<SmartTemplate> All =
+	static IReadOnlyList<SmartTemplate>? _all;
+
+	/// <summary>
+	/// 全部模板；名称按界面语言，第一次用到时生成（界面语言定下之后）。
+	/// </summary>
+	public static IReadOnlyList<SmartTemplate> All => _all ??=
 	[
-		new("最近 7 天的下载", () => Downloads, () => new SmartFilter { ModifiedWithinDays = 7 }),
-		new("下载里大于 1 GB 的文件", () => Downloads, () => new SmartFilter { MinSizeMB = 1024 }),
-		new("下载的安装包", () => Downloads, () => new SmartFilter { Extensions = ".exe; .msi; .msix; .appx; .msixbundle" }),
-		new("下载的压缩包", () => Downloads, () => new SmartFilter { Extensions = ".zip; .rar; .7z; .tar; .gz; .xz; .iso" }),
-		new("最近 30 天的文档", () => Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+		new(L.TemplateRecentDownloads, () => Downloads, () => new SmartFilter { ModifiedWithinDays = 7 }),
+		new(L.TemplateLargeDownloads, () => Downloads, () => new SmartFilter { MinSizeMB = 1024 }),
+		new(L.TemplateInstallers, () => Downloads, () => new SmartFilter { Extensions = ".exe; .msi; .msix; .appx; .msixbundle" }),
+		new(L.TemplateArchives, () => Downloads, () => new SmartFilter { Extensions = ".zip; .rar; .7z; .tar; .gz; .xz; .iso" }),
+		new(L.TemplateRecentDocuments, () => Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
 				() => new SmartFilter { ModifiedWithinDays = 30, Extensions = ".doc; .docx; .xls; .xlsx; .ppt; .pptx; .pdf; .txt; .md; .wps; .et; .dps" }),
 	];
 }

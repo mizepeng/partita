@@ -89,7 +89,8 @@ internal static class FilePreview
 		var quickLook = DetectQuickLook(installed?.QuickLook);
 		var peek = installed?.Peek;
 		bool hasPeek = File.Exists(peek);
-		return [quickLook, new(PreviewProvider.PowerToysPeek, "PowerToys Peek", hasPeek, false, peek, hasPeek ? "已安装" : "未检测到"), DetectSeer(installed?.Seer)];
+		var peekTool = new DetectedPreviewTool(PreviewProvider.PowerToysPeek, "PowerToys Peek", hasPeek, false, peek, hasPeek ? L.PreviewToolInstalled : L.PreviewToolNotFound);
+		return [quickLook, peekTool, DetectSeer(installed?.Seer)];
 	}
 
 	public static DetectedPreviewTool? ResolveAuto(IReadOnlyList<DetectedPreviewTool> detected)
@@ -355,8 +356,8 @@ internal static class FilePreview
 		bool storeApp = exe?.Contains(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase) == true;
 		bool installed = running || exe != null;
 		string status = running
-			? (storeApp ? "运行中（商店版可能受沙盒限制）" : "运行中")
-			: exe != null ? "已安装（未运行）" : "未检测到";
+			? (storeApp ? L.PreviewToolRunningStore : L.PreviewToolRunning)
+			: exe != null ? L.PreviewToolInstalledNotRunning : L.PreviewToolNotFound;
 		return new DetectedPreviewTool(PreviewProvider.QuickLook, "QuickLook", installed, running, exe, status);
 	}
 
@@ -378,7 +379,7 @@ internal static class FilePreview
 		var (running, processExe) = FindRunningProcess("Seer");
 		string? exe = processExe ?? (File.Exists(installedPath) ? installedPath : null);
 		bool installed = exe != null;
-		string status = running ? "运行中" : exe != null ? "已安装" : "未检测到";
+		string status = running ? L.PreviewToolRunning : exe != null ? L.PreviewToolInstalled : L.PreviewToolNotFound;
 		return new DetectedPreviewTool(PreviewProvider.Seer, "Seer", installed, running, exe, status);
 	}
 
