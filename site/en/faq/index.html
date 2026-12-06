@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>FAQ · Partita</title>
+	<meta name="description" content="Common questions about installing, using, updating and giving feedback on Partita.">
+	<meta name="theme-color" content="#070b18">
+	<link rel="icon" href="../../favicon.ico" sizes="any">
+	<link rel="icon" href="../../assets/img/app.png" type="image/png">
+	<link rel="stylesheet" href="../../assets/site.css">
+	<script>document.documentElement.classList.add("js");</script>
+</head>
+<body data-root="../../" data-page="faq">
+	<header class="site-header"></header>
+
+	<main class="wrap">
+		<div class="page-head">
+			<h1>FAQ</h1>
+			<p>Didn't find your answer here? Ask on <a href="https://github.com/mizepeng/partita/issues/new/choose">GitHub Issues</a> or leave a comment on <a href="https://space.bilibili.com/40760541">Bilibili</a>. English is welcome.</p>
+		</div>
+
+		<div class="page-body">
+			<section class="faq-group">
+				<h2>Installing</h2>
+				<details class="faq">
+					<summary>Setup shows "Windows protected your PC". What should I do?</summary>
+					<div class="answer">
+						<p>Click More info, then Run anyway to continue installing.</p>
+						<p>This warning appears because the installer is signed with the author's own certificate, which Windows doesn't recognize yet. The supporter edition from the Microsoft Store won't show it.</p>
+					</div>
+				</details>
+				<details class="faq">
+					<summary>Setup says it was unable to create a directory?</summary>
+					<div class="answer">
+						<p>Right-click the installer and choose Run as administrator. If that still doesn't work, temporarily let your security software allow the installer, then try again.</p>
+					</div>
+				</details>
+				<details class="faq">
+					<summary>Which versions of Windows are supported?</summary>
+					<div class="answer">
+						<p>Windows 11 (64-bit). You can install and try it on Windows 10, but it isn't tested and compatibility isn't guaranteed.</p>
+					</div>
+				</details>
+				<details class="faq">
+					<summary>Do I need to install .NET myself?</summary>
+					<div class="answer">
+						<p>No. Setup checks whether your PC has the .NET 10 Desktop Runtime that Partita needs. If it's missing, setup downloads and installs it from Microsoft (about 60 MB).</p>
+					</div>
+				</details>
+			</section>
+
+			<section class="faq-group">
+				<h2>Using Partita</h2>
+				<details class="faq">
+					<summary>Does Partita move my files?</summary>
+					<div class="answer">
+						<p>No. A zone only records which icons belong to it. The icons are just shown in a different place, and your files stay on the desktop. Folder zones show the files in the original folder.</p>
+					</div>
+				</details>
+				<details class="faq">
+					<summary>What does my desktop look like after I quit or uninstall?</summary>
+					<div class="answer">
+						<p>Exactly the same as before. If Partita closes unexpectedly, your desktop icons are restored automatically.</p>
+						<p>When you uninstall, you're asked whether to also delete your zone settings and backups. They're kept by default, so you can pick up where you left off if you reinstall.</p>
+					</div>
+				</details>
+				<details class="faq">
+					<summary>How do I uninstall it?</summary>
+					<div class="answer">
+						<p>In Windows, go to Settings &gt; Apps &gt; Installed apps, find Partita, and click Uninstall. Older versions that haven't been updated appear as "MyDesktop 桌面分区".</p>
+					</div>
+				</details>
+				<details class="faq">
+					<summary>Can I take my zones to a new PC or a fresh Windows install?</summary>
+					<div class="answer">
+						<p>Yes. On the Backup page in Partita settings, click Export settings… to save a copy. After installing Partita on the new PC, import it on the same page with Restore from file….</p>
+					</div>
+				</details>
+				<details class="faq">
+					<summary>Can I change the display language?</summary>
+					<div class="answer">
+						<p>Yes. By default Partita follows your Windows display language: Simplified Chinese when Windows is in Chinese, and English otherwise. To pick one yourself, go to General &gt; Language in settings, then restart Partita.</p>
+					</div>
+				</details>
+				<details class="faq">
+					<summary>Can it use fewer resources while I'm gaming?</summary>
+					<div class="answer">
+						<p>Turn off Hardware acceleration in settings to use less memory.</p>
+					</div>
+				</details>
+				<details class="faq">
+					<summary>The Peek shortcut conflicts with another app?</summary>
+					<div class="answer">
+						<p>Peek uses <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd> by default. You can change it to another combination in settings.</p>
+					</div>
+				</details>
+			</section>
+
+			<section class="faq-group">
+				<h2>Updates and feedback</h2>
+				<details class="faq">
+					<summary>How do I update to a new version?</summary>
+					<div class="answer">
+						<p>You don't need to download anything yourself. When a new version is out, a notification appears. Open it and confirm on the About page in settings, and Partita downloads the update, checks the installer's signature, installs it and restarts. You can also check anytime with Check for updates… in the tray menu.</p>
+					</div>
+				</details>
+				<details class="faq">
+					<summary>How do I report a problem?</summary>
+					<div class="answer">
+						<p>Open an issue on <a href="https://github.com/mizepeng/partita/issues/new/choose">GitHub Issues</a>, or comment or send a message on <a href="https://space.bilibili.com/40760541">Bilibili</a>.</p>
+						<p>Attaching <code>app.log</code> from the data folder makes it much easier to find the cause. To open the data folder, go to About &gt; Settings and log folder in Partita settings.</p>
+					</div>
+				</details>
+				<details class="faq">
+					<summary>I'd like a new feature.</summary>
+					<div class="answer">
+						<p>Open an issue or leave a comment on Bilibili. When a good idea is adopted, the author builds it, and the person who suggested it is added to the <a href="../thanks/">Credits</a>.</p>
+					</div>
+				</details>
+			</section>
+
+			<section class="faq-group">
+				<h2>About Partita</h2>
+				<details class="faq">
+					<summary>What's the difference between the free and supporter editions?</summary>
+					<div class="answer">
+						<p>The features are exactly the same, and both are updated on the same day. You buy the supporter edition in the Microsoft Store, which installs and updates it for you. It shows no security warning when you install, and the About page has a special thank-you effect. Buying it helps the author keep Partita going. See <a href="../#download">Download</a>.</p>
+					</div>
+				</details>
+				<details class="faq">
+					<summary>Is Partita open source?</summary>
+					<div class="answer">
+						<p>No. The source code is on GitHub for reference only, and code contributions (pull requests) aren't accepted. The author owns the copyright, and the code may not be copied, modified or redistributed without permission.</p>
+					</div>
+				</details>
+				<details class="faq">
+					<summary>Does Partita collect my data?</summary>
+					<div class="answer">
+						<p>No. Partita doesn't collect or upload any personal data. It only connects to GitHub to check for and download updates. See the <a href="../privacy/">privacy statement</a>.</p>
+					</div>
+				</details>
+			</section>
+		</div>
+	</main>
+
+	<footer class="site-footer"></footer>
+	<script src="../../assets/site.js" defer></script>
+</body>
+</html>
