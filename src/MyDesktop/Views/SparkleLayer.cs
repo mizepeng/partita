@@ -5,7 +5,7 @@ using System.Windows.Media;
 namespace MyDesktop.Views;
 
 /// <summary>
-/// 赞助版「关于」页感谢特效的光点层：从图标处散开的光点、星星、小爱心，和卡片四周闪一下的星点。
+/// 赞助版「关于」页感谢特效的光点层：从图标处散开的光点、星星、音符、小爱心，和卡片四周闪一下的星点。
 /// 有光点时订阅 CompositionTarget.Rendering 逐帧推动，全部消失后退订；画面重画进同一个 DrawingGroup，不触发排版。
 /// 寿命按真实时间算，界面线程卡住时光点也按时消失；位移的步长限在 0.1 秒以内，免得一帧跳太远。
 /// </summary>
@@ -36,6 +36,8 @@ internal sealed class SparkleLayer : FrameworkElement
 		Dot,
 		Star,
 		Heart,
+		// 八分音符 ♪：呼应产品名「格律」和图标里的五线谱（docs/dev/brand.md）
+		Note,
 	}
 
 	static readonly Color[] Palette =
@@ -62,6 +64,7 @@ internal sealed class SparkleLayer : FrameworkElement
 
 	static readonly Geometry StarGeometry = CreateStar();
 	static readonly Geometry HeartGeometry = CreateHeart();
+	static readonly Geometry NoteGeometry = CreateNote();
 
 	readonly List<Sparkle> _sparkles = [];
 	readonly DrawingGroup _drawing = new();
@@ -88,7 +91,11 @@ internal sealed class SparkleLayer : FrameworkElement
 		{
 			double angle = _random.NextDouble() * Math.PI * 2;
 			double speed = 160 + _random.NextDouble() * 380;
-			double shape = _random.NextDouble();
+			double roll = _random.NextDouble();
+			// 圆点 55%、星星 20%、音符 13%、爱心 12%
+			var shape = roll < 0.55 ? Shape.Dot : roll < 0.75 ? Shape.Star : roll < 0.88 ? Shape.Note : Shape.Heart;
+			// 音符比星星稍大、只小角度摆动（不整圈转），一眼认得出是音符
+			bool note = shape == Shape.Note;
 			_sparkles.Add(new Sparkle
 			{
 				X = center.X,
@@ -99,11 +106,11 @@ internal sealed class SparkleLayer : FrameworkElement
 				Drag = 0.1,
 				Life = 1.1 + _random.NextDouble(),
 				Born = now,
-				Size = 2 + _random.NextDouble() * 3.5,
-				Shape = shape < 0.55 ? Shape.Dot : shape < 0.88 ? Shape.Star : Shape.Heart,
+				Size = note ? 4 + _random.NextDouble() * 2.5 : 2 + _random.NextDouble() * 3.5,
+				Shape = shape,
 				Color = _random.Next(Palette.Length),
-				Rotation = _random.NextDouble() * Math.PI,
-				Spin = (_random.NextDouble() - 0.5) * 8,
+				Rotation = note ? (_random.NextDouble() - 0.5) * 0.5 : _random.NextDouble() * Math.PI,
+				Spin = note ? (_random.NextDouble() - 0.5) * 0.3 : (_random.NextDouble() - 0.5) * 8,
 			});
 		}
 		Start();
@@ -257,7 +264,7 @@ internal sealed class SparkleLayer : FrameworkElement
 			matrix.Rotate(s.Rotation * 180 / Math.PI);
 			matrix.Translate(s.X, s.Y);
 			dc.PushTransform(new MatrixTransform(matrix));
-			dc.DrawGeometry(brush, null, s.Shape == Shape.Star ? StarGeometry : HeartGeometry);
+			dc.DrawGeometry(brush, null, s.Shape == Shape.Star ? StarGeometry : s.Shape == Shape.Note ? NoteGeometry : HeartGeometry);
 			dc.Pop();
 		}
 		dc.Pop();
@@ -303,6 +310,25 @@ internal sealed class SparkleLayer : FrameworkElement
 			context.BezierTo(new Point(-r * 1.6, -r * 0.2), new Point(-r * 0.6, -r * 1.4), new Point(0, -r * 0.45), false, false);
 			context.BezierTo(new Point(r * 0.6, -r * 1.4), new Point(r * 1.6, -r * 0.2), new Point(0, r), false, false);
 		}
+		geometry.Freeze();
+		return geometry;
+	}
+
+	/// <summary>
+	/// 八分音符 ♪：斜放的椭圆符头、符干在符头右边朝上、顶上一面朝右下垂的符尾；整体约 1.8 宽、2.6 高，以原点为中心。
+	/// </summary>
+	static Geometry CreateNote()
+	{
+		var head = new EllipseGeometry(new Point(-0.3, 0.8), 0.58, 0.42) { Transform = new RotateTransform(-22, -0.3, 0.8) };
+		var stem = new RectangleGeometry(new Rect(0.07, -1.35, 0.23, 2.1));
+		var flag = new StreamGeometry();
+		using (var context = flag.Open())
+		{
+			context.BeginFigure(new Point(0.27, -1.35), true, true);
+			context.BezierTo(new Point(0.35, -0.95), new Point(0.95, -0.85), new Point(0.8, -0.15), false, false);
+			context.BezierTo(new Point(0.78, -0.55), new Point(0.45, -0.75), new Point(0.27, -0.9), false, false);
+		}
+		var geometry = new GeometryGroup { FillRule = FillRule.Nonzero, Children = { head, stem, flag } };
 		geometry.Freeze();
 		return geometry;
 	}
