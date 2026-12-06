@@ -1,5 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
+using MyDesktop.Core;
 using MyDesktop.Native;
 using static MyDesktop.Native.NativeMethods;
 
@@ -27,6 +29,26 @@ internal partial class MessageDialog : Window
 	public static int Show(string title, string message, params string[] buttons)
 	{
 		var dialog = Create(title, message, buttons);
+		dialog.ShowDialog();
+		return dialog._result;
+	}
+
+	/// <summary>
+	/// 同 Show，但弹出后主动切到前台：用在程序刚启动、还没有任何窗口就要用户回答的提示（如商店版提示卸载免费版）。
+	/// 这时进程不一定拿得到前台，对话框会开在别的窗口后面，要去任务栏里点才出来（Max 实测）。
+	/// 平时的对话框不用它：用户正在别的程序里打字时抢前台，回车会误触主按钮。
+	/// </summary>
+	public static int ShowInForeground(string title, string message, params string[] buttons)
+	{
+		var dialog = Create(title, message, buttons);
+		dialog.ContentRendered += (_, _) =>
+		{
+			if (!ForceForegroundWindow(new WindowInteropHelper(dialog).Handle))
+			{
+				// 实测从开始菜单启动时会走到这里（开始菜单还没收起，系统不让切），对话框随后仍然出现在最前面；记下当时的前台窗口备查
+				Log.Warn($"对话框「{title}」没能切到前台，前台是 {DesktopHost.DescribeWindow(GetForegroundWindow())}");
+			}
+		};
 		dialog.ShowDialog();
 		return dialog._result;
 	}
