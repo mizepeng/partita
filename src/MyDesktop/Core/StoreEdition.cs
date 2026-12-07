@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32;
@@ -19,6 +20,11 @@ internal static class StoreEdition
 	const int ErrorSuccess = 0;
 	const int ErrorInsufficientBuffer = 122;
 	const int AppModelErrorNoPackage = 15700;
+
+	/// <summary>
+	/// 赞助版在微软商店的产品 ID（Partner Center 里的产品「格律」）。
+	/// </summary>
+	const string StoreProductId = "9NLXHNBQH3W9";
 
 	/// <summary>
 	/// 免费版安装程序（Inno Setup，AppId {26C2B19F-…}）写的卸载项：安装程序要求管理员权限，只写在 HKLM 的 64 位视图里。
@@ -123,6 +129,35 @@ internal static class StoreEdition
 		if (result != 0)
 		{
 			Log.Warn($"商店版：登记更新后重新启动失败，HRESULT 0x{result:X8}");
+		}
+	}
+
+	/// <summary>
+	/// 免费版的「支持作者」入口（设置窗口导航栏底部、托盘菜单）：打开赞助版的商店页。
+	/// 先用 ms-windows-store 协议打开商店应用；没有商店应用（协议没有关联的程序）时退回打开商店网页，网页也打不开时把链接显示出来。
+	/// </summary>
+	public static void OpenStorePage()
+	{
+		try
+		{
+			Process.Start(new ProcessStartInfo($"ms-windows-store://pdp/?productid={StoreProductId}") { UseShellExecute = true })?.Dispose();
+			Log.Info("已用商店应用打开赞助版的页面");
+			return;
+		}
+		catch (Win32Exception ex)
+		{
+			Log.Warn("用商店应用打开赞助版的页面失败，改为打开商店网页", ex);
+		}
+		var web = $"https://apps.microsoft.com/detail/{StoreProductId}";
+		try
+		{
+			Process.Start(new ProcessStartInfo(web) { UseShellExecute = true })?.Dispose();
+			Log.Info("已打开赞助版的商店网页");
+		}
+		catch (Win32Exception ex)
+		{
+			Log.Warn("打开赞助版的商店网页失败", ex);
+			MessageDialog.Show(L.SupportAuthor, L.StorePageOpenFailed(web), L.Ok);
 		}
 	}
 

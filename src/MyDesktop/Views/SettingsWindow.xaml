@@ -65,6 +65,25 @@
 				<Image Width="30" Height="30" Source="/Assets/app.png" RenderOptions.BitmapScalingMode="HighQuality" />
 				<TextBlock Margin="10,0,0,0" VerticalAlignment="Center" FontSize="18" FontWeight="SemiBold" Text="{x:Static core:L.ProductName}" />
 			</StackPanel>
+			<!-- 免费版常驻在导航栏底部的「支持作者」：不是导航页，点了直接打开赞助版的商店页；赞助版里折叠（见构造函数）。
+				要写在列表前面：DockPanel 由最后一个子元素填满剩下的地方 -->
+			<Button x:Name="SupportAuthorButton"
+					Margin="0,8,16,0"
+					Padding="11,6"
+					HorizontalAlignment="Stretch"
+					HorizontalContentAlignment="Left"
+					Background="Transparent"
+					BorderThickness="0"
+					DockPanel.Dock="Bottom"
+					Click="SupportAuthor_Click">
+				<Button.ToolTip>
+					<TextBlock MaxWidth="320" TextWrapping="Wrap" Text="{x:Static core:L.SupportAuthorTip}" />
+				</Button.ToolTip>
+				<StackPanel Orientation="Horizontal">
+					<TextBlock VerticalAlignment="Center" Foreground="#FF5C97" Text="♥" />
+					<TextBlock Margin="8,0,0,0" VerticalAlignment="Center" Text="{x:Static core:L.SupportAuthor}" />
+				</StackPanel>
+			</Button>
 			<ListBox x:Name="NavList"
 					Background="Transparent"
 					BorderThickness="0"

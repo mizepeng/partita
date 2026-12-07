@@ -29,7 +29,7 @@
 [Setup]
 AppId={{26C2B19F-E49A-4CA1-B523-E8932B5A74F6}
 ; 产品显示名 2026-12-06 由「MyDesktop 桌面分区」改为英文 Partita、中文「格律」（见 [CustomMessages] 的 ProductName）；
-; 程序文件名、AppId、数据目录、安装包文件名（自动更新按 MyDesktop-Setup- 找安装包）都不变
+; 程序文件名、AppId、数据目录都不变；安装包每版发 Partita-Setup- 和内容相同的 MyDesktop-Setup- 两份（旧版本自动更新只认后者，见 Build-Installer.ps1）
 AppName={cm:ProductName}
 AppVersion={#AppVersion}
 AppPublisher=Partita
@@ -41,7 +41,7 @@ ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
 MinVersion=10.0
 OutputDir=..\dist\发布
-OutputBaseFilename=MyDesktop-Setup-{#AppVersion}
+OutputBaseFilename=Partita-Setup-{#AppVersion}
 SetupIconFile=..\src\MyDesktop\Assets\app.ico
 UninstallDisplayIcon={app}\MyDesktop.exe
 UninstallDisplayName={cm:ProductName}
