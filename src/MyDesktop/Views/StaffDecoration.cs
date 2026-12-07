@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 
 namespace MyDesktop.Views;
 
@@ -104,6 +105,51 @@ internal static class StaffDecoration
 	}
 
 	/// <summary>
+	/// 欢迎语页眉：线距 6（整组高 24）；小节宽 60，每小节两个音符、所有音符等距（隔 30）；
+	/// 旋律沿四个间先升后降（0 1 2 3 3 2 1 0），八个音符、四个小节一循环，音符往左移一个循环的距离后接上原样。
+	/// 每拍移过一个音符，按 115 BPM（品牌的节拍，同整理动画）一个循环约 4.2 秒。
+	/// </summary>
+	const double WelcomeGap = 6;
+
+	const double WelcomeMeasure = 60;
+
+	static readonly int[] WelcomeMelody = [0, 1, 2, 3, 3, 2, 1, 0];
+
+	public const double WelcomeLoopWidth = WelcomeMeasure / 2 * 8;
+
+	public static readonly TimeSpan WelcomeLoopDuration = TimeSpan.FromSeconds(60.0 / 115 * 8);
+
+	/// <summary>
+	/// 欢迎语页眉的五条谱线：0～width，以 centerY 为中线。欢迎语是品牌出场的地方，比分区里的浓：线 16%，深浅色一样。
+	/// </summary>
+	public static void DrawWelcomeStaff(DrawingContext dc, Visual visual, double width, double centerY)
+	{
+		DrawStaff(dc, visual, 0, width, centerY, WelcomeGap, 0.16, 0);
+	}
+
+	/// <summary>
+	/// 欢迎语页眉上的 logo 音符和小节线（音符 40%、小节线 24%），从 0 一直排到 width 再多两个循环（起步加速的那一段不到一个循环，加上循环移动的一个），
+	/// 往左移动时右边总有音符接上。
+	/// </summary>
+	public static void DrawWelcomeNotes(DrawingContext dc, Visual visual, double width, double centerY)
+	{
+		double px = Pixel(visual);
+		var color = ColorOf(visual);
+		var brush = new SolidColorBrush(Color.FromArgb((byte)Math.Round(0.4 * 255), color.R, color.G, color.B));
+		brush.Freeze();
+		int notes = (int)Math.Ceiling((width + WelcomeLoopWidth * 2) / (WelcomeMeasure / 2));
+		for (int i = 0; i < notes; i++)
+		{
+			double center = WelcomeMeasure / 4 + i * WelcomeMeasure / 2;
+			DrawNote(dc, brush, center - WelcomeGap * 36 / 28 / 2, centerY, WelcomeMelody[i % WelcomeMelody.Length], WelcomeGap, px);
+			if (i % 2 == 1)
+			{
+				DrawBar(dc, visual, center + WelcomeMeasure / 4, centerY, WelcomeGap * 4, 0.24);
+			}
+		}
+	}
+
+	/// <summary>
 	/// 标签之间的小节线：和标题栏谱线一样高，从第一线到第五线。
 	/// </summary>
 	public static void DrawTabBar(DrawingContext dc, Visual visual, double x, double centerY)
@@ -174,21 +220,29 @@ internal static class StaffDecoration
 	static void DrawMotif(DrawingContext dc, Visual visual, double x, double centerY, double gap, double noteOpacity, double barOpacity)
 	{
 		double px = Pixel(visual);
-		double size = Math.Max(px, Math.Round(gap * 36 / 28 / px) * px);
 		double step = gap * 2.25;
 		double barRight = x + step + gap * 36 / 28 + gap + 1;
 		double[] xs = [x, x + step, barRight + gap, barRight + gap + step];
 		var color = ColorOf(visual);
 		var brush = new SolidColorBrush(Color.FromArgb((byte)Math.Round(noteOpacity * 255), color.R, color.G, color.B));
 		brush.Freeze();
-		double radius = size * 10 / 36;
 		for (int i = 0; i < 4; i++)
 		{
-			// 从下往上第 1～4 个间的中心
-			double y = centerY + (1.5 - i) * gap;
-			dc.DrawRoundedRectangle(brush, null, new Rect(Snap(xs[i], px), Snap(y - size / 2, px), size, size), radius, radius);
+			DrawNote(dc, brush, xs[i], centerY, i, gap, px);
 		}
 		DrawBar(dc, visual, barRight, centerY, gap * 4, barOpacity);
+	}
+
+	/// <summary>
+	/// 一个 logo 音符：圆角方块，边长是线距的 36/28（对齐像素）、圆角 10/36，
+	/// 落在从下往上第 space + 1 个间的正中（space 为 0～3）；left 是方块左边，外框对齐像素。
+	/// </summary>
+	static void DrawNote(DrawingContext dc, Brush brush, double left, double centerY, int space, double gap, double px)
+	{
+		double size = Math.Max(px, Math.Round(gap * 36 / 28 / px) * px);
+		double radius = size * 10 / 36;
+		double y = centerY + (1.5 - space) * gap;
+		dc.DrawRoundedRectangle(brush, null, new Rect(Snap(left, px), Snap(y - size / 2, px), size, size), radius, radius);
 	}
 
 	// 深色分区上白线 6%、小节线 9%；浅色分区上深灰线稍浓一点才看得出
@@ -256,6 +310,95 @@ internal sealed class StaffLines : FrameworkElement
 			double end = ActualWidth + StaffDecoration.GetTitleOverhang(this) - StaffDecoration.TitleEndGap;
 			StaffDecoration.DrawTitleStaff(dc, this, 0, end, ActualHeight / 2, true);
 		}
+	}
+}
+
+/// <summary>
+/// 欢迎语页眉里程序图标后面的一行五线谱：谱线不动，logo 音符和小节线从右往左一直循环移动，两头渐隐（见 StaffDecoration.DrawWelcomeNotes）。
+/// 颜色取 StaffDecoration.Brush，由 MessageDialog 绑到窗口文字色、跟随深浅色；系统关了动画效果时音符停着不动。
+/// 对话框不是透明窗口、页眉只有一窄条，连续重画碰不到透明窗口冲高显卡驱动内存的问题（见 docs/dev/constraints.md）。
+/// </summary>
+internal sealed class WelcomeStaff : FrameworkElement
+{
+	/// <summary>
+	/// 两头渐隐的长度：音符从右边淡入，移到图标旁淡出。
+	/// </summary>
+	const double FadeWidth = 32;
+
+	// 外层不动，负责裁剪和两头渐隐；里层画音符、跟着动画往左移
+	readonly ContainerVisual _window = new();
+	readonly DrawingVisual _notes = new();
+	readonly TranslateTransform _scroll = new();
+
+	public WelcomeStaff()
+	{
+		_notes.Transform = _scroll;
+		_window.Children.Add(_notes);
+		AddVisualChild(_window);
+		// 只在看得见时移动：其他对话框里页眉藏着，窗口关掉时也停下，一直重复的动画不撤掉的话动画时钟会一直空转
+		IsVisibleChanged += (_, _) =>
+		{
+			_scroll.BeginAnimation(TranslateTransform.XProperty, null);
+			if (IsVisible && SystemParameters.ClientAreaAnimation)
+			{
+				StartScroll();
+			}
+		};
+	}
+
+	/// <summary>
+	/// 先停一会儿，再从静止匀加速到循环移动的速度，接着一直匀速循环。
+	/// 欢迎语在启动时弹出，刚打开那一阵界面线程还在接管桌面，一开始就匀速移动的话掉帧时音符会跳一下（Max 实测，
+	/// 等界面线程空闲再开始也还会卡）；慢慢起步时掉帧看不出来。
+	/// </summary>
+	void StartScroll()
+	{
+		var delay = TimeSpan.FromSeconds(0.8);
+		var accelerate = TimeSpan.FromSeconds(1.2);
+		// 匀加速到速度 v 走过的距离是 v × 时间 / 2
+		double speed = StaffDecoration.WelcomeLoopWidth / StaffDecoration.WelcomeLoopDuration.TotalSeconds;
+		double start = -speed * accelerate.TotalSeconds / 2;
+		var easeIn = new DoubleAnimation(0, start, accelerate) { BeginTime = delay, EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseIn } };
+		easeIn.Completed += (_, _) =>
+		{
+			// 加速期间对话框关了的话，动画已经撤掉，不再接着循环
+			if (!IsVisible)
+			{
+				return;
+			}
+			var loop = new DoubleAnimation(start, start - StaffDecoration.WelcomeLoopWidth, StaffDecoration.WelcomeLoopDuration) { RepeatBehavior = RepeatBehavior.Forever };
+			loop.Freeze();
+			_scroll.BeginAnimation(TranslateTransform.XProperty, loop);
+		};
+		_scroll.BeginAnimation(TranslateTransform.XProperty, easeIn);
+	}
+
+	protected override int VisualChildrenCount => 1;
+
+	protected override Visual GetVisualChild(int index) => _window;
+
+	protected override void OnRender(DrawingContext dc)
+	{
+		double width = ActualWidth;
+		double centerY = ActualHeight / 2;
+		StaffDecoration.DrawWelcomeStaff(dc, this, width, centerY);
+		using (var notes = _notes.RenderOpen())
+		{
+			StaffDecoration.DrawWelcomeNotes(notes, this, width, centerY);
+		}
+		// 上下各多留 4，不裁到音符边缘的抗锯齿
+		var clip = new RectangleGeometry(new Rect(0, -4, width, ActualHeight + 8));
+		clip.Freeze();
+		_window.Clip = clip;
+		var fade = new LinearGradientBrush(new GradientStopCollection
+		{
+			new(Colors.Transparent, 0),
+			new(Colors.Black, FadeWidth / width),
+			new(Colors.Black, 1 - FadeWidth / width),
+			new(Colors.Transparent, 1),
+		}, new Point(0, 0), new Point(width, 0)) { MappingMode = BrushMappingMode.Absolute };
+		fade.Freeze();
+		_window.OpacityMask = fade;
 	}
 }
 

@@ -11,7 +11,8 @@ namespace MyDesktop.Core;
 /// 商店版（赞助版）：以 MSIX 主包身份运行的 MyDesktop，程序文件和免费版相同，按有没有包身份区分（GetCurrentPackageFullName）。
 /// 免费版的右键菜单服务进程也有包身份（外部位置稀疏包 MyDesktop.DesktopMenu），按包名排除。
 /// 商店版由商店负责更新，不查 GitHub；右键菜单由主包清单提供，不注册扩展包；开机自启见 AutoStart。
-/// 和免费版共用 %APPDATA%\MyDesktop（清单关掉了写入虚拟化），两个版本不能同时装：右键菜单的 COM 类相同，开机也会各启动一次。
+/// 两个版本不能同时装：右键菜单的 COM 类相同，开机也会各启动一次。
+/// 配置与日志放在哪见 ChooseDataDir。
 /// </summary>
 internal static class StoreEdition
 {
@@ -38,7 +39,8 @@ internal static class StoreEdition
 	public static string AliasPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "MyDesktop.exe");
 
 	/// <summary>
-	/// 包的本地数据目录（%LOCALAPPDATA%\Packages\包系列名\LocalState），卸载商店版时系统一并删除。只放商店版自己的状态，配置仍在 AppPaths.DataDir。
+	/// 包的本地数据目录（%LOCALAPPDATA%\Packages\包系列名\LocalState），不经过写入虚拟化，卸载商店版时系统一并删除。
+	/// 放商店版自己的状态（开机自启的开关）；没装过免费版的，配置和日志也在这里（见 ChooseDataDir）。
 	/// </summary>
 	public static string LocalStateDir
 	{
@@ -47,6 +49,21 @@ internal static class StoreEdition
 			var family = ReadPackageName(GetCurrentPackageFamilyName) ?? throw new InvalidOperationException("不是以包身份运行，没有包的本地数据目录");
 			return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Packages", family, "LocalState");
 		}
+	}
+
+	/// <summary>
+	/// 商店版的配置与日志目录。清单开着文件写入虚拟化（关掉要受限功能 unvirtualizedResources，2026-12-07 商店认证没批），Win11 上实测（2026-12-07）：
+	/// %APPDATA% 下本来就在的目录，包内的读写（改文件、新建文件和子目录、替换、删除）都落在真实位置；
+	/// 包内新建的目录整个落到包的私有目录（%LOCALAPPDATA%\Packages\包系列名\LocalCache\Roaming）下，包内照原路径读写，包外按原路径找不到。
+	/// 所以装过免费版的（%APPDATA%\MyDesktop 已在）和免费版共用它，卸载商店版不删；没装过的放在包的正式数据目录 LocalState：不经过虚拟化，
+	/// 显示、打开的路径就是实际位置，卸载商店版时一并删除。
+	/// LocalState 里已经有配置的一直用它，之后才出现的 %APPDATA%\MyDesktop（如又装了免费版）不换过去。
+	/// </summary>
+	/// <param name="sharedDataDir">免费版的配置目录 %APPDATA%\MyDesktop。</param>
+	public static string ChooseDataDir(string sharedDataDir)
+	{
+		var localState = LocalStateDir;
+		return File.Exists(Path.Combine(localState, AppPaths.SettingsFileName)) || !Directory.Exists(sharedDataDir) ? localState : sharedDataDir;
 	}
 
 	/// <summary>
