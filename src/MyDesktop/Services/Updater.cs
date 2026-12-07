@@ -71,8 +71,8 @@ internal sealed class Updater
 	const string DownloadBase = $"https://github.com/{Repo}/releases/download/";
 	const string ChangelogAtTag = $"https://raw.githubusercontent.com/{Repo}/{{0}}/docs/CHANGELOG.md";
 	/// <summary>
-	/// 安装包文件名的前缀，按优先顺序找。2026-12 起每版发两份内容相同的安装包：Partita-Setup- 给人下载，
-	/// MyDesktop-Setup- 留给只认这个名字的旧版本（1.17.0 及以前）自动更新，以后也一直保留；之前的版本只有 MyDesktop-Setup-。
+	/// 安装包文件名的前缀，按优先顺序找。1.17.0 及以前的版本只有 MyDesktop-Setup-；之后的版本叫 Partita-Setup-，
+	/// 过渡期内（见 Build-Installer.ps1 的 $legacyNameUntil）每版另发一份内容相同的 MyDesktop-Setup-，给只认这个名字的旧版本自动更新，过渡期后不再发。
 	/// </summary>
 	static readonly string[] InstallerPrefixes = ["Partita-Setup-", "MyDesktop-Setup-"];
 	const int CERT_E_UNTRUSTEDROOT = unchecked((int)0x800B0109);

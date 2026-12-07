@@ -1218,7 +1218,7 @@
 										</StackPanel>
 										<TextBlock x:Name="VersionText" Style="{StaticResource Hint}" />
 										<TextBlock Margin="0,4,0,0" FontSize="12">
-											<Hyperlink Click="ThanksLink_Click"><Run x:Name="ThanksLinkText" /></Hyperlink>
+											<Hyperlink Click="Website_Click"><Run Text="{x:Static core:L.WebsiteLink}" /></Hyperlink><Run Text="  ·  " /><Hyperlink Click="ThanksLink_Click"><Run x:Name="ThanksLinkText" /></Hyperlink>
 										</TextBlock>
 									</StackPanel>
 								</StackPanel>

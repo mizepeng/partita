@@ -74,7 +74,7 @@ Press Ctrl+Alt+P and icons turn into same-colored blobs while names and zone tit
 ## 2. Install and uninstall
 ### 2.1 Install
 Supports Windows 11 (64-bit). You can install it on Windows 10 at your own risk; it is not tested there and compatibility is not guaranteed.
-1. Open the [releases page](https://github.com/mizepeng/partita/releases/latest) and download `Partita-Setup-<version>.exe` (called `MyDesktop-Setup-<version>.exe` in 1.17.0 and earlier; later releases also include an identical `MyDesktop-Setup-<version>.exe` that older versions use for automatic updates, so you don't need it)
+1. Open the [releases page](https://github.com/mizepeng/partita/releases/latest) and download `Partita-Setup-<version>.exe` (called `MyDesktop-Setup-<version>.exe` in 1.17.0 and earlier; for a while, releases also include an identical `MyDesktop-Setup-<version>.exe` that older versions use for automatic updates, so you don't need it)
 2. Run the installer and follow the steps. If you see "Windows protected your PC", click "More info" → "Run anyway". If it says "Setup was unable to create the directory", right-click the installer and choose "Run as administrator"; if that still fails, temporarily allow the installer in your security software and try again
 3. After you click "Finish", Partita starts automatically and asks on first launch whether to tidy up the desktop. From then on its icon is in the notification area at the bottom right of the taskbar (it may be hidden under "^"); right-click the icon to create zones, open Settings or exit
 
@@ -84,9 +84,21 @@ The installer also takes care of the following, with nothing else to do:
 - Start with Windows (you can untick this during setup, and turn it on or off later from the tray menu)
 ### 2.2 Uninstall
 In "Settings → Apps → Installed apps", find "Partita" (called 「格律」 on Chinese Windows) and click "Uninstall". The desktop goes back to how it was. You will be asked whether to also delete your zone settings and backups; they are kept by default, so you can pick up where you left off after reinstalling.
-## 3. Feedback and suggestions
+## 3. Supporter edition
+If you like Partita, you can buy the supporter edition in Microsoft Store to help the author keep it going.
+
+<a href="https://apps.microsoft.com/detail/9NLXHNBQH3W9"><img src="site/assets/img/ms-store-badge-en-us.svg" alt="Get it from Microsoft" height="48"></a>
+
+- The same app as the free edition, with exactly the same features and updates on the same day
+- Installed and updated automatically by Microsoft Store; on a new PC, sign in with the same Microsoft account to get it back
+- Signed by the Store, so "Windows protected your PC" doesn't appear when you install it
+- A special thank-you effect on the About page
+- Windows 11 only
+
+If the free edition is already installed, the supporter edition asks you to uninstall it first when you open it. Both editions share the same zones and settings: when the uninstaller asks at the end whether to delete them, choose "Keep", and the supporter edition picks them up as they are.
+## 4. Feedback and suggestions
 Problems and ideas are welcome in [Issues](https://github.com/mizepeng/partita/issues/new/choose) (writing in English is fine). When reporting a problem, attach `app.log` from the data folder (Settings → About → Settings and log folder); it makes the cause much easier to find.
 
 The source code is public only so that it can be read. **This is not an open-source project and code contributions (pull requests) are not accepted**: pull requests will be closed without being merged. Please share good ideas through an issue; if adopted, the author implements them. The code is copyrighted by the author and may not be copied, modified or redistributed without permission.
-## 4. Credits
+## 5. Credits
 Thanks to everyone who reported problems, patiently helped track them down, or suggested good ideas. The list is in [THANKS.md](docs/THANKS.md) (in Chinese), and in the app under Settings → Credits.
