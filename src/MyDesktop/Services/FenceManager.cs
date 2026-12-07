@@ -2810,6 +2810,7 @@ internal sealed class FenceManager
 		if (!StoreEdition.IsStore)
 		{
 			menu.Add(L.CheckForUpdates, ShowUpdateInSettings);
+			menu.Add(L.SupportAuthorMenu, StoreEdition.OpenStorePage);
 		}
 		menu.AddSeparator();
 		menu.Add(L.Exit, App.Current.ExitApp);

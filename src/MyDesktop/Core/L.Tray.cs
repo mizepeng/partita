@@ -17,6 +17,13 @@ internal static partial class L
 
 	public static string CheckForUpdates => T("检查更新…", "Check for updates…");
 
+	/// <summary>
+	/// 免费版托盘菜单里打开赞助版商店页的一项。
+	/// </summary>
+	public static string SupportAuthorMenu => T("支持作者（赞助版）…", "Support the author (supporter edition)…");
+
+	public static string StorePageOpenFailed(string url) => T($"没能打开微软商店，可以在浏览器里打开下面的链接：\n\n{url}", $"Couldn't open Microsoft Store. You can open this link in a browser:\n\n{url}");
+
 	public static string AutoStartFailed(string reason) => T($"设置失败：{reason}", $"Couldn't change this setting: {reason}");
 
 	public static string HotkeyTaken(string hotkey) => T($"快捷键 {hotkey} 已被其他程序占用", $"The shortcut {hotkey} is used by another app");

@@ -70,7 +70,11 @@ internal sealed class Updater
 	const string TagPathMarker = "/releases/tag/";
 	const string DownloadBase = $"https://github.com/{Repo}/releases/download/";
 	const string ChangelogAtTag = $"https://raw.githubusercontent.com/{Repo}/{{0}}/docs/CHANGELOG.md";
-	const string InstallerPrefix = "MyDesktop-Setup-";
+	/// <summary>
+	/// 安装包文件名的前缀，按优先顺序找。2026-12 起每版发两份内容相同的安装包：Partita-Setup- 给人下载，
+	/// MyDesktop-Setup- 留给只认这个名字的旧版本（1.17.0 及以前）自动更新，以后也一直保留；之前的版本只有 MyDesktop-Setup-。
+	/// </summary>
+	static readonly string[] InstallerPrefixes = ["Partita-Setup-", "MyDesktop-Setup-"];
 	const int CERT_E_UNTRUSTEDROOT = unchecked((int)0x800B0109);
 	const int ERROR_CANCELLED = 1223;
 
@@ -390,18 +394,24 @@ internal sealed class Updater
 		{
 			return null;
 		}
-		foreach (var asset in root.GetProperty("assets").EnumerateArray())
+		var assets = root.GetProperty("assets").EnumerateArray().ToList();
+		// 按 InstallerPrefixes 的顺序找：有新名字的安装包就取它，没有时取旧名字的
+		foreach (var prefix in InstallerPrefixes)
 		{
-			var name = asset.GetProperty("name").GetString() ?? string.Empty;
-			if (name.StartsWith(InstallerPrefix, StringComparison.OrdinalIgnoreCase) && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+			foreach (var asset in assets)
 			{
-				var notes = ShowsNotes && root.TryGetProperty("body", out var body) ? FormatNotes(body.GetString() ?? string.Empty) : string.Empty;
-				if (ShowsNotes && Normalize(version) > CurrentVersion)
+				var name = asset.GetProperty("name").GetString() ?? string.Empty;
+				if (name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
 				{
-					notes = await NotesSinceAsync(Normalize(version), notes);
+					var notes = ShowsNotes && root.TryGetProperty("body", out var body) ? FormatNotes(body.GetString() ?? string.Empty) : string.Empty;
+					if (ShowsNotes && Normalize(version) > CurrentVersion)
+					{
+						notes = await NotesSinceAsync(Normalize(version), notes);
+					}
+					Log.Info($"从 GitHub 接口取到最新版本 {tag}，安装包 {name}");
+					return new Release(Normalize(version), tag, notes, name, asset.GetProperty("browser_download_url").GetString() ?? string.Empty,
+							asset.GetProperty("size").GetInt64());
 				}
-				return new Release(Normalize(version), tag, notes, name, asset.GetProperty("browser_download_url").GetString() ?? string.Empty,
-						asset.GetProperty("size").GetInt64());
 			}
 		}
 		return null;
@@ -409,8 +419,9 @@ internal sealed class Updater
 
 	/// <summary>
 	/// 主路径：不走 api.github.com，没有匿名接口每小时 60 次的限制。
-	/// 版本号取自发行版页面 /releases/latest 跳转到的 /releases/tag/vX.Y.Z，安装包地址按发布时的固定命名（Build-Installer.ps1 输出的 MyDesktop-Setup-X.Y.Z.exe）拼出来，
-	/// 再用 HEAD 请求确认安装包存在并取得大小。发行说明读该标签下的 docs/CHANGELOG.md（见 NotesFromChangelogAsync），取不到时 Notes 为 null；
+	/// 版本号取自发行版页面 /releases/latest 跳转到的 /releases/tag/vX.Y.Z，安装包地址按发布时的固定命名（Build-Installer.ps1 输出的 Partita-Setup-X.Y.Z.exe，
+	/// 之前的版本只有 MyDesktop-Setup-X.Y.Z.exe）拼出来，按 InstallerPrefixes 的顺序用 HEAD 请求确认安装包存在并取得大小。
+	/// 发行说明读该标签下的 docs/CHANGELOG.md（见 NotesFromChangelogAsync），取不到时 Notes 为 null；
 	/// 下载后照常核对签名证书。版本号或安装包对不上时抛异常，由 FetchLatestAsync 退回 GitHub 接口。
 	/// </summary>
 	static async Task<Release> FetchLatestFromPageAsync()
@@ -428,15 +439,26 @@ internal sealed class Updater
 			throw new InvalidOperationException($"发行版页面跳转到了意料之外的地址：{final}");
 		}
 		var version = Normalize(parsed);
-		var name = $"{InstallerPrefix}{version.ToString(3)}.exe";
-		var url = $"{DownloadBase}{tag}/{name}";
-		using var assetRequest = new HttpRequestMessage(HttpMethod.Head, url);
-		using var asset = await Http.SendAsync(assetRequest);
-		if (!asset.IsSuccessStatusCode)
+		// 按 InstallerPrefixes 的顺序试：这一版有新名字的安装包就取它，没有时（1.17.0 及以前）取旧名字的
+		(string Name, string Url, long Size)? found = null;
+		var misses = new List<string>();
+		foreach (var prefix in InstallerPrefixes)
 		{
-			throw new InvalidOperationException($"{tag} 的安装包 {name} 不存在或无法访问（{(int)asset.StatusCode} {asset.ReasonPhrase}）");
+			var candidate = $"{prefix}{version.ToString(3)}.exe";
+			var candidateUrl = $"{DownloadBase}{tag}/{candidate}";
+			using var assetRequest = new HttpRequestMessage(HttpMethod.Head, candidateUrl);
+			using var asset = await Http.SendAsync(assetRequest);
+			if (asset.IsSuccessStatusCode)
+			{
+				found = (candidate, candidateUrl, asset.Content.Headers.ContentLength ?? throw new InvalidOperationException($"取不到 {tag} 安装包 {candidate} 的大小"));
+				break;
+			}
+			misses.Add($"{candidate}（{(int)asset.StatusCode} {asset.ReasonPhrase}）");
 		}
-		long size = asset.Content.Headers.ContentLength ?? throw new InvalidOperationException($"取不到 {tag} 安装包的大小");
+		if (found is not (string name, string url, long size))
+		{
+			throw new InvalidOperationException($"{tag} 的安装包不存在或无法访问：{string.Join("、", misses)}");
+		}
 		// 不比当前版本新时用不到发行说明，不去读，免得把「没有比当前更新的条目」误记成读不到更新日志；英文界面也不读（见 ShowsNotes）
 		bool newer = version > CurrentVersion;
 		var notes = newer && ShowsNotes ? await NotesFromChangelogAsync(tag, version) : string.Empty;

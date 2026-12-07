@@ -84,11 +84,22 @@ if ($release.tagName -notmatch '^v(\d+\.\d+\.\d+)$') {
 	throw "最新 Release 的标签不是 vX.Y.Z 格式：$($release.tagName)"
 }
 $version = $Matches[1]
-$installers = @($release.assets | Where-Object { $_.name -like 'MyDesktop-Setup-*.exe' })
-if ($installers.Count -ne 1) {
-	throw "最新 Release $($release.tagName) 里应有且只有一个 MyDesktop-Setup-*.exe，实际有 $($installers.Count) 个"
+# 安装包：2026-12 起每版发 Partita-Setup- 和内容相同的 MyDesktop-Setup- 两份（后者给旧版本自动更新），官网给人下载 Partita-Setup-；
+# 之前的版本只有 MyDesktop-Setup-，最新 Release 还是这种时取它
+$installer = $null
+foreach ($prefix in @('Partita-Setup-', 'MyDesktop-Setup-')) {
+	$installers = @($release.assets | Where-Object { $_.name -like "$prefix*.exe" })
+	if ($installers.Count -gt 1) {
+		throw "最新 Release $($release.tagName) 里有 $($installers.Count) 个 $prefix*.exe，应只有一个"
+	}
+	if ($installers.Count -eq 1) {
+		$installer = $installers[0]
+		break
+	}
 }
-$installer = $installers[0]
+if (-not $installer) {
+	throw "最新 Release $($release.tagName) 里没有 Partita-Setup-*.exe，也没有 MyDesktop-Setup-*.exe"
+}
 if ($installer.digest -notmatch '^sha256:([0-9a-f]{64})$') {
 	throw "安装包 $($installer.name) 没有 SHA-256 摘要：$($installer.digest)"
 }
