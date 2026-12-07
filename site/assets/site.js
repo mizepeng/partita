@@ -6,7 +6,7 @@
 "use strict";
 
 /*
- * 站点配置：有了国内下载、商店页面的链接后填在这里，对应的按钮会自动出现；留空时不显示。
+ * 站点配置：有了国内下载的链接后填在这里，对应的按钮会自动出现；留空时不显示。
  */
 const SITE = {
 	repo: "https://github.com/mizepeng/partita",
@@ -15,8 +15,6 @@ const SITE = {
 	introVideo: "https://www.bilibili.com/video/BV1SppP6pEUB/",
 	// 国内下载地址（网盘或镜像）
 	domesticDownload: "",
-	// 赞助版的微软商店页面
-	msStore: "",
 };
 
 /*
@@ -265,7 +263,6 @@ async function applyRelease() {
 function applyConfigLinks() {
 	const links = {
 		domestic: SITE.domesticDownload,
-		msstore: SITE.msStore,
 		intro: SITE.introVideo,
 	};
 	document.querySelectorAll("[data-cfg]").forEach(el => {
@@ -277,19 +274,6 @@ function applyConfigLinks() {
 			el.href = url;
 			el.hidden = false;
 		}
-	});
-	// 商店链接填上之后，占位框换成可以点的按钮
-	document.querySelectorAll("[data-store]").forEach(slot => {
-		const url = links[slot.dataset.store];
-		if (!url) {
-			return;
-		}
-		const link = document.createElement("a");
-		link.className = slot.className;
-		link.href = url;
-		link.innerHTML = slot.innerHTML;
-		link.querySelector("small").textContent = T("前往商店", "Open in Store");
-		slot.replaceWith(link);
 	});
 }
 

@@ -844,12 +844,6 @@ kbd {
 	border: 1px solid rgba(63, 207, 142, 0.3);
 }
 
-.badge-soon {
-	color: #ffd9a3;
-	background: rgba(255, 179, 91, 0.12);
-	border: 1px solid rgba(255, 179, 91, 0.3);
-}
-
 .edition-price {
 	margin-top: 14px;
 	font-family: var(--font-display);
@@ -921,55 +915,22 @@ kbd {
 	font-size: 12px;
 }
 
-.store-slots {
-	display: flex;
-	flex-wrap: wrap;
-	gap: 12px;
-	margin-top: auto;
-	padding-top: 30px;
+/* 微软商店官方徽章（Get it from Microsoft），图片自托管在 assets/img */
+.store-badge {
+	display: inline-block;
+	border-radius: 8px;
+	transition: transform 0.2s, filter 0.2s;
 }
 
-.store-slot {
-	display: flex;
-	align-items: center;
-	gap: 12px;
-	flex: 1 1 200px;
+.store-badge img {
+	display: block;
 	height: 56px;
-	padding: 0 16px;
-	border-radius: 12px;
-	color: var(--text-2);
-	background: rgba(255, 255, 255, 0.03);
-	border: 1px dashed var(--border-2);
+	width: auto;
 }
 
-.store-slot svg {
-	width: 24px;
-	height: 24px;
-	fill: currentColor;
-	flex: none;
-}
-
-.store-slot b {
-	display: block;
-	font-size: 15px;
-	color: var(--text);
-	line-height: 1.3;
-}
-
-.store-slot small {
-	display: block;
-	font-size: 12px;
-	line-height: 1.3;
-}
-
-a.store-slot {
-	border-style: solid;
-	background: var(--surface-2);
-}
-
-a.store-slot:hover {
-	color: var(--text);
-	border-color: rgba(255, 255, 255, 0.3);
+.store-badge:hover {
+	transform: translateY(-1px);
+	filter: brightness(1.15);
 }
 
 /* 赞助版卡片：流动的彩虹描边、扫光和闪烁的星点 */
