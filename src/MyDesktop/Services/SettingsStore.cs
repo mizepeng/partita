@@ -133,7 +133,9 @@ internal static class SettingsStore
 		}
 		if (File.Exists(file))
 		{
-			File.Replace(temp, file, PreviousFile);
+			// 不合并权限等元数据：商店版的应用装在别的盘时，包的数据目录（LocalState 等）是通到 X:\WpSystem 的联接，
+			// 在那里合并元数据会报「参数错误」，配置一直保存不了（2026-12-07 实测）；配置文件用目录继承的权限就行
+			File.Replace(temp, file, PreviousFile, ignoreMetadataErrors: true);
 		}
 		else
 		{

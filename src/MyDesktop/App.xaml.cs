@@ -292,7 +292,9 @@ public partial class App : Application
 
 	static string InstanceMutexName()
 	{
-		var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(AppPaths.DataDir.ToUpperInvariant())))[..16];
+		// 按数据目录命名；商店版没装过免费版的，配置放在包里，仍按 %APPDATA%\MyDesktop 命名，和免费版互相认得
+		var dataDir = AppPaths.IsCustomDataDir ? AppPaths.DataDir : AppPaths.SharedDataDir;
+		var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(dataDir.ToUpperInvariant())))[..16];
 		return $"Local\\MyDesktop-{hash}";
 	}
 

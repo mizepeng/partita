@@ -2,7 +2,14 @@ namespace MyDesktop.Core;
 
 internal static class AppPaths
 {
-	static readonly string DefaultDataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MyDesktop");
+	public const string SettingsFileName = "settings.json";
+
+	/// <summary>
+	/// 免费版的配置目录 %APPDATA%\MyDesktop；商店版装过免费版的也用它（见 StoreEdition.ChooseDataDir）。
+	/// </summary>
+	public static readonly string SharedDataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MyDesktop");
+
+	static readonly string DefaultDataDir = StoreEdition.IsStore ? StoreEdition.ChooseDataDir(SharedDataDir) : SharedDataDir;
 
 	/// <summary>
 	/// 配置与日志所在目录，可通过命令行 --data 指定（便于测试或便携使用）。
@@ -11,7 +18,7 @@ internal static class AppPaths
 
 	public static bool IsCustomDataDir => !PathUtil.AreEqual(DataDir, DefaultDataDir);
 
-	public static string SettingsFile => Path.Combine(DataDir, "settings.json");
+	public static string SettingsFile => Path.Combine(DataDir, SettingsFileName);
 
 	public static string Desktop => Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
 
