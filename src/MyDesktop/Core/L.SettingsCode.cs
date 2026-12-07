@@ -242,6 +242,11 @@ internal static partial class L
 	/// </summary>
 	public static string ReleaseNotesChinese => T("在发行版页面查看更新内容", "Release notes (Chinese)");
 
+	/// <summary>
+	/// 「关于」页版本号下面的官网链接。
+	/// </summary>
+	public static string WebsiteLink => T("官网", "Website");
+
 	// 致谢
 	public static string ThanksLink(int count) => T($"感谢 {count} 位用户的帮助 →", count == 1 ? "Thanks to 1 user for their help →" : $"Thanks to {count} users for their help →");
 

@@ -24,6 +24,11 @@ internal partial class SettingsWindow : Window
 	const string IssuesPage = "https://github.com/mizepeng/partita/issues/new/choose";
 
 	/// <summary>
+	/// 官网：中文界面打开中文首页，其他界面语言打开英文首页。
+	/// </summary>
+	static string WebsitePage => L.Current == UiLanguage.Chinese ? "https://mizepeng.github.io/partita/" : "https://mizepeng.github.io/partita/en/";
+
+	/// <summary>
 	/// 「使用说明」页的一组说明，界面按 Title、Items 绑定。
 	/// </summary>
 	internal sealed record HelpSection(string Title, string[] Items);
@@ -1823,6 +1828,18 @@ internal partial class SettingsWindow : Window
 	void ThanksLink_Click(object sender, RoutedEventArgs e) => ThanksNavItem.IsSelected = true;
 
 	void SupportAuthor_Click(object sender, RoutedEventArgs e) => StoreEdition.OpenStorePage();
+
+	void Website_Click(object sender, RoutedEventArgs e)
+	{
+		try
+		{
+			Process.Start(new ProcessStartInfo(WebsitePage) { UseShellExecute = true })?.Dispose();
+		}
+		catch (Exception ex)
+		{
+			Log.Warn("打开官网失败", ex);
+		}
+	}
 
 	void Feedback_Click(object sender, RoutedEventArgs e)
 	{

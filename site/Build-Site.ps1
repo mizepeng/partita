@@ -84,7 +84,7 @@ if ($release.tagName -notmatch '^v(\d+\.\d+\.\d+)$') {
 	throw "最新 Release 的标签不是 vX.Y.Z 格式：$($release.tagName)"
 }
 $version = $Matches[1]
-# 安装包：2026-12 起每版发 Partita-Setup- 和内容相同的 MyDesktop-Setup- 两份（后者给旧版本自动更新），官网给人下载 Partita-Setup-；
+# 安装包：1.17.0 之后叫 Partita-Setup-，过渡期内另附内容相同的 MyDesktop-Setup-（给旧版本自动更新），官网给人下载 Partita-Setup-；
 # 之前的版本只有 MyDesktop-Setup-，最新 Release 还是这种时取它
 $installer = $null
 foreach ($prefix in @('Partita-Setup-', 'MyDesktop-Setup-')) {
