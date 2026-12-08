@@ -406,9 +406,11 @@ internal sealed class DesktopOrganizer : IDisposable
 				_downloaded.Remove(path);
 				continue;
 			}
-			// 下载、解压仍在进行时内容会继续变化：连续两次检查内容一致且文件未被占用才归类
+			// 下载、解压仍在进行时内容会继续变化：连续两次检查内容指纹一致就归类。
+			// 不等文件解锁：自动整理只把图标归进分区，不移动也不修改文件；Word、Excel 开着文档时一直独占占用，
+			// 等解锁会在约 2 分钟后放弃，保存后还开着的文档就漏掉了（B 站 极客← 2026-12-08 反馈）
 			var signature = Signature(info);
-			bool stable = signature != null && signature == item.Signature && !(info is FileInfo file && IsLocked(file));
+			bool stable = signature != null && signature == item.Signature;
 			item.Signature = signature;
 			if (!stable)
 			{
@@ -544,25 +546,5 @@ internal sealed class DesktopOrganizer : IDisposable
 			return new FileInfo(path);
 		}
 		return Directory.Exists(path) ? new DirectoryInfo(path) : null;
-	}
-
-	/// <summary>
-	/// 文件仍被写入（下载、保存中）时无法独占打开。
-	/// </summary>
-	static bool IsLocked(FileInfo file)
-	{
-		try
-		{
-			using var stream = file.Open(FileMode.Open, FileAccess.Read, FileShare.None);
-			return false;
-		}
-		catch (IOException)
-		{
-			return true;
-		}
-		catch (UnauthorizedAccessException)
-		{
-			return false;
-		}
 	}
 }
