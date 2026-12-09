@@ -466,9 +466,7 @@ internal static class ItemOps
 		using var set = CreateItemSet(items, desktop);
 		if (set != null)
 		{
-			// 菜单里选「属性」和 Alt+Enter 一样，商店版交给资源管理器打开（见 ShowPropertiesInExplorer）
-			ShellContextMenu.Show(hwnd, set, point, extras,
-					verb => handleVerb(verb) || string.Equals(verb, "properties", StringComparison.OrdinalIgnoreCase) && ShowPropertiesInExplorer(items));
+			ShellContextMenu.Show(hwnd, set, point, extras, handleVerb);
 		}
 	}
 
@@ -477,10 +475,6 @@ internal static class ItemOps
 	/// </summary>
 	public static void ShowProperties(IntPtr hwnd, IReadOnlyList<FenceItem> items, bool desktop)
 	{
-		if (ShowPropertiesInExplorer(items))
-		{
-			return;
-		}
 		try
 		{
 			using var set = CreateItemSet(items, desktop);
@@ -492,32 +486,6 @@ internal static class ItemOps
 		catch (Exception ex)
 		{
 			Log.Warn("打开属性失败", ex);
-		}
-	}
-
-	/// <summary>
-	/// 商店版开着注册表写入虚拟化，单个有真实路径的图标的「属性」交给资源管理器打开，「兼容性」页的改动才在包外生效（见 ExplorerShell.ShowProperties）。
-	/// 多选的属性对话框没有「兼容性」页，此电脑这类系统图标没有文件路径，都仍在本进程里打开。返回 false 表示要在本进程里打开。
-	/// </summary>
-	static bool ShowPropertiesInExplorer(IReadOnlyList<FenceItem> items)
-	{
-		if (!StoreEdition.IsStore || items.Count != 1 || items[0].FullPath.StartsWith("::", StringComparison.Ordinal) || !Path.IsPathFullyQualified(items[0].FullPath))
-		{
-			return false;
-		}
-		// 对话框由资源管理器打开，它不在前台，同 Open 把前台权限转让出去
-		AllowSetForegroundWindow(ASFW_ANY);
-		try
-		{
-			ExplorerShell.ShowProperties(items[0].FullPath);
-			Log.Info($"由资源管理器打开属性：{items[0].FullPath}");
-			return true;
-		}
-		catch (Exception ex) when (ex is InvalidOperationException or COMException or ArgumentException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException)
-		{
-			// 属性对话框照样能用，只是「兼容性」页的改动只在包内生效；比起打不开，退回本进程打开更好，日志里留下原因
-			Log.Warn($"由资源管理器打开属性失败，改在本进程里打开：{items[0].FullPath}", ex);
-			return false;
 		}
 	}
 

@@ -45,8 +45,8 @@ internal static class StoreEdition
 	public static string AliasPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "MyDesktop.exe");
 
 	/// <summary>
-	/// 包的本地数据目录（%LOCALAPPDATA%\Packages\包系列名\LocalState），不经过写入虚拟化，卸载商店版时系统一并删除。
-	/// 放商店版自己的状态（开机自启的开关）；没装过免费版的，配置和日志也在这里（见 ChooseDataDir）。
+	/// 包的本地数据目录（%LOCALAPPDATA%\Packages\包系列名\LocalState），卸载商店版时系统一并删除。
+	/// 放商店版自己的状态（开机自启的开关）；1.17、1.18 时没装过免费版的，配置和日志也在这里（见 ChooseDataDir）。
 	/// </summary>
 	public static string LocalStateDir
 	{
@@ -58,18 +58,15 @@ internal static class StoreEdition
 	}
 
 	/// <summary>
-	/// 商店版的配置与日志目录。清单开着文件写入虚拟化（关掉要受限功能 unvirtualizedResources，2026-12-07 商店认证没批），Win11 上实测（2026-12-07）：
-	/// %APPDATA% 下本来就在的目录，包内的读写（改文件、新建文件和子目录、替换、删除）都落在真实位置；
-	/// 包内新建的目录整个落到包的私有目录（%LOCALAPPDATA%\Packages\包系列名\LocalCache\Roaming）下，包内照原路径读写，包外按原路径找不到。
-	/// 所以装过免费版的（%APPDATA%\MyDesktop 已在）和免费版共用它，卸载商店版不删；没装过的放在包的正式数据目录 LocalState：不经过虚拟化，
-	/// 显示、打开的路径就是实际位置，卸载商店版时一并删除。
-	/// LocalState 里已经有配置的一直用它，之后才出现的 %APPDATA%\MyDesktop（如又装了免费版）不换过去。
+	/// 商店版的配置与日志目录：和免费版共用 %APPDATA%\MyDesktop，卸载商店版不删。清单关着写入虚拟化（见 AppxManifest.xml），包内读写都落在真实位置。
+	/// 1.17、1.18 的清单开着虚拟化（2026-12-07 商店认证没批受限功能 unvirtualizedResources），包内新建的目录会落到包的私有目录，
+	/// 那时没装过免费版的配置放在 LocalState；LocalState 里已有配置的一直用它，不搬文件，卸载商店版时随包删除。
 	/// </summary>
 	/// <param name="sharedDataDir">免费版的配置目录 %APPDATA%\MyDesktop。</param>
 	public static string ChooseDataDir(string sharedDataDir)
 	{
 		var localState = LocalStateDir;
-		return File.Exists(Path.Combine(localState, AppPaths.SettingsFileName)) || !Directory.Exists(sharedDataDir) ? localState : sharedDataDir;
+		return File.Exists(Path.Combine(localState, AppPaths.SettingsFileName)) ? localState : sharedDataDir;
 	}
 
 	/// <summary>

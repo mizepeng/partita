@@ -5,7 +5,7 @@ internal static class AppPaths
 	public const string SettingsFileName = "settings.json";
 
 	/// <summary>
-	/// 免费版的配置目录 %APPDATA%\MyDesktop；商店版装过免费版的也用它（见 StoreEdition.ChooseDataDir）。
+	/// 免费版的配置目录 %APPDATA%\MyDesktop；商店版也用它，1.17、1.18 时放在 LocalState 的除外（见 StoreEdition.ChooseDataDir）。
 	/// </summary>
 	public static readonly string SharedDataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MyDesktop");
 

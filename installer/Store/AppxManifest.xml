@@ -14,18 +14,23 @@
 		xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
 		xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
 		xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
+		xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
 		xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
 		xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-		IgnorableNamespaces="uap uap3 uap10 desktop desktop4 desktop5 com rescap">
+		IgnorableNamespaces="uap uap3 uap10 desktop desktop4 desktop5 desktop6 com rescap">
 	<Identity Name="A93170CA.MyDesktop" Publisher="CN=65ECDB12-4C83-4430-B394-50234AC91CF5" Version="0.0.0.0" ProcessorArchitecture="x64" />
 	<Properties>
 		<DisplayName>ms-resource:AppDisplayName</DisplayName>
 		<PublisherDisplayName>麦格马戈登</PublisherDisplayName>
 		<!-- 图标由 Build-StorePackage.ps1 按各尺寸生成，清单只写不带缩放限定的名字，由 resources.pri 选用 -->
 		<Logo>Assets\StoreLogo.png</Logo>
-		<!-- 文件和注册表的写入虚拟化保持默认（开着）：关掉它们要受限功能 unvirtualizedResources，2026-12-07 商店认证没批。
-			%APPDATA%\MyDesktop 本来就在（装过免费版）时包内的读写都落在真实位置，不在时配置放在包的 LocalState，见 Core/StoreEdition.ChooseDataDir；
-			在本进程里运行的系统界面写 HKCU 会进包私有的注册表，所以「属性」对话框交给资源管理器打开（见 Views/ItemOps.ShowProperties） -->
+		<!-- 关掉文件和注册表的写入虚拟化（要受限功能 unvirtualizedResources）：分区里的文件用的右键菜单和「属性」对话框在本进程里运行，
+			第三方右键菜单扩展写的 HKCU、AppData 设置开着虚拟化时进了包私有的注册表和目录，包外不生效，如 Start11 的「固定到 Start11」（2026-12 实测）。
+			「兼容性」页的「以管理员身份运行」、注册表变更通知也要关着虚拟化才对。
+			2026-12-07 第一次申请按 10.6.3 被拒，Max 2026-12-09 定再申请一次；1.17、1.18 开着虚拟化时做的应对（「属性」交给资源管理器、注册表轮询）随之撤掉，
+			新用户的配置和免费版共用 %APPDATA%\MyDesktop（见 Core/StoreEdition.ChooseDataDir） -->
+		<desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>
+		<desktop6:RegistryWriteVirtualization>disabled</desktop6:RegistryWriteVirtualization>
 	</Properties>
 	<!-- 第一种是默认语言：Windows 显示语言不是中文时用英文 -->
 	<Resources>
@@ -37,6 +42,7 @@
 	</Dependencies>
 	<Capabilities>
 		<rescap:Capability Name="runFullTrust" />
+		<rescap:Capability Name="unvirtualizedResources" />
 	</Capabilities>
 	<Applications>
 		<Application Id="MyDesktop" Executable="MyDesktop.exe" uap10:TrustLevel="mediumIL" uap10:RuntimeBehavior="packagedClassicApp">
