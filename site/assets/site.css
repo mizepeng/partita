@@ -313,6 +313,23 @@ code {
 	border-color: rgba(255, 255, 255, 0.28);
 }
 
+/* 首屏的赞助版入口：比「免费下载」低调，粉金描边和心形呼应下载区的赞助版卡片 */
+.btn-sponsor {
+	color: var(--text);
+	background: linear-gradient(var(--bg-2), var(--bg-2)) padding-box, linear-gradient(120deg, #ffd27a, #ff8ac2 45%, #a98bff) border-box;
+	border: 1px solid transparent;
+}
+
+.btn-sponsor svg {
+	fill: #ff7ab6;
+}
+
+.btn-sponsor:hover {
+	color: var(--text);
+	transform: translateY(-2px);
+	box-shadow: 0 10px 30px rgba(255, 122, 182, 0.22);
+}
+
 .btn[aria-disabled="true"] {
 	opacity: 0.5;
 	pointer-events: none;
