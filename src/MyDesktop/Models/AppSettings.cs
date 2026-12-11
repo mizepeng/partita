@@ -447,6 +447,11 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 	public string PeekHotkey { get; set; } = DefaultPeekHotkey;
 
 	/// <summary>
+	/// 速览时弹出搜索框（GitHub #37）；默认开，关掉后速览只把分区和桌面图标浮上来。
+	/// </summary>
+	public bool PeekShowSearch { get; set; } = true;
+
+	/// <summary>
 	/// 1.11.0 及以前单独的「搜索桌面图标」快捷键：只读不写，搜索已并进速览，读到时沿用为速览快捷键。
 	/// 清除过的（空字符串）保持清除；还是当时默认的 Alt+Space 的改用速览的默认快捷键：
 	/// Alt+Space 是系统的窗口菜单键，常被其他启动器占用，注册不上（实测用户日志里一直报占用）。

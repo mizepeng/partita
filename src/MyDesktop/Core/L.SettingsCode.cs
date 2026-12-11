@@ -301,9 +301,9 @@ internal static partial class L
 				T("双击桌面空白处可以一键隐藏/显示图标和分区；隐藏哪些可以在「桌面」页、托盘菜单或桌面右键菜单里选",
 						"Double-click empty desktop space to hide or show icons and zones. Choose what to hide on the Desktop page, in the tray menu or in the desktop context "
 						+ "menu."),
-				T("按速览快捷键（默认 Ctrl+Alt+Space，可在「常规」里修改），分区和桌面图标浮到当前窗口上面，同时弹出搜索框：输入名称、全拼或首字母找到图标，回车打开；按 Esc 或点空白处退出",
+				T("按速览快捷键（默认 Ctrl+Alt+Space，可在「常规」里修改），分区和桌面图标浮到当前窗口上面，同时弹出搜索框（也可以在「常规」里关掉）：输入名称、全拼或首字母找到图标，回车打开；按 Esc 或点空白处退出",
 						"Press the Peek shortcut (Ctrl+Alt+Space by default; change it on the General page) to bring zones and desktop icons above the current window with a "
-						+ "search box. "
+						+ "search box (you can turn it off on the General page). "
 						+ "Type a name to find an icon and press Enter to open it; press Esc or click an empty area to exit."),
 				T($"桌面空白处的右键菜单里有{ProductName}子菜单", $"Right-clicking empty desktop space shows a {ProductName} submenu"),
 			]),

@@ -157,6 +157,11 @@ internal static class DesktopHost
 	static bool _lifting;
 
 	/// <summary>
+	/// 临时置顶期间图标层已经单独放回桌面正上方（<see cref="LowerLayers"/>），撤销置顶时不再挪它们。只在界面线程上读写。
+	/// </summary>
+	static bool _layersLowered;
+
+	/// <summary>
 	/// 卷起的分区在悬停展开或拖放展开期间临时置顶的分区窗口。固定展开不进这里。和 <see cref="_lifted"/> 分开：
 	/// 那边是全体图标层、亚克力和分区一起短暂置顶；这里只把正在展开的几个放到置顶层最下面（普通应用之上、任务栏之下），收起后移除。
 	/// 只在界面线程上读写。
@@ -182,6 +187,30 @@ internal static class DesktopHost
 		TraceZOrder("临时置顶");
 		SetZOrder(_layers.Windows.Concat(Backdrops).Concat(BottomToTop(fences)), HWND_TOPMOST);
 		_lifted = true;
+		_layersLowered = false;
+	}
+
+	/// <summary>
+	/// 临时置顶期间只把图标层放回桌面正上方、其他程序的窗口之下，亚克力和分区仍然置顶。速览中开始拖动图标时用（GitHub #37）：
+	/// 拖动期间图标层铺满屏幕接住放置，置顶着就盖住了所有窗口，拖到资源管理器窗口上也落在它上面、文件被移到桌面；
+	/// 放回去以后其他窗口照常接住放置，露出桌面的地方仍由图标层接住，分区也仍能接住拖进来的图标。
+	/// </summary>
+	public static void LowerLayers()
+	{
+		if (!_lifted || _layersLowered)
+		{
+			return;
+		}
+		var desktop = FindDesktopWindow();
+		if (desktop == IntPtr.Zero)
+		{
+			Log.Warn("找不到桌面窗口，图标层没法放回桌面上方");
+			return;
+		}
+		_layersLowered = true;
+		TraceZOrder("图标层撤下临时置顶");
+		// 插在桌面上面紧挨着的那个窗口之后；那是置顶窗口（显示桌面时桌面被提到普通窗口最上层）或没有时，放到普通窗口最上层，也就是桌面上方
+		SetZOrder(_layers.Windows, NormalBandAnchor(AnchorAbove(desktop, _layers.Windows)));
 	}
 
 	/// <summary>
@@ -197,7 +226,10 @@ internal static class DesktopHost
 		_lifted = false;
 		TraceZOrder("撤销临时置顶");
 		var raisedBackdrops = ExpandedBackdropSet();
-		var ordinary = _layers.Windows.Concat(Backdrops.Where(h => !raisedBackdrops.Contains(h)))
+		// 已经放回桌面上方的图标层不跟着挪：挪到普通窗口最上层再由调用方摆回的话，中间会盖住其他窗口闪一下
+		IEnumerable<IntPtr> layers = _layersLowered ? [] : _layers.Windows;
+		_layersLowered = false;
+		var ordinary = layers.Concat(Backdrops.Where(h => !raisedBackdrops.Contains(h)))
 				.Concat(BottomToTop(fences.Where(h => !_expanded.Contains(h))));
 		SetZOrder(ordinary, HWND_NOTOPMOST);
 		RestackExpanded(IntPtr.Zero);

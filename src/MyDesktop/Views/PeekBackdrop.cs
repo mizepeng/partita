@@ -7,7 +7,7 @@ namespace MyDesktop.Views;
 /// <summary>
 /// 速览时垫在分区和图标层下面、盖住整个虚拟屏幕的半透明黑色遮罩：把后面的程序压暗，并接住点在空白处的鼠标（结束速览）。
 /// 原生窗口加分层窗口的整体透明度（SetLayeredWindowAttributes），不用 WPF 透明窗口：那样要按整屏大小占内存（见 constraints.md）。
-/// 不抢焦点；只在界面线程上使用。
+/// 点击时不抢焦点，速览不弹搜索框时由 <see cref="Activate"/> 接过前台；只在界面线程上使用。
 /// </summary>
 internal sealed class PeekBackdrop : IDisposable
 {
@@ -50,13 +50,19 @@ internal sealed class PeekBackdrop : IDisposable
 			_current?.Clicked?.Invoke();
 			return IntPtr.Zero;
 		}
+		// 接过前台时按 Alt+F4 当作退出速览；交给 DefWindowProc 会销毁窗口，之后的速览就没有遮罩了
+		if (msg == WM_CLOSE)
+		{
+			_current?.Clicked?.Invoke();
+			return IntPtr.Zero;
+		}
 		return DefWindowProc(hwnd, msg, wParam, lParam);
 	};
 
 	readonly IntPtr _hwnd;
 
 	/// <summary>
-	/// 在遮罩上（也就是分区、图标以外的空白处）按下了鼠标。
+	/// 在遮罩上（也就是分区、图标以外的空白处）按下了鼠标，或者它在前台时按了 Alt+F4。
 	/// </summary>
 	public event Action? Clicked;
 
@@ -99,6 +105,13 @@ internal sealed class PeekBackdrop : IDisposable
 		int height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
 		SetWindowPos(_hwnd, HWND_TOPMOST, x, y, width, height, SWP_SHOWWINDOW | SWP_NOACTIVATE);
 	}
+
+	/// <summary>
+	/// 接过前台：速览不弹搜索框时，键盘输入不落到被盖住的程序里（按 Delete 删掉那边选中的文件之类），隐私模式也照样算本程序在前台。
+	/// 激活会把它提到置顶层最上面，要在分区、图标层置顶之前调用；按下全局快捷键时本程序有权切换前台。
+	/// </summary>
+	/// <returns>系统是否让它成为前台窗口。</returns>
+	public bool Activate() => SetForegroundWindow(_hwnd);
 
 	public void Hide() => ShowWindowAsync(_hwnd, SW_HIDE);
 

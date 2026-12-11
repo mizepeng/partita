@@ -156,6 +156,14 @@
 							</StackPanel>
 						</DockPanel>
 					</Border>
+					<Border Style="{StaticResource Card}">
+						<CheckBox x:Name="PeekSearchBox" Click="Setting_Changed">
+							<StackPanel>
+								<TextBlock Text="{x:Static core:L.PeekSearchLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.PeekSearchHint}" />
+							</StackPanel>
+						</CheckBox>
+					</Border>
 
 					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionPreview}" />
 					<Border Style="{StaticResource Card}">
