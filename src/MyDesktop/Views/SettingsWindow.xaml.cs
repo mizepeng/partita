@@ -145,6 +145,7 @@ internal partial class SettingsWindow : Window
 		LanguageBox.SelectedIndex = (int)Settings.Language;
 		AutoStartBox.IsChecked = AutoStart.IsEnabled();
 		HotkeyBox.Text = HotkeyText();
+		PeekSearchBox.IsChecked = Settings.PeekShowSearch;
 		LoadPrivacy();
 		DoubleClickBox.IsChecked = Settings.DoubleClickToHide;
 		DoubleClickTargetBox.ItemsSource = Enum.GetValues<HideTarget>().Select(t => t.DisplayName()).ToList();
@@ -764,6 +765,7 @@ internal partial class SettingsWindow : Window
 		bool hardware = HardwareAccelerationBox.IsChecked == true;
 		bool hardwareChanged = Settings.HardwareAcceleration != hardware;
 		Settings.FlightAnimation = FlightAnimationBox.IsChecked == true;
+		Settings.PeekShowSearch = PeekSearchBox.IsChecked == true;
 		Settings.DoubleClickToHide = DoubleClickBox.IsChecked == true;
 		Settings.DrawToCreate = DrawToCreateBox.IsChecked == true;
 		Settings.ExpandOnHover = ExpandOnHoverBox.IsChecked == true;
@@ -1346,6 +1348,7 @@ internal partial class SettingsWindow : Window
 				Settings.Language = defaults.Language;
 				_manager.SetAutoStart(true);
 				Settings.PeekHotkey = defaults.PeekHotkey;
+				Settings.PeekShowSearch = defaults.PeekShowSearch;
 				Settings.PreviewTool = defaults.PreviewTool;
 				Settings.CustomPreviewPath = defaults.CustomPreviewPath;
 				Settings.CustomPreviewArgs = defaults.CustomPreviewArgs;

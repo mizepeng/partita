@@ -21,8 +21,12 @@ internal static partial class L
 
 	public static string PeekHotkeyLabel => T("速览的快捷键", "Peek shortcut");
 
-	public static string PeekHotkeyHint => T("把所有分区和桌面图标浮到当前窗口上面，同时弹出搜索框（支持全拼和首字母）；按 Esc、点空白处或打开图标后恢复",
-			"Brings all zones and desktop icons above the current window and opens a search box. Press Esc, click an empty area or open an icon to go back.");
+	public static string PeekHotkeyHint => T("把所有分区和桌面图标浮到当前窗口上面，同时弹出搜索框（支持全拼和首字母）；按 Esc、点空白处、打开或拖动图标后恢复",
+			"Brings all zones and desktop icons above the current window and opens a search box. Press Esc, click an empty area, or open or drag an icon to go back.");
+
+	public static string PeekSearchLabel => T("速览时弹出搜索框", "Show the search box in Peek");
+
+	public static string PeekSearchHint => T("关掉后速览只把分区和桌面图标浮上来，不弹出搜索框", "When off, Peek only brings zones and desktop icons to the front.");
 
 	public static string SectionPreview => T("文件预览", "File preview");
 

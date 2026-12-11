@@ -68,6 +68,8 @@ internal sealed class FenceManager
 	// 速览中（分区和图标层临时置顶）；进入速览时的前台窗口，退出时还给它
 	bool _peeking;
 	IntPtr _peekPreviousForeground;
+	// 这次拖动是在速览中开始的，松手后退出速览（OnDragChanged）
+	bool _peekDragging;
 	DesktopTakeover? _takeover;
 	readonly Dictionary<string, DateTime> _missingMembers = new(StringComparer.OrdinalIgnoreCase);
 	// 剪贴板里被剪切的文件，显示成半透明
@@ -197,6 +199,7 @@ internal sealed class FenceManager
 		_tray.HotkeyPressed += OnHotkeyPressed;
 		_tray.DataReceived = OnDataReceived;
 		ItemOps.Opening += () => EndPeek(false);
+		DesktopDrag.CurrentChanged += OnDragChanged;
 		if (!ApplyPeekHotkey())
 		{
 			_dispatcher.InvokeAsync(() => _tray?.ShowBalloon(L.HotkeyTaken(Settings.PeekHotkey), L.PeekHotkeyNotActive),
@@ -3254,6 +3257,7 @@ internal sealed class FenceManager
 		_peekPreviousForeground = GetForegroundWindow();
 		_unliftTimer.Stop();
 		_searchWindow?.Dismiss();
+		bool search = Settings.PeekShowSearch;
 		try
 		{
 			if (_peekBackdrop == null)
@@ -3262,6 +3266,11 @@ internal sealed class FenceManager
 				_peekBackdrop.Clicked += () => EndPeek(true);
 			}
 			_peekBackdrop.Show();
+			// 不弹搜索框时由遮罩接过前台，键盘输入不落到被盖住的程序里；激活会把遮罩提到最上面，所以在置顶分区之前
+			if (!search && !_peekBackdrop.Activate())
+			{
+				Log.Warn($"速览遮罩没能接过前台，前台仍是 {DesktopHost.DescribeWindow(GetForegroundWindow())}");
+			}
 		}
 		catch (Exception ex)
 		{
@@ -3274,9 +3283,42 @@ internal sealed class FenceManager
 		{
 			Log.Warn("速览时注册 Esc 失败，可能已被其他程序占用：只能点空白处或再按一次快捷键退出");
 		}
-		_searchWindow ??= new SearchWindow(OpenFromSearch);
-		_searchWindow.Popup(SearchEntries());
-		Log.Info($"进入速览：{_windows.Count(w => w.IsVisible)} 个分区");
+		if (search)
+		{
+			_searchWindow ??= new SearchWindow(OpenFromSearch);
+			_searchWindow.Popup(SearchEntries());
+		}
+		Log.Info($"进入速览：{_windows.Count(w => w.IsVisible)} 个分区{(search ? "" : "，不弹搜索框")}");
+	}
+
+	/// <summary>
+	/// 速览中拖动图标（分区里的和散放的都算，GitHub #37）：开始拖动时撤掉遮罩，把图标层放回桌面正上方，分区仍然置顶。
+	/// 这样拖到资源管理器等窗口上由它们接住（和平时一样移进那个文件夹），拖进分区照常，拖到露出的桌面上仍由图标层接住。
+	/// 原来铺满屏幕接放置的图标层置顶盖住了所有窗口，松手都落在它上面，文件被移到了桌面。
+	/// 松手或取消后退出速览，前台还给进入前的窗口；拖动中途已因打开图标等退出的就不用再退。
+	/// </summary>
+	void OnDragChanged()
+	{
+		if (DesktopDrag.Current == null)
+		{
+			if (_peekDragging)
+			{
+				_peekDragging = false;
+				EndPeek(true);
+			}
+			return;
+		}
+		if (!_peeking)
+		{
+			return;
+		}
+		_peekDragging = true;
+		// 拖动中按 Esc 交给拖放取消拖动，不再是退出速览
+		_tray?.SetEscapeHotkey(false);
+		_searchWindow?.Dismiss();
+		_peekBackdrop?.Hide();
+		DesktopHost.LowerLayers();
+		Log.Info("速览中开始拖动，遮罩和图标层让开");
 	}
 
 	/// <summary>
