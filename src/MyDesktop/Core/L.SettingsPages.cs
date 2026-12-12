@@ -452,8 +452,8 @@ internal static partial class L
 	/// </summary>
 	public static string SupportAuthor => T("支持作者", "Support the author");
 
-	public static string SupportAuthorTip => T($"赞助版和免费版是同一个程序，功能完全一样、同一天更新。喜欢{ProductName}的话，可以在微软商店购买赞助版，支持作者继续做下去；赞助版的「关于」页有专属的感谢特效。",
-			$"The supporter edition is the same app as the free edition, with exactly the same features and updates on the same day. If you like {ProductName}, "
+	public static string SupportAuthorTip => T($"赞助版和免费版是同一个程序，功能完全一样。喜欢{ProductName}的话，可以在微软商店购买赞助版，支持作者继续做下去；赞助版的「关于」页有专属的感谢特效。",
+			$"The supporter edition is the same app as the free edition, with exactly the same features. If you like {ProductName}, "
 			+ "buying it in Microsoft Store helps the author keep it going, and its About page has a special thank-you effect.");
 
 	public static string SectionUpdates => T("更新", "Updates");

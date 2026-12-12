@@ -89,7 +89,7 @@ If you like Partita, you can buy the supporter edition in Microsoft Store to hel
 
 <a href="https://apps.microsoft.com/detail/9NLXHNBQH3W9"><img src="site/assets/img/ms-store-badge-en-us.svg" alt="Get it from Microsoft" height="48"></a>
 
-- The same app as the free edition, with exactly the same features and updates on the same day
+- The same app as the free edition, with exactly the same features
 - Installed and updated automatically by Microsoft Store; on a new PC, sign in with the same Microsoft account to get it back
 - Signed by the Store, so "Windows protected your PC" doesn't appear when you install it
 - A special thank-you effect on the About page

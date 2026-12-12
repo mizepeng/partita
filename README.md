@@ -89,7 +89,7 @@ Windows 11 桌面整理工具（Windows 10 可自行试用），原名 MyDesktop
 
 <a href="https://apps.microsoft.com/detail/9NLXHNBQH3W9"><img src="site/assets/img/ms-store-badge-zh-cn.svg" alt="从 Microsoft Store 获取" height="48"></a>
 
-- 和免费版是同一个程序，功能完全一样，同一天更新
+- 和免费版是同一个程序，功能完全一样
 - 由微软商店负责安装和自动更新，换电脑后登录同一个微软账号就能装回来
 - 商店签名，安装时不会出现「Windows 已保护你的电脑」
 - 「关于」页有一份专属的感谢特效
