@@ -46,12 +46,101 @@
 签名的外部位置稀疏包 `MyDesktop.DesktopMenu`（`ShellExtension/AppxManifest.xml`）加进程外 COM：系统以包身份按需启动 `MyDesktop.exe --shell-extension`（`Core/DesktopMenuServer`，实现 IExplorerCommand）。程序启动时注册扩展包（`Core/DesktopMenuPackage`，注册记录在 `%LOCALAPPDATA%\MyDesktop\desktop-menu-package.txt`），注册失败时退回写当前用户注册表的静态菜单（`Core/DesktopMenu`）。设置里关掉菜单时后台注销扩展包要好几秒，菜单服务弹出菜单前都向主程序查询状态（`AppCommands.EncodeState`），关掉了就立即隐藏。
 - 映射文件夹（`--map-folder <文件夹>…`）和用文件夹新建智能分区（`--smart-folder <文件夹>…`）：同一个扩展包在文件夹上注册一个「MyDesktop」子菜单，下面是「映射到桌面分区」「用这个文件夹新建智能分区」（`DesktopMenuServer.FolderMenuCommand`，第二个 CLSID；只登记一个命令，因为同一个包提供多个命令时 Files 等文件管理器会收进没有图标的分组），安装包在「发送到」里建快捷方式「MyDesktop 映射分区」「MyDesktop 智能分区」（参数只有 `--map-folder`、`--smart-folder`，资源管理器把选中项追加在后面）；商店版没有「发送到」：MSIX 清单放不了这类快捷方式，程序自己建的话卸载时清不掉，文件夹右键菜单已有同样的两个命令（Max 2026-12-07 定不补）。已有实例时用 `WM_COPYDATA` 把「数据目录 + 文件夹」发给托盘窗口（`AppCommands.SendFolders`，`MapFolderData`、`SmartFolderData` 区分两种，各实例只收数据目录相同的）；没有实例时菜单服务经资源管理器带参数启动主程序，不继承包身份。新分区放在空位、名字用文件夹名，已映射过的定位到那个分区并提示（`FenceManager.MapFoldersAsync`）。智能分区逐个弹出条件对话框，来源文件夹填好、名称用文件夹名（`FenceManager.CreateSmartFencesFor`）。桌面右键菜单的 MyDesktop 子菜单里「新建智能分区…」是运行时生成的子命令（`AppCommand.NewSmartFence`），不用改清单。扩展包版本跟程序版本走，同一版本的清单变了时系统拒绝原地更新（见 `DesktopMenuPackage.Register`），测试包要先注销旧包才看得到新菜单项。
 ## 安装包与自动更新
-- `installer/MyDesktop.iss`（Inno Setup 6，中文界面用 `installer/ChineseSimplified.isl`）：已装的 .NET 10 桌面运行时都比 `RuntimeVersion`（现为 10.0.14）旧或一个都没有时，下载这个版本并校验 SHA-256 后安装，和旧版并存、不卸载旧版（版本号逐段按数字比较，预览版不算）；已有旧版 10.x 时运行时下载或安装失败也继续安装（交互安装弹提示，静默安装不弹），一个 10.x 都没有时才拦住。程序启动时运行时低于 `FenceManager.MinimumRuntime`（和 `RuntimeVersion` 同步修改）就在通知区提示，同一天最多一次（`RuntimeNoticeDate`），点击通知经资源管理器用默认浏览器下载新版运行时；安装、卸载前先让正在运行的实例正常退出；卸载时注销扩展包、删除证书和开机自启，并询问是否删除用户配置（默认保留，静默卸载时保留）。
-- `Services/Updater`：匿名查询 GitHub 的 `releases/latest`，取名为 `Partita-Setup-*.exe` 的附件，没有时取 `MyDesktop-Setup-*.exe`（1.17.0 及以前只有后者；过渡期内每版另发一份内容相同的 `MyDesktop-Setup-`，给只认这个名字的旧版本自动更新，截止日期见 `installer/Build-Installer.ps1`）。不弹对话框：`Updater` 随程序一直存活，维护状态（`UpdateStatus`：空闲、检查中、已是最新、发现新版本、下载中、校验中、安装中、失败）和下载任务，在界面线程上发 `StateChanged`，设置「关于」页（`SettingsWindow.RenderUpdate`）显示状态行（空闲时是上次检查的时间、从没检查过写「尚未检查」；检查中的不定进度条离开时同时关掉 `IsIndeterminate`）、新版本的更新内容（和对话框同一套排版 `MessageDialog.FillMessage`，限高滚动）、「立即更新」「跳过此版本」和下载进度、「取消」。关掉设置窗口只退订，下载照常；之后失败就发托盘通知，点开进「关于」页。连点手动检查合并成一次，手动检查遇到后台检查时等它结束再按手动策略查一次；后台检查的结果点「立即更新」时先按手动策略重查，版本变了就换成新版本的说明等用户再点。托盘「检查更新…」和自动检查的通知点开都打开「关于」页并手动检查一次（`FenceManager.ShowUpdateInSettings`）。自动检查发现新版本时只在通知区提示（`TrayIcon.ShowBalloon`，点击通知收到 `NIN_BALLOONUSERCLICK`）。点「立即更新」后下载，用 WinVerifyTrust 核对签名完好、签名者是嵌入程序的 `installer/MyDesktop.cer`，再以 `/VERYSILENT /autoupdate=1` 静默安装；管理员确认里点「否」时退回「发现新版本」，下载好的安装包留着，再点不用重新下载。安装程序装完按 `/autoupdate=1` 以原来的用户身份重新启动程序。程序发现版本比上次运行时（`LastRunVersion`）新，就在通知区域提示一次已更新，手动安装升级也一样。
 
-## 商店版（赞助版，原型）
-- 只上微软商店（MSIX），功能和免费版相同。同一个程序靠包身份区分（`Core/StoreEdition`，`GetCurrentPackageFullName`；免费版的右键菜单服务进程也有包身份，按包名 `MyDesktop.DesktopMenu` 排除）。主包清单 `installer/Store/AppxManifest.xml`，打包脚本 `installer/Build-StorePackage.ps1`（自带运行时、makeappx、signtool）。
-- 商店版不查 GitHub 更新（会被「更新」成免费版）：不启动 `Updater`，托盘去掉「检查更新…」，「关于」页换成「由 Microsoft Store 自动更新」。免费版的设置窗口导航栏底部和托盘菜单各有一个「支持作者」入口，打开赞助版的商店页（`StoreEdition.OpenStorePage`：先用 `ms-windows-store://` 打开商店应用，没有商店应用时退回商店网页），商店版里都不显示。右键菜单的 COM 服务和 `fileExplorerContextMenus` 直接写在主包清单里（CLSID 和免费版相同），不注册扩展包、不写注册表菜单。
+### 从构建到对外发布
+
+[发布入口](../../installer/Publish-FreeEdition.ps1) 调用 [构建脚本](../../installer/Build-Installer.ps1)，将同一份 win-x64 程序打成两个签名安装包。
+版本和签名规则集中在 [InstallerFiles.ps1](../../installer/InstallerFiles.ps1)。环境、命令及失败恢复见 [开发环境与发版](setup-and-release.md)。
+
+| 产物 | 由谁读取 | 何时可用 |
+| --- | --- | --- |
+| GitHub Release `vX.Y.Z` | 旧客户端、GitHub 回退路径、官网构建 | 先上传到草稿，逐份读回，核对两端文件及目标提交后公开为 latest |
+| OSS `releases/X.Y.Z/Partita-Setup-X.Y.Z.exe` | 在线安装、软件内更新 | 与 GitHub 同名附件逐字节相同，发布前从匿名地址校验 |
+| OSS `releases/X.Y.Z/Partita-Offline-X.Y.Z.exe` | 手动离线安装 | 同样验证，不作为自动更新候选 |
+| OSS `releases/latest.json` | 带镜像地址的免费版客户端 | GitHub 已公开、标签与匿名 latest 一致且公开附件全部验过后才切换 |
+| 官网 `data/release.json` | 中英文页面的下载区 | Pages 构建时从 GitHub 最新正式发行版生成 |
+
+`Partita-Setup-` 与 `Partita-Offline-` 使用相同产品标识，安装后运行同一程序。1.17.0 及以前的客户端只认 `MyDesktop-Setup-`。
+过渡期内将已签名在线包原样复制为旧名，只上传 GitHub。是否生成由 `$legacyNameUntil` 决定。重试时按首次构建记录恢复这一组文件。
+
+版本目录中的对象禁止覆盖。清单独立更新，旧清单在新版制品就绪前继续生效。GitHub 公开、OSS 切换和 Pages 部署分开完成，可能暂时显示不同版本。
+[site.yml](../../.github/workflows/site.yml) 将发布事件转到 main 部署。[Build-Site.ps1](../../site/Build-Site.ps1) 从附件取大小和摘要，从正文匹配同版文件的国内地址、GitHub 地址及 SHA-256。
+匹配不到镜像时该包只显示 GitHub 下载。历史版本没有离线包时隐藏离线入口。网站构建无需 OSS 凭据，客户端也不依赖官网更新。
+
+### 运行时与安装
+
+[MyDesktop.iss](../../installer/MyDesktop.iss) 使用 Inno Setup 6。中文界面使用 `ChineseSimplified.isl`，自定义文本在 `[CustomMessages]` 中提供中英两份。
+
+- `FindRuntime` 枚举 `Microsoft.WindowsDesktop.App` 的安装目录，按数字比较版本的三段，忽略预览版。已有满足 `RuntimeVersion` 的同主版本运行时就跳过安装。
+- 在线包缺少所需版本时从微软下载 Windows x64 .NET 10 Desktop Runtime。离线包用 `ExtractTemporaryFile` 提取内置的原版安装程序。两条路径执行前都核对 `RuntimeSha256`。
+- 离线包展示微软许可，并安装许可和第三方声明到 `{app}\licenses\dotnet`。静默部署须事先阅读并接受许可，传 `/AcceptDotNetLicense=1`。自动更新使用在线包。
+- 运行时安装接受退出码 0 和 3010，保留已有版本。准备或安装失败时，已有较旧正式版 10.x 可以继续，交互安装会提示，静默时不弹窗。没有可用的 10.x 时拦住安装，允许重试。
+- 运行时低于 `FenceManager.MinimumRuntime` 时，程序按 `RuntimeNoticeDate` 每天最多提示一次。点击通知经资源管理器用默认浏览器下载。
+- 升级运行时时同步核对 `RuntimeVersion`、`RuntimeSha256`、许可归档的 `NoticesSha512` 及 `FenceManager` 中的 `MinimumRuntime` 和 `RuntimeDownloadUrl`。构建缓存的下载与校验见开发环境文档。
+- 安装和卸载前先让运行中的实例正常退出。卸载会注销扩展包、清理证书和开机自启，并询问是否删除配置。默认及静默卸载都保留配置。
+
+### 客户端如何选源
+
+[Updater.cs](../../src/MyDesktop/Services/Updater.cs) 的 `FetchLatestAsync` 同时服务手动检查和后台检查。旧版沿用 GitHub，1.21.0 起由构建参数决定是否启用 OSS。
+
+1. 构建脚本从 `-DownloadBase` 或 `PARTITA_DOWNLOAD_BASE` 取得公开 HTTPS 基址，通过 MSBuild 的 `PartitaDownloadBase` 写入程序集元数据。客户端读取 `MirrorBase`，无需本机发布环境或凭据。
+2. 有基址时，`FetchMirrorAsync` 优先 GET `<基址>/releases/latest.json`，请求要求重新验证缓存，服务端对象设置 `Cache-Control: no-store`。超时为 6 秒，响应上限为 512 KiB。
+3. 清单通过验签后，用版本号推导在线包文件名和同版 GitHub 备用地址。清单没有可自由指定的下载 URL。中文版从清单日志中截取当前版本之后的各版更新，英文界面保留打开中文发行说明的按钮。
+4. 未嵌入基址或清单读取、解析、验证失败时调用 `FetchGitHubAsync`。清单版本低于本机时也回退。有效清单与本机同版时直接返回已是最新版，即使手动检查也不再查询 GitHub。
+5. 这意味着 GitHub 发布后若清单仍停在旧版，装着该版的用户可能收不到新版本提示。发布验收必须单独查清单，不能只看 GitHub 和官网。
+
+### 更新清单的签名约定
+
+发布脚本的 `New-UpdateManifest` 写出 `artifacts/releases/X.Y.Z/update-manifest.json`，上传到 OSS 时使用 `releases/latest.json`。
+`Get-ManifestPayload` 和客户端 `FetchMirrorAsync` 必须保持一致。清单包含五个字段。
+
+| 字段 | 含义 |
+| --- | --- |
+| `version` | 三段版本号 `X.Y.Z`，不带 `v` |
+| `size` | 签名在线包的字节数，正整数 |
+| `sha256` | 签名在线包的 SHA-256，发布脚本输出 64 位小写十六进制 |
+| `changelog` | 完整的 `docs/CHANGELOG.md`，移除 CR，保留 LF |
+| `signature` | 用原发布证书对下列字节签名，结果按 Base64 编码 |
+
+签名输入按以下顺序用 LF 分隔，编码为 UTF-8。最后一项保留日志自身的结尾，不额外追加换行。签名算法为 RSA PKCS#1 v1.5 与 SHA-256，公钥来自嵌入的 `installer/MyDesktop.cer`。
+
+```text
+Partita/updates/v1
+<version>
+<size>
+<sha256>
+<changelog>
+```
+
+签名覆盖字段值，不依赖 JSON 属性顺序和排版。只有通过校验的签名清单才能提供镜像更新。同版清单的内容冲突或版本倒退会阻止发布脚本覆盖它。
+
+### GitHub 回退、下载与安装
+
+- `FetchLatestFromPageAsync` 先通过 `/releases/latest` 的 HEAD 跳转取得标签，再按 `InstallerPrefixes` 优先检查 `Partita-Setup-`，找不到时检查 `MyDesktop-Setup-`。文件名带对应版本。
+- 页面路径失败时调用 `FetchLatestFromApiAsync`。中文说明缺失或手动检查时页面版本不比本机新，也尝试 API 补查。两个有效结果取较高版本，补查失败仍可用页面结果。
+- 页面路径的发行说明来自标签下的 `docs/CHANGELOG.md`。API 路径读取 Release 正文的「本版更新」，必要时补取历次发行版。`FormatNotes` 对每个版本取前 12 个非空行。
+- `PrepareInstallerAsync` 先复核临时目录 `MyDesktop-Update` 中的缓存。无有效缓存时写入 `.part`，验证接收长度后移到目标文件。等待响应头及单次读取分别按来源限时，OSS 为 15 秒，GitHub 为 60 秒。
+- `VerifyInstaller` 总是核对大小、产品版本和发布者签名。来自签名清单的包还要核对 SHA-256。GitHub API 返回 `sha256:` 摘要时同样核对，单独从页面取得的版本可能没有摘要。
+- OSS 下载失败、超时或校验不通过时，改从 GitHub 下载一次，沿用用户已确认的版本、清单大小和摘要。用户主动取消时停止下载并清理临时文件，不触发回退。
+- `WinVerifyTrust` 检查签名完整性，不联网检查吊销。仅接受成功或自签根不受信任的结果，并要求签名者指纹匹配内置证书。最终校验失败不启动安装。
+- 通过校验后以 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /autoupdate=1` 启动安装。用户拒绝管理员确认时回到可更新状态，再次点击仍要校验缓存。
+- 安装完成后以原用户身份重启。程序发现版本高于 `LastRunVersion` 时提示一次已更新，手动覆盖安装也一样。
+
+### 检查时机与界面状态
+
+- `FenceManager` 为普通免费版启动定时检查，`--data` 测试实例不自动检查。启用自动检查时启动约一分钟后检查一次，此后每小时判断距上次检查是否已满一天。
+- `Updater` 持有状态和下载任务，在界面线程发 `StateChanged`。`SettingsWindow.RenderUpdate` 在「关于」页显示空闲、检查中、已是最新、发现新版本、下载中、校验中、安装中或失败状态。
+- 空闲时显示上次检查时间，离开检查状态时关闭不定进度条。更新内容沿用 `MessageDialog.FillMessage` 排版并限高滚动。关闭设置窗口只退订，下载继续，后续失败时通过通知区提示。
+- 后台检查尊重跳过版本的选择。发现新版由 `TrayIcon.ShowBalloon` 提示。点击通知（`NIN_BALLOONUSERCLICK`）或托盘「检查更新…」都会通过 `FenceManager.ShowUpdateInSettings` 打开「关于」页并手动复查。
+- 手动检查忽略跳过标记。连点合并为一次，遇后台检查时等它完成后再查。对后台结果点击「立即更新」也会先复查，版本变化时先显示新说明，等用户再次确认。
+
+## 商店版（赞助版）
+
+- 赞助版通过 Microsoft Store 分发，主包清单为 `installer/Store/AppxManifest.xml`。`Build-StorePackage.ps1` 自带运行时，使用 makepri 和 makeappx。旁加载测试包由本机签名，`-Store` 上传包由商店签名。
+- `Core/StoreEdition` 依靠 `GetCurrentPackageFullName` 识别商店主包。免费版的右键菜单服务进程也有包身份，需要排除 `MyDesktop.DesktopMenu`。
+- 商店版由 Microsoft Store 更新，不启动免费版的 `Updater`，不通过 OSS 或 GitHub 检查更新。托盘移除「检查更新…」，「关于」页显示「由 Microsoft Store 自动更新」。
+- 免费版的设置窗口导航栏底部和托盘菜单都有「支持作者」入口。`StoreEdition.OpenStorePage` 先用 `ms-windows-store://`，失败时退回商店网页。商店版隐藏这些入口。
+- 右键菜单和 `fileExplorerContextMenus` 直接写在商店主包清单里，不注册免费版的扩展包或右键菜单注册表项。
 - 清单关着文件和注册表的写入虚拟化（`desktop6:FileSystemWriteVirtualization`、`RegistryWriteVirtualization` 设为 disabled，要受限功能 `unvirtualizedResources`）：分区里的文件用的右键菜单和「属性」对话框在本进程里运行，开着虚拟化时它们写的 HKCU、AppData 进了包私有的注册表和目录，包外不生效（2026-12-07 实测：Start11 的「固定到 Start11」、「兼容性」页的「以管理员身份运行」都不生效；在包里注册的注册表变更通知也收不到包外的改动）。2026-12-07 第一次申请按 10.6.3 没批，1.17、1.18 开着虚拟化上架；Max 2026-12-09 定再申请一次，不通过就不做商店版、改用爱发电。双击和右键菜单启动的程序没有包身份，在包外运行，开不开虚拟化都不受影响。
 - 配置与日志和免费版共用 `%APPDATA%\MyDesktop`，卸载商店版不删（`StoreEdition.ChooseDataDir`）。1.17、1.18 开着虚拟化时，包内新建的目录整个落到包的私有目录 `LocalCache\Roaming`，包外按原路径找不到，所以那时没装过免费版的放在包的 `LocalState`；`LocalState` 里已有配置的一直用它，不搬文件，卸载商店版时随包删除。应用装在别的盘时，包的数据目录是通到 `X:\WpSystem` 的联接，在那里 `File.Replace` 合并权限会报「参数错误」，所以 `SettingsStore.Save` 替换时忽略元数据错误。单实例互斥体按 `%APPDATA%\MyDesktop` 命名（`--data` 时按指定目录），两个版本互相认得。两个版本不能同时装：启动时（占互斥体之前）发现免费版的卸载项就提示卸载，经资源管理器打开它的卸载程序，本次不启动（`StoreEdition.EnsureFreeEditionRemoved`）。
 - 开机自启（`AutoStart`，Max 2026-12-06 实测后定为方案 B）：和免费版一样用计划任务跳板，任务名 `MyDesktop 赞助版开机启动（用户名）`（不能以免费版卸载时按前缀删除的「MyDesktop 开机启动」开头），经应用别名 `%LOCALAPPDATA%\Microsoft\WindowsApps\MyDesktop.exe` 启动（安装目录带版本号，商店更新后会变），开关记在包的 LocalState（`autostart.txt`），记着开启、任务却没了时启动时重建。第一次运行怎么定（商店政策 10.2.8 要求改 Windows 设置让用户知情，Max 2026-12-06 定）：检测到免费版时先记下它开没开（计划任务启用，或 Run 项在且没被禁用；`AutoStart.RememberFreeEdition`），卸载免费版后照搬；没见过免费版的默认开启，欢迎语里说一句怎么关，已有配置不出欢迎语的改在通知区提示。实测开机后约 25 秒接管完成（登录后约 1 秒跳板就跑起来）。卸载商店版时任务会残留，之后每次登录悄悄失败（`0x80070002`，不弹窗）。
