@@ -74,12 +74,14 @@ Press Ctrl+Alt+P and icons turn into same-colored blobs while names and zone tit
 ## 2. Install and uninstall
 ### 2.1 Install
 Supports Windows 11 (64-bit). You can install it on Windows 10 at your own risk; it is not tested there and compatibility is not guaranteed.
-1. Open the [releases page](https://github.com/mizepeng/partita/releases/latest) and download `Partita-Setup-<version>.exe` (called `MyDesktop-Setup-<version>.exe` in 1.17.0 and earlier; for a while, releases also include an identical `MyDesktop-Setup-<version>.exe` that older versions use for automatic updates, so you don't need it)
+1. Choose an installer on the [website](https://mizepeng.github.io/partita/en/#download) or [GitHub](https://github.com/mizepeng/partita/releases/latest).
+   Use `Partita-Setup-<version>.exe` for online setup or `Partita-Offline-<version>.exe` to install without internet access.
+   `MyDesktop-Setup-<version>.exe` is a copy of the online installer for older versions of the app.
 2. Run the installer and follow the steps. If you see "Windows protected your PC", click "More info" → "Run anyway". If it says "Setup was unable to create the directory", right-click the installer and choose "Run as administrator"; if that still fails, temporarily allow the installer in your security software and try again
 3. After you click "Finish", Partita starts automatically and asks on first launch whether to tidy up the desktop. From then on its icon is in the notification area at the bottom right of the taskbar (it may be hidden under "^"); right-click the icon to create zones, open Settings or exit
 
 The installer also takes care of the following, with nothing else to do:
-- If the runtime Partita needs (Microsoft .NET 10 Desktop Runtime) is missing, it is downloaded and installed automatically (about 60 MB)
+- If the .NET 10 Desktop Runtime is missing, the online installer downloads it from Microsoft (about 60 MB). The offline installer includes it.
 - Partita is added to the desktop context menu
 - Start with Windows (you can untick this during setup, and turn it on or off later from the tray menu)
 ### 2.2 Uninstall

@@ -45,7 +45,14 @@
 				<details class="faq">
 					<summary>Do I need to install .NET myself?</summary>
 					<div class="answer">
-						<p>No. Setup checks whether your PC has the .NET 10 Desktop Runtime that Partita needs. If it's missing, setup downloads and installs it from Microsoft (about 60 MB).</p>
+						<p>No. If needed, the online installer downloads the .NET 10 Desktop Runtime from Microsoft. The offline installer includes it.
+							Both skip this step if your runtime is current.</p>
+					</div>
+				</details>
+				<details class="faq">
+					<summary>What if GitHub is slow or unavailable?</summary>
+					<div class="answer">
+						<p>Choose the China mirror in the <a href="../#download">download section</a>. Older releases may only be available on GitHub.</p>
 					</div>
 				</details>
 			</section>
@@ -144,7 +151,8 @@
 				<details class="faq">
 					<summary>Does Partita collect my data?</summary>
 					<div class="answer">
-						<p>No. Partita doesn't collect or upload any personal data. It only connects to GitHub to check for and download updates. See the <a href="../privacy/">privacy policy</a>.</p>
+						<p>No. Partita doesn't collect or upload any personal data. The free edition checks for and downloads updates from Alibaba Cloud OSS first, then GitHub if needed.
+							See the <a href="../privacy/">privacy policy</a>.</p>
 					</div>
 				</details>
 			</section>

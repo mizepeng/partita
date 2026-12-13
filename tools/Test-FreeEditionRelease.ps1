@@ -1,0 +1,207 @@
+﻿#requires -Version 7.4
+<#
+.SYNOPSIS
+	在 Build-Installer.ps1 -Test 之后离线演练免费版发布。用原证书签名本地演练清单，不访问 OSS 凭据、网络、Git 或正式包目录。
+#>
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '../installer/Publish-FreeEdition.ps1') -Publish
+$directory = Join-Path $root "artifacts/rehearsal-$([guid]::NewGuid())"
+$receipt = Join-Path $directory 'build.json'
+New-Item -ItemType Directory $directory | Out-Null
+$testFiles = Get-InstallerFiles (Join-Path $root 'dist/测试') $version '-测试'
+foreach ($file in $testFiles) {
+	Copy-Item -LiteralPath $file.Path -Destination (Join-Path $directory $file.Name.Replace('-测试', ''))
+}
+$sha = '1' * 40
+$base = 'https://downloads.example.org/partita'
+@{ commit = $sha; hashes = $testFiles.Hash; legacy = $withLegacy; downloadBase = $base } | ConvertTo-Json | Set-Content -LiteralPath $receipt
+$mock = @{ release = $null; objects = @{}; patch = 0; create = 0; uploads = 0; puts = 0; site = $null; fail = ''; pointer = $null; switches = 0 }
+
+function Assert-Condition($Value, $Message) {
+	if (-not $Value) { throw $Message }
+}
+
+function Assert-Failure([string]$Expected) {
+	try { Invoke-FreeEditionRelease }
+	catch {
+		if ($_.Exception.Message -notlike "*$Expected*") { throw }
+		Write-Host "已拦截：$Expected"
+		return
+	}
+	throw "没有拦截：$Expected"
+}
+
+# 所有外部读写均改成本进程的模拟服务。意外调用外部工具也要报错。
+function powershell.exe { throw '禁止实际构建正式包' }
+function gh { throw '禁止实际调用 gh' }
+function curl.exe { throw '禁止实际下载' }
+function Invoke-RestMethod { throw '禁止真实请求' }
+function Start-Sleep { throw '测试不应进入线上轮询' }
+function ossutil {
+	if ("$args" -ne 'version') { throw '禁止真实上传' }
+	$global:LASTEXITCODE = 0
+	return '2.4.1'
+}
+
+function Get-MirrorConfig { return @{ Base = $base } }
+function Get-MainCommit { return $sha }
+function Get-ExistingRelease { return $mock.release }
+function Invoke-ReleaseApi($Route, $Method, $Payload) {
+	switch -Wildcard ($Route) {
+		'' { return @{ permissions = @{ push = $true } } }
+		'actions/workflows/build.yml/*' { return @{ workflow_runs = @(@{ conclusion = 'success'; head_sha = $sha }) } }
+		'git/matching-refs/*' {
+			if ($mock.patch) { return @{ ref = "refs/tags/$tag"; object = @{ sha = $sha } } }
+			return
+		}
+		'git/ref/*' { return @{ object = @{ sha = $sha } } }
+		'releases/latest' {
+			if ($mock.patch) { return $mock.release }
+			return @{ tag_name = 'v0.0.1'; id = 1; body = '## 主要功能' + [Environment]::NewLine + '- 自动更新' }
+		}
+		'releases' {
+			Assert-Condition ($Payload.draft -and -not $mock.release -and $Method -eq 'POST') '未先创建唯一草稿'
+			$mock.create++
+			$mock.release = [pscustomobject]@{
+				id = 2; tag_name = $Payload.tag_name; draft = $true; prerelease = $false; assets = @()
+				target_commitish = $Payload.target_commitish; body = $Payload.body
+				published_at = '2026-12-13T00:00:00Z'; html_url = "https://github.com/$repo/releases/tag/$tag"
+			}
+			return $mock.release
+		}
+		'releases/assets/99' {
+			if ($Method -eq 'DELETE') {
+				$mock.release.assets = @($mock.release.assets | Where-Object id -ne 99)
+				return
+			}
+			return $mock.release.assets | Where-Object id -eq 99
+		}
+		'releases/2' {
+			if ($Method -eq 'PATCH') {
+				Assert-Condition ($mock.objects.Count -eq 2 -and $mock.release.assets.Count -eq $testFiles.Count -and $Payload.make_latest -eq 'true') '半成品进入 latest'
+				$mock.patch++
+				$mock.release.draft = $false
+				$mock.release | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$directory/release.json"
+				& (Join-Path $root 'site/Build-Site.ps1') -ReleaseFile "$directory/release.json" -Out "$directory/site"
+				$mock.site = Get-Content -LiteralPath "$directory/site/data/release.json" -Raw | ConvertFrom-Json
+			}
+			return $mock.release
+		}
+		default { throw "未知模拟 API：$Route" }
+	}
+}
+
+function Send-ReleaseAsset($File) {
+	if ($mock.fail -eq 'github' -and $File.Name -like '*Offline*') { throw '模拟 GitHub 中断' }
+	Assert-Condition ($File.Name -notin $mock.release.assets.name) '重复上传 GitHub'
+	$mock.uploads++
+	$mock.release.assets += [pscustomobject]@{
+		name = $File.Name; id = $mock.uploads; size = $File.Size; state = 'uploaded'; digest = "sha256:$($File.Hash)"
+		browser_download_url = "https://github.com/$repo/releases/download/$tag/$($File.Name)"
+	}
+}
+
+function Invoke-OssObject($Name, $Upload, [switch]$ReplaceManifest) {
+	if ($Name -ceq 'latest.json') {
+		if ($Upload) {
+			Assert-Condition ($mock.patch -eq 1 -and -not $mock.release.draft -and $mock.objects.Count -eq 2) '清单切换太早'
+			Assert-Condition ($ReplaceManifest.IsPresent -eq [bool]$mock.pointer) '覆盖标志错误'
+			if ($mock.fail -eq 'manifest') { throw '模拟清单上传中断' }
+			$mock.pointer = Get-Content -LiteralPath $Upload -Raw | ConvertFrom-Json
+			$mock.switches++
+		}
+		return [bool]$mock.pointer
+	}
+	Assert-Condition ($Name.StartsWith('Partita-')) '误传旧名包'
+	if ($Upload) {
+		if ($mock.fail -eq 'oss' -and $Name -like '*Offline*') { throw '模拟 OSS 中断' }
+		Assert-Condition (-not $mock.objects.ContainsKey($Name)) '重复 PUT'
+		$mock.objects[$Name] = $Upload
+		$mock.puts++
+	}
+	return $mock.objects.ContainsKey($Name)
+}
+
+function Save-ReleaseDownload($Url, $Destination, $AssetId) {
+	$name = Split-Path $Url -Leaf
+	if ($Url.StartsWith($base)) {
+		Assert-Condition ($Url -ceq "$base/releases/$version/$name") '镜像路径错误'
+		$source = $mock.objects[$name]
+	}
+	else {
+		Assert-Condition ($name -in $mock.release.assets.name) '附件尚未上传'
+		$source = Join-Path $directory $name
+	}
+	Copy-Item -LiteralPath $source -Destination $Destination
+	if ($mock.fail -eq 'digest' -and $AssetId) { Add-Content -LiteralPath $Destination 'bad' }
+}
+
+function Get-PublicJson($Url) {
+	if ($Url -eq "$base/releases/latest.json") { return $mock.pointer }
+	if ($Url -eq "$site/data/release.json") { return $mock.site }
+	return $mock.release
+}
+
+function Invoke-WebRequest($Uri) {
+	if ($Uri -eq "$base/releases/latest.json") {
+		return @{ StatusCode = $(if ($mock.fail -eq 'denied') { 403 } else { 404 }) }
+	}
+	$path = if ($Uri -eq "$site/en/") { 'en/index.html' } else { 'index.html' }
+	return @{ Content = Get-Content -Raw -LiteralPath "$directory/site/$path" }
+}
+
+Write-Host '以下均为本地模拟，未连接真实 GitHub、OSS 或官网。'
+$mock.fail = 'denied'
+Assert-Failure '匿名读取权限'
+Assert-Condition ($mock.create -eq 0 -and $mock.puts -eq 0) '预检失败时不应创建草稿或写入镜像'
+$mock.fail = 'github'
+Assert-Failure '模拟 GitHub 中断'
+$mock.release.target_commitish = '2' * 40
+Assert-Failure '目标或类型不符'
+$mock.release.target_commitish = $sha
+$mock.release.assets[0].digest = 'sha256:bad'
+Assert-Failure '同名异包'
+$mock.release.assets[0].digest = "sha256:$($testFiles[0].Hash)"
+$mock.release.assets += [pscustomobject]@{ name = "Partita-Offline-$version.exe"; state = 'starter'; size = 0; id = 99 }
+$mock.fail = 'digest'
+Assert-Failure 'SHA-256 不符'
+$mock.fail = 'oss'
+Assert-Failure '模拟 OSS 中断'
+Assert-Condition ($mock.patch -eq 0 -and $mock.release.draft -and $mock.objects.Count -eq 1) '上传中断后状态不符'
+$online = "Partita-Setup-$version.exe"
+$mock.objects[$online] = $receipt
+Assert-Failure 'SHA-256 不符'
+$mock.objects[$online] = Join-Path $directory $online
+$mock.fail = 'manifest'
+Assert-Failure '模拟清单上传中断'
+Assert-Condition ($mock.patch -eq 1 -and -not $mock.pointer) '发布中断后清单状态错误'
+$mock.fail = ''
+Invoke-FreeEditionRelease
+Invoke-FreeEditionRelease
+Assert-Condition ($mock.switches -eq 1 -and $mock.pointer.sha256 -ceq $testFiles[0].Hash) '清单重复上传或摘要不符'
+$mock.pointer.size++
+Assert-Failure '更新清单签名错误'
+$mock.pointer.size--
+Assert-Condition ($mock.create -eq 1 -and $mock.patch -eq 1 -and $mock.uploads -eq $testFiles.Count -and $mock.puts -eq 2) '重复发布或上传'
+$mock.objects.Remove($online)
+Invoke-FreeEditionRelease
+Assert-Condition ($mock.patch -eq 1 -and $mock.puts -eq 3) '补齐缺失镜像失败'
+$mock.release.assets = @($mock.release.assets | Where-Object name -NotLike '*Offline*')
+Assert-Failure '附件缺失'
+$mock.release.body = '旧版本'
+$mock.release | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$directory/old.json"
+& (Join-Path $root 'site/Build-Site.ps1') -ReleaseFile "$directory/old.json" -Out "$directory/old"
+$old = Get-Content -LiteralPath "$directory/old/data/release.json" -Raw | ConvertFrom-Json
+Assert-Condition (-not $old.offline -and -not $old.installer.mirror -and $old.installer.name -eq $online) '旧版下载回退失败'
+# 更早的发行版只有旧前缀，仍应能组装官网。
+$legacy = "MyDesktop-Setup-$version.exe"
+$mock.release.assets = @($mock.release.assets[0])
+$mock.release.assets[0].name = $legacy
+$mock.release.assets[0].browser_download_url = "https://github.com/$repo/releases/download/$tag/$legacy"
+$mock.release | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$directory/legacy.json"
+& (Join-Path $root 'site/Build-Site.ps1') -ReleaseFile "$directory/legacy.json" -Out "$directory/legacy"
+$old = Get-Content -LiteralPath "$directory/legacy/data/release.json" -Raw | ConvertFrom-Json
+Assert-Condition ($old.installer.name -eq $legacy -and -not $old.offline) '旧名前缀回退失败'
+$withLegacy = $false
+Assert-Condition (@(Get-InstallerFiles $directory $version).Count -eq 2) '过渡期后附件数不正确'
+Write-Host "离线演练通过。官网和测试数据在 $directory"

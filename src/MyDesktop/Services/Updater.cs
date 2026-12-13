@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -47,7 +48,7 @@ internal enum UpdateStatus
 }
 
 /// <summary>
-/// 自动更新：从 GitHub 发行版查询最新版本，下载安装包，核对签名后静默安装。
+/// 自动更新：优先从 OSS 读取签名清单和下载在线安装包，失败后用 GitHub，校验后静默安装。
 /// 安装程序会先让正在运行的本程序正常退出，装完再以原来的用户身份重新启动它（安装包参数 /autoupdate=1）。
 /// 启动约 1 分钟后检查一次，之后每天一次；也可以在托盘菜单和设置里手动检查。
 /// 不弹对话框：随程序一直存活，维护检查和下载的状态（Status 等），设置「关于」页订阅 StateChanged 显示；关掉设置窗口只是退订，下载照常进行。
@@ -72,7 +73,7 @@ internal sealed class Updater
 	const string ChangelogAtTag = $"https://raw.githubusercontent.com/{Repo}/{{0}}/docs/CHANGELOG.md";
 	/// <summary>
 	/// 安装包文件名的前缀，按优先顺序找。1.17.0 及以前的版本只有 MyDesktop-Setup-；之后的版本叫 Partita-Setup-，
-	/// 过渡期内（见 Build-Installer.ps1 的 $legacyNameUntil）每版另发一份内容相同的 MyDesktop-Setup-，给只认这个名字的旧版本自动更新，过渡期后不再发。
+	/// 过渡期内（见 InstallerFiles.ps1 的 $legacyNameUntil）每版另发一份内容相同的 MyDesktop-Setup-，给只认这个名字的旧版本自动更新，过渡期后不再发。
 	/// </summary>
 	static readonly string[] InstallerPrefixes = ["Partita-Setup-", "MyDesktop-Setup-"];
 	const int CERT_E_UNTRUSTEDROOT = unchecked((int)0x800B0109);
@@ -83,9 +84,12 @@ internal sealed class Updater
 	static readonly HttpClient Http = CreateClient();
 
 	/// <summary>
-	/// 发行版安装包签名证书的指纹，取自随程序嵌入的 installer/MyDesktop.cer。
+	/// 发行版安装包与 OSS 清单共用的签名证书，取自随程序嵌入的 installer/MyDesktop.cer。
 	/// </summary>
-	static readonly string PublisherThumbprint = LoadPublisherThumbprint();
+	static readonly X509Certificate2 Publisher = LoadPublisher();
+	static readonly string? MirrorBase = typeof(Updater).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+			.FirstOrDefault(attribute => attribute.Key == "PartitaDownloadBase")?.Value;
+	const int MaxManifestBytes = 512 * 1024;
 
 	/// <summary>
 	/// 下载的安装包放在临时目录的这个文件夹里。
@@ -105,7 +109,7 @@ internal sealed class Updater
 	/// 一个发行版。Notes 为 null 表示这次取不到发行说明（更新日志和 GitHub 接口都没读到），不同于发行说明本身为空；
 	/// 英文界面有意不取发行说明（见 ShowsNotes），Notes 为空字符串。
 	/// </summary>
-	public sealed record Release(Version Version, string Tag, string? Notes, string AssetName, string AssetUrl, long AssetSize)
+	public sealed record Release(Version Version, string Tag, string? Notes, string AssetName, string AssetUrl, long AssetSize, string? Sha256 = null, string? BackupUrl = null)
 	{
 		public string PageUrl => $"{TagPageBase}{Tag}";
 	}
@@ -216,7 +220,7 @@ internal sealed class Updater
 		Release? release;
 		try
 		{
-			release = await FetchLatestAsync(true);
+			release = await FetchLatestAsync(Http, MirrorBase, true);
 		}
 		catch (Exception ex)
 		{
@@ -242,7 +246,7 @@ internal sealed class Updater
 		Release? release;
 		try
 		{
-			release = await FetchLatestAsync(false);
+			release = await FetchLatestAsync(Http, MirrorBase, false);
 		}
 		catch (Exception ex)
 		{
@@ -334,22 +338,78 @@ internal sealed class Updater
 	public static void OpenPage(Release release) => OpenPage(release.PageUrl);
 
 	/// <summary>
-	/// 取最新正式版：先走发行版页面加更新日志（不占 api.github.com 的匿名额度，见 FetchLatestFromPageAsync），
-	/// 这条路失败时退回 GitHub 接口；页面这条路取到了版本但读不到更新日志时，再向接口要一次发行说明，接口也不行就照常提示到发行版页面查看。
-	/// 手动检查时页面给出的版本不比当前新，也再问一次接口：刚发布的一两分钟里 /releases/latest 的跳转还停在上一版，接口已经是新版（2026-11-28 实测）。
-	/// 两边版本不一致时取较高的那个；自动检查不为此多占接口额度，下次检查自然能取到。
+	/// 两种检查共用 OSS 优先策略。清单不可用时，保留 GitHub 页面、接口和手动复核这三条原有路径。
 	/// </summary>
-	static async Task<Release?> FetchLatestAsync(bool manual)
+	static async Task<Release?> FetchLatestAsync(HttpClient http, string? mirrorBase, bool manual)
+	{
+		if (!string.IsNullOrEmpty(mirrorBase))
+		{
+			try
+			{
+				return await FetchMirrorAsync(http, mirrorBase);
+			}
+			catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or IOException or InvalidDataException
+					or JsonException or FormatException or InvalidOperationException or KeyNotFoundException or CryptographicException)
+			{
+				Log.Warn("OSS 更新清单不可用，改用 GitHub", ex);
+			}
+		}
+		return await FetchGitHubAsync(http, manual);
+	}
+
+	static async Task<Release> FetchMirrorAsync(HttpClient http, string mirrorBase)
+	{
+		using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+		using var request = new HttpRequestMessage(HttpMethod.Get, $"{mirrorBase}/releases/latest.json");
+		request.Headers.CacheControl = new() { NoCache = true };
+		request.Headers.Accept.ParseAdd("application/json");
+		using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+		response.EnsureSuccessStatusCode();
+		await response.Content.LoadIntoBufferAsync(MaxManifestBytes, timeout.Token);
+		using var json = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(timeout.Token));
+		var root = json.RootElement;
+		var number = root.GetProperty("version").GetString();
+		var size = root.GetProperty("size").GetInt64();
+		var hash = root.GetProperty("sha256").GetString();
+		var changes = root.GetProperty("changelog").GetString();
+		var signature = Convert.FromBase64String(root.GetProperty("signature").GetString() ?? string.Empty);
+		if (!Version.TryParse(number, out var version) || version.Build < 0 || version.ToString(3) != number || version < CurrentVersion
+				|| size <= 0 || hash is not { Length: 64 } || !hash.All(Uri.IsHexDigit) || string.IsNullOrWhiteSpace(changes))
+		{
+			throw new InvalidDataException("OSS 清单字段无效或版本低于当前版本");
+		}
+		// 签名字段顺序和换行与发布脚本一致，不依赖 JSON 的排版或属性顺序。清单不能指定下载域名和文件路径。
+		var payload = FormattableString.Invariant($"Partita/updates/v1\n{number}\n{size}\n{hash}\n{changes}");
+		using var rsa = Publisher.GetRSAPublicKey();
+		if (rsa == null || !rsa.VerifyData(Encoding.UTF8.GetBytes(payload), signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1))
+		{
+			throw new InvalidDataException("OSS 清单签名无效");
+		}
+		var tag = $"v{number}";
+		var name = $"Partita-Setup-{number}.exe";
+		var notes = ShowsNotes && version > CurrentVersion ? NotesFromChangelog(changes, tag, version) : string.Empty;
+		if (notes == null)
+		{
+			throw new InvalidDataException("OSS 清单没有本版更新日志");
+		}
+		Log.Info($"从 OSS 取到最新版本 {tag}，在线安装包 {name}");
+		return new Release(version, tag, notes, name, $"{mirrorBase}/releases/{number}/{name}", size, hash, $"{DownloadBase}{tag}/{name}");
+	}
+
+	/// <summary>
+	/// GitHub 先走发行版页面加更新日志，失败时退回接口。手动检查时页面版本可能滞后，再向接口核对。
+	/// </summary>
+	static async Task<Release?> FetchGitHubAsync(HttpClient http, bool manual)
 	{
 		Release page;
 		try
 		{
-			page = await FetchLatestFromPageAsync();
+			page = await FetchLatestFromPageAsync(http);
 		}
 		catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidOperationException)
 		{
 			Log.Warn("从发行版页面取最新版本失败，改用 GitHub 接口", ex);
-			return await FetchLatestFromApiAsync();
+			return await FetchLatestFromApiAsync(http);
 		}
 		bool pageMayLag = manual && page.Version <= CurrentVersion;
 		if (page.Notes != null && !pageMayLag)
@@ -358,7 +418,7 @@ internal sealed class Updater
 		}
 		try
 		{
-			var api = await FetchLatestFromApiAsync();
+			var api = await FetchLatestFromApiAsync(http);
 			if (api != null && api.Version >= page.Version)
 			{
 				if (api.Version > page.Version)
@@ -379,9 +439,9 @@ internal sealed class Updater
 	/// <summary>
 	/// 备用路径：GitHub 接口 api.github.com，匿名时同一 IP 每小时只有 60 次，公司网、校园网等共用出口的用户容易碰到限流，限流时抛异常。
 	/// </summary>
-	static async Task<Release?> FetchLatestFromApiAsync()
+	static async Task<Release?> FetchLatestFromApiAsync(HttpClient http)
 	{
-		using var response = await Http.GetAsync(LatestReleaseApi);
+		using var response = await http.GetAsync(LatestReleaseApi);
 		if (IsRateLimited(response))
 		{
 			throw new InvalidOperationException(L.GitHubRateLimited(DescribeRateLimit(response)));
@@ -401,16 +461,18 @@ internal sealed class Updater
 			foreach (var asset in assets)
 			{
 				var name = asset.GetProperty("name").GetString() ?? string.Empty;
-				if (name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+				if (name.Equals($"{prefix}{Normalize(version).ToString(3)}.exe", StringComparison.OrdinalIgnoreCase))
 				{
 					var notes = ShowsNotes && root.TryGetProperty("body", out var body) ? FormatNotes(body.GetString() ?? string.Empty) : string.Empty;
 					if (ShowsNotes && Normalize(version) > CurrentVersion)
 					{
-						notes = await NotesSinceAsync(Normalize(version), notes);
+						notes = await NotesSinceAsync(http, Normalize(version), notes);
 					}
 					Log.Info($"从 GitHub 接口取到最新版本 {tag}，安装包 {name}");
+					var digest = asset.TryGetProperty("digest", out var value) ? value.GetString() : null;
+					var hash = digest?.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase) == true ? digest[7..] : null;
 					return new Release(Normalize(version), tag, notes, name, asset.GetProperty("browser_download_url").GetString() ?? string.Empty,
-							asset.GetProperty("size").GetInt64());
+							asset.GetProperty("size").GetInt64(), hash);
 				}
 			}
 		}
@@ -422,12 +484,12 @@ internal sealed class Updater
 	/// 版本号取自发行版页面 /releases/latest 跳转到的 /releases/tag/vX.Y.Z，安装包地址按发布时的固定命名（Build-Installer.ps1 输出的 Partita-Setup-X.Y.Z.exe，
 	/// 之前的版本只有 MyDesktop-Setup-X.Y.Z.exe）拼出来，按 InstallerPrefixes 的顺序用 HEAD 请求确认安装包存在并取得大小。
 	/// 发行说明读该标签下的 docs/CHANGELOG.md（见 NotesFromChangelogAsync），取不到时 Notes 为 null；
-	/// 下载后照常核对签名证书。版本号或安装包对不上时抛异常，由 FetchLatestAsync 退回 GitHub 接口。
+	/// 下载后照常核对签名证书。版本号或安装包对不上时抛异常，由 FetchGitHubAsync 退回 GitHub 接口。
 	/// </summary>
-	static async Task<Release> FetchLatestFromPageAsync()
+	static async Task<Release> FetchLatestFromPageAsync(HttpClient http)
 	{
 		using var pageRequest = new HttpRequestMessage(HttpMethod.Head, ReleasesPage);
-		using var page = await Http.SendAsync(pageRequest);
+		using var page = await http.SendAsync(pageRequest);
 		page.EnsureSuccessStatusCode();
 		// HttpClient 自动跟随跳转，RequestUri 是最终到达的地址
 		var final = page.RequestMessage?.RequestUri;
@@ -447,7 +509,7 @@ internal sealed class Updater
 			var candidate = $"{prefix}{version.ToString(3)}.exe";
 			var candidateUrl = $"{DownloadBase}{tag}/{candidate}";
 			using var assetRequest = new HttpRequestMessage(HttpMethod.Head, candidateUrl);
-			using var asset = await Http.SendAsync(assetRequest);
+			using var asset = await http.SendAsync(assetRequest);
 			if (asset.IsSuccessStatusCode)
 			{
 				found = (candidate, candidateUrl, asset.Content.Headers.ContentLength ?? throw new InvalidOperationException($"取不到 {tag} 安装包 {candidate} 的大小"));
@@ -461,7 +523,7 @@ internal sealed class Updater
 		}
 		// 不比当前版本新时用不到发行说明，不去读，免得把「没有比当前更新的条目」误记成读不到更新日志；英文界面也不读（见 ShowsNotes）
 		bool newer = version > CurrentVersion;
-		var notes = newer && ShowsNotes ? await NotesFromChangelogAsync(tag, version) : string.Empty;
+		var notes = newer && ShowsNotes ? await NotesFromChangelogAsync(http, tag, version) : string.Empty;
 		Log.Info($"从发行版页面取到最新版本 {tag}，安装包 {url}（{size} 字节），"
 				+ (!newer ? "不比当前版本新" : !ShowsNotes ? "英文界面不取发行说明" : notes == null ? "发行说明需到发行版页面查看" : "发行说明取自该标签的更新日志"));
 		return new Release(version, tag, notes, name, url, size);
@@ -472,51 +534,56 @@ internal sealed class Updater
 	/// 发行说明的「本版更新」就是更新日志里这一版的条目，所以内容一致；隔了几个版本时和 NotesSinceAsync 一样列出当前版本之后的每一版。
 	/// 取不到或格式对不上时记日志、返回 null，对话框照常提示到发行版页面查看，不耽误更新。
 	/// </summary>
-	static async Task<string?> NotesFromChangelogAsync(string tag, Version latest)
+	static async Task<string?> NotesFromChangelogAsync(HttpClient http, string tag, Version latest)
 	{
 		try
 		{
-			var markdown = await Http.GetStringAsync(string.Format(ChangelogAtTag, Uri.EscapeDataString(tag)));
-			var sections = new List<(Version Version, List<string> Lines)>();
-			List<string>? current = null;
-			foreach (var line in markdown.Replace("\r", string.Empty).Split('\n'))
-			{
-				if (line.StartsWith("## ", StringComparison.Ordinal))
-				{
-					// 每一版的标题形如「## 1.12.0（2026-11-21）」
-					var head = line[3..];
-					int end = head.IndexOf('（');
-					current = null;
-					if (Version.TryParse((end > 0 ? head[..end] : head).Trim(), out var parsed))
-					{
-						var version = Normalize(parsed);
-						if (version > CurrentVersion && version <= latest)
-						{
-							current = [];
-							sections.Add((version, current));
-						}
-					}
-					continue;
-				}
-				current?.Add(line);
-			}
-			if (!sections.Any(x => x.Version == latest))
-			{
-				Log.Warn($"{tag} 的更新日志里没有 {latest.ToString(3)} 这一版，发行说明需到发行版页面查看");
-				return null;
-			}
-			var formatted = sections.OrderByDescending(x => x.Version)
-					.Select(x => (x.Version, Notes: FormatNotes("## 本版更新\n" + string.Join("\n", x.Lines))))
-					.ToList();
-			return formatted.Count == 1
-					? formatted[0].Notes
-					: string.Join("\n\n", formatted.Select(x => $"# {x.Version.ToString(3)} 版\n{x.Notes}"));
+			var markdown = await http.GetStringAsync(string.Format(ChangelogAtTag, Uri.EscapeDataString(tag)));
+			return NotesFromChangelog(markdown, tag, latest);
 		}
 		catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
 		{
 			Log.Warn($"读取 {tag} 的更新日志失败，发行说明需到发行版页面查看", ex);
 			return null;
 		}
+	}
+
+	static string? NotesFromChangelog(string markdown, string tag, Version latest)
+	{
+		var sections = new List<(Version Version, List<string> Lines)>();
+		List<string>? current = null;
+		foreach (var line in markdown.Replace("\r", string.Empty).Split('\n'))
+		{
+			if (line.StartsWith("## ", StringComparison.Ordinal))
+			{
+				// 每一版的标题形如「## 1.12.0（2026-11-21）」
+				var head = line[3..];
+				int end = head.IndexOf('（');
+				current = null;
+				if (Version.TryParse((end > 0 ? head[..end] : head).Trim(), out var parsed))
+				{
+					var version = Normalize(parsed);
+					if (version > CurrentVersion && version <= latest)
+					{
+						current = [];
+						sections.Add((version, current));
+					}
+				}
+				continue;
+			}
+			current?.Add(line);
+		}
+		if (!sections.Any(x => x.Version == latest))
+		{
+			Log.Warn($"{tag} 的更新日志里没有 {latest.ToString(3)} 这一版，发行说明需到发行版页面查看");
+			return null;
+		}
+		var formatted = sections.OrderByDescending(x => x.Version)
+				.Select(x => (x.Version, Notes: FormatNotes("## 本版更新\n" + string.Join("\n", x.Lines))))
+				.ToList();
+		return formatted.Count == 1
+				? formatted[0].Notes
+				: string.Join("\n\n", formatted.Select(x => $"# {x.Version.ToString(3)} 版\n{x.Notes}"));
 	}
 
 	/// <summary>
@@ -541,11 +608,11 @@ internal sealed class Updater
 	/// 隔了好几个版本没更新时，把当前版本之后每一版的「本版更新」都列出来（新的在前，每一版前面一行版本号）；
 	/// 只差一个版本时和原来一样只列这一版。只是多给的信息，取不到时记日志、退回只列最新一版，不耽误更新。
 	/// </summary>
-	static async Task<string> NotesSinceAsync(Version latest, string latestNotes)
+	static async Task<string> NotesSinceAsync(HttpClient http, Version latest, string latestNotes)
 	{
 		try
 		{
-			using var response = await Http.GetAsync(ReleasesApi);
+			using var response = await http.GetAsync(ReleasesApi);
 			response.EnsureSuccessStatusCode();
 			using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
 			var sections = new List<(Version Version, string Notes)>();
@@ -631,46 +698,42 @@ internal sealed class Updater
 	async Task DownloadAndInstallAsync(Release release)
 	{
 		var file = Path.Combine(DownloadFolder, release.AssetName);
-		// 上次下载好了、只是在管理员确认里取消了安装的，不用重新下载，照样重新核对签名
-		if (!File.Exists(file))
+		using var cancel = new CancellationTokenSource();
+		_downloadCancel = cancel;
+		try
 		{
-			using var cancel = new CancellationTokenSource();
-			_downloadCancel = cancel;
-			Progress = 0;
-			SetState(UpdateStatus.Downloading, release);
-			try
+			await PrepareInstallerAsync(Http, release, file, status =>
 			{
-				await DownloadAsync(release, file, new Progress<double>(value =>
-				{
-					Progress = value;
-					StateChanged?.Invoke();
-				}), cancel.Token);
-			}
-			catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+				Progress = 0;
+				SetState(status, release);
+			}, value =>
 			{
-				Log.Info($"取消下载更新 {release.Tag}");
-				_releaseFromManual = true;
-				SetState(UpdateStatus.Available, release, L.UpdateDownloadCanceled);
-				return;
-			}
-			catch (Exception ex)
-			{
-				Log.Warn("下载更新失败", ex);
-				Fail(L.UpdateDownloadFailed(ex.Message), release);
-				return;
-			}
-			finally
-			{
-				_downloadCancel = null;
-			}
+				Progress = value;
+				StateChanged?.Invoke();
+			}, cancel.Token);
 		}
-		SetState(UpdateStatus.Verifying, release);
-		if (!await Task.Run(() => IsSignedByPublisher(file)))
+		catch (OperationCanceledException) when (cancel.IsCancellationRequested)
 		{
-			Log.Warn($"安装包签名校验未通过：{file}");
-			TryDelete(file);
+			Log.Info($"取消下载更新 {release.Tag}");
+			_releaseFromManual = true;
+			SetState(UpdateStatus.Available, release, L.UpdateDownloadCanceled);
+			return;
+		}
+		catch (InvalidDataException ex)
+		{
+			Log.Warn("安装包大小、版本、摘要或签名未通过校验", ex);
 			Fail(L.UpdateSignatureFailed, release);
 			return;
+		}
+		catch (Exception ex)
+		{
+			Log.Warn("下载更新失败", ex);
+			Fail(L.UpdateDownloadFailed(ex.Message), release);
+			return;
+		}
+		finally
+		{
+			_downloadCancel = null;
 		}
 		SetState(UpdateStatus.Installing, release, L.UpdateConfirmInstaller);
 		try
@@ -694,30 +757,113 @@ internal sealed class Updater
 		}
 	}
 
-	static async Task DownloadAsync(Release release, string file, IProgress<double> progress, CancellationToken token)
+	/// <summary>
+	/// 管理员确认时取消过的包也要重新校验。镜像失败时只换下载地址，始终锁定用户确认的版本和签名清单的摘要。
+	/// </summary>
+	static async Task PrepareInstallerAsync(HttpClient http, Release release, string file, Action<UpdateStatus> setStatus, Action<double> progress, CancellationToken token)
+	{
+		async Task<bool> VerifyAsync()
+		{
+			setStatus(UpdateStatus.Verifying);
+			bool valid = await Task.Run(() => VerifyInstaller(release, file), token);
+			token.ThrowIfCancellationRequested();
+			if (!valid)
+			{
+				TryDelete(file);
+			}
+			return valid;
+		}
+
+		if (File.Exists(file) && await VerifyAsync())
+		{
+			return;
+		}
+		bool mirror = release.BackupUrl != null;
+		var url = release.AssetUrl;
+		while (true)
+		{
+			token.ThrowIfCancellationRequested();
+			setStatus(UpdateStatus.Downloading);
+			try
+			{
+				await DownloadAsync(http, url, release.AssetSize, file, progress, token, mirror);
+				if (!await VerifyAsync())
+				{
+					throw new InvalidDataException("更新包校验失败");
+				}
+				return;
+			}
+			catch (Exception ex) when (mirror && !token.IsCancellationRequested
+					&& ex is HttpRequestException or OperationCanceledException or InvalidDataException or IOException or CryptographicException)
+			{
+				Log.Warn($"OSS 下载或校验失败，改从 GitHub 下载 {release.Tag}", ex);
+				mirror = false;
+				url = release.BackupUrl!;
+			}
+		}
+	}
+
+	static bool VerifyInstaller(Release release, string file)
+	{
+		using var stream = File.OpenRead(file);
+		if (stream.Length != release.AssetSize || (release.Sha256 != null
+				&& !string.Equals(Convert.ToHexString(SHA256.HashData(stream)), release.Sha256, StringComparison.OrdinalIgnoreCase)))
+		{
+			return false;
+		}
+		return IsSignedByPublisher(file) && FileVersionInfo.GetVersionInfo(file).ProductVersion?.Trim() == release.Version.ToString(3);
+	}
+
+	static async Task DownloadAsync(HttpClient http, string url, long total, string file, Action<double> progress, CancellationToken token, bool mirror)
 	{
 		Directory.CreateDirectory(Path.GetDirectoryName(file)!);
 		var partial = file + ".part";
-		using (var response = await Http.GetAsync(release.AssetUrl, HttpCompletionOption.ResponseHeadersRead, token))
+		// ResponseHeadersRead 收到响应头后，HttpClient.Timeout 不再约束响应体。单独限制每次读取的等待时间。
+		using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+		var idle = TimeSpan.FromSeconds(mirror ? 15 : 60);
+		timeout.CancelAfter(idle);
+		try
 		{
+			using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
 			response.EnsureSuccessStatusCode();
-			long total = response.Content.Headers.ContentLength ?? release.AssetSize;
-			await using var source = await response.Content.ReadAsStreamAsync(token);
-			await using var target = File.Create(partial);
-			var buffer = new byte[81920];
-			long received = 0;
-			int read;
-			while ((read = await source.ReadAsync(buffer, token)) > 0)
+			if (total <= 0 || (response.Content.Headers.ContentLength is long length && length != total))
 			{
-				await target.WriteAsync(buffer.AsMemory(0, read), token);
-				received += read;
-				if (total > 0)
+				throw new InvalidDataException("安装包大小与发布记录不符");
+			}
+			await using var source = await response.Content.ReadAsStreamAsync(timeout.Token);
+			await using (var target = File.Create(partial))
+			{
+				var buffer = new byte[81920];
+				long received = 0;
+				int read;
+				while (true)
 				{
-					progress.Report((double)received / total);
+					timeout.CancelAfter(idle);
+					read = await source.ReadAsync(buffer, timeout.Token);
+					if (read == 0)
+					{
+						break;
+					}
+					received += read;
+					if (received > total)
+					{
+						throw new InvalidDataException("安装包超过预期大小");
+					}
+					await target.WriteAsync(buffer.AsMemory(0, read), token);
+					progress((double)received / total);
+				}
+				if (received != total)
+				{
+					throw new InvalidDataException("安装包下载不完整");
 				}
 			}
+			token.ThrowIfCancellationRequested();
+			File.Move(partial, file, true);
 		}
-		File.Move(partial, file, true);
+		finally
+		{
+			TryDelete(partial);
+		}
 	}
 
 	/// <summary>
@@ -738,7 +884,7 @@ internal sealed class Updater
 #pragma warning disable SYSLIB0057
 			using var signer = new X509Certificate2(X509Certificate.CreateFromSignedFile(file));
 #pragma warning restore SYSLIB0057
-			return string.Equals(signer.Thumbprint, PublisherThumbprint, StringComparison.OrdinalIgnoreCase);
+			return string.Equals(signer.Thumbprint, Publisher.Thumbprint, StringComparison.OrdinalIgnoreCase);
 		}
 		catch (CryptographicException)
 		{
@@ -746,13 +892,12 @@ internal sealed class Updater
 		}
 	}
 
-	static string LoadPublisherThumbprint()
+	static X509Certificate2 LoadPublisher()
 	{
 		using var stream = typeof(Updater).Assembly.GetManifestResourceStream("MyDesktop.cer")!;
 		using var memory = new MemoryStream();
 		stream.CopyTo(memory);
-		using var certificate = X509CertificateLoader.LoadCertificate(memory.ToArray());
-		return certificate.Thumbprint;
+		return X509CertificateLoader.LoadCertificate(memory.ToArray());
 	}
 
 	static void OpenPage(string url)
@@ -791,8 +936,9 @@ internal sealed class Updater
 		{
 			File.Delete(file);
 		}
-		catch (IOException)
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
 		{
+			Log.Warn("清理临时安装包失败", ex);
 		}
 	}
 

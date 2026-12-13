@@ -6,15 +6,13 @@
 "use strict";
 
 /*
- * 站点配置：有了国内下载的链接后填在这里，对应的按钮会自动出现；留空时不显示。
+ * 下载地址来自本次发行版，站点配置只放固定链接。
  */
 const SITE = {
 	repo: "https://github.com/mizepeng/partita",
 	bilibili: "https://space.bilibili.com/40760541",
 	// 首页「看完整介绍视频」的链接：B 站上的 MyDesktop 介绍视频
 	introVideo: "https://www.bilibili.com/video/BV1SppP6pEUB/",
-	// 国内下载地址（网盘或镜像）
-	domesticDownload: "",
 };
 
 /*
@@ -237,13 +235,11 @@ async function applyRelease() {
 		version: "v" + release.version,
 		date: formatDate(release.publishedAt),
 		size: formatSize(release.installer.size),
-		sha256: release.installer.sha256,
-		name: release.installer.name,
 	};
 	targets.forEach(el => {
 		const key = el.dataset.rel;
 		if (key === "download") {
-			el.href = release.installer.url;
+			el.href = release.installer.mirror || release.installer.url;
 		}
 		else if (key === "notes") {
 			el.href = release.url;
@@ -255,6 +251,25 @@ async function applyRelease() {
 			throw new Error(`未知的 data-rel：${key}`);
 		}
 	});
+	document.querySelectorAll("[data-package]").forEach(row => {
+		const item = release[row.dataset.package];
+		if (!item) {
+			return;
+		}
+		const primary = row.querySelector("[data-primary]");
+		const source = item.mirror ? T("国内下载", "China mirror") : "GitHub";
+		primary.href = item.mirror || item.url;
+		primary.setAttribute("aria-label", source + " · " + item.name);
+		row.querySelector("[data-source]").textContent = source;
+		const backup = row.querySelector("[data-backup]");
+		backup.href = item.url;
+		backup.setAttribute("aria-label", backup.textContent + " · " + item.name);
+		backup.hidden = !item.mirror;
+		row.querySelector("[data-size]").textContent = formatSize(item.size);
+		row.querySelector("[data-filename]").textContent = item.name;
+		row.querySelector("[data-sha]").textContent = item.sha256;
+		row.hidden = false;
+	});
 	document.querySelectorAll("[data-rel-ready]").forEach(el => {
 		el.hidden = false;
 	});
@@ -262,7 +277,6 @@ async function applyRelease() {
 
 function applyConfigLinks() {
 	const links = {
-		domestic: SITE.domesticDownload,
 		intro: SITE.introVideo,
 	};
 	document.querySelectorAll("[data-cfg]").forEach(el => {
@@ -590,7 +604,7 @@ function initLanguageHint() {
  */
 function openExternalInNewTab(scope) {
 	scope.querySelectorAll("a[href]").forEach(a => {
-		if (a.hostname === location.hostname || a.dataset.rel === "download") {
+		if (a.hostname === location.hostname || a.dataset.rel === "download" || a.closest("[data-package]")) {
 			return;
 		}
 		a.target = "_blank";
