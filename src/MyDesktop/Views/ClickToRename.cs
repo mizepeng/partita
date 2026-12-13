@@ -11,7 +11,7 @@ namespace MyDesktop.Views;
 internal sealed class ClickToRename
 {
 	readonly DispatcherTimer _timer;
-	FenceItem? _pressed;
+	TextBlock? _name;
 	FenceItem? _pending;
 
 	/// <param name="beginRename">开始改名。</param>
@@ -21,10 +21,10 @@ internal sealed class ClickToRename
 		_timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(NativeMethods.GetDoubleClickTime()) };
 		_timer.Tick += (_, _) =>
 		{
-			_timer.Stop();
 			var item = _pending;
-			_pending = null;
-			if (item != null && !item.IsRenaming && Mouse.LeftButton == MouseButtonState.Released && canStart(item))
+			var name = _name;
+			Cancel();
+			if (item != null && !item.IsRenaming && name != null && IsName(name, item) && Mouse.LeftButton == MouseButtonState.Released && canStart(item))
 			{
 				beginRename(item);
 			}
@@ -38,10 +38,16 @@ internal sealed class ClickToRename
 	public void Press(MouseButtonEventArgs e, FenceItem? item, bool soleSelected)
 	{
 		Cancel();
-		if (item != null && soleSelected && e.ClickCount == 1 && Keyboard.Modifiers == ModifierKeys.None && IsName(e.OriginalSource, item))
+		if (item == null || !soleSelected || e.ClickCount != 1 || Keyboard.Modifiers != ModifierKeys.None || !IsName(e.OriginalSource, item))
 		{
-			_pressed = item;
+			return;
 		}
+		// GDI 位图还包含阴影和文字两侧的空白，只有点到正文才改名。
+		if (e.OriginalSource is TextShadow shadow && !shadow.ContainsText(e.GetPosition(shadow.Child)))
+		{
+			return;
+		}
+		_name = NameText(e.OriginalSource);
 	}
 
 	/// <summary>
@@ -49,23 +55,35 @@ internal sealed class ClickToRename
 	/// </summary>
 	public void Release(FenceItem? item)
 	{
-		if (item is { CanRename: true } && item == _pressed)
+		if (item is { CanRename: true } && _name?.DataContext == item)
 		{
 			_pending = item;
 			_timer.Start();
 		}
-		_pressed = null;
+		else
+		{
+			Cancel();
+		}
 	}
 
 	public void Cancel()
 	{
 		_timer.Stop();
-		_pressed = null;
 		_pending = null;
+		_name = null;
 	}
+
+	// GDI 画法把正文裁掉、由外层 TextShadow 画位图，鼠标命中的是外层；WPF 画法直接命中正文。
+	static TextBlock? NameText(object source) => (source is TextShadow shadow ? shadow.Child : source) as TextBlock;
 
 	/// <summary>
 	/// 按在图标名称的文字上（图标视图选中后展开的完整名称也算）；按在图标图像或格子空白处不算。
 	/// </summary>
-	static bool IsName(object source, FenceItem item) => source is TextBlock { DataContext: FenceItem owner } text && owner == item && text.Text == item.DisplayName;
+	static bool IsName(object source, FenceItem item)
+	{
+		// 详细信息里的类型等列即使碰巧和文件名相同也不算。等待双击期间重新打码的名称也不能露出来。
+		return NameText(source) is { IsVisible: true, Opacity: > 0 } text && text.DataContext == item && text.Text == item.DisplayName
+				&& text.GetBindingExpression(TextBlock.TextProperty)?.ParentBinding.Path?.Path is null or nameof(FenceItem.DisplayName)
+				&& !item.IsInFlight && !Privacy.GetNamesHidden(text);
+	}
 }

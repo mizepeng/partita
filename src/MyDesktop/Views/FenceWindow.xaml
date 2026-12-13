@@ -551,7 +551,7 @@
 									Foreground="#FF1F1F1F"
 									Text="{x:Static core:L.FilterPlaceholder}" />
 						</Grid>
-						<StackPanel x:Name="TitleButtons" Grid.Column="2" Orientation="Horizontal" Opacity="0" SizeChanged="TitleButtons_SizeChanged">
+						<StackPanel x:Name="TitleButtons" Grid.Column="2" Orientation="Horizontal" Visibility="Hidden" Opacity="0" SizeChanged="TitleButtons_SizeChanged">
 							<Button x:Name="FilterButton"
 									Style="{StaticResource FenceTitleButton}"
 									Content="&#xE721;"

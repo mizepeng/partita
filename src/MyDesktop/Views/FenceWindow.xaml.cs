@@ -1878,6 +1878,7 @@ internal partial class FenceWindow : Window
 		TitleText.Visibility = tabbed || vertical || crumbs ? Visibility.Collapsed : show ? Visibility.Visible : Visibility.Hidden;
 		Breadcrumb.Visibility = !crumbs ? Visibility.Collapsed : show ? Visibility.Visible : Visibility.Hidden;
 		VerticalTitleText.Visibility = !tabbed && vertical && show ? Visibility.Visible : Visibility.Collapsed;
+		UpdateTitleWidth();
 	}
 
 	/// <summary>
@@ -2990,36 +2991,38 @@ internal partial class FenceWindow : Window
 
 	void ShowTitleButtons(bool visible)
 	{
-		var animation = new DoubleAnimation(visible ? 1 : 0, TimeSpan.FromMilliseconds(visible ? 0 : 200));
-		if (!visible)
-		{
-			// 按钮淡出完了标题栏谱线再伸过去，不从还没淡完的按钮底下穿过；淡出途中又出现的话不伸
-			animation.Completed += (_, _) =>
-			{
-				if (TitleButtons.Opacity == 0)
-				{
-					SetStaffReach(true);
-				}
-			};
-		}
-		TitleButtons.BeginAnimation(OpacityProperty, animation);
 		if (visible)
 		{
-			SetStaffReach(false);
+			TitleButtons.BeginAnimation(OpacityProperty, null);
+			TitleButtons.Opacity = 1;
+			TitleButtons.Visibility = Visibility.Visible;
+			UpdateTitleWidth();
+			return;
 		}
+		// 淡出完才把按钮那一列让给标题和谱线，途中又移回来的话取消动画。
+		var animation = new DoubleAnimation(0, TimeSpan.FromMilliseconds(200));
+		animation.Completed += (_, _) =>
+		{
+			if (TitleButtons.Opacity == 0)
+			{
+				TitleButtons.Visibility = Visibility.Hidden;
+				UpdateTitleWidth();
+			}
+		};
+		TitleButtons.BeginAnimation(OpacityProperty, animation);
 	}
 
-	// 五线谱装饰：标题栏按钮藏着时（平时）谱线伸进按钮那一列、铺到标题栏右端，按钮出现时收回到按钮前
-	bool _staffReach = true;
-
-	void SetStaffReach(bool reach)
+	void UpdateTitleWidth()
 	{
-		_staffReach = reach;
-		StaffDecoration.SetTitleOverhang(TitleContent, reach ? TitleButtons.ActualWidth : 0);
+		// 只有单分区的横排标题跨到按钮列。标签和面包屑保持原来的点击位置，竖排标题、改名和筛选框也不挪动。
+		bool hidden = TitleButtons.Visibility == Visibility.Hidden;
+		bool expand = hidden && TitleText.Visibility == Visibility.Visible;
+		Grid.SetColumnSpan(TitleRow, expand ? 2 : 1);
+		// 跨列时谱线已经跟着标题铺到右端，其余情况仍按按钮宽度延伸。
+		StaffDecoration.SetTitleOverhang(TitleContent, hidden && !expand ? TitleButtons.ActualWidth : 0);
 	}
 
-	// 按钮多了少了（映射分区的筛选按钮）时按新的宽度重算谱线能伸多远
-	void TitleButtons_SizeChanged(object sender, SizeChangedEventArgs e) => SetStaffReach(_staffReach);
+	void TitleButtons_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateTitleWidth();
 
 	bool IsEditing() => TitleEditor.IsVisible || FilterBox.IsKeyboardFocusWithin || _items.Any(i => i.IsRenaming);
 
@@ -5025,6 +5028,10 @@ internal partial class FenceWindow : Window
 	void OpenItems(IEnumerable<FenceItem> items)
 	{
 		var list = items.ToList();
+		if (IsDesktopFence && list is [{ IsFolder: true, IsVirtual: false } directory] && TryOpenPortalTab(directory.FullPath))
+		{
+			return;
+		}
 		// 映射分区（含智能分区）里打开单个文件夹时在分区里进入它，不用资源管理器打开；智能分区进入后显示全部内容，返回顶层再按条件筛选。
 		// 设置里选了用资源管理器打开时照常交给资源管理器
 		if (Model.IsPortal && !Settings.OpenPortalFoldersInExplorer && list is [{ IsFolder: true } folder] && Directory.Exists(folder.FullPath))
@@ -5033,6 +5040,26 @@ internal partial class FenceWindow : Window
 			return;
 		}
 		ItemOps.Open(_hwnd, list, IsDesktopFence);
+	}
+
+	/// <summary>
+	/// 桌面分区里的文件夹恰好映射到同组的一个普通映射标签时，直接切到它的根目录。智能分区只显示部分内容，不算匹配。
+	/// </summary>
+	bool TryOpenPortalTab(string folder)
+	{
+		var matches = _manager.TabsOf(this).Where(tab => tab.Model is { IsPortal: true, Smart: null, FolderPath: string path }
+				&& Path.IsPathFullyQualified(path) && PathUtil.AreEqual(path, folder)).ToList();
+		if (matches is not [var target] || !Directory.Exists(folder))
+		{
+			return false;
+		}
+		// 在切换前回到根目录，避免闪过原来的子目录或筛选结果。锁着的标签仍显示锁面，和手动切换一样。
+		if (target._subFolder != null || target.FilterHost.Visibility == Visibility.Visible)
+		{
+			target.NavigateTo(null);
+		}
+		_ = _manager.ActivateTabAsync(target, true);
+		return true;
 	}
 
 	/// <summary>

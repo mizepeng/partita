@@ -199,6 +199,25 @@ internal sealed class TextShadow : Decorator
 		return size;
 	}
 
+	/// <summary>
+	/// 鼠标在正文中的位置是否落在名称上。单行按 GDI 实测字宽排除两侧留白，折行时使用正文的排版范围。
+	/// </summary>
+	internal bool ContainsText(Point point)
+	{
+		if (_gdiText is not { } text || !new Rect(text.RenderSize).Contains(point))
+		{
+			return false;
+		}
+		if (_gdiRequest is not { Lines: 1 })
+		{
+			return true;
+		}
+		double scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
+		double width = MeasureGdiWidth(text, scale) / scale;
+		double left = text.TextAlignment == TextAlignment.Center ? (text.ActualWidth - width) / 2 : 0;
+		return point.X >= left && point.X <= left + width;
+	}
+
 	int MeasureGdiWidth(TextBlock text, double scale)
 	{
 		var key = new GdiMeasureKey(text.Text, FaceName(text.FontFamily), (int)Math.Round(text.FontSize * scale),

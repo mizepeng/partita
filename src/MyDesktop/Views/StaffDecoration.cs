@@ -33,7 +33,7 @@ internal static class StaffDecoration
 			new FrameworkPropertyMetadata(Brushes.White, FrameworkPropertyMetadataOptions.Inherits | FrameworkPropertyMetadataOptions.AffectsRender));
 
 	/// <summary>
-	/// 标题栏谱线能伸出自己右边多远：标题栏按钮藏着时是按钮那一列的宽度，谱线铺到标题栏右端；按钮出现时为 0，谱线收回到按钮前。
+	/// 标题栏谱线能伸出自己右边多远：按钮藏着且标题行没有跨到按钮列时，谱线额外伸出按钮列的宽度。
 	/// FenceWindow 设在 TitleContent 上（只往标题栏里继承，鼠标进出分区时不用遍历整个窗口）。
 	/// </summary>
 	public static readonly DependencyProperty TitleOverhangProperty = DependencyProperty.RegisterAttached("TitleOverhang", typeof(double), typeof(StaffDecoration),
@@ -306,7 +306,7 @@ internal sealed class StaffLines : FrameworkElement
 	{
 		if (StaffDecoration.GetTitle(this))
 		{
-			// 自己的右边就是标题栏按钮那一列的左边，按钮藏着时再伸过那一列
+			// 横排标题已经跨到隐藏的按钮列时，不再额外延伸。
 			double end = ActualWidth + StaffDecoration.GetTitleOverhang(this) - StaffDecoration.TitleEndGap;
 			StaffDecoration.DrawTitleStaff(dc, this, 0, end, ActualHeight / 2, true);
 		}
