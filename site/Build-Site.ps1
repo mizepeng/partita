@@ -25,7 +25,7 @@
 	脚本里的界面文字用 T(中文, 英文) 同时写在 site/assets/site.js 里，英文用词以程序的英文界面（src/MyDesktop/Core/L*.cs）为准。
 	更新日志和致谢名单只有中文，英文页面照原文显示。
 
-	改链接：国内下载、商店页面、介绍视频的地址在 site/assets/site.js 开头的 SITE 里，填上后对应按钮自动出现。
+	国内下载由 installer/Publish-FreeEdition.ps1 验证并写入发行说明，Actions 无需配置 OSS 凭据。旧版不显示不存在的包。
 	官网不影响自动更新：自动更新读的是 GitHub 发行版和 docs/CHANGELOG.md，网站只读不改；docs/CHANGELOG.md 不能挪位置。
 #>
 param(
@@ -33,7 +33,8 @@ param(
 	[string]$Out = (Join-Path (Split-Path $PSScriptRoot -Parent) 'artifacts/site'),
 	# 组装完在本机起一个静态文件服务器预览
 	[switch]$Serve,
-	[int]$Port = 8080
+	[int]$Port = 8080,
+	[string]$ReleaseFile
 )
 
 $ErrorActionPreference = 'Stop'
@@ -74,56 +75,59 @@ New-Item -ItemType Directory -Force $imgDir | Out-Null
 Copy-Item (Join-Path $repoRoot 'src/MyDesktop/Assets/app.png') (Join-Path $imgDir 'app.png')
 Copy-Item (Join-Path $repoRoot 'src/MyDesktop/Assets/app.ico') (Join-Path $Out 'favicon.ico')
 
-# 4. 最新正式版 Release（不含预发布版，和程序自动更新读的 releases/latest 是同一个）
-$json = gh release view --repo $repoName --json tagName,publishedAt,url,assets
-if ($LASTEXITCODE -ne 0) {
-	throw "gh release view 失败（退出码 $LASTEXITCODE）。本机预览前先运行 gh auth login。"
+# 4. 最新正式版，和自动更新共用 releases/latest。-ReleaseFile 接受同格式 JSON，供离线测试。
+if ($ReleaseFile) {
+	$json = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $ReleaseFile).Path)
 }
-$release = ($json -join "`n") | ConvertFrom-Json
-if ($release.tagName -notmatch '^v(\d+\.\d+\.\d+)$') {
-	throw "最新 Release 的标签不是 vX.Y.Z 格式：$($release.tagName)"
+else {
+	$json = gh api --hostname github.com "repos/$repoName/releases/latest"
+	if ($LASTEXITCODE -ne 0) { throw '读取最新正式版失败，请核对 gh 身份' }
+}
+$release = ($json -join [Environment]::NewLine) | ConvertFrom-Json
+if ($release.draft -or $release.prerelease -or $release.tag_name -cnotmatch '^v(\d+\.\d+\.\d+)$') {
+	throw '需要正式版 vX.Y.Z'
 }
 $version = $Matches[1]
-# 安装包：1.17.0 之后叫 Partita-Setup-，过渡期内另附内容相同的 MyDesktop-Setup-（给旧版本自动更新），官网给人下载 Partita-Setup-；
-# 之前的版本只有 MyDesktop-Setup-，最新 Release 还是这种时取它
-$installer = $null
-foreach ($prefix in @('Partita-Setup-', 'MyDesktop-Setup-')) {
-	$installers = @($release.assets | Where-Object { $_.name -like "$prefix*.exe" })
-	if ($installers.Count -gt 1) {
-		throw "最新 Release $($release.tagName) 里有 $($installers.Count) 个 $prefix*.exe，应只有一个"
+
+function Get-DownloadInfo([string]$Prefix) {
+	$assets = @($release.assets | Where-Object { $_.name -like "$Prefix-*.exe" })
+	if (-not $assets.Count) { return $null }
+	$name = "$Prefix-$version.exe"
+	$asset = $assets[0]
+	$url = "https://github.com/$repoName/releases/download/v$version/$name"
+	if ($assets.Count -ne 1 -or $asset.name -cne $name -or $asset.state -ne 'uploaded' -or $asset.size -le 0 -or
+			$asset.browser_download_url -cne $url -or $asset.digest -notmatch '^sha256:([0-9a-f]{64})$') {
+		throw "最新正式版的 $Prefix 安装包或 SHA-256 不正确"
 	}
-	if ($installers.Count -eq 1) {
-		$installer = $installers[0]
-		break
-	}
+	$hash = $Matches[1]
+	# 只接受发布入口生成、文件名与摘要都匹配本版附件的 HTTPS 直链。旧版、手写说明或更改附件时退回 GitHub。
+	$mirror = $null
+	$object = [regex]::Escape("/releases/$version/$name")
+	$pattern = '\[国内下载\]\((https://[a-zA-Z0-9.-]+(?:/[a-zA-Z0-9_-][a-zA-Z0-9._-]*)*' + $object + ')\) · \[GitHub\]\('
+	$pattern += [regex]::Escape($url) + '\)\r?\n  - SHA-256 ' + $hash + '(?:\r?\n|$)'
+	if ($release.body -cmatch $pattern) { $mirror = $Matches[1] }
+	return [ordered]@{ name = $name; size = $asset.size; url = $url; sha256 = $hash; mirror = $mirror }
 }
-if (-not $installer) {
-	throw "最新 Release $($release.tagName) 里没有 Partita-Setup-*.exe，也没有 MyDesktop-Setup-*.exe"
-}
-if ($installer.digest -notmatch '^sha256:([0-9a-f]{64})$') {
-	throw "安装包 $($installer.name) 没有 SHA-256 摘要：$($installer.digest)"
-}
-$sha256 = $Matches[1]
-# PowerShell 7 的 ConvertFrom-Json 会把时间字符串转成 DateTime，Windows PowerShell 5.1 不转，这里统一成 UTC 的 ISO 字符串
-$publishedAt = $release.publishedAt
+
+$installer = Get-DownloadInfo 'Partita-Setup'
+if (-not $installer) { $installer = Get-DownloadInfo 'MyDesktop-Setup' }
+if (-not $installer) { throw '最新正式版缺少在线安装包' }
+$offline = Get-DownloadInfo 'Partita-Offline'
+$publishedAt = $release.published_at
 if ($publishedAt -is [datetime]) {
 	$publishedAt = $publishedAt.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture)
 }
 $info = [ordered]@{
 	version = $version
-	tag = $release.tagName
+	tag = $release.tag_name
 	publishedAt = $publishedAt
-	url = $release.url
-	installer = [ordered]@{
-		name = $installer.name
-		size = $installer.size
-		url = $installer.url
-		sha256 = $sha256
-	}
+	url = $release.html_url
+	installer = $installer
+	offline = $offline
 }
 [IO.File]::WriteAllText((Join-Path $dataDir 'release.json'), ($info | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
 
-Write-Host "官网已组装到 $Out（最新版本 $($release.tagName)）"
+Write-Host "官网已组装到 $Out（最新版本 $($release.tag_name)）"
 
 if (-not $Serve) {
 	return

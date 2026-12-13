@@ -1,5 +1,5 @@
 ; MyDesktop 安装程序（Inno Setup 6）：安装程序本体与桌面右键菜单扩展包，信任扩展包的签名证书，
-; 电脑上没有不低于 RuntimeVersion（见下）的 .NET 10 桌面运行时时自动下载安装（和已有的旧版并存，不卸载旧版）。发行版用 installer\Build-Installer.ps1 生成：
+; 电脑上没有不低于 RuntimeVersion（见下）的 .NET 10 桌面运行时时自动安装（在线包下载、离线包提取，保留已有旧版）。发行版用 installer\Build-Installer.ps1 生成：
 ; 它先发布程序、再用 ISCC 编译本脚本，最后给安装包签名（程序的自动更新只接受签过名的安装包）。
 ; 签名证书的公钥 MyDesktop.cer 随仓库放在本目录；更换签名证书后按 src\MyDesktop\ShellExtension\Pack-DesktopMenu.ps1 开头的命令重新导出覆盖它。
 
@@ -18,12 +18,15 @@
 ; 卸载时按指纹删除导入的证书；.cer 是 DER 格式，文件本身的 SHA-1 就是证书指纹
 #define CertThumbprint GetSHA1OfFile(AddBackslash(SourcePath) + "MyDesktop.cer")
 ; 运行时固定版本并校验 SHA-256：电脑上已装的 10.x 都比 RuntimeVersion 旧（或一个都没有）时下载安装。
-; 升级版本时三项一起改：SHA-256 取自官方发布信息 https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json
+; 升级版本时同步更换运行时和许可归档的摘要：SHA-256 取自官方发布信息 https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json
 ; （那里给的是 SHA-512，下载后核对 SHA-512 一致、签名有效，再自己算 SHA-256）
 ; 程序里也写了一份最低版本和下载链接（src\MyDesktop\Services\FenceManager.cs 的 MinimumRuntime、RuntimeDownloadUrl），低于它时启动后提示更新，要同步修改
 #define RuntimeVersion "10.0.14"
 #define RuntimeFile "windowsdesktop-runtime-" + RuntimeVersion + "-win-x64.exe"
-#define RuntimeUrl "https://builds.dotnet.microsoft.com/dotnet/WindowsDesktop/" + RuntimeVersion + "/" + RuntimeFile
+#define RuntimeRoot "https://builds.dotnet.microsoft.com/dotnet"
+#define RuntimeUrl RuntimeRoot + "/WindowsDesktop/" + RuntimeVersion + "/" + RuntimeFile
+; 同版本基础运行时 zip 只用来提取 LICENSE.txt、ThirdPartyNotices.txt。SHA-512 来自上面的 releases.json。
+#define NoticesSha512 "a176095f1db69b42c81acc60940744078d6bf2d2ac643e418342aa9c81889f4bd13e42f4621b131f9e77e4bc781ad46e375956219df9a4f979031d2a5a8d93cd"
 #define RuntimeSha256 "91c2795a7b1e2480caa83fce9514dc2e2d21e277d9a297311faba6040bad7330"
 
 [Setup]
@@ -32,7 +35,13 @@ AppId={{26C2B19F-E49A-4CA1-B523-E8932B5A74F6}
 ; 程序文件名、AppId、数据目录都不变；安装包叫 Partita-Setup-，过渡期内另发内容相同的 MyDesktop-Setup-（旧版本自动更新只认后者，见 Build-Installer.ps1）
 AppName={cm:ProductName}
 AppVersion={#AppVersion}
+VersionInfoVersion={#AppVersion}
+VersionInfoProductTextVersion={#AppVersion}
 AppPublisher=Partita
+AppCopyright=Copyright © {#GetDateTimeString('yyyy', '', '')} Partita
+#ifdef Offline
+LicenseFile={#PublishDir}LICENSE.txt
+#endif
 ; 新装放 Partita 目录；已装的升级时沿用原来的目录（UsePreviousAppDir 默认开着），不搬家
 DefaultDirName={autopf}\Partita
 DisableProgramGroupPage=yes
@@ -82,6 +91,8 @@ en.RuntimeDownloadFailed=Couldn't download the .NET Desktop Runtime: %1
 chs.RuntimeDownloadFailed=下载 .NET 桌面运行时失败：%1
 en.CheckConnection=Check your internet connection and try again.
 chs.CheckConnection=请检查网络连接后重试。
+en.RuntimeExtractFailed=Couldn't extract or verify the bundled .NET Desktop Runtime. Download the offline installer again.
+chs.RuntimeExtractFailed=无法解压或验证内置的 .NET 桌面运行时，请重新下载离线安装包。
 en.RuntimeInstalling=Installing the .NET Desktop Runtime. Please wait…
 chs.RuntimeInstalling=正在安装 .NET 桌面运行时，请稍候…
 en.RuntimeInstallFailed=Couldn't install the .NET Desktop Runtime. Error code: %1
@@ -103,6 +114,12 @@ chs.DeleteData=删除
 Name: "autostart"; Description: "{cm:AutoStartTask}"
 
 [Files]
+#ifdef Offline
+; 微软安装程序已经压缩过，放到独立块中，只在需要安装时提取到临时目录
+Source: "{#PublishDir}{#RuntimeFile}"; Flags: dontcopy nocompression
+Source: "{#PublishDir}LICENSE.txt"; DestDir: "{app}\licenses\dotnet"; Flags: ignoreversion
+Source: "{#PublishDir}ThirdPartyNotices.txt"; DestDir: "{app}\licenses\dotnet"; Flags: ignoreversion
+#endif
 Source: "{#PublishDir}MyDesktop.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PublishDir}MyDesktop.DesktopMenu.msix"; DestDir: "{app}"; Flags: ignoreversion
 Source: "MyDesktop.cer"; DestDir: "{tmp}"; Flags: deleteafterinstall
@@ -217,29 +234,52 @@ begin
 	Result := FindRuntime(True);
 end;
 
+#ifdef Offline
+// 离线包再分发微软运行时，交互安装通过许可页确认，静默部署须显式接受许可。自动更新只用在线包。
+function InitializeSetup: Boolean;
+begin
+	Result := not WizardSilent or (ExpandConstant('{param:AcceptDotNetLicense|0}') = '1');
+	if not Result then
+		Log('离线静默安装前请先阅读 .NET 许可，接受后加 /AcceptDotNetLicense=1');
+end;
+#endif
+
 procedure InitializeWizard;
 begin
 	DownloadPage := CreateDownloadPage(SetupMessage(msgWizardPreparing), SetupMessage(msgPreparingDesc), nil);
 	DownloadPage.ShowBaseNameInsteadOfUrl := True;
 end;
 
-// 下载并静默安装运行时；失败时提示，电脑上一个 10.x 都没有时停在「准备安装」页，可以再点「安装」重试（见 NextButtonClick）
+// 准备并静默安装运行时；失败时提示，电脑上一个 10.x 都没有时停在「准备安装」页，可以再点「安装」重试（见 NextButtonClick）
 function InstallRuntime: Boolean;
 var
 	ResultCode: Integer;
 begin
 	Result := False;
+#ifndef Offline
 	DownloadPage.Clear;
 	DownloadPage.Add('{#RuntimeUrl}', '{#RuntimeFile}', '{#RuntimeSha256}');
+#endif
 	DownloadPage.Show;
 	try
 		try
+#ifdef Offline
+			ExtractTemporaryFile('{#RuntimeFile}');
+			if CompareText(GetSHA256OfFile(ExpandConstant('{tmp}\{#RuntimeFile}')), '{#RuntimeSha256}') <> 0 then
+				RaiseException(CustomMessage('RuntimeExtractFailed'));
+#else
 			DownloadPage.Download;
+#endif
 			Result := True;
 		except
+#ifdef Offline
+			Log(GetExceptionMessage);
+			SuppressibleMsgBox(CustomMessage('RuntimeExtractFailed'), mbCriticalError, MB_OK, IDOK);
+#else
 			if not DownloadPage.AbortedByUser then
 				SuppressibleMsgBox(FmtMessage(CustomMessage('RuntimeDownloadFailed'), [GetExceptionMessage]) + #13#10#13#10 + CustomMessage('CheckConnection'),
 						mbCriticalError, MB_OK, IDOK);
+#endif
 		end;
 		if Result then
 		begin

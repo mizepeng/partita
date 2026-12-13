@@ -1,80 +1,171 @@
 ﻿<#
 .SYNOPSIS
-	打发行版安装包：发布程序、编译安装包、用 MyDesktop 证书给安装包签名，dist\发布 目录只留下安装包。
+	按同一个版本打签名的免费版在线包、离线包和过渡期旧名副本。
 .DESCRIPTION
-	在仓库根目录运行：powershell -ExecutionPolicy Bypass -File installer\Build-Installer.ps1
-	输出已签名的安装包 Partita-Setup-<版本>.exe，给人下载，官网、README、发行说明都指向它。
-	过渡期（到下面 $legacyNameUntil 这一天为止，自动判断，不用加参数）另外输出一份内容完全相同的 MyDesktop-Setup-<版本>.exe（签名一次再复制，
-	Authenticode 签名在文件内容里，和文件名无关），给旧版本自动更新：1.17.0 及以前的版本只按这个前缀找安装包、而且只看最新版，
-	过渡期内每版都发这一份，没及时打开程序的老用户也能更新到认新名字的版本；之后的版本先找 Partita-Setup-、找不到再找 MyDesktop-Setup-
-	（src\MyDesktop\Services\Updater.cs 的 InstallerPrefixes）。过渡期内 dist\发布 里留这两个文件，发 Release 时两个都上传；过了截止日期只有 Partita-Setup-。
-	打测试包加 -Test：输出 dist\测试\Partita-Setup-<版本>-测试.exe（过渡期内另有同样内容的 MyDesktop-Setup-<版本>-测试.exe，和正式包走同一套流程，装前一个就行），
-	不动 dist\发布 里的正式包，dist\测试 里只留这一次打的；个别情况要同时留几个测试包测不同场景时再加 -Label <场景>，文件名都加上 -<场景>，不删别的测试包。
-	签名证书取当前用户证书存储中主题为 CN=MyDesktop、带私钥且未过期的代码签名证书（换电脑时的导入方法见 src\MyDesktop\ShellExtension\Pack-DesktopMenu.ps1）。
-	程序的自动更新只接受这张证书签名的安装包，发行版附件必须用本脚本生成。
+	powershell -NoProfile -ExecutionPolicy Bypass -File installer\Build-Installer.ps1 -Test
+	测试包在 dist\测试，文件名加 -测试；-Label <场景> 再加场景名，并保留其他测试包。不加 -Test 则输出到 dist\发布。
+	Partita-Setup-X.Y.Z.exe 仍供自动更新，Partita-Offline-X.Y.Z.exe 内置原版微软 Windows x64 .NET Desktop Runtime。
+	过渡期内（截止日见 InstallerFiles.ps1 的 $legacyNameUntil）另附与在线包逐字节相同的 MyDesktop-Setup-X.Y.Z.exe，供 1.17.0 及以前版本自动更新。旧名只传 GitHub。
+	首次下载微软安装程序和同版许可归档，缓存到 artifacts\runtime，后续每次校验。固定版本、哈希见 MyDesktop.iss。
+	微软运行时随应用分发，保留安装程序、许可和第三方声明。离线包静默安装须先阅读并接受许可，加 /AcceptDotNetLicense=1。
+	https://github.com/dotnet/core/blob/main/license-information-windows.md
+	https://dotnet.microsoft.com/en-us/dotnet_library_license.htm
+
+	离线演练：打好测试包后用 pwsh -NoProfile -File tools/Test-FreeEditionRelease.ps1，结果在 artifacts/rehearsal-*。
+	发布机一次配置（仅发布需要，构建和官网不接触 OSS 凭据）：
+	- 发布和演练使用 PowerShell 7.4+，签名打包由 Windows PowerShell 5.1 执行。
+	- gh 已登录且能管理 mizepeng/partita 的 Release，ossutil v2 的本地命名 profile 默认 partita-release，
+	  可用 PARTITA_OSS_PROFILE 改名。凭据只由本人交给官方工具，不写进脚本、参数、仓库、Actions、日志或网页。
+	- 环境变量 PARTITA_OSS_BUCKET、PARTITA_OSS_REGION（如 cn-hangzhou）、PARTITA_OSS_ENDPOINT（https:// 域名）、
+	  PARTITA_OSS_CNAME（自定义上传域名填 true，默认 false）、PARTITA_DOWNLOAD_BASE（匿名下载 HTTPS 基址，可含路径前缀）。
+	- 用从未启用版本控制的桶（已开启或暂停时禁止覆盖请求头无效）。只需 releases/* 上的 oss:GetObject、oss:PutObject。
+	  不设对象 ACL、标签或 KMS。下载域名需允许匿名读取两种安装包和 releases/latest.json。受默认公网限制时上传端也要绑定自定义域名。
+	- 仅在明确授权发版、完成 release 技能中的版本、日志、致谢提交推送后，从干净且与远端一致的 main 运行：
+	  pwsh -NoProfile -File installer/Publish-FreeEdition.ps1 -Publish
+	  不传 -Publish 只做只读预检。由脚本构建、核验、创建草稿、上传、发布并等待官网。不要再单独运行 gh release create。
+	- 中断时保留 artifacts/releases 下的签名包和校验记录，原命令重跑。只补缺失附件，不覆盖不同内容，不重新发布已发布版本。
+	  已发布但官网未刷新时可在原命令后加 -RedeploySite 重新触发 site.yml。冲突时核对提交、草稿和摘要，勿删除版本或强行覆盖。
+	  GitHub 上传中断留下的空 starter 仅在本次草稿内清理。OSS 不删除对象或覆盖版本包，只有 releases/latest.json 会在发版成功后更新。
+	  客户端从 PARTITA_DOWNLOAD_BASE 读取签名清单，未配置时只用 GitHub。清单禁用 CDN 缓存，不应同时在多台机器发布。
 #>
 param(
 	[switch]$Test,
-	[string]$Label
+	[ValidatePattern('^[^\\/:*?"<>|\x00-\x1F]+$')]
+	[string]$Label,
+	[string]$DownloadBase = $env:PARTITA_DOWNLOAD_BASE
 )
 $ErrorActionPreference = 'Stop'
-# 过渡期的最后一天：这一天及以前打的包另附 MyDesktop-Setup-，之后只有 Partita-Setup-。要延长就改这个日期（Max 2026-12-08 定过渡期，截止日期暂定）
-$legacyNameUntil = [datetime]'2027-03-01'
-$withLegacy = (Get-Date).Date -le $legacyNameUntil
 $root = Split-Path $PSScriptRoot -Parent
-# 中英双语不齐（XAML 写死中文、缺译文、安装程序的 CustomMessages 缺键等）时不打包
+. (Join-Path $PSScriptRoot 'InstallerFiles.ps1')
+$iss = Join-Path $PSScriptRoot 'MyDesktop.iss'
+$definitions = [IO.File]::ReadAllText($iss)
+
+function Get-InstallerDefine([string]$Name) {
+	if ($definitions -cnotmatch "(?m)^#define $Name \x22([^\x22\r\n]+)\x22\r?$") {
+		throw "找不到安装程序常量 $Name"
+	}
+	return $Matches[1]
+}
+
+function Assert-RuntimeFile($Path, $Algorithm, $Hash) {
+	if ((Get-FileHash -LiteralPath $Path -Algorithm $Algorithm).Hash -ne $Hash) {
+		throw "运行时文件 $Algorithm 不符：$Path"
+	}
+	if ($Path.EndsWith('.exe')) {
+		$signature = Get-AuthenticodeSignature -LiteralPath $Path
+		if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(,|$)') {
+			throw "微软签名校验失败：$Path"
+		}
+	}
+}
+
+function Get-RuntimeFile($Relative, $Algorithm, $Hash) {
+	$name = Split-Path $Relative -Leaf
+	$file = Join-Path $cache $name
+	if (Test-Path -LiteralPath $file) {
+		try {
+			Assert-RuntimeFile $file $Algorithm $Hash
+			return $file
+		}
+		catch {
+			Write-Warning "缓存校验失败，将重新下载 $name"
+		}
+	}
+	$temp = Join-Path $cache "$([guid]::NewGuid())-$name"
+	try {
+		& curl.exe --disable --fail --silent --show-error --location --proto '=https' --retry 2 --max-time 600 --output $temp "$runtimeRoot/$Relative"
+		if ($LASTEXITCODE -ne 0) { throw "下载失败：$name" }
+		Assert-RuntimeFile $temp $Algorithm $Hash
+		Move-Item -LiteralPath $temp -Destination $file -Force
+		return $file
+	}
+	finally {
+		if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp }
+	}
+}
+
+function Copy-OfflineRuntime {
+	$runtime = Get-InstallerDefine RuntimeVersion
+	$runtimeRoot = Get-InstallerDefine RuntimeRoot
+	$runtimeHash = Get-InstallerDefine RuntimeSha256
+	$noticesHash = Get-InstallerDefine NoticesSha512
+	$cache = Join-Path $root "artifacts\runtime\$runtime"
+	New-Item -ItemType Directory -Force $cache | Out-Null
+	$name = "windowsdesktop-runtime-$runtime-win-x64.exe"
+	$source = Get-RuntimeFile "WindowsDesktop/$runtime/$name" SHA256 $runtimeHash
+	$bundle = Join-Path $staging $name
+	Copy-Item -LiteralPath $source -Destination $bundle
+	Assert-RuntimeFile $bundle SHA256 $runtimeHash
+
+	# WindowsDesktop 的 zip 只有桌面扩展，许可和声明随同版基础运行时提供。只取这两份文件。
+	$archive = Get-RuntimeFile "Runtime/$runtime/dotnet-runtime-$runtime-win-x64.zip" SHA512 $noticesHash
+	Add-Type -AssemblyName System.IO.Compression.FileSystem
+	$zip = [IO.Compression.ZipFile]::OpenRead($archive)
+	try {
+		foreach ($notice in 'LICENSE.txt', 'ThirdPartyNotices.txt') {
+			[IO.Compression.ZipFileExtensions]::ExtractToFile($zip.GetEntry($notice), (Join-Path $staging $notice))
+		}
+	}
+	finally {
+		$zip.Dispose()
+	}
+}
+
+if ($Label -and -not $Test) { throw '-Label 只适用于测试包' }
+$downloadOption = @()
+if ($DownloadBase) {
+	$DownloadBase = $DownloadBase.TrimEnd('/')
+	Assert-DownloadBase $DownloadBase
+	$downloadOption += "-p:PartitaDownloadBase=$DownloadBase"
+}
 & (Join-Path $root 'tools\Check-I18n.ps1')
-$dist = Join-Path $root 'dist'
-# 正式包放 dist\发布，程序直接发布到该目录，打完只留安装包；测试包放 dist\测试，程序先发布到它下面的暂存目录，打完删掉
-$output = if ($Test) { Join-Path $dist '测试' } else { Join-Path $dist '发布' }
-$staging = if ($Test) { Join-Path $output '暂存' } else { $output }
-
-dotnet publish (Join-Path $root 'src\MyDesktop\MyDesktop.csproj') -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o $staging -nologo -v q
-if ($LASTEXITCODE -ne 0) { throw '发布失败' }
-
-$version = [Version](Get-Item (Join-Path $staging 'MyDesktop.exe')).VersionInfo.FileVersion
-# 编译出 Partita-Setup，过渡期内签名后再复制成 MyDesktop-Setup，见开头说明
-$suffix = if ($Test) { '-测试' } else { '' }
-if ($Test -and $Label) { $suffix += "-$Label" }
-$name = "Partita-Setup-$($version.ToString(3))$suffix"
-$legacyName = "MyDesktop-Setup-$($version.ToString(3))$suffix"
+$version = Get-InstallerVersion
+$cert = Get-Item -LiteralPath "Cert:\CurrentUser\My\$publisherThumbprint" -ErrorAction SilentlyContinue
+if (-not $cert -or -not $cert.HasPrivateKey -or $cert.NotAfter -le (Get-Date)) {
+	throw '找不到与 installer\MyDesktop.cer 一致且有效的代码签名证书，无法打包'
+}
 $iscc = Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'
-if (-not (Test-Path $iscc)) { $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe' }
-& $iscc /Q "/DPublishFrom=$staging" "/O$output" "/F$name" (Join-Path $PSScriptRoot 'MyDesktop.iss')
-if ($LASTEXITCODE -ne 0) { throw '编译安装包失败' }
+if (-not (Test-Path $iscc)) { $iscc = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Inno Setup 6\ISCC.exe' }
+$output = if ($Test) { Join-Path $root 'dist\测试' } else { Join-Path $root 'dist\发布' }
+$suffix = if ($Label) { "-测试-$Label" } elseif ($Test) { '-测试' } else { '' }
+$staging = Join-Path $root "artifacts\installer-$([guid]::NewGuid())"
+New-Item -ItemType Directory $staging | Out-Null
+try {
+	Copy-OfflineRuntime
+	dotnet publish $project -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true @downloadOption -o $staging -nologo -v q
+	if ($LASTEXITCODE -ne 0) { throw '发布程序失败' }
+	$menu = Get-AuthenticodeSignature -LiteralPath (Join-Path $staging 'MyDesktop.DesktopMenu.msix')
+	if ($menu.Status -ne 'Valid' -or $menu.SignerCertificate.Thumbprint -ne $publisherThumbprint) { throw '右键菜单扩展包签名或证书不符' }
+	$exe = Get-Item (Join-Path $staging 'MyDesktop.exe')
+	if (([version]$exe.VersionInfo.FileVersion).ToString(3) -ne $version) { throw '程序版本不符' }
 
-$setup = Join-Path $output "$name.exe"
-$cert = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert |
-		Where-Object { $_.Subject -eq 'CN=MyDesktop' -and $_.HasPrivateKey -and $_.NotAfter -gt (Get-Date) } |
-		Sort-Object NotAfter -Descending |
-		Select-Object -First 1
-if (-not $cert) { throw '没有找到 CN=MyDesktop 代码签名证书，安装包未签名，自动更新会拒绝它' }
-# 自签名证书在本机不受信任，状态会是 UnknownError，签名本身已写入；以读出的签名者为准
-Set-AuthenticodeSignature -FilePath $setup -Certificate $cert -HashAlgorithm SHA256 | Out-Null
-$files = @($setup)
-if ($withLegacy) {
-	$legacySetup = Join-Path $output "$legacyName.exe"
-	Copy-Item $setup $legacySetup -Force
-	$files += $legacySetup
+	foreach ($kind in 'Setup', 'Offline') {
+		$name = "Partita-$kind-$version$suffix"
+		$options = @('/Q', "/DPublishFrom=$staging", "/O$staging", "/F$name")
+		if ($kind -eq 'Offline') { $options += '/DOffline=1' }
+		& $iscc @options $iss
+		if ($LASTEXITCODE -ne 0) { throw "编译安装包失败：$name" }
+		Set-AuthenticodeSignature -LiteralPath (Join-Path $staging "$name.exe") -Certificate $cert -HashAlgorithm SHA256 | Out-Null
+	}
+	if ($withLegacy) {
+		Copy-Item (Join-Path $staging "Partita-Setup-$version$suffix.exe") (Join-Path $staging "MyDesktop-Setup-$version$suffix.exe")
+	}
+	$files = Get-InstallerFiles $staging $version $suffix
+	New-Item -ItemType Directory -Force $output | Out-Null
+	foreach ($file in $files) {
+		Copy-Item -LiteralPath $file.Path -Destination $output -Force
+		Write-Host "$($file.Name)  SHA-256 $($file.Hash)"
+	}
+	if (-not $Label) {
+		Get-ChildItem -LiteralPath $output -File | Where-Object {
+			$_.Name -match '^(Partita-(Setup|Offline)|MyDesktop-Setup)-[\d.]+(-测试.*)?\.exe$' -and $_.Name -notin $files.Name
+		} | Remove-Item
+	}
+	Write-Host "输出目录：$output，签名证书：$publisherThumbprint"
 }
-# 每份都核对签名者，过渡期的两份内容也必须完全相同
-foreach ($file in $files) {
-	$signer = (Get-AuthenticodeSignature $file).SignerCertificate
-	if (-not $signer -or $signer.Thumbprint -ne $cert.Thumbprint) { throw "安装包签名失败：$file" }
+finally {
+	$resolved = (Resolve-Path -LiteralPath $staging).Path
+	if ($resolved -eq $staging -and (Split-Path $resolved -Parent) -eq (Join-Path $root 'artifacts')) {
+		Remove-Item -LiteralPath $resolved -Recurse -Force
+	}
 }
-$hash = (Get-FileHash $setup -Algorithm SHA256).Hash
-if ($withLegacy -and (Get-FileHash $legacySetup -Algorithm SHA256).Hash -ne $hash) { throw "复制出的 $legacyName.exe 和 $name.exe 内容不同" }
-
-if ($Test) {
-	Remove-Item $staging -Recurse -Force
-}
-# 正式包、测试包各只留这一次打的；加了 -Label 的测试包是特意留几个测不同场景，不删别的
-if (-not ($Test -and $Label)) {
-	Get-ChildItem $output -File | Where-Object { $_.FullName -notin $files } | Remove-Item
-}
-Write-Host "安装包：$setup"
-if ($withLegacy) {
-	Write-Host "过渡期（到 $($legacyNameUntil.ToString('yyyy-MM-dd'))）给旧版本自动更新的同一安装包：$legacySetup。发 Release 时两个都要上传"
-}
-Write-Host "签名证书：$($signer.Subject) $($signer.Thumbprint)"
-Write-Host "SHA-256：$hash"

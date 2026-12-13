@@ -920,11 +920,44 @@ kbd {
 	padding-top: 30px;
 }
 
+.package {
+	margin-top: 22px;
+}
+
+.package + .package {
+	border-top: 1px solid var(--border);
+	padding-top: 18px;
+}
+
+.package .edition-actions {
+	align-items: center;
+	padding-top: 10px;
+}
+
+.package .btn {
+	padding: 0 16px;
+}
+
+.package p {
+	margin: 4px 0 0;
+	color: var(--text-2);
+	font-size: 14px;
+}
+
+.package summary {
+	cursor: pointer;
+}
+
+.package .sha {
+	overflow-wrap: anywhere;
+	user-select: all;
+}
+
 .release-info {
 	margin-top: 14px;
 	font-size: 14px;
 	color: var(--text-3);
-	word-break: break-all;
+	overflow-wrap: anywhere;
 }
 
 .release-info .sha {

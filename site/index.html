@@ -10,7 +10,7 @@
 	<meta property="og:description" content="免费的 Windows 11 桌面整理工具，一键把杂乱的桌面理清楚。">
 	<link rel="icon" href="favicon.ico" sizes="any">
 	<link rel="icon" href="assets/img/app.png" type="image/png">
-	<link rel="stylesheet" href="assets/site.css">
+	<link rel="stylesheet" href="assets/site.css?packages=2">
 	<script>document.documentElement.classList.add("js");</script>
 </head>
 <body data-root="./" data-page="home">
@@ -298,23 +298,39 @@
 					<div class="edition reveal">
 						<div class="edition-name"><span>免费版</span><span class="badge badge-free">现在就能下载</span></div>
 						<div class="edition-price">免费</div>
-						<p class="edition-desc">从 GitHub 下载安装包，全部功能都能用，程序内自动更新。</p>
-						<ul class="checks">
-							<li>全部功能，没有任何限制</li>
-							<li>有新版本时自动提示、一键更新</li>
-							<li>安装包只有几 MB，缺少运行环境时自动装好</li>
-						</ul>
-						<div class="edition-actions">
-							<a class="btn btn-primary" href="https://github.com/mizepeng/partita/releases/latest" data-rel="download">
-								<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a1 1 0 0 1 1 1v9.6l3.3-3.3a1 1 0 1 1 1.4 1.4l-5 5a1 1 0 0 1-1.4 0l-5-5a1 1 0 1 1 1.4-1.4l3.3 3.3V4a1 1 0 0 1 1-1zM5 19h14a1 1 0 1 1 0 2H5a1 1 0 1 1 0-2z"/></svg>
-								下载<span data-rel-ready hidden>&nbsp;<span data-rel="version"></span></span>
-							</a>
-							<a class="btn btn-ghost" href="#" data-cfg="domestic" hidden>国内下载</a>
-							<a class="btn btn-ghost" href="https://github.com/mizepeng/partita/releases">所有版本</a>
+						<p class="edition-desc">全部功能都能用，支持程序内自动更新。安装包任选其一。</p>
+						<div class="package" data-package="installer">
+							<strong>在线安装包</strong> <span data-size></span>
+							<p>文件小，缺少 .NET 10 桌面运行时时会从微软下载。</p>
+							<div class="edition-actions">
+								<a class="btn btn-primary" data-primary href="https://github.com/mizepeng/partita/releases/latest">
+									<span data-source>GitHub</span>
+								</a>
+								<a data-backup hidden>GitHub 备用</a>
+							</div>
+							<details class="release-info" data-rel-ready hidden>
+								<summary><span data-filename></span> · SHA-256</summary>
+								<span class="sha" data-sha></span>
+							</details>
 						</div>
-						<p class="release-info" data-rel-ready hidden>
-							<span data-rel="name"></span> · <span data-rel="size"></span> · 发布于 <span data-rel="date"></span> · <a href="https://github.com/mizepeng/partita/releases/latest" data-rel="notes">发行说明</a><br>
-							<span class="sha">SHA-256：<span data-rel="sha256"></span></span>
+						<div class="package" data-package="offline" hidden>
+							<strong>离线安装包</strong> <span data-size></span>
+							<p>内含 .NET 10 桌面运行时，安装时无需联网。</p>
+							<div class="edition-actions">
+								<a class="btn btn-ghost" data-primary href="https://github.com/mizepeng/partita/releases/latest">
+									<span data-source>GitHub</span>
+								</a>
+								<a data-backup hidden>GitHub 备用</a>
+							</div>
+							<details class="release-info" data-rel-ready hidden>
+								<summary><span data-filename></span> · SHA-256</summary>
+								<span class="sha" data-sha></span>
+							</details>
+						</div>
+						<p class="release-info">
+							<span data-rel-ready hidden><span data-rel="version"></span> · <span data-rel="date"></span> ·
+								<a href="https://github.com/mizepeng/partita/releases/latest" data-rel="notes">发行说明</a> · </span>
+							<a href="https://github.com/mizepeng/partita/releases">所有版本</a>
 						</p>
 						<p class="release-info" data-rel-error hidden></p>
 					</div>
@@ -348,7 +364,7 @@
 						<tbody>
 							<tr><th scope="row">功能</th><td>全部功能</td><td>全部功能，完全相同</td></tr>
 							<tr><th scope="row">更新</th><td>程序内自动更新</td><td>商店自动更新</td></tr>
-							<tr><th scope="row">从哪里装</th><td>GitHub 发行版</td><td>Microsoft Store</td></tr>
+							<tr><th scope="row">从哪里装</th><td>官网或 GitHub</td><td>Microsoft Store</td></tr>
 							<tr><th scope="row">系统要求</th><td>Windows 11（Windows 10 可以自行安装，但没有经过测试）</td><td>只支持 Windows 11</td></tr>
 							<tr><th scope="row">安装时的安全提示</th><td>可能出现「Windows 已保护你的电脑」，点「仍要运行」即可</td><td>没有</td></tr>
 							<tr><th scope="row">专属感谢</th><td>—</td><td>「关于」页的专属感谢特效</td></tr>
@@ -358,8 +374,8 @@
 				</div>
 
 				<div class="steps">
-					<div class="step reveal"><strong>下载安装包</strong>点上面的「下载」，得到安装包<span data-rel-ready hidden> <code data-rel="name"></code></span>。</div>
-					<div class="step reveal"><strong>运行安装</strong>出现「Windows 已保护你的电脑」时，点「更多信息」→「仍要运行」。电脑上缺少 .NET 10 桌面运行时会自动下载安装（约 60 MB）。</div>
+					<div class="step reveal"><strong>下载安装包</strong>在上方选择安装包。网络不稳定时，优先选离线包。</div>
+					<div class="step reveal"><strong>运行安装</strong>出现「Windows 已保护你的电脑」时，点「更多信息」→「仍要运行」。缺少 .NET 10 桌面运行时时，安装程序会自动装好。</div>
 					<div class="step reveal"><strong>开始整理</strong>装完自动启动，首次启动会问要不要一键整理桌面。之后在任务栏右下角的通知区（可能收在「^」里）找到它的图标。</div>
 				</div>
 				<p class="req">支持 Windows 11（64 位）；免费版在 Windows 10 上可以自行试用，但没有经过测试。安装遇到问题，先看看<a href="faq/">常见问题</a>。</p>
@@ -385,6 +401,6 @@
 	</main>
 
 	<footer class="site-footer"></footer>
-	<script src="assets/site.js" defer></script>
+	<script src="assets/site.js?packages=2" defer></script>
 </body>
 </html>

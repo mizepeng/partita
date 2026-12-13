@@ -170,7 +170,7 @@ internal static partial class L
 
 	public static string UpdateDownloading(string? version) => T($"正在下载 {version}", $"Downloading {version}");
 
-	public static string UpdateVerifying => T("正在核对安装包的签名…", "Checking the installer's signature…");
+	public static string UpdateVerifying => T("正在核对安装包…", "Verifying the installer…");
 
 	public static string UpdateStartingInstaller => T("正在启动安装程序…", "Starting the installer…");
 
@@ -226,7 +226,7 @@ internal static partial class L
 
 	public static string UpdateDownloadFailed(string error) => T($"下载安装包失败：{error}", $"Couldn't download the installer: {error}");
 
-	public static string UpdateSignatureFailed => T("下载的安装包没有通过签名校验，已删除。", "The downloaded installer failed the signature check and was deleted.");
+	public static string UpdateSignatureFailed => T("安装包未通过完整性或签名校验，请重试。", "The installer failed the integrity or signature check. Please try again.");
 
 	public static string UpdateConfirmInstaller => T("正在启动安装程序，请在系统弹出的确认里点「是」", "Starting the installer. Click Yes when Windows asks for permission.");
 

@@ -10,7 +10,7 @@
 	<meta property="og:description" content="A free desktop organizer for Windows 11. Tidy up a cluttered desktop in one click.">
 	<link rel="icon" href="../favicon.ico" sizes="any">
 	<link rel="icon" href="../assets/img/app.png" type="image/png">
-	<link rel="stylesheet" href="../assets/site.css">
+	<link rel="stylesheet" href="../assets/site.css?packages=2">
 	<script>document.documentElement.classList.add("js");</script>
 </head>
 <body data-root="../" data-page="home">
@@ -298,23 +298,39 @@
 					<div class="edition reveal">
 						<div class="edition-name"><span>Free edition</span><span class="badge badge-free">Available now</span></div>
 						<div class="edition-price">Free</div>
-						<p class="edition-desc">Download the installer from GitHub. Every feature works, and the app updates itself.</p>
-						<ul class="checks">
-							<li>Every feature, with no limits</li>
-							<li>Tells you about new versions and updates in one click</li>
-							<li>The installer is only a few MB and sets up anything that's missing</li>
-						</ul>
-						<div class="edition-actions">
-							<a class="btn btn-primary" href="https://github.com/mizepeng/partita/releases/latest" data-rel="download">
-								<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a1 1 0 0 1 1 1v9.6l3.3-3.3a1 1 0 1 1 1.4 1.4l-5 5a1 1 0 0 1-1.4 0l-5-5a1 1 0 1 1 1.4-1.4l3.3 3.3V4a1 1 0 0 1 1-1zM5 19h14a1 1 0 1 1 0 2H5a1 1 0 1 1 0-2z"/></svg>
-								Download<span data-rel-ready hidden>&nbsp;<span data-rel="version"></span></span>
-							</a>
-							<a class="btn btn-ghost" href="#" data-cfg="domestic" hidden>China mirror</a>
-							<a class="btn btn-ghost" href="https://github.com/mizepeng/partita/releases">All versions</a>
+						<p class="edition-desc">All features included, with automatic updates in the app.</p>
+						<div class="package" data-package="installer">
+							<strong>Online installer</strong> <span data-size></span>
+							<p>Small download. Gets the .NET 10 Desktop Runtime from Microsoft if needed.</p>
+							<div class="edition-actions">
+								<a class="btn btn-primary" data-primary href="https://github.com/mizepeng/partita/releases/latest">
+									<span data-source>GitHub</span>
+								</a>
+								<a data-backup hidden>GitHub backup</a>
+							</div>
+							<details class="release-info" data-rel-ready hidden>
+								<summary><span data-filename></span> · SHA-256</summary>
+								<span class="sha" data-sha></span>
+							</details>
 						</div>
-						<p class="release-info" data-rel-ready hidden>
-							<span data-rel="name"></span> · <span data-rel="size"></span> · Released <span data-rel="date"></span> · <a href="https://github.com/mizepeng/partita/releases/latest" data-rel="notes">Release notes (Chinese)</a><br>
-							<span class="sha">SHA-256: <span data-rel="sha256"></span></span>
+						<div class="package" data-package="offline" hidden>
+							<strong>Offline installer</strong> <span data-size></span>
+							<p>Includes the .NET 10 Desktop Runtime. No internet connection needed during setup.</p>
+							<div class="edition-actions">
+								<a class="btn btn-ghost" data-primary href="https://github.com/mizepeng/partita/releases/latest">
+									<span data-source>GitHub</span>
+								</a>
+								<a data-backup hidden>GitHub backup</a>
+							</div>
+							<details class="release-info" data-rel-ready hidden>
+								<summary><span data-filename></span> · SHA-256</summary>
+								<span class="sha" data-sha></span>
+							</details>
+						</div>
+						<p class="release-info">
+							<span data-rel-ready hidden><span data-rel="version"></span> · <span data-rel="date"></span> ·
+								<a href="https://github.com/mizepeng/partita/releases/latest" data-rel="notes">Release notes (Chinese)</a> · </span>
+							<a href="https://github.com/mizepeng/partita/releases">All versions</a>
 						</p>
 						<p class="release-info" data-rel-error hidden></p>
 					</div>
@@ -349,7 +365,7 @@
 						<tbody>
 							<tr><th scope="row">Features</th><td>Every feature</td><td>Every feature, exactly the same</td></tr>
 							<tr><th scope="row">Updates</th><td>Automatic, in the app</td><td>Automatic, from the Store</td></tr>
-							<tr><th scope="row">Where to get it</th><td>GitHub releases</td><td>Microsoft Store</td></tr>
+							<tr><th scope="row">Where to get it</th><td>This site or GitHub</td><td>Microsoft Store</td></tr>
 							<tr><th scope="row">System requirements</th><td>Windows 11 (installs on Windows 10 at your own risk, untested)</td><td>Windows 11 only</td></tr>
 							<tr><th scope="row">Security warning when installing</th><td>"Windows protected your PC" may appear; click Run anyway</td><td>None</td></tr>
 							<tr><th scope="row">Special thanks</th><td>—</td><td>Thank-you effect on the About page</td></tr>
@@ -359,8 +375,8 @@
 				</div>
 
 				<div class="steps">
-					<div class="step reveal"><strong>Download the installer</strong>Click Download above to get the installer<span data-rel-ready hidden>, <code data-rel="name"></code></span>.</div>
-					<div class="step reveal"><strong>Run it</strong>If you see "Windows protected your PC", click More info, then Run anyway. If the .NET 10 Desktop Runtime is missing, setup downloads and installs it for you (about 60 MB).</div>
+					<div class="step reveal"><strong>Download the installer</strong>Choose an installer above. For unreliable connections, use the offline installer when available.</div>
+					<div class="step reveal"><strong>Run it</strong>If you see “Windows protected your PC”, click More info, then Run anyway. Setup installs .NET 10 if needed.</div>
 					<div class="step reveal"><strong>Start organizing</strong>Partita starts when setup finishes and asks whether to tidy up your desktop the first time. After that, find its icon in the notification area at the lower right of the taskbar (it may be hidden under "^").</div>
 				</div>
 				<p class="req">Supports Windows 11 (64-bit). You can try the free edition on Windows 10, but it isn't tested. Trouble installing? Check the <a href="faq/">FAQ</a> first.</p>
@@ -386,6 +402,6 @@
 	</main>
 
 	<footer class="site-footer"></footer>
-	<script src="../assets/site.js" defer></script>
+	<script src="../assets/site.js?packages=2" defer></script>
 </body>
 </html>

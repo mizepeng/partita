@@ -17,7 +17,8 @@
 	<main class="wrap">
 		<div class="page-head">
 			<h1>Privacy policy</h1>
-			<p>In short: Partita doesn't collect or upload any personal information. Effective date: December 7, 2026.</p>
+			<p>In short: Partita doesn't collect or upload any personal information. This policy took effect on December 7, 2026.
+				The Alibaba Cloud update information applies from the first free release that uses this service.</p>
 		</div>
 
 		<div class="page-body prose">
@@ -34,8 +35,12 @@
 			<h2>When Partita goes online</h2>
 			<ul>
 				<li><strong>Supporter edition</strong>: the app itself doesn't go online. Updates are handled by the Microsoft Store.</li>
-				<li><strong>Free edition</strong>: connects to GitHub (<code>api.github.com</code>, <code>github.com</code>, <code>raw.githubusercontent.com</code>) to check for and download updates. These requests carry no personal data. GitHub sees your IP address and other routine network information as described in <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">its privacy statement</a>. You can turn off automatic update checks in settings.</li>
-				<li><strong>Free edition installer</strong>: if your PC is missing the .NET 10 Desktop Runtime, it's downloaded from Microsoft (<code>builds.dotnet.microsoft.com</code>).</li>
+				<li>The <strong>free edition</strong> checks for updates, retrieves release notes and downloads the online installer from Alibaba Cloud Object Storage Service (OSS) first.
+					If the mirror is unavailable or verification fails, it tries GitHub. Older versions use GitHub directly.
+					Requests include the app version. Your desktop files, settings and logs stay on your PC. The service receives routine network information such as your IP address.
+					You can turn off automatic checks in settings.</li>
+				<li>If .NET 10 Desktop Runtime is needed, the <strong>online installer</strong> downloads it from Microsoft (<code>builds.dotnet.microsoft.com</code>).
+					The <strong>offline installer</strong> includes the runtime.</li>
 			</ul>
 			<p>Other than that, Partita doesn't go online.</p>
 
@@ -49,7 +54,11 @@
 			<p>Quit Partita, then delete the data folder described above to remove all data Partita has saved. Uninstalling the free edition asks whether to delete <code>%APPDATA%\MyDesktop</code>. Uninstalling the supporter edition removes its own app data folder automatically, but leaves the <code>%APPDATA%\MyDesktop</code> folder shared with the free edition, so delete that yourself if you want to.</p>
 
 			<h2>This website</h2>
-			<p>This website is hosted on GitHub Pages and is made of static pages. It uses no cookies and no analytics scripts, and loads no third-party resources. It only remembers in your browser's local storage whether it has already suggested switching languages, and that is never sent anywhere. As the host, GitHub keeps access logs as described in <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">its privacy statement</a>.</p>
+			<p>The China mirror links take you to Alibaba Cloud OSS and GitHub downloads take you to GitHub.</p>
+			<p>This website is hosted on GitHub Pages and is made of static pages. It uses no cookies and no analytics scripts, and loads no third-party resources.
+				It only remembers in your browser's local storage whether it has already suggested switching languages, and that is never sent anywhere.</p>
+			<p>As the host, GitHub keeps access logs as described in
+				<a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">its privacy statement</a>.</p>
 
 			<h2>Changes</h2>
 			<p>If this privacy policy changes, this page will be updated along with the effective date above.</p>
