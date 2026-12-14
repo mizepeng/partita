@@ -518,7 +518,7 @@
 											<Setter TargetName="TabHit" Property="local:Privacy.TitlesHidden" Value="False" />
 										</MultiTrigger>
 										<DataTrigger Binding="{Binding IsActive}" Value="True">
-											<Setter TargetName="Tab" Property="Background" Value="{DynamicResource FenceSelected}" />
+											<Setter TargetName="Tab" Property="Background" Value="{DynamicResource ActiveTabBackground}" />
 											<Setter TargetName="TabText" Property="Opacity" Value="1" />
 											<Setter TargetName="TabVerticalText" Property="Opacity" Value="1" />
 											<Setter TargetName="TabGlyph" Property="Opacity" Value="1" />

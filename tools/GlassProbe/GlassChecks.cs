@@ -98,6 +98,38 @@ internal static class GlassChecks
 		var target = new GlassStyle { Angle = 10, Tint = 80, Refraction = -120 };
 		var half = target.BlendFrom(start, 0.5f);
 		Require(half.Angle == 0 && half.Tint == 45 && half.Refraction == 0 && target.BlendFrom(start, 1) == target, "不同材质的标签过渡与色相短弧");
+		var legacy = JsonSerializer.Deserialize<GlassStyle>("""{"Version":1,"Sweep":45}""");
+		var custom = JsonSerializer.Deserialize<GlassStyle>("""{"Version":1,"Sweep":75}""");
+		var enabled = GlassStyle.Standard with { HoverSweep = 45 };
+		Require(GlassStyle.Presets.All(p => p.HoverSweep == 0) && legacy?.HoverSweep == 0 && custom?.HoverSweep == 75
+				&& JsonSerializer.Deserialize<GlassStyle>(JsonSerializer.Serialize(enabled)) == enabled, "默认扫光关闭，旧默认迁移并保留自定义强度");
+		var glow = new GlassMotionFrame { Icon = new(80, 60, 32, 0.55f), Glow = new(1, 0, 0, 1) };
+		var transparent = frame with { Screens = [], Shine = 0, PointerX = 92, PointerY = 60, Motion = glow };
+		var red = gpu.Readback(transparent);
+		var blue = gpu.Readback(transparent with { Motion = glow with { Glow = new(0, 0, 1, 1) } });
+		var off = gpu.Readback(transparent with { Motion = default });
+		int right = (60 * frame.Width + 102) * 4;
+		int left = (60 * frame.Width + 58) * 4;
+		Require(red[right + 2] > 120 && red[right] == 0 && blue[right] > 120 && blue[right + 2] == 0
+				&& red[right + 2] > red[left + 2] && off[right + 3] == 0, "无壁纸纹理时图标外缘显色、跟随指针并可关闭");
+		var startTick = System.Diagnostics.Stopwatch.Frequency;
+		var timeline = frame with
+		{
+			Style = enabled, Motion = new GlassMotionFrame { Capsule = new(92, 10, 145, 41), State = new(0, 1, 0, 0) },
+			Transition = new GlassTransition(startTick, new(12, 10, 65, 41), false, null, startTick),
+		};
+		float previousX = 0;
+		for (int i = 0; i <= 60; i++)
+		{
+			var next = timeline.Resolve(startTick + i * startTick / 240, out bool active);
+			if (!active || next.Motion.Capsule.X <= previousX || i > 0 && next.Motion.Capsule.X - previousX > 3)
+			{
+				throw new InvalidDataException("标签胶囊帧序列跳变");
+			}
+			previousX = next.Motion.Capsule.X;
+		}
+		var final = timeline.Resolve(startTick * 2, out bool remaining);
+		Require(!remaining && final.Motion.Capsule == timeline.Motion.Capsule && final.Motion.Travel.Z == 0, "标签与扫光按时间推进并自动停止");
 		var states = new Dictionary<string, GlassMotionFrame>
 		{
 			["光源扫过"] = new() { Travel = new(0, 0, 0.5f, 0), Elastic = new(0, 0, 0, 1) },

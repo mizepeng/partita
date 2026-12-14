@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -71,14 +72,70 @@ internal partial class FenceWindow
 	long _clickAt, _landAt, _sweepAt, _birthAt, _rollAt, _tabAt;
 	Vector2 _clickPoint, _landPoint, _pull, _velocity;
 	Vector4 _oldTab;
-	GlassStyle? _previousGlass, _shownGlass;
+	GlassStyle? _previousGlass;
+	bool _deferTabGlass;
+
+	bool CanShareTabGlass(FenceWindow current) =>
+			_backdrop is GlassBackdrop && current._backdrop is GlassBackdrop && current.IsVisible
+			&& !_tempExpanded && !current._tempExpanded && !_autoHidden && !current._autoHidden
+			&& _rollClip == null && current._rollClip == null && !IsLockedAway && !current.IsLockedAway && !Settings.PrivacyMode;
+
+	void BeginTabTransition(FenceWindow current)
+	{
+		_sweepAt = _tabAt = 0;
+		_previousGlass = null;
+		_oldTab = default;
+		if (!AnimateGlass || Settings.PrivacyMode || IsLockedAway || current.IsLockedAway)
+		{
+			return;
+		}
+		// 从上一块玻璃实际提交的位置接着滑，连续滚轮切换时不跳回上一个标签的终点。
+		if (current._backdrop is GlassBackdrop background)
+		{
+			(_oldTab, _previousGlass) = background.LastPresentation();
+			if (_previousGlass == Material)
+			{
+				_previousGlass = null;
+			}
+		}
+		if (_oldTab == default)
+		{
+			_oldTab = current.ActiveTab();
+		}
+		_tabAt = Now;
+	}
+
+	void ApplyTabBackground()
+	{
+		// 避免目标处的 WPF 选中底色提前跳过去。在底色过厚或不能绘制玻璃时保留普通选中提示。
+		bool animated = UsesGlass && !Settings.PrivacyMode && Material.Tab > 0 && Material.Shine > 0 && (Model.Opacity ?? Settings.DefaultOpacity) <= 0.7;
+		Resources["ActiveTabBackground"] = animated ? Brushes.Transparent : Resources["FenceSelected"];
+	}
+
+	void AdoptTabGlass(FenceWindow current)
+	{
+		// 两个标签占用同一个矩形，复用已经在显示的合成表面。旧标签接过新标签原先隐藏的空窗口。
+		var visible = (GlassBackdrop)current._backdrop!;
+		var hidden = (GlassBackdrop)_backdrop!;
+		visible.ExchangeFallback(hidden);
+		(_backdrop, current._backdrop) = (visible, hidden);
+		_hover = current._hover;
+		_hoverSpeed = current._hoverSpeed;
+		_approach = current._approach;
+		_neighbor = current._neighbor;
+		_fullScreen = current._fullScreen;
+		current.StopGlassClock();
+		UpdateBackdrop();
+	}
 	float _hover, _hoverSpeed, _approach;
 	long _lastTick, _nextEnvironment;
 	POINT _pointer;
 	RECT _lastGlass;
 	bool _fullScreen;
 	Vector4 _neighbor;
-	ImageSource? _iconSource;
+	// 同一图标在列表、标签间重复悬停时复用取色结果，不强引用已经回收的图像。
+	sealed record IconTint(Color Value);
+	static readonly ConditionalWeakTable<ImageSource, IconTint> IconTints = new();
 	Vector4 _iconColor;
 	bool _glassDrag;
 	int _glassPadding;
@@ -121,10 +178,11 @@ internal partial class FenceWindow
 		_bridge?.Dispose();
 		_bridge = null;
 		_lastGlass = default;
-		_iconSource = null;
 		_iconColor = default;
 		_hover = _hoverSpeed = _approach = 0;
 		_velocity = _pull = default;
+		_clickAt = _landAt = _sweepAt = _rollAt = _birthAt = _tabAt = 0;
+		_previousGlass = null;
 	}
 
 	void WakeGlass()
@@ -139,7 +197,7 @@ internal partial class FenceWindow
 	{
 		if (AnimateGlass)
 		{
-			_birthAt = _sweepAt = Now;
+			_birthAt = Now;
 			WakeGlass();
 		}
 	}
@@ -232,7 +290,8 @@ internal partial class FenceWindow
 		}
 		float speed = m.Speed / 100f;
 		bool active = _hover != target || previous != target || _pull != default || _inSizeMove || _bridge != null
-				|| Age(Math.Max(Math.Max(_clickAt, _landAt), Math.Max(_sweepAt, Math.Max(_rollAt, _birthAt))), speed) < 1.7f || Age(_tabAt, speed) < 0.4f;
+				|| Age(Math.Max(_clickAt, _landAt), speed) < 1.65f || Age(_rollAt, speed) < 0.61f
+				|| Age(_birthAt, speed) < 0.37f;
 		int fps = q.Fps == 0 ? 240 : q.Fps;
 		if (_fullScreen && q.Fullscreen != 0)
 		{
@@ -313,7 +372,7 @@ internal partial class FenceWindow
 			{
 				if (item is FenceTab { IsActive: true } && TabStrip.ItemContainerGenerator.ContainerFromItem(item) is FrameworkElement element)
 				{
-					return ScreenArea(element);
+					return ScreenArea(ItemOps.FindChild<Border>(element, "Tab") ?? element);
 				}
 			}
 		}
@@ -332,20 +391,22 @@ internal partial class FenceWindow
 
 	Vector4 IconSpot(RECT rect)
 	{
+		_iconColor = default;
 		if (IsLockedAway || Settings.PrivacyMode || !IsMouseOver || Material.Glow == 0 || Mouse.DirectlyOver is not DependencyObject source
-				|| ItemFromSource(source) is not FenceItem { Icon: { } icon } item || GetIconRect(item.FullPath) is not RECT r)
+				|| ItemsControl.ContainerFromElement(ItemsList, source) is not ListBoxItem { DataContext: FenceItem { Icon: { } icon } } container
+				|| ItemOps.FindChild<Image>(container, "IconImage") is not { IsVisible: true, Opacity: > 0 } image)
 		{
-			_iconSource = null;
-			_iconColor = default;
 			return default;
 		}
-		if (!ReferenceEquals(icon, _iconSource))
+		var r = ItemOps.ScreenRect(image);
+		if (r.Width < 1 || !r.IntersectsWith(ItemOps.ScreenRect(ContentHost)))
 		{
-			_iconSource = icon;
-			var c = Privacy.ThemeColor(icon);
-			_iconColor = new Vector4(c.R, c.G, c.B, 255) / 255;
+			return default;
 		}
-		return new Vector4((r.Left + r.Right) * 0.5f - rect.Left, (r.Top + r.Bottom) * 0.5f - rect.Top, Math.Max(1, r.Width), Material.Glow * 0.01f);
+		var c = IconTints.GetValue(icon, static key => new(Privacy.ThemeColor(key))).Value;
+		_iconColor = new Vector4(c.R, c.G, c.B, 255) / 255;
+		float size = Math.Max(24 * (float)ScaleFactor, r.Width);
+		return new Vector4((r.Left + r.Right) * 0.5f - rect.Left, (r.Top + r.Bottom) * 0.5f - rect.Top, size, Material.Glow * 0.01f);
 	}
 
 	public void RefreshGlass()
@@ -366,13 +427,6 @@ internal partial class FenceWindow
 		var origin = new Vector4(r.Left, r.Top, r.Left, r.Top);
 		var title = ScreenArea(TitleBar);
 		var tab = ActiveTab();
-		float tabTime = Math.Min(1, Age(_tabAt, speed) * 4);
-		if (tab != default && _oldTab != default && tabTime < 1)
-		{
-			tab = Vector4.Lerp(_oldTab, tab, 1 - MathF.Pow(1 - tabTime, 3));
-			float stretch = MathF.Sin(tabTime * MathF.PI) * 6 * scale;
-			tab += IsVerticalRoll ? new Vector4(0, -stretch, 0, stretch) : new Vector4(-stretch, 0, stretch, 0);
-		}
 		Vector4 scroll = default;
 		if (_scroller is { IsVisible: true, ScrollableHeight: > 0 } viewer && m.Scroll != 0)
 		{
@@ -381,11 +435,10 @@ internal partial class FenceWindow
 					viewer.VerticalOffset < viewer.ScrollableHeight ? m.Scroll * 0.01f : 0);
 		}
 		float roll = Age(_rollAt, speed);
-		float sweep = Age(_sweepAt, speed) * 1.7f;
 		float birth = Age(_birthAt, speed);
 		var motion = new GlassMotionFrame
 		{
-			Travel = new(_pull * (m.Deform / 100f), sweep < 1 ? sweep : 0, birth < 0.36f ? 0.94f * MathF.Pow(1 - birth / 0.36f, 3) : 0),
+			Travel = new(_pull * (m.Deform / 100f), 0, birth < 0.36f ? 0.94f * MathF.Pow(1 - birth / 0.36f, 3) : 0),
 			Ripple = Wave(_clickPoint, _clickAt, m.Ripple),
 			Landing = Wave(_landPoint, _landAt, m.Landing),
 			State = new(_glassDrag ? 1 : 0, m.Tab * 0.01f, _fullScreen ? 1 : 0, m.Readability * 0.01f),
@@ -395,14 +448,23 @@ internal partial class FenceWindow
 			Icon = IconSpot(r),
 			Glow = _iconColor with { W = _darkGlassText ? -1 : 1 },
 			Near = _neighbor,
-			Elastic = new(_approach, _hover, roll < 0.6f ? MathF.Sin(roll * 28) * MathF.Exp(-roll * 6) * m.Elasticity * 0.025f : 0, m.Sweep * 0.01f),
+			Elastic = new(_approach, _hover, roll < 0.6f ? MathF.Sin(roll * 28) * MathF.Exp(-roll * 6) * m.Elasticity * 0.025f : 0, m.HoverSweep * 0.01f),
 		};
-		if (tabTime >= 1 || !AnimateGlass || Settings.PrivacyMode || IsLockedAway)
+		if (!AnimateGlass || Settings.PrivacyMode || IsLockedAway)
+		{
+			_tabAt = _sweepAt = 0;
+		}
+		if (Age(_tabAt, speed) >= 0.25f)
 		{
 			_previousGlass = null;
 		}
-		_shownGlass = _previousGlass == null ? m : m.BlendFrom(_previousGlass, tabTime);
-		glass.Submit(GlassFrameFor(r, motion, _shownGlass) with { Margin = _glassPadding });
+		var from = _oldTab == default ? default : _oldTab - origin;
+		bool slide = _tabAt != 0 && (tab != default && from != default && m.Tab > 0 || _previousGlass != null);
+		glass.Submit(GlassFrameFor(r, motion) with
+		{
+			Margin = _glassPadding,
+			Transition = new GlassTransition(slide ? _tabAt : 0, from, IsVerticalRoll, _previousGlass, _sweepAt),
+		});
 	}
 
 	// 液桥只在同屏、相距较近的合法目标间出现，窗口只占两端附近，不干预拖放命中。
@@ -540,9 +602,9 @@ internal partial class FenceWindow
 		}
 	}
 
-	GlassFrame GlassFrameFor(RECT r, GlassMotionFrame motion, GlassStyle? transition = null)
+	GlassFrame GlassFrameFor(RECT r, GlassMotionFrame motion)
 	{
-		var m = transition ?? Material;
+		var m = Material;
 		float scale = (float)ScaleFactor;
 		return new GlassFrame(r.Left, r.Top, r.Width, r.Height, (float)Radius * scale, scale, m.Refraction * 0.01f, m.Softness, m.Dispersion * 0.01f,
 				m.Shine * 0.01f, _pointer.X - r.Left, _pointer.Y - r.Top, _hover, _manager.Wallpaper.GlassImages)

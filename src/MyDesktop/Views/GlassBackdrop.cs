@@ -1,4 +1,6 @@
+using System.Numerics;
 using System.Windows.Threading;
+using MyDesktop.Models;
 using MyDesktop.Native;
 using MyDesktop.Services;
 using static MyDesktop.Native.NativeMethods;
@@ -11,7 +13,7 @@ namespace MyDesktop.Views;
 internal sealed class GlassBackdrop : NativeBackdrop
 {
 	readonly GlassRenderer _renderer;
-	readonly Action _fallback;
+	Action _fallback;
 	readonly Dispatcher _dispatcher = Dispatcher.CurrentDispatcher;
 	volatile bool _closed;
 
@@ -31,6 +33,27 @@ internal sealed class GlassBackdrop : NativeBackdrop
 
 	public bool Closed => _closed;
 
+	readonly Lock _presentation = new();
+	(Vector4 Capsule, GlassStyle? Style) _last;
+
+	// 只保留最后提交的轮廓与材质，快速反向时从当前画面继续，绝不保留背景像素。
+	public void RecordPresentation(in GlassFrame frame)
+	{
+		var tab = frame.Motion.Capsule;
+		lock (_presentation)
+		{
+			_last = (tab == default ? default : tab + new Vector4(frame.Left, frame.Top, frame.Left, frame.Top), frame.Style);
+		}
+	}
+
+	public (Vector4 Capsule, GlassStyle? Style) LastPresentation()
+	{
+		lock (_presentation)
+		{
+			return _last;
+		}
+	}
+
 	public void Submit(GlassFrame frame)
 	{
 		if (!_closed && frame.Width > 0 && frame.Height > 0)
@@ -38,6 +61,9 @@ internal sealed class GlassBackdrop : NativeBackdrop
 			_renderer.Submit(this, frame);
 		}
 	}
+
+	// 分区交接时背景窗口留在原位，失败回调仍归当前持有它的分区。
+	public void ExchangeFallback(GlassBackdrop other) => (_fallback, other._fallback) = (other._fallback, _fallback);
 
 	public void RenderFailed()
 	{

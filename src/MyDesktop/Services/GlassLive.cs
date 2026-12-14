@@ -44,6 +44,34 @@ internal sealed class GlassLive : IDisposable
 		return result;
 	}
 
+	// 仅推荐与可见玻璃相交的壁纸窗口。显示器永远交给用户单独选择。
+	internal static GlassSource? WallpaperFor(IEnumerable<GlassSource> choices, IEnumerable<RECT> zones)
+	{
+		GlassSource? best = null;
+		long largest = 0;
+		var bounds = zones.ToArray();
+		foreach (var source in choices)
+		{
+			if (source.Monitor)
+			{
+				continue;
+			}
+			long area = 0;
+			foreach (var r in bounds)
+			{
+				int width = Math.Min(source.Left + source.Width, r.Right) - Math.Max(source.Left, r.Left);
+				int height = Math.Min(source.Top + source.Height, r.Bottom) - Math.Max(source.Top, r.Top);
+				area += (long)Math.Max(0, width) * Math.Max(0, height);
+			}
+			if (area > largest)
+			{
+				best = source;
+				largest = area;
+			}
+		}
+		return best;
+	}
+
 	bool CoversGlass(GlassSource source, IEnumerable<GlassFrame> frames, out bool inUse)
 	{
 		var area = new RECT(source.Left, source.Top, source.Left + source.Width, source.Top + source.Height);

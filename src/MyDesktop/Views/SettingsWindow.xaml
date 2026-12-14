@@ -542,6 +542,7 @@
 							</DockPanel>
 							<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.GlassHint}" />
 							<DockPanel x:Name="GlassStatusCard" Margin="0,8,0,0" Visibility="Collapsed">
+								<Button x:Name="GlassConnectButton" Click="ConnectGlass" DockPanel.Dock="Right" Margin="10,0,0,0" />
 								<Button x:Name="GlassStopButton" Content="{x:Static core:L.GlassStop}" Click="StopGlass" DockPanel.Dock="Right" />
 								<TextBlock x:Name="GlassFeedText" TextWrapping="Wrap" VerticalAlignment="Center" />
 							</DockPanel>

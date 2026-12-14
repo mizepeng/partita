@@ -18,6 +18,8 @@ internal sealed class GlassRenderer
 	GlassSource? _source;
 	GlassFeedStatus _status;
 	public event Action? StatusChanged;
+	public bool WallpaperOffered { get; set; }
+	public bool WindowCaptureFailed { get; private set; }
 	[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
 	struct PowerStatus
 	{
@@ -60,6 +62,7 @@ internal sealed class GlassRenderer
 				SetStatus(GlassFeedStatus.Unavailable);
 				return;
 			}
+			WindowCaptureFailed = false;
 			_source = source;
 			SetStatus(source == null ? GlassFeedStatus.Off : GlassFeedStatus.Starting);
 			_signal?.Set();
@@ -206,6 +209,7 @@ internal sealed class GlassRenderer
 					{
 						if (ReferenceEquals(_source, source))
 						{
+							WindowCaptureFailed = source is { Monitor: false };
 							_source = null;
 							SetStatus(GlassFeedStatus.Unavailable);
 						}
@@ -217,7 +221,8 @@ internal sealed class GlassRenderer
 				fresh |= invalidate;
 				invalidate = false;
 				used.Clear();
-				foreach (var (window, frame) in snapshot)
+				long renderTime = Stopwatch.GetTimestamp();
+				foreach (var (window, requested) in snapshot)
 				{
 					if (!ReferenceEquals(Source, source))
 					{
@@ -230,8 +235,15 @@ internal sealed class GlassRenderer
 					}
 					try
 					{
+						var frame = requested.Resolve(renderTime, out bool running);
+						bool suspend = pause || frame.Motion.State.Z != 0 && frame.Quality?.Fullscreen == 2;
+						if (running && !suspend)
+						{
+							// 下一帧由合成时钟或下轮限帧控制，不等待界面线程唤醒。
+							delay = 0;
+						}
 						used.UnionWith(frame.Screens);
-						if (!fresh && (pause || frame.Motion.State.Z != 0 && frame.Quality?.Fullscreen == 2)
+						if (!fresh && suspend
 								&& surfaces.TryGetValue(window, out var frozen)
 								&& (frozen.Frame with { PointerX = frame.PointerX, PointerY = frame.PointerY, Hover = frame.Hover, Motion = frame.Motion }) == frame)
 						{
@@ -242,6 +254,7 @@ internal sealed class GlassRenderer
 							if (fresh || previous.Frame != frame)
 							{
 								previous.Surface.Present(frame);
+								window.RecordPresentation(frame);
 								Interlocked.Increment(ref _presents);
 								surfaces[window] = (previous.Surface, frame);
 							}
@@ -249,6 +262,7 @@ internal sealed class GlassRenderer
 						else
 						{
 							surfaces.Add(window, (new GlassDevice.Surface(gpu, window.Handle, frame), frame));
+							window.RecordPresentation(frame);
 							Interlocked.Increment(ref _presents);
 						}
 					}
