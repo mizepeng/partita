@@ -74,7 +74,12 @@ internal partial class SettingsWindow : Window
 		};
 		OverlaySettings.Bind(manager);
 		manager.Glass.StatusChanged += UpdateGlassStatus;
-		Closed += (_, _) => manager.Glass.StatusChanged -= UpdateGlassStatus;
+		manager.Wallpaper.Changed += UpdateGlassStatus;
+		Closed += (_, _) =>
+		{
+			manager.Glass.StatusChanged -= UpdateGlassStatus;
+			manager.Wallpaper.Changed -= UpdateGlassStatus;
+		};
 		UpdateGlassStatus();
 		LoadValues();
 		BlockComboBoxWheel();
@@ -1208,10 +1213,18 @@ internal partial class SettingsWindow : Window
 	void UpdateGlassStatus()
 	{
 		var status = _manager.Glass.Status;
-		GlassStatusCard.Visibility = status == GlassFeedStatus.Off ? Visibility.Collapsed : Visibility.Visible;
-		GlassStopButton.Visibility = _manager.Glass.Source == null ? Visibility.Collapsed : Visibility.Visible;
-		GlassFeedText.Text = L.GlassCaptureStatus(status);
+		bool available = GlassCard.Visibility == Visibility.Visible && WallpaperBlur.HasLiveWallpaper();
+		bool connected = _manager.Glass.Source != null;
+		GlassStatusCard.Visibility = status != GlassFeedStatus.Off || available ? Visibility.Visible : Visibility.Collapsed;
+		GlassStopButton.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
+		GlassConnectButton.Visibility = connected ? Visibility.Collapsed : Visibility.Visible;
+		GlassConnectButton.Content = available && !_manager.Glass.WindowCaptureFailed ? L.GlassConnect : L.GlassChooseSource;
+		GlassFeedText.Text = _manager.GlassSuppressed ? L.GlassSystemOff
+				: _manager.Glass.WindowCaptureFailed ? L.GlassWindowFailed
+				: available && status == GlassFeedStatus.Off ? L.GlassWallpaperHint : L.GlassCaptureStatus(status);
 	}
+
+	void ConnectGlass(object sender, RoutedEventArgs e) => GlassStudio.OfferWallpaper(_manager, null, this, true);
 
 	void StopGlass(object sender, RoutedEventArgs e) => _manager.Glass.Select(null);
 
@@ -1258,6 +1271,16 @@ internal partial class SettingsWindow : Window
 		UpdateBlurControls();
 		_manager.RefreshAllAppearance();
 		_manager.SaveSoon();
+		if (Settings.DefaultEffect == BackgroundEffect.LiquidGlass && IsVisible)
+		{
+			Dispatcher.InvokeAsync(() =>
+			{
+				if (IsVisible && Settings.DefaultEffect == BackgroundEffect.LiquidGlass)
+				{
+					GlassStudio.OfferWallpaper(_manager, null, this, false);
+				}
+			});
+		}
 	}
 
 	/// <summary>
@@ -1268,6 +1291,7 @@ internal partial class SettingsWindow : Window
 		GlassCard.Visibility = Settings.DefaultEffect == BackgroundEffect.LiquidGlass || Settings.Fences.Any(f => f.Effect == BackgroundEffect.LiquidGlass)
 				? Visibility.Visible : Visibility.Collapsed;
 		GlassCard.IsEnabled = Settings.HardwareAcceleration;
+		UpdateGlassStatus();
 		BackgroundHint.Text = L.BackgroundEffectHint(Settings.DefaultEffect);
 		bool acrylic = Settings.DefaultEffect == BackgroundEffect.Acrylic;
 		RadiusSliderPanel.Visibility = acrylic ? Visibility.Collapsed : Visibility.Visible;

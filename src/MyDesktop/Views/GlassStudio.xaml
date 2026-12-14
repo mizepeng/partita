@@ -89,7 +89,7 @@
 						</StackPanel>
 					</ScrollViewer>
 				</TabItem>
-				<TabItem Header="{x:Static core:L.GlassTabSource}">
+				<TabItem x:Name="SourcePage" Header="{x:Static core:L.GlassTabSource}">
 					<ScrollViewer Padding="8,0,18,0">
 						<StackPanel>
 							<TextBlock Text="{x:Static core:L.GlassSourceTitle}" Style="{StaticResource Heading}" />

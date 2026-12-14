@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using MyDesktop.Models;
@@ -17,7 +18,56 @@ internal readonly record struct GlassFrame(int Left, int Top, int Width, int Hei
 	public GlassMotionFrame Motion { get; init; }
 	public float Margin { get; init; }
 	public float Ratio => (Quality?.Percent ?? 100) * 0.01f;
+	public GlassTransition Transition { get; init; }
+
+	// 按即将提交给 GPU 的时刻插值。即使 WPF 正在排版、鼠标没有移动，仍能连续画到终点。
+	public GlassFrame Resolve(long now, out bool running)
+	{
+		running = false;
+		if (Transition == default || Style is not { } m)
+		{
+			return this;
+		}
+		var motion = Motion;
+		float speed = m.Speed * 0.01f;
+		if (Transition.TabStart != 0)
+		{
+			float t = Math.Clamp((float)Stopwatch.GetElapsedTime(Transition.TabStart, now).TotalSeconds * speed * 4, 0, 1);
+			if (t < 1)
+			{
+				running = true;
+				if (Transition.From != default && motion.Capsule != default && motion.State.Y > 0)
+				{
+					float ease = t * t * (3 - 2 * t);
+					var tab = Vector4.Lerp(Transition.From, motion.Capsule, ease);
+					float stretch = MathF.Sin(ease * MathF.PI) * 6 * Scale;
+					tab += Transition.Vertical ? new Vector4(0, -stretch, 0, stretch) : new Vector4(-stretch, 0, stretch, 0);
+					motion = motion with { Capsule = tab };
+				}
+				if (Transition.Previous != null)
+				{
+					m = m.BlendFrom(Transition.Previous, t);
+				}
+			}
+		}
+		if (Transition.SweepStart != 0 && m.HoverSweep > 0)
+		{
+			float t = Math.Max(0, (float)Stopwatch.GetElapsedTime(Transition.SweepStart, now).TotalSeconds * speed * 1.7f);
+			if (t < 1)
+			{
+				running = true;
+				motion = motion with { Travel = motion.Travel with { Z = t } };
+			}
+		}
+		return this with
+		{
+			Transition = default, Motion = motion, Style = m, Strength = m.Refraction * 0.01f,
+			Softness = m.Softness, Dispersion = m.Dispersion * 0.01f, Shine = m.Shine * 0.01f,
+		};
+	}
 }
+
+internal readonly record struct GlassTransition(long TabStart, Vector4 From, bool Vertical, GlassStyle? Previous, long SweepStart);
 
 internal readonly record struct GlassMotionFrame
 {

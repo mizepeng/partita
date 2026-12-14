@@ -108,6 +108,12 @@ float3 readColor(float2 uv)
 
 float3 blurred(float2 uv, float spread)
 {
+	// 动态壁纸还没取景时没有背景纹理，扫光和胶囊仍可绘制，省去两轮模糊采样。
+	[branch]
+	if (hasImage == 0)
+	{
+		return 0;
+	}
 	float3 original = readColor(uv);
 	if (spread < 0.01)
 	{
@@ -256,7 +262,7 @@ float4 Pixel(float4 position : SV_Position) : SV_Target
 	float2 uv = uv0 + displacement * pixel;
 	float2 delta = displacement * pixel * dispersion;
 	float3 color = blurred(uv, (softness + sEdgeBlur * slope) * scale);
-	if (dispersion > 0 && (slope > 0 || sIce > 0))
+	if (hasImage > 0 && dispersion > 0 && (slope > 0 || sIce > 0))
 	{
 		// 色散趋近于零时逐渐回到同一模糊层，防止磨砂与厚玻璃内缘出现矩形的清晰度分界。
 		float2 shift = delta / max(pixel, 0.000001);
@@ -264,7 +270,7 @@ float4 Pixel(float4 position : SV_Position) : SV_Target
 		float3 split = float3(readColor(uv + delta).r, color.g, readColor(uv - delta).b);
 		color = lerp(color, split, splitWeight);
 	}
-	if (sDouble > 0 && slope > 0)
+	if (hasImage > 0 && sDouble > 0 && slope > 0)
 	{
 		color = lerp(color, readColor(uv0 + displacement * pixel * 0.55), sDouble * 0.01 * slope);
 	}
@@ -341,23 +347,32 @@ float4 Pixel(float4 position : SV_Position) : SV_Target
 		shadow += contrastAmount;
 	}
 	shadow = saturate(shadow + scroll * 0.28);
-	float3 accent = mGlow.rgb;
-	if (mIcon.z > 0)
-	{
-		float2 a = (p - mIcon.xy) / mIcon.z;
-		float icon = exp2(-dot(a, a) * 1.8) * mIcon.w;
-		color = lerp(color, accent, icon * 0.62);
-		specular = lerp(specular, accent, icon);
-		light += icon * 0.38;
-	}
 	if (mCapsule.z > mCapsule.x)
 	{
 		float2 h = 0.5 * (mCapsule.zw - mCapsule.xy);
 		float label = insideShape(p - mCapsule.xy - h, h, min(h.x, h.y));
-		light += mState.y * (0.13 * saturate(label) + 0.32 * saturate(1 - abs(label)));
+		float rimWidth = max(1, scale * 1.1);
+		float glassTop = saturate(0.5 - (p.y - mCapsule.y - h.y) / max(1, 2 * h.y));
+		light += mState.y * ((0.14 + 0.13 * glassTop) * saturate(label) + 0.36 * saturate(1 - abs(label) / rimWidth));
 	}
 	light = saturate(light * shine);
 	float alpha = lerp(light + shadow * (1 - light), 1, hasImage);
 	color = lerp(color * hasImage * (1 - shadow), specular, light);
+	if (mIcon.z > 0 && mIcon.w > 0)
+	{
+		// 高亮环落在图标的可见外缘，宽光晕往外扩散。即使没有壁纸纹理也独立合成主色。
+		float2 a = (p - mIcon.xy) / mIcon.z;
+		float2 toward = clamp((pointer - mIcon.xy) / mIcon.z, -0.65, 0.65);
+		float2 offsetGlow = a - toward * 0.20;
+		float ring = length(offsetGlow) - 0.54;
+		float halo = exp2(-dot(offsetGlow, offsetGlow) * 1.04);
+		float opacity = saturate(mIcon.w * (1.08 * halo + 0.52 * exp2(-ring * ring * 14)));
+		float3 tint = mGlow.rgb;
+		float peak = max(tint.r, max(tint.g, tint.b));
+		float low = min(tint.r, min(tint.g, tint.b));
+		tint = peak < 0.10 ? float3(0.76, 0.80, 0.88) : saturate((tint - low * 0.26) / max(0.10, peak - low * 0.26));
+		color = lerp(color, tint, opacity);
+		alpha += (1 - alpha) * opacity;
+	}
 	return float4(min(saturate(color), alpha), alpha) * mask;
 }

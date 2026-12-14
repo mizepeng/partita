@@ -38,9 +38,13 @@ internal partial class GlassStudio : Window
 	Vector2 _point, _origin;
 	string? _selected;
 
-	public static void Open(FenceManager manager, FenceWindow? zone, Window? owner)
+	public static void Open(FenceManager manager, FenceWindow? zone, Window? owner, bool sourcePage = false)
 	{
 		var studio = new GlassStudio(manager, zone);
+		if (sourcePage)
+		{
+			studio.SourcePage.IsSelected = true;
+		}
 		if (owner != null)
 		{
 			studio.Owner = owner;
@@ -305,19 +309,96 @@ internal partial class GlassStudio : Window
 		}
 	}
 
+	static bool CanConnect(FenceManager manager) =>
+			!manager.Settings.PrivacyMode && !manager.GlassSuppressed && manager.Windows.Any(w => w.IsVisible && w.UsesGlass && !w.IsLockedAway)
+			&& !manager.Windows.Any(w => w.IsVisible && w.UsesGlass && w.IsLockedAway) && SessionState.Query().IsActiveAndUnlocked;
+
+	static GlassSource? Suggested(FenceManager manager, FenceWindow? zone, List<GlassSource> sources) =>
+			GlassLive.WallpaperFor(sources, manager.Windows.Where(w => w.IsVisible && w.UsesGlass && (zone == null || w == zone)).Select(w => w.GetBounds()));
+
+	static string SourceName(GlassSource source, int index)
+	{
+		string detail = $"{source.Width} × {source.Height}  ({source.Left}, {source.Top})";
+		if (!source.Monitor)
+		{
+			try
+			{
+				using var process = Process.GetProcessById((int)source.Process);
+				string name = process.ProcessName;
+				detail = (name is "wallpaper32" or "wallpaper64" ? "Wallpaper Engine" : name) + " · " + detail;
+			}
+			catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+			{
+				// 播放器可能已经退出，开始取景前会复核窗口和进程。
+			}
+			detail += $" · PID {source.Process}";
+		}
+		return L.GlassSourceName(source.Monitor, index, detail);
+	}
+
+	// 只有用户在外观中主动选择玻璃时才询问，加载配置、预览和恢复窗口都不能启动取景。
+	internal static void OfferWallpaper(FenceManager manager, FenceWindow? zone, Window? owner, bool manual)
+	{
+		var renderer = manager.Glass;
+		if (!manual && (renderer.WallpaperOffered || renderer.Status != GlassFeedStatus.Off))
+		{
+			return;
+		}
+		if (manual && (renderer.Source != null || renderer.WindowCaptureFailed))
+		{
+			Open(manager, zone, owner, true);
+			return;
+		}
+		var choices = GlassLive.Choices();
+		var source = Suggested(manager, zone, choices);
+		if (source == null || !CanConnect(manager))
+		{
+			if (manual)
+			{
+				Open(manager, zone, owner, true);
+			}
+			return;
+		}
+		renderer.WallpaperOffered = true;
+		int index = choices.Where(s => !s.Monitor).ToList().IndexOf(source) + 1;
+		string message = string.Join(Environment.NewLine, L.GlassWallpaperHint, L.GlassWarnWindow, SourceName(source, index), L.GlassSessionOnly, L.GlassConfirm);
+		int result = MessageDialog.Show(L.GlassSourceTitle, message, L.GlassConnect, L.GlassChooseSource, L.Cancel);
+		if (result == 1)
+		{
+			Open(manager, zone, owner, true);
+		}
+		else if (result == 0)
+		{
+			Connect(manager, source);
+		}
+	}
+
+	static void Connect(FenceManager manager, GlassSource source)
+	{
+		if (!CanConnect(manager) || !GlassLive.Choices().Contains(source with { Hdr = false }))
+		{
+			MessageDialog.Show(L.GlassSourceTitle, L.GlassUnavailable, L.GlassClose);
+			return;
+		}
+		manager.Glass.Select(source);
+	}
+
 	void Scan(object sender, RoutedEventArgs e)
 	{
 		_sources = GlassLive.Choices();
 		int screens = 0, windows = 0;
-		Sources.ItemsSource = _sources.Select(s => L.GlassSourceName(s.Monitor, s.Monitor ? ++screens : ++windows,
-				$"{s.Width} × {s.Height}  ({s.Left}, {s.Top})" + (s.Monitor ? "" : $" · PID {s.Process}"))).ToArray();
-		Sources.SelectedIndex = -1;
+		Sources.ItemsSource = _sources.Select(s => SourceName(s, s.Monitor ? ++screens : ++windows)).ToArray();
+		var suggested = _manager.Glass.Source ?? Suggested(_manager, _zone, _sources);
+		Sources.SelectedIndex = suggested == null || _manager.Glass.WindowCaptureFailed ? -1 : _sources.IndexOf(suggested with { Hdr = false });
+		StatusChanged();
 	}
 
 	void StatusChanged()
 	{
 		var source = _manager.Glass.Source;
-		LiveStatus.Text = _manager.GlassSuppressed ? L.GlassSystemOff : L.GlassCaptureStatus(_manager.Glass.Status);
+		LiveStatus.Text = _manager.GlassSuppressed ? L.GlassSystemOff
+				: _manager.Glass.WindowCaptureFailed ? L.GlassWindowFailed
+				: _manager.Glass.Status == GlassFeedStatus.Off && _sources.Any(s => !s.Monitor) ? L.GlassWallpaperHint : L.GlassCaptureStatus(_manager.Glass.Status);
 		if (source != null)
 		{
 			LiveStatus.Text += Environment.NewLine + L.GlassSourceName(source.Monitor,
@@ -341,13 +422,7 @@ internal partial class GlassStudio : Window
 		{
 			return;
 		}
-		if (_manager.Settings.PrivacyMode || !_manager.Windows.Any(w => w.IsVisible && w.UsesGlass && !w.IsLockedAway)
-				|| _manager.Windows.Any(w => w.IsVisible && w.UsesGlass && w.IsLockedAway) || !SessionState.Query().IsActiveAndUnlocked)
-		{
-			Note(L.GlassUnavailable);
-			return;
-		}
-		_manager.Glass.Select(source);
+		Connect(_manager, source);
 	}
 
 	void StopCapture(object sender, RoutedEventArgs e) => _manager.Glass.Select(null);

@@ -135,7 +135,7 @@ public sealed record GlassStyle
 	[GlassRange(0, 100, 5)]
 	public int Lift { get; init; } = 55;
 	[GlassRange(0, 100, 5)]
-	public int Sweep { get; init; } = 45;
+	public int HoverSweep { get; init; }
 	[GlassRange(0, 100, 2)]
 	public int Ripple { get; init; } = 64;
 	[GlassRange(0, 100, 5)]
@@ -238,13 +238,15 @@ internal sealed class GlassStyleConverter : JsonConverter<GlassStyle>
 		int count = 0;
 		foreach (var param in GlassStyle.Parameters)
 		{
-			if (!obj.TryGetProperty(param.Name, out var value))
+			// 初版把默认扫光 45 写进了每份设置。仅迁移这个旧默认值，保留主动调过的强度。
+			bool legacySweep = param.Name == nameof(GlassStyle.HoverSweep) && !obj.TryGetProperty(param.Name, out _);
+			if (!obj.TryGetProperty(legacySweep ? "Sweep" : param.Name, out var value))
 			{
 				continue;
 			}
 			if (value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int n) && n >= param.Range.Min && n <= param.Range.Max)
 			{
-				param.Property.SetValue(style, n);
+				param.Property.SetValue(style, legacySweep && n == 45 ? 0 : n);
 				count++;
 			}
 			else if (strict)

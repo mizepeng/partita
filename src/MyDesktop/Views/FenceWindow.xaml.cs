@@ -1393,17 +1393,17 @@ internal partial class FenceWindow : Window
 	/// </summary>
 	void ApplyRollBounds()
 	{
-		if (AnimateGlass)
-		{
-			_sweepAt = _rollAt = Now;
-			WakeGlass();
-		}
 		bool running = _rollClip != null;
 		bool shownCollapsed = ContentHost.Visibility != Visibility.Visible;
 		if (_hwnd == IntPtr.Zero || !IsVisible || (!running && shownCollapsed == IsCollapsed))
 		{
 			ApplyBounds();
 			return;
+		}
+		if (AnimateGlass)
+		{
+			_rollAt = Now;
+			WakeGlass();
 		}
 		double? extent = _rollClip is { } clip ? RevealExtent(clip.Rect) : null;
 		StopRollAnimation();
@@ -2050,12 +2050,6 @@ internal partial class FenceWindow : Window
 	/// </summary>
 	public async Task ShowInPlaceOf(FenceWindow current)
 	{
-		if (AnimateGlass)
-		{
-			_previousGlass = current.UsesGlass && !current.IsLockedAway && !Settings.PrivacyMode ? current._shownGlass ?? current.Material : null;
-			_oldTab = current.ActiveTab();
-			_tabAt = _sweepAt = Now;
-		}
 		CopyExpandStateFrom(current);
 		// 隐私模式：鼠标停在标题栏上切换标签时，新标签的标题接着露出，不先打码再露出；藏起来之前留下的露出状态不算
 		SetTitleRevealed(current._titleRevealed);
@@ -2071,6 +2065,7 @@ internal partial class FenceWindow : Window
 		}
 		ApplyBounds();
 		SetCloaked(true);
+		_deferTabGlass = CanShareTabGlass(current);
 		try
 		{
 			Show();
@@ -2084,13 +2079,22 @@ internal partial class FenceWindow : Window
 				CarryTabReveal();
 			}
 			DesktopHost.PlaceBelow(_hwnd, current.Handle);
-			// 第一帧排版，第二帧图标画出来，再等一帧送到屏幕上
+			// 保留前景排版和图标绘制的两帧。共享背景已在合成，不必再等第三帧或同步阻塞界面线程。
 			await FlyingIcon.NextFrame();
 			await FlyingIcon.NextFrame();
-			await FlyingIcon.NextFrame();
+			if (!_deferTabGlass || !CanShareTabGlass(current))
+			{
+				if (_deferTabGlass)
+				{
+					_deferTabGlass = false;
+					UpdateBackdrop();
+				}
+				await FlyingIcon.NextFrame();
+			}
 		}
 		catch
 		{
+			_deferTabGlass = false;
 			SetCloaked(false);
 			throw;
 		}
@@ -2105,7 +2109,19 @@ internal partial class FenceWindow : Window
 	/// </summary>
 	public void TakeOverFrom(FenceWindow current)
 	{
-		DwmFlush();
+		bool reuse = _deferTabGlass && IsVisible && CanShareTabGlass(current);
+		_deferTabGlass = false;
+		if (reuse)
+		{
+			BeginTabTransition(current);
+			AdoptTabGlass(current);
+		}
+		else
+		{
+			DwmFlush();
+			BeginTabTransition(current);
+			RefreshGlass();
+		}
 		SetCloaked(false);
 		current.SetCloaked(true);
 	}
@@ -2210,6 +2226,7 @@ internal partial class FenceWindow : Window
 		Resources["FenceSelected"] = Frozen(light ? Color.FromArgb(0x1E, 0, 0, 0) : Color.FromArgb(0x33, 0xFF, 0xFF, 0xFF));
 		Resources["FenceSelectedBorder"] = Frozen(light ? Color.FromArgb(0x40, 0, 0, 0) : Color.FromArgb(0x59, 0xFF, 0xFF, 0xFF));
 		ApplyGlassBrushes(light);
+		ApplyTabBackground();
 		Resources["TextShadow"] = Settings.TextShadow && !light ? TextShadowEffect : null;
 		// 图标和文字跟着背景一起变淡（设置「外观」里的开关），至少留 10%
 		double content = Settings.ContentFollowsOpacity ? Math.Max(0.1, opacity) : 1;
@@ -2327,6 +2344,10 @@ internal partial class FenceWindow : Window
 		{
 			StopGlassClock();
 			_backdrop.Hide();
+			return;
+		}
+		if (_deferTabGlass && _backdrop is GlassBackdrop)
+		{
 			return;
 		}
 		var bounds = GetBounds();
@@ -2833,6 +2854,7 @@ internal partial class FenceWindow : Window
 	/// </summary>
 	void ApplyPrivacy()
 	{
+		ApplyTabBackground();
 		var state = Privacy.Current;
 		Privacy.Apply(this, state, Privacy.AreaOf(Model), false);
 		// 标签不跟着整个标题栏露出，只露出鼠标指着的那个；每个标签按它所属分区的区域打码。都由模板里的触发器设，
@@ -2922,7 +2944,10 @@ internal partial class FenceWindow : Window
 		base.OnMouseEnter(e);
 		if (AnimateGlass)
 		{
-			_sweepAt = Now;
+			if (Material.HoverSweep > 0 && !_deferTabGlass && Age(_tabAt, 1) > 0.35f)
+			{
+				_sweepAt = Now;
+			}
 			WakeGlass();
 		}
 		// 悬停时立即出现，移开后延迟消失
@@ -3007,7 +3032,7 @@ internal partial class FenceWindow : Window
 	protected override void OnPreviewMouseMove(MouseEventArgs e)
 	{
 		base.OnPreviewMouseMove(e);
-		if (_backdrop is GlassBackdrop && Material.Pointer != 0)
+		if (_backdrop is GlassBackdrop && (Material.Pointer != 0 || Material.Glow != 0))
 		{
 			_pointer = NativeMethods.GetCursorPos();
 			WakeGlass();
@@ -4561,6 +4586,15 @@ internal partial class FenceWindow : Window
 		if (BackgroundKind == BackgroundEffect.LiquidGlass)
 		{
 			appearance.Add(new(L.GlassEdit, () => GlassStudio.Open(_manager, this, null)));
+			if (_manager.Glass.Source != null)
+			{
+				appearance.Add(new(L.GlassStop, () => _manager.Glass.Select(null)));
+			}
+			else if (UsesGlass && WallpaperBlur.HasLiveWallpaper())
+			{
+				appearance.Add(new(_manager.Glass.WindowCaptureFailed ? L.GlassChooseSource : L.GlassConnect,
+						() => GlassStudio.OfferWallpaper(_manager, this, null, true)));
+			}
 			if (Model.GlassMaterial != null)
 			{
 				appearance.Add(new(L.GlassDefaultMaterial, () =>
@@ -4880,6 +4914,10 @@ internal partial class FenceWindow : Window
 		ApplyAppearance();
 		_manager.UpdateWallpaperUsage();
 		_manager.SaveSoon();
+		if (background == BackgroundEffect.LiquidGlass && UsesGlass)
+		{
+			GlassStudio.OfferWallpaper(_manager, this, null, false);
+		}
 	}
 
 	void SetBorder(bool? border)

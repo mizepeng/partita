@@ -46,6 +46,13 @@ internal static partial class L
 	public static string GlassSourceTitle => T("实时取景", "Live background");
 	public static string GlassCurrent => T("静态壁纸或透明反光", "Wallpaper or clear highlights");
 	public static string GlassOff => T("未启动实时取景", "Live background off");
+	public static string GlassConnect => T("启用动态壁纸折射", "Refract live wallpaper");
+	public static string GlassChooseSource => T("选择取景来源…", "Choose source…");
+	public static string GlassWallpaperHint => T("检测到动态壁纸。目前只有透明和光影，启用取景后玻璃才能折射动态画面。",
+			"Live wallpaper detected. Enable capture to refract the moving image as well as show highlights.");
+	public static string GlassWindowFailed => T("无法读取这个壁纸窗口。可选择对应显示器取景，需要单独确认。",
+			"This wallpaper window could not be captured. You can select its display with separate confirmation.");
+	public static string GlassSessionOnly => T("仅本次运行生效，可从托盘菜单停止。", "For this session only. Stop from the tray menu.");
 	public static string GlassStart => T("开始取景…", "Start capture…");
 	public static string GlassStop => T("停止取景", "Stop capture");
 	public static string GlassRescan => T("刷新来源", "Refresh sources");
@@ -202,7 +209,7 @@ internal static partial class L
 		"Pointer" => T("鼠标光源", "Pointer light"),
 		"Proximity" => T("靠近亮边", "Proximity"),
 		"Lift" => T("悬停浮起", "Hover lift"),
-		"Sweep" => T("扫光", "Light sweep"),
+		"HoverSweep" => T("鼠标移入时扫光", "Sweep on pointer entry"),
 		"Ripple" => T("点击涟漪", "Click ripples"),
 		"Landing" => T("落点涟漪", "Drop ripples"),
 		"Fusion" => T("融合与拆分", "Merge and split"),
