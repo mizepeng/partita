@@ -397,6 +397,35 @@ internal partial class FenceWindow : Window
 
 	public bool HasSelection => ItemsList.SelectedItems.Count > 0;
 
+	public bool CanPreviewSelection => IsVisible && !IsCollapsed && !IsLockedAway && !_manager.IsHiddenTab(this) &&
+			!_menuOpen && !_dragInside && !_inSizeMove && PreviewSource.Allowed(Privacy.AreaOf(Model))
+			&& ItemsList.SelectedItems.Cast<FenceItem>().Any(PreviewSource.Eligible);
+
+	public PreviewSource? PreviewSelection()
+	{
+		if (!CanPreviewSelection || IsEditing())
+		{
+			return null;
+		}
+		var selected = SelectedItems;
+		var current = Keyboard.FocusedElement is FrameworkElement { DataContext: FenceItem focus } && selected.Contains(focus) ? focus : selected.LastOrDefault();
+		var directory = _subFolder;
+		var filter = _filter;
+		IEnumerable<FenceItem> order = _items;
+		if (UsesFreeLayout && FindDescendant<FreeGridPanel>(ItemsList) is { } panel)
+		{
+			// 从已排版的容器取格子，避免逐项查找容器造成平方级扫描。
+			var cells = panel.Children.OfType<FrameworkElement>()
+					.Where(c => c.DataContext is FenceItem && panel.CellOf(c).HasValue)
+					.ToDictionary(c => (FenceItem)c.DataContext, c => panel.CellOf(c)!.Value);
+			order = _items.OrderBy(i => cells.TryGetValue(i, out var cell) ? (cell.Row, cell.Column) : (int.MaxValue, int.MaxValue));
+		}
+		return PreviewSource.Create(this, order, selected, current,
+				item => !IsLockedAway && !IsCollapsed && !_manager.IsHiddenTab(this) && directory == _subFolder && filter == _filter
+						&& _items.Contains(item) && PreviewSource.Allowed(Privacy.AreaOf(Model)),
+				item => OpenItems([item]));
+	}
+
 	static bool IsAdditive => (Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Shift)) != 0;
 
 	#region 生命周期
@@ -3025,7 +3054,7 @@ internal partial class FenceWindow : Window
 			return;
 		}
 		// 鼠标仍在窗口内、正在移动或调整大小（吸附时边框与鼠标会错开）、菜单打开、拖放或重命名进行中时保持展开，稍后再检查
-		if (GetBounds().Contains(NativeMethods.GetCursorPos()) || _inSizeMove || _menuOpen || _dragInside || IsEditing())
+		if (_manager.Preview.IsFrom(this) || GetBounds().Contains(NativeMethods.GetCursorPos()) || _inSizeMove || _menuOpen || _dragInside || IsEditing())
 		{
 			RestartTimer(_collapseTimer);
 			return;
@@ -3733,6 +3762,8 @@ internal partial class FenceWindow : Window
 	/// </summary>
 	void ItemsList_SelectionChanged(object sender, SelectionChangedEventArgs e)
 	{
+		_manager.Preview.SelectionChanged();
+		_manager.RefreshPreviewSelection();
 		_expandedName = ItemOps.ExpandSelectedName(ItemsList, e, _expandedName, CanExpandNames);
 		if (e.AddedItems.Count > 0 && !IsAdditive)
 		{
@@ -4883,6 +4914,7 @@ internal partial class FenceWindow : Window
 		}
 		if (locked)
 		{
+			_manager.Preview.CloseFor(this);
 			_relockTimer.Stop();
 			ItemsList.UnselectAll();
 			if (IsLoaded)
@@ -5451,9 +5483,8 @@ internal partial class FenceWindow : Window
 			case Key.Enter:
 				OpenSelected();
 				break;
-			case Key.Space when !ctrl && !shift && (modifiers & ModifierKeys.Alt) == 0:
-				var previewItems = SelectedItems.Count > 0 ? SelectedItems : _manager.AllSelectedItems();
-				if (!FilePreview.Preview(Settings, previewItems))
+			case Key.Space when modifiers == ModifierKeys.None:
+				if (e.IsRepeat ? Settings.PreviewTool == PreviewProvider.None || !HasSelection : !_manager.ToggleFilePreview(this))
 				{
 					return;
 				}

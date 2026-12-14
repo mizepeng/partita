@@ -88,6 +88,7 @@ internal sealed class DesktopMouseWatcher : IDisposable
 	volatile bool _doubleClickEnabled;
 	volatile bool _createEnabled;
 	volatile bool _takeoverEnabled;
+	volatile bool _previewKeyDown;
 	volatile bool _menuOpen;
 	readonly Func<bool> _canPreview;
 
@@ -195,6 +196,7 @@ internal sealed class DesktopMouseWatcher : IDisposable
 		set
 		{
 			_takeoverEnabled = value;
+			_previewKeyDown = false;
 			_hookDispatcher?.BeginInvoke(UpdateKeyboardHook);
 		}
 	}
@@ -301,13 +303,27 @@ internal sealed class DesktopMouseWatcher : IDisposable
 				_uiDispatcher.BeginInvoke(() => MenuDismissRequested?.Invoke());
 				return new IntPtr(1);
 			}
+			const int keyUp = 0x0101;
+			const int systemKeyUp = 0x0105;
+			if (code >= 0 && _previewKeyDown && (int)wParam is keyUp or systemKeyUp && Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam).vkCode == VK_SPACE)
+			{
+				_previewKeyDown = false;
+			}
 			// 按着 Win 键的组合键（Win+E、Win+I、Win+D 等）属于系统，一律放行
 			if (code >= 0 && _takeoverEnabled && (int)wParam is WM_KEYDOWN or WM_SYSKEYDOWN && !IsPressed(VK_LWIN) && !IsPressed(VK_RWIN))
 			{
 				// 不排除注入的按键：屏幕键盘、触摸键盘和宏工具发出的 Delete 同样会作用到隐藏的图标上
 				var info = Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam);
-				if (MapKey(info.vkCode) is DesktopKey key && IsDesktopFocused() && (key != DesktopKey.Preview || _canPreview()))
+				if (MapKey(info.vkCode) is DesktopKey key && IsDesktopFocused() && (key != DesktopKey.Preview || (!_menuOpen && _canPreview())))
 				{
+					if (key == DesktopKey.Preview)
+					{
+						if (_previewKeyDown)
+						{
+							return new IntPtr(1);
+						}
+						_previewKeyDown = true;
+					}
 					bool shift = IsPressed(VK_SHIFT);
 					_uiDispatcher.BeginInvoke(() => KeyIntercepted?.Invoke(key, shift));
 					return new IntPtr(1);

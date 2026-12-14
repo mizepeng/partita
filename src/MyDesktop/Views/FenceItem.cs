@@ -319,7 +319,7 @@ public sealed class FenceItem : INotifyPropertyChanged
 				: string.Empty;
 	}
 
-	static string FormatSize(long bytes)
+	internal static string FormatSize(long bytes)
 	{
 		return bytes switch
 		{

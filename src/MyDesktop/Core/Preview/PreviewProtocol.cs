@@ -1,0 +1,90 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace MyDesktop.Core;
+
+internal enum PreviewKind
+{
+	Information, Text, Image, Pdf, Folder, Archive, Document, Spreadsheet, Slides, Audio, Video,
+}
+
+internal enum PreviewStatus
+{
+	Complete, Partial, Unsupported, Unavailable, NotLocal, TooLarge, Invalid, UnknownEncoding, Timeout, WorkerFailed, Protected,
+}
+
+internal sealed record PreviewRequest(long Id, string Path, bool ShowHidden, int Edge, int Page = 0);
+internal sealed record PreviewEntry(string Name, bool Folder, long? Size);
+internal sealed record PreviewResult(PreviewKind Kind, PreviewStatus Status = PreviewStatus.Complete, string? Text = null, string? Encoding = null)
+{
+	public long Id { get; init; }
+	public int Width { get; init; }
+	public int Height { get; init; }
+	public int SourceWidth { get; init; }
+	public int SourceHeight { get; init; }
+	public int Pages { get; init; }
+	public PreviewEntry[]? Entries { get; init; }
+	public long Length { get; init; }
+	public long ModifiedUtc { get; init; }
+
+	[JsonIgnore]
+	public byte[]? Pixels { get; set; }
+
+	public static PreviewResult Info(PreviewStatus status) => new(PreviewKind.Information, status);
+
+	public int Validate(long requestId)
+	{
+		if (Id != requestId || !Enum.IsDefined(Kind) || !Enum.IsDefined(Status) || Pages < 0 || Length < 0 ||
+				Text?.Length > PreviewProtocol.MaxText || Encoding?.Length > 64 || Entries?.Length > PreviewProtocol.MaxRows ||
+				Entries?.Any(e => e?.Name == null || e.Name.Length > 512 || e.Size < 0) == true)
+		{
+			throw new InvalidDataException();
+		}
+		if (Kind is not (PreviewKind.Image or PreviewKind.Pdf))
+		{
+			return 0;
+		}
+		if (Width is < 1 or > PreviewProtocol.MaxEdge || Height is < 1 or > PreviewProtocol.MaxEdge || Kind == PreviewKind.Pdf && Pages == 0)
+		{
+			throw new InvalidDataException();
+		}
+		return checked(Width * Height * 4);
+	}
+}
+
+internal static class PreviewProtocol
+{
+	public const int MaxEdge = 2048;
+	public const int MaxText = 32000;
+	public const int MaxRows = 200;
+	const int Magic = 0x31565047;
+	const int MaxHeader = 256 * 1024;
+
+	public static async Task SendAsync<T>(Stream stream, T value, CancellationToken token)
+	{
+		var header = JsonSerializer.SerializeToUtf8Bytes(value);
+		if (header.Length > MaxHeader)
+		{
+			throw new InvalidDataException();
+		}
+		var prefix = new byte[8];
+		BitConverter.TryWriteBytes(prefix.AsSpan(), Magic);
+		BitConverter.TryWriteBytes(prefix.AsSpan(4), header.Length);
+		await stream.WriteAsync(prefix, token);
+		await stream.WriteAsync(header, token);
+	}
+
+	public static async Task<T> ReceiveAsync<T>(Stream stream, CancellationToken token) where T : class
+	{
+		var prefix = new byte[8];
+		await stream.ReadExactlyAsync(prefix, token);
+		int count = BitConverter.ToInt32(prefix, 4);
+		if (BitConverter.ToInt32(prefix) != Magic || count is <= 0 or > MaxHeader)
+		{
+			throw new InvalidDataException();
+		}
+		var header = new byte[count];
+		await stream.ReadExactlyAsync(header, token);
+		return JsonSerializer.Deserialize<T>(header) ?? throw new InvalidDataException();
+	}
+}

@@ -1,0 +1,114 @@
+<Window x:Class="MyDesktop.Views.FilePreviewWindow" x:ClassModifier="internal"
+		xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+		xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+		xmlns:core="clr-namespace:MyDesktop.Core"
+		Title="{x:Static core:L.BuiltInPreview}" WindowStartupLocation="Manual" ShowInTaskbar="False"
+		Width="820" Height="560" MinWidth="360" MinHeight="240" WindowStyle="None" ResizeMode="CanResize"
+		UseLayoutRounding="True" FontSize="14" FontFamily="Segoe UI, Microsoft YaHei UI" Background="{DynamicResource Surface}"
+		Foreground="{DynamicResource Ink}" TextOptions.TextFormattingMode="Display">
+	<WindowChrome.WindowChrome>
+		<WindowChrome CaptionHeight="48" GlassFrameThickness="0" ResizeBorderThickness="6" CornerRadius="0" UseAeroCaptionButtons="False" />
+	</WindowChrome.WindowChrome>
+	<Window.Resources>
+		<SolidColorBrush x:Key="Surface" Color="#F7F8FB" />
+		<SolidColorBrush x:Key="Stage" Color="#FFFFFF" />
+		<SolidColorBrush x:Key="Ink" Color="#202333" />
+		<SolidColorBrush x:Key="Quiet" Color="#596176" />
+		<SolidColorBrush x:Key="Stroke" Color="#DBDFE8" />
+		<SolidColorBrush x:Key="Hover" Color="#E7EBF4" />
+		<SolidColorBrush x:Key="Accent" Color="#295C92" />
+		<Style TargetType="Button">
+			<Setter Property="Height" Value="32" />
+			<Setter Property="MinWidth" Value="34" />
+			<Setter Property="Padding" Value="9,0" />
+			<Setter Property="Margin" Value="2,0" />
+			<Setter Property="Foreground" Value="{DynamicResource Ink}" />
+			<Setter Property="Background" Value="Transparent" />
+			<Setter Property="AutomationProperties.Name" Value="{Binding ToolTip, RelativeSource={RelativeSource Self}}" />
+			<Setter Property="Template">
+				<Setter.Value>
+					<ControlTemplate TargetType="Button">
+						<Border x:Name="Box" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}"
+								BorderBrush="Transparent" BorderThickness="1" CornerRadius="6">
+							<ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center" />
+						</Border>
+						<ControlTemplate.Triggers>
+							<Trigger Property="IsMouseOver" Value="True">
+								<Setter TargetName="Box" Property="Background" Value="{DynamicResource Hover}" />
+							</Trigger>
+							<Trigger Property="IsKeyboardFocused" Value="True">
+								<Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Accent}" />
+							</Trigger>
+							<Trigger Property="IsPressed" Value="True">
+								<Setter TargetName="Box" Property="Opacity" Value="0.65" />
+							</Trigger>
+							<Trigger Property="IsEnabled" Value="False">
+								<Setter TargetName="Box" Property="Opacity" Value="0.35" />
+							</Trigger>
+						</ControlTemplate.Triggers>
+					</ControlTemplate>
+				</Setter.Value>
+			</Setter>
+		</Style>
+		<Style x:Key="Glyph" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+			<Setter Property="FontFamily" Value="Segoe MDL2 Assets" />
+		</Style>
+	</Window.Resources>
+	<Border BorderBrush="{DynamicResource Stroke}" BorderThickness="1">
+		<DockPanel>
+			<DockPanel DockPanel.Dock="Top" Height="48" Margin="16,0,7,0">
+				<Button DockPanel.Dock="Right" x:Name="ClosePreview" Style="{StaticResource Glyph}" Content="&#xE8BB;"
+						ToolTip="{x:Static core:L.FilePreviewClose}" WindowChrome.IsHitTestVisibleInChrome="True" />
+				<TextBlock x:Name="Counter" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="12,0" Foreground="{DynamicResource Quiet}" />
+				<TextBlock Text="&#xE7B3;" FontFamily="Segoe MDL2 Assets" Foreground="{DynamicResource Accent}" FontSize="18" Margin="0,0,10,0" VerticalAlignment="Center" />
+				<TextBlock x:Name="FileTitle" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+			</DockPanel>
+			<DockPanel DockPanel.Dock="Bottom" Height="48" Margin="8,0,10,0">
+				<StackPanel DockPanel.Dock="Left" Orientation="Horizontal">
+					<Button x:Name="Previous" Style="{StaticResource Glyph}" Content="&#xE76B;" ToolTip="{x:Static core:L.FilePreviewPrevious}" />
+					<Button x:Name="Next" Style="{StaticResource Glyph}" Content="&#xE76C;" ToolTip="{x:Static core:L.FilePreviewNext}" />
+				</StackPanel>
+				<Button DockPanel.Dock="Right" x:Name="Launch" Content="{x:Static core:L.FilePreviewOpen}" ToolTip="{x:Static core:L.FilePreviewOpen}"
+						Background="{DynamicResource Hover}" Foreground="{DynamicResource Accent}" Padding="16,0" FontWeight="SemiBold" />
+				<TextBlock DockPanel.Dock="Right" Foreground="{DynamicResource Quiet}" VerticalAlignment="Center"
+						Margin="6,0,12,0" x:Name="KeyTip" FontSize="12" Text="{x:Static core:L.FilePreviewHelp}" />
+				<TextBlock x:Name="Status" Foreground="{DynamicResource Quiet}" Margin="10,0" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" FontSize="12" />
+			</DockPanel>
+			<WrapPanel DockPanel.Dock="Bottom" x:Name="Tools" Visibility="Collapsed" HorizontalAlignment="Center" Margin="4,5">
+				<StackPanel Orientation="Horizontal" x:Name="Pages" Visibility="Collapsed" Margin="0,0,12,0">
+					<Button x:Name="BackPage" Style="{StaticResource Glyph}" Content="&#xE74A;" ToolTip="{x:Static core:L.FilePreviewPreviousPage}" />
+					<TextBlock x:Name="PageLabel" VerticalAlignment="Center" Margin="6,0" />
+					<Button x:Name="ForwardPage" Style="{StaticResource Glyph}" Content="&#xE74B;" ToolTip="{x:Static core:L.FilePreviewNextPage}" />
+				</StackPanel>
+				<StackPanel Orientation="Horizontal" x:Name="Zoom" Visibility="Collapsed">
+					<Button x:Name="ZoomOut" Style="{StaticResource Glyph}" Content="&#xE738;" ToolTip="{x:Static core:L.FilePreviewOut}" />
+					<TextBlock x:Name="Scale" VerticalAlignment="Center" TextAlignment="Center" MinWidth="54" />
+					<Button x:Name="ZoomIn" Style="{StaticResource Glyph}" Content="&#xE710;" ToolTip="{x:Static core:L.FilePreviewIn}" />
+					<Button x:Name="Fit" Content="{x:Static core:L.FilePreviewFit}" ToolTip="{x:Static core:L.FilePreviewFit}" />
+				</StackPanel>
+				<StackPanel Orientation="Horizontal" x:Name="Playback" Visibility="Collapsed">
+					<Button x:Name="Play" ToolTip="{x:Static core:L.FilePreviewPlay}" Content="{x:Static core:L.FilePreviewPlay}" />
+					<Slider x:Name="Seek" MinWidth="140" Margin="8,0" VerticalAlignment="Center" AutomationProperties.Name="{x:Static core:L.FilePreviewSeek}" />
+					<TextBlock x:Name="Time" VerticalAlignment="Center" FontSize="12" />
+				</StackPanel>
+			</WrapPanel>
+			<Border Background="{DynamicResource Stage}" BorderBrush="{DynamicResource Stroke}" BorderThickness="0,1" ClipToBounds="True">
+				<Grid x:Name="ContentArea" Focusable="True" FocusVisualStyle="{x:Null}">
+					<ScrollViewer x:Name="Reader" Visibility="Collapsed" Padding="20,14" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
+						<TextBlock x:Name="Body" FontFamily="Cascadia Mono, Consolas, Microsoft YaHei UI" LineHeight="23" />
+					</ScrollViewer>
+					<ScrollViewer x:Name="CanvasArea" Visibility="Collapsed" HorizontalScrollBarVisibility="Auto"
+							VerticalScrollBarVisibility="Auto" Background="Transparent" PanningMode="Both">
+						<Image x:Name="Picture" Stretch="Fill" RenderOptions.BitmapScalingMode="HighQuality" HorizontalAlignment="Center" VerticalAlignment="Center" />
+					</ScrollViewer>
+					<Grid x:Name="PlayerHost" />
+					<StackPanel x:Name="Notice" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="14">
+						<TextBlock x:Name="Mark" FontFamily="Segoe MDL2 Assets" Foreground="{DynamicResource Accent}" FontSize="38" TextAlignment="Center" />
+						<TextBlock x:Name="Message" Margin="0,14,0,0" FontWeight="SemiBold" TextAlignment="Center" TextWrapping="Wrap" />
+						<TextBlock x:Name="Details" Foreground="{DynamicResource Quiet}" TextAlignment="Center" Margin="0,6,0,0" TextWrapping="Wrap" />
+					</StackPanel>
+				</Grid>
+			</Border>
+		</DockPanel>
+	</Border>
+</Window>

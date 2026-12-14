@@ -1,0 +1,531 @@
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using MyDesktop.Core;
+using MyDesktop.Models;
+using MyDesktop.Services;
+using MyDesktop.Views;
+
+namespace MyDesktop.Tests;
+
+internal static class PreviewTests
+{
+	[DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+	static extern IntPtr CreateDesktop(string name, IntPtr device, IntPtr mode, int flags, uint access, IntPtr security);
+
+	[DllImport("user32.dll", SetLastError = true)]
+	static extern bool SetThreadDesktop(IntPtr desktop);
+
+	[DllImport("user32.dll")]
+	static extern bool CloseDesktop(IntPtr desktop);
+
+	static string _root = "";
+	static int _count;
+
+	// 测试入口由单独的构建目标指定，永远不走格律应用初始化或桌面接管。
+	[STAThread]
+	static int Main(string[] args)
+	{
+		if (args.FirstOrDefault() == PreviewWorker.Argument)
+		{
+			PreviewWorker.Run(args);
+			return 0;
+		}
+		if (args is not [var folder, var language] || !Directory.Exists(folder))
+		{
+			return 2;
+		}
+		_root = Path.Combine(folder, Guid.NewGuid().ToString("N"));
+		Directory.CreateDirectory(_root);
+		AppPaths.UseDataDir(_root);
+		string report = Path.Combine(folder, "test-" + language + ".log");
+		File.WriteAllText(report, "");
+		int result = 1;
+		var desktop = CreateDesktop($"Preview-{Guid.NewGuid():N}", IntPtr.Zero, IntPtr.Zero, 0, 0x01ff, IntPtr.Zero);
+		var thread = new Thread(() =>
+		{
+			try
+			{
+				if (desktop == IntPtr.Zero || !SetThreadDesktop(desktop))
+				{
+					throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+				}
+				L.Init(language == "en" ? UiLanguage.English : UiLanguage.Chinese);
+				Run(report, code => result = code);
+			}
+			catch (Exception ex)
+			{
+				File.AppendAllText(report, ex.ToString());
+			}
+		});
+		thread.SetApartmentState(ApartmentState.STA);
+		thread.Start();
+		thread.Join();
+		CloseDesktop(desktop);
+		return result;
+	}
+
+	static void Run(string report, Action<int> finish)
+	{
+		var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+		app.Startup += async (_, _) =>
+		{
+			try
+			{
+				Settings();
+				File.AppendAllText(report, "settings OK\n");
+				await Files(report);
+				await WindowTest(report);
+				await FenceTest(report);
+				if (Environment.GetEnvironmentVariable("PARTITA_PREVIEW_BENCH") == "1" && L.Current == UiLanguage.Chinese)
+				{
+					await Measure(report);
+				}
+				File.AppendAllText(report, $"PASS {_count}\n");
+				finish(0);
+			}
+			catch (Exception ex)
+			{
+				File.AppendAllText(report, ex.ToString());
+			}
+			finally
+			{
+				app.Shutdown();
+			}
+		};
+		app.Run();
+	}
+
+	static void Check(bool ok, string name)
+	{
+		if (!ok)
+		{
+			throw new InvalidDataException(name);
+		}
+		_count++;
+	}
+
+	static string Local(string file) => Path.Combine(_root, file);
+
+	static void Settings()
+	{
+		string config = Local("sample.json");
+		var options = new (string, PreviewProvider)[]
+		{
+			("6", PreviewProvider.BuiltIn), ("\"Pulse\"", PreviewProvider.BuiltIn), ("\"pulse\"", PreviewProvider.BuiltIn),
+			("0", PreviewProvider.None), ("1", PreviewProvider.Auto), ("2", PreviewProvider.QuickLook), ("3", PreviewProvider.PowerToysPeek),
+			("4", PreviewProvider.Seer), ("5", PreviewProvider.Custom), ("99", PreviewProvider.None), ("\"Later\"", PreviewProvider.None),
+			("\"None\",\"UseBuiltInPreview\":true", PreviewProvider.BuiltIn),
+		};
+		foreach (var (value, expected) in options)
+		{
+			File.WriteAllText(config, "{\"Fences\":[{\"Title\":\"Pulse\"}],\"CustomPreviewArgs\":\"{path}\",\"PreviewTool\":" + value + "}");
+			var settings = SettingsStore.ReadFrom(config);
+			Check(settings.PreviewTool == expected && settings.Fences.Single().Title == "Pulse", value);
+			SettingsStore.SaveTo(settings, config);
+			Check(SettingsStore.ReadFrom(config).PreviewTool == expected, "roundtrip " + value);
+			using var doc = JsonDocument.Parse(File.ReadAllText(config));
+			Check(doc.RootElement.GetProperty("PreviewTool").GetString() == (expected == PreviewProvider.BuiltIn ? "None" : expected.ToString()), "compat");
+		}
+		Check(FilePreview.BuildCustomArgs("--test \"{path}\"", @"C:\a b\文件.txt") == "--test \"C:\\a b\\文件.txt\"", "custom quote");
+		Check(FilePreview.BuildCustomArgs("--test", @"C:\目录\") == "--test \"C:\\目录\\\\\"", "custom trailing slash");
+		var peek = new DetectedPreviewTool(PreviewProvider.PowerToysPeek, "Peek", true, false, "", "");
+		var seer = new DetectedPreviewTool(PreviewProvider.Seer, "Seer", true, true, "", "");
+		var quick = new DetectedPreviewTool(PreviewProvider.QuickLook, "QuickLook", true, true, "", "");
+		Check(FilePreview.ResolveAuto([peek, seer, quick]) == quick && FilePreview.ResolveAuto([peek, seer]) == seer, "auto order");
+		Check(FilePreview.ResolveAuto([peek, quick with { Running = false }]) == peek && FilePreview.ResolveAuto([]) == null, "auto fallback");
+		FilePreview.ConfigureHook(PreviewProvider.BuiltIn);
+		Check(FilePreview.CanPreviewFromHook(), "first key");
+		FilePreview.ConfigureHook(PreviewProvider.None);
+		Check(!FilePreview.CanPreviewFromHook(), "disabled");
+	}
+
+	static void Archive(string file, params (string Name, string Text)[] parts)
+	{
+		using var archive = ZipFile.Open(Local(file), ZipArchiveMode.Create);
+		foreach (var part in parts)
+		{
+			using var writer = new StreamWriter(archive.CreateEntry(part.Name).Open());
+			writer.Write(part.Text);
+		}
+	}
+
+	static void Pdf()
+	{
+		using var file = File.Create(Local("two.pdf"));
+		void Add(string s) => file.Write(Encoding.ASCII.GetBytes(s + "\n"));
+		Add("%PDF-1.4");
+		List<long> offsets = [];
+		void Obj(string content)
+		{
+			offsets.Add(file.Position);
+			Add($"{offsets.Count} 0 obj\n{content}\nendobj");
+		}
+		Obj("<< /Type /Catalog /Pages 2 0 R >>");
+		Obj("<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>");
+		Obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 300] /Resources << >> >>");
+		Obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 240] /Resources << >> >>");
+		var position = file.Position;
+		Add("xref\n0 5\n0000000000 65535 f ");
+		foreach (long offset in offsets)
+		{
+			Add($"{offset:D10} 00000 n ");
+		}
+		Add($"trailer\n<< /Root 1 0 R /Size 5 >>\nstartxref\n{position}\n%%EOF");
+	}
+
+	static async Task Measure(string report)
+	{
+		File.WriteAllText(Local("sample.log"), new string('x', 1024 * 1024));
+		using (var file = File.Create(Local("large.jpg")))
+		{
+			var jpeg = new JpegBitmapEncoder();
+			var image = BitmapSource.Create(4000, 3000, 96, 96, PixelFormats.Bgr24, null, new byte[36000000], 12000);
+			jpeg.Frames.Add(BitmapFrame.Create(image));
+			jpeg.Save(file);
+		}
+		foreach (var name in new[] { "sample.log", "large.jpg" })
+		{
+			foreach (bool cold in new[] { true, false })
+			{
+				var durations = new List<long>();
+				using var shared = new PreviewWorkerClient();
+				for (int i = cold ? 1 : 0; i <= 30; i++)
+				{
+					using var instance = cold ? new PreviewWorkerClient() : null;
+					var worker = instance ?? shared;
+					var watch = Stopwatch.StartNew();
+					var result = await worker.ReadAsync(new(i + 1, Local(name), false, 1600), CancellationToken.None);
+					long elapsed = watch.ElapsedMilliseconds;
+					Check(name == "large.jpg" ? result is { Width: 1600, Height: 1200, Kind: PreviewKind.Image } : result.Status == PreviewStatus.Partial, name);
+					if (i > 0)
+					{
+						durations.Add(elapsed);
+					}
+				}
+				durations.Sort();
+				File.AppendAllText(report, $"{name} cold={cold} count={durations.Count} p50={durations[14]}ms p95={durations[28]}ms max={durations[29]}ms\n");
+			}
+		}
+	}
+
+	static void ImageFiles()
+	{
+		foreach (var ext in new[] { "png", "gif", "jpg", "bmp", "tif" })
+		{
+			BitmapEncoder encoder = ext switch
+			{
+				"png" => new PngBitmapEncoder(), "gif" => new GifBitmapEncoder(), "jpg" => new JpegBitmapEncoder(),
+				"tif" => new TiffBitmapEncoder(), _ => new BmpBitmapEncoder(),
+			};
+			var bitmap = BitmapSource.Create(240, 160, 96, 96, PixelFormats.Bgr24, null, new byte[240 * 160 * 3], 240 * 3);
+			encoder.Frames.Add(BitmapFrame.Create(bitmap));
+			using var file = File.Create(Local("photo." + ext));
+			encoder.Save(file);
+		}
+		var iconEncoder = new PngBitmapEncoder();
+		var tile = BitmapSource.Create(32, 32, 96, 96, PixelFormats.Bgra32, null, new byte[32 * 32 * 4], 32 * 4);
+		iconEncoder.Frames.Add(BitmapFrame.Create(tile));
+		using var stream = new MemoryStream();
+		iconEncoder.Save(stream);
+		var png = stream.ToArray();
+		using var icon = new BinaryWriter(File.Create(Local("photo.ico")));
+		icon.Write(new byte[] { 0, 0, 1, 0, 1, 0, 32, 32, 0, 0, 1, 0, 32, 0 });
+		icon.Write(png.Length);
+		icon.Write(22);
+		icon.Write(png);
+	}
+
+	static void MoreArchives()
+	{
+		// 自制的 RAR 4 存储样本，仅含内容为 ABC 的 sample.txt。
+		File.WriteAllBytes(Local("names.rar"), Convert.FromHexString(
+				"526172211a0700cf907300000d0000000000000027a47400802a00030000000300000002480383a3"
+				+ "0080215914300a002000000073616d706c652e747874414243c43d7b00400700"));
+		using (var file = File.Create(Local("test.tar")))
+		using (var tar = new System.Formats.Tar.TarWriter(file))
+		{
+			tar.WriteEntry(Local("empty.txt"), "inside.txt");
+		}
+		using var process = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "tar.exe"), "--format=7zip -cf names.7z empty.txt")
+		{
+			UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = _root,
+		});
+		Check(process != null && process.WaitForExit(5000) && process.ExitCode == 0, "7zip fixture");
+	}
+
+	static async Task MediaSamples()
+	{
+		// 仅创建合成的无声样本，不访问用户的媒体库和音量设置。
+		using (var wav = new BinaryWriter(File.Create(Local("silent.wav"))))
+		{
+			wav.Write("RIFF"u8);
+			wav.Write(16036);
+			wav.Write("WAVEfmt "u8);
+			wav.Write(16);
+			wav.Write((short)1);
+			wav.Write((short)1);
+			wav.Write(8000);
+			wav.Write(16000);
+			wav.Write((short)2);
+			wav.Write((short)16);
+			wav.Write("data"u8);
+			wav.Write(16000);
+			wav.Write(new byte[16000]);
+		}
+		var folder = await Windows.Storage.StorageFolder.GetFolderFromPathAsync(_root);
+		var output = await folder.CreateFileAsync("clip.mp4");
+		var composition = new Windows.Media.Editing.MediaComposition();
+		composition.Clips.Add(Windows.Media.Editing.MediaClip.CreateFromColor(Windows.UI.Color.FromArgb(255, 62, 112, 216), TimeSpan.FromSeconds(1)));
+		var profile = Windows.Media.MediaProperties.MediaEncodingProfile.CreateMp4(Windows.Media.MediaProperties.VideoEncodingQuality.Wvga);
+		var failure = await composition.RenderToFileAsync(output, Windows.Media.Editing.MediaTrimmingPreference.Fast, profile);
+		Check(failure == Windows.Media.Transcoding.TranscodeFailureReason.None, failure.ToString());
+	}
+
+	static async Task Files(string report)
+	{
+		File.WriteAllText(Local("中文 and English.txt"), "格律 🚀\nabc");
+		File.WriteAllText(Local("u16.txt"), "中文", Encoding.Unicode);
+		File.WriteAllText(Local("gb.txt"), "中文", CodePagesEncodingProvider.Instance.GetEncoding(936)!);
+		File.WriteAllText(Local("large.log"), new string('a', 90000));
+		File.WriteAllText(Local("empty.txt"), "");
+		File.WriteAllText(Local("bad.png"), "invalid picture");
+		File.WriteAllBytes(Local("binary.dat"), [0, 0, 1, 2]);
+		Directory.CreateDirectory(Local("empty"));
+		Directory.CreateDirectory(Local("many"));
+		for (int i = 0; i < 205; i++)
+		{
+			File.WriteAllText(Local($"many/{i}"), "");
+		}
+		ImageFiles();
+		MoreArchives();
+		Pdf();
+		await MediaSamples();
+		Archive("names.zip", ("中文/abc.txt", "test"), ("../outside.txt", "must stay in zip"));
+		Archive("doc.docx", ("word/document.xml", "<doc><p><t>格律正文</t></p></doc>"));
+		Archive("bad.docx", ("word/document.xml", "<!DOCTYPE doc [<!ENTITY x 'no'>]><doc><p><t>&x;</t></p></doc>"));
+		Archive("sheet.xlsx", ("xl/sharedStrings.xml", "<sst><si><t>总计</t></si></sst>"),
+				("xl/workbook.xml", "<book xmlns:r='urn:r'><sheet name='Test' r:id='s'/></book>"),
+				("xl/_rels/workbook.xml.rels", "<links><Relationship Id='s' Target='worksheets/sheet1.xml'/></links>"),
+				("xl/worksheets/sheet1.xml", "<doc><row><c r='A1' t='s'><v>0</v></c><c r='C1'><v>42</v></c></row></doc>"));
+		Archive("deck.pptx", ("ppt/presentation.xml", "<doc xmlns:r='urn:r'><sldId r:id='s2'/><sldId r:id='s1'/></doc>"),
+				("ppt/_rels/presentation.xml.rels", "<rels><Relationship Id='s1' Target='slides/slide1.xml'/><Relationship Id='s2' Target='slides/slide2.xml'/></rels>"),
+				("ppt/slides/slide1.xml", "<slide><p><t>second</t></p></slide>"), ("ppt/slides/slide2.xml", "<slide><p><t>first</t></p></slide>"));
+		using var worker = new PreviewWorkerClient();
+		int id = 0;
+		async Task<PreviewResult> Read(string name, int page = 0)
+		{
+			var timer = Stopwatch.StartNew();
+			var response = await worker.ReadAsync(new(++id, Local(name), false, 128, page), CancellationToken.None);
+			File.AppendAllText(report, $"{name} {response.Kind} {response.Status} {timer.ElapsedMilliseconds}ms\n");
+			return response;
+		}
+		Check((await Read("中文 and English.txt")).Text?.Contains("🚀") == true, "Unicode");
+		Check((await Read("u16.txt")).Text?.Contains("中文") == true, "UTF16");
+		Check((await Read("gb.txt")).Text?.Contains("中文") == true, "GB");
+		Check((await Read("large.log")).Status == PreviewStatus.Partial, "cap");
+		Check((await Read("empty.txt")).Status == PreviewStatus.Complete, "empty");
+		Check((await Read("binary.dat")).Kind == PreviewKind.Information, "binary");
+		Check((await Read("empty")).Entries?.Length == 0, "empty directory");
+		Check((await Read("many")).Entries?.Length == 200, "partial directory");
+		Check((await Read("bad.png")).Status == PreviewStatus.Invalid, "corrupt image");
+		foreach (var ext in new[] { "png", "gif", "jpg", "bmp", "tif" })
+		{
+			var photo = await Read("photo." + ext);
+			Check(photo.Width == 128 && photo.Pixels?.Length == photo.Width * photo.Height * 4, ext);
+		}
+		var largePage = await worker.ReadAsync(new(++id, Local("two.pdf"), false, 2048), CancellationToken.None);
+		Check(largePage.Kind == PreviewKind.Pdf && Math.Max(largePage.Width, largePage.Height) <= 2048, "PDF DPI");
+		File.AppendAllText(report, $"large pdf {largePage.Status} {largePage.Width} x {largePage.Height} {largePage.Pixels?.Length}\n");
+		Check((await Read("silent.wav")).Kind == PreviewKind.Audio, "WAV");
+		Check((await Read("clip.mp4")).Kind == PreviewKind.Video, "MP4");
+		var one = await Read("two.pdf");
+		var two = await Read("two.pdf", 1);
+		Check(one.Pages == 2 && one.Height > one.Width && two.Width > two.Height, "pdf");
+		Check((await Read("names.zip")).Entries?.Length == 2 && !File.Exists(Local("outside.txt")), "archive");
+		Check((await Read("doc.docx")).Text?.Contains("格律正文") == true, "docx");
+		Check((await Read("bad.docx")).Kind == PreviewKind.Information, "DTD");
+		Check((await Read("sheet.xlsx")).Text?.Contains("总计\t\t42") == true, "xlsx");
+		var slides = await Read("deck.pptx");
+		Check(slides.Text != null && slides.Text.IndexOf("first") < slides.Text.IndexOf("second"), "slides");
+		Check((await worker.ReadAsync(new(++id, @"\\invalid\skip\never.txt", false, 128), CancellationToken.None)).Status == PreviewStatus.NotLocal, "UNC");
+		Check((await Read("names.rar")).Entries?.First().Name == "sample.txt", "rar");
+		Check((await Read("photo.ico")).Kind == PreviewKind.Image, "ico");
+		Check((await Read("test.tar")).Entries?.First().Name == "inside.txt", "tar");
+		Check((await Read("names.7z")).Entries?.First().Name == "empty.txt", "7z");
+		File.Move(Local("photo.jpg"), Local("renamed.jpg"));
+		Check((await Read("renamed.jpg")).Kind == PreviewKind.Image, "file released");
+		// 只终止本次测试创建的专用解析进程，验证下一请求能重新握手。
+		var field = typeof(PreviewWorkerClient).GetField("_process", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+		if (field?.GetValue(worker) is Process child && child.Id != Environment.ProcessId && child.MainModule?.FileName == Environment.ProcessPath)
+		{
+			child.Kill();
+			Check(child.WaitForExit(2000), "worker exit");
+			Check((await Read("renamed.jpg")).Kind == PreviewKind.Image, "restart after exit");
+		}
+		else
+		{
+			throw new InvalidDataException("worker not found");
+		}
+		using var canceled = new CancellationTokenSource();
+		canceled.Cancel();
+		try
+		{
+			await worker.ReadAsync(new(++id, Local("two.pdf"), false, 128), canceled.Token);
+			throw new InvalidOperationException();
+		}
+		catch (OperationCanceledException)
+		{
+			Check((await Read("empty.txt")).Kind == PreviewKind.Text, "recover");
+		}
+	}
+
+	static async Task FenceTest(string report)
+	{
+		// 只实例化分区窗口，直接填充内存选区，不启动管理器或监视真实桌面。
+		var resources = new ResourceDictionary { Source = new Uri("pack://application:,,,/MyDesktop;component/Themes/FenceStyles.xaml") };
+		Application.Current.Resources.MergedDictionaries.Add(resources);
+		var settings = new AppSettings { PreviewTool = PreviewProvider.BuiltIn };
+		var manager = new FenceManager(settings);
+		var model = new FenceSettings { Title = "Zone", IsPortal = true, FolderPath = _root };
+		var fence = new FenceWindow(manager, model) { Width = 600, Height = 320 };
+		fence.Show();
+		fence.Activate();
+		var list = (ListBox)fence.FindName("ItemsList");
+		var test = FenceItem.Create(new FileInfo(Local("中文 and English.txt")));
+		var next = FenceItem.Create(new FileInfo(Local("photo.png")));
+		var items = (IList<FenceItem>)fence.Items;
+		items.Add(test);
+		items.Add(next);
+		list.SelectedItem = test;
+		await Task.Delay(80);
+		var key = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(fence), Environment.TickCount, Key.Space)
+		{
+			RoutedEvent = Keyboard.PreviewKeyDownEvent,
+		};
+		fence.RaiseEvent(key);
+		Check(key.Handled && manager.Preview.IsFrom(fence), "zone key");
+		var preview = Application.Current.Windows.OfType<FilePreviewWindow>().Single();
+		var watch = Stopwatch.StartNew();
+		var body = (TextBlock)preview.FindName("Body");
+		while (body.Text.Length == 0 && watch.ElapsedMilliseconds < 3000)
+		{
+			await Task.Delay(30);
+		}
+		File.AppendAllText(report, $"zone {watch.ElapsedMilliseconds}ms {body.Text.Length}\n");
+		Check(body.Text.Contains("格律") && list.SelectedItem == test, "zone content");
+		model.PasswordLocked = true;
+		await Task.Delay(350);
+		Check(!preview.IsVisible && !manager.ToggleFilePreview(fence), "locked zone");
+		fence.CloseForReal();
+	}
+
+	static async Task WindowTest(string report)
+	{
+		var owner = new Window { ShowInTaskbar = false, Width = 400, Height = 300 };
+		owner.Show();
+		var text = FenceItem.Create(new FileInfo(Local("中文 and English.txt")));
+		var image = FenceItem.Create(new FileInfo(Local("photo.png")));
+		var pdf = FenceItem.Create(new FileInfo(Local("two.pdf")));
+		var source = PreviewSource.Create(owner, [text, image, pdf], [text], text, _ => true, _ => { });
+		var selected = PreviewSource.Create(owner, [text, image, pdf], [image, text], image, _ => true, _ => { });
+		Check(selected is { Index: 1, Items.Length: 2 }, "selection");
+		var controller = new PreviewController();
+		var settings = new AppSettings { PreviewTool = PreviewProvider.BuiltIn };
+		Check(controller.Start(settings, source), "start");
+		await Task.Delay(80);
+		var window = Application.Current.Windows.OfType<FilePreviewWindow>().Single();
+		T Find<T>(string name) => (T)window.FindName(name);
+		async Task WaitFor(Func<bool> condition, string tag)
+		{
+			var watch = Stopwatch.StartNew();
+			while (!condition() && watch.ElapsedMilliseconds < 5500)
+			{
+				await Task.Delay(40);
+			}
+			File.AppendAllText(report, $"{tag} {watch.ElapsedMilliseconds}ms {Find<TextBlock>("FileTitle").Text} {Find<TextBlock>("PageLabel").Text} "
+					+ $"{Find<TextBlock>("Message").Text} {Find<TextBlock>("Status").Text}\n");
+			if (window.IsVisible)
+			{
+				var bitmap = new RenderTargetBitmap((int)window.ActualWidth, (int)window.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+				bitmap.Render(window);
+				var encoder = new PngBitmapEncoder();
+				encoder.Frames.Add(BitmapFrame.Create(bitmap));
+				using var output = File.Create(Local(tag + ".png"));
+				encoder.Save(output);
+			}
+		}
+		void KeyDown(Key key)
+		{
+			var args = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(window), Environment.TickCount, key)
+			{
+				RoutedEvent = Keyboard.PreviewKeyDownEvent,
+			};
+			window.RaiseEvent(args);
+			Check(args.Handled, "key");
+		}
+		await WaitFor(() => Find<TextBlock>("Body").Text.Length > 0, "text");
+		File.AppendAllText(report, $"active={window.IsActive} body={Find<TextBlock>("Body").Text.Length}\n");
+		Check(Find<TextBlock>("Body").Text.Contains("格律"), "display");
+		KeyDown(Key.Right);
+		await WaitFor(() => Find<Image>("Picture").Source != null, "picture");
+		Check(Find<Image>("Picture").Source != null, "next");
+		KeyDown(Key.Right);
+		await WaitFor(() => Find<TextBlock>("PageLabel").Text.Length > 0, "pdf");
+		Check(Find<TextBlock>("PageLabel").Text.Contains("1 / 2"), "first PDF page");
+		KeyDown(Key.PageDown);
+		await WaitFor(() => Find<TextBlock>("PageLabel").Text.Contains("2 / 2"), "page2");
+		Check(Find<TextBlock>("PageLabel").Text.Contains("2 / 2"), "second PDF page");
+		for (int i = 0; i < 50; i++)
+		{
+			KeyDown(Key.Left);
+			KeyDown(Key.Right);
+		}
+		KeyDown(Key.Left);
+		KeyDown(Key.Left);
+		await WaitFor(() => Find<TextBlock>("Body").Text.Length > 0, "final");
+		Check(Find<TextBlock>("Body").Text.Contains("格律") && Find<Image>("Picture").Source == null, "latest wins");
+		KeyDown(Key.Escape);
+		Check(!window.IsVisible && !controller.IsFrom(owner), "escape");
+		Check(controller.Start(settings, source), "reopen");
+		await Task.Delay(100);
+		window = Application.Current.Windows.OfType<FilePreviewWindow>().Single();
+		KeyDown(Key.Space);
+		await Task.Delay(300);
+		Check(!window.IsVisible && Find<TextBlock>("Body").Text == "", "space");
+		foreach (var name in new[] { "silent.wav", "clip.mp4" })
+		{
+			var file = FenceItem.Create(new FileInfo(Local(name)));
+			var mediaSource = PreviewSource.Create(owner, [file], [file], file, _ => true, _ => { });
+			Check(controller.Start(settings, mediaSource), "media start");
+			await Task.Delay(100);
+			window = Application.Current.Windows.OfType<FilePreviewWindow>().Single();
+			await WaitFor(() => Find<Button>("Play").IsEnabled && Find<Button>("Play").IsVisible, name);
+			Check(Find<Button>("Play").IsEnabled && Find<Button>("Play").IsVisible, "media loaded " + name);
+			Find<Button>("Play").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+			await Task.Delay(500);
+			File.AppendAllText(report, $"playback {name} {Find<Slider>("Seek").Value}\n");
+			Check(Find<Slider>("Seek").Value > 0, "playing " + name);
+			KeyDown(Key.Space);
+			Check(Find<Grid>("PlayerHost").Children.Count == 0, "player released");
+		}
+		var gated = PreviewSource.Create(owner, [text], [text], text, _ => PreviewSource.Allowed(PrivacyArea.DesktopIcons), _ => { });
+		Check(controller.Start(settings, gated), "privacy");
+		var old = Privacy.Current;
+		Privacy.Update(old with { DesktopIcons = new(true, true, false) });
+		Check(!controller.IsFrom(owner) && !controller.Start(settings, gated), "privacy close and block");
+		Privacy.Update(old);
+		Check(controller.Start(settings, source), "hide");
+		owner.Hide();
+		Check(!controller.IsFrom(owner), "owner hidden");
+		owner.Close();
+	}
+}
