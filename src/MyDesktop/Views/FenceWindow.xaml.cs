@@ -83,6 +83,7 @@ internal partial class FenceWindow : Window
 	// 系统亚克力与液态玻璃共用同一层级，一次只启用一个背景窗口。
 	NativeBackdrop? _backdrop;
 	bool _glassFailed;
+	bool _acrylicFailed;
 	RECT _glassRect;
 	bool _folderExisted;
 	// 映射分区里进入的子文件夹；为空时显示映射的文件夹本身
@@ -653,6 +654,7 @@ internal partial class FenceWindow : Window
 		bool right = !(lengthwiseOnly && vertical) && x >= rect.Right - border;
 		bool top = !(lengthwiseOnly && !vertical) && y < rect.Top + border;
 		bool bottom = !(lengthwiseOnly && !vertical) && y >= rect.Bottom - border;
+		bool allowCorner = !lengthwiseOnly;
 		// 标题栏那一侧贴着屏幕边缘时，那条边不当作调整大小的边：鼠标顶到屏幕边缘时要点得到标题栏和标签
 		// （原来这几个像素是调整大小的区域，实测）；贴着屏幕边缘本来也拉不出去，要调大小拖另外几条边
 		var info = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
@@ -665,15 +667,22 @@ internal partial class FenceWindow : Window
 					top &= rect.Top > screen.Top;
 					break;
 				case RollEdge.Bottom:
+					allowCorner &= rect.Bottom < screen.Bottom;
 					bottom &= rect.Bottom < screen.Bottom;
 					break;
 				case RollEdge.Left:
 					left &= rect.Left > screen.Left;
 					break;
 				case RollEdge.Right:
+					allowCorner &= rect.Right < screen.Right;
 					right &= rect.Right < screen.Right;
 					break;
 			}
+		}
+		if (allowCorner && !left && !top && InBottomRightGrip(rect, x, y, ScaleFactor, Radius,
+				_scroller?.ComputedVerticalScrollBarVisibility == Visibility.Visible))
+		{
+			return HTBOTTOMRIGHT;
 		}
 		if (top)
 		{
@@ -684,6 +693,31 @@ internal partial class FenceWindow : Window
 			return left ? HTBOTTOMLEFT : right ? HTBOTTOMRIGHT : HTBOTTOM;
 		}
 		return left ? HTLEFT : right ? HTRIGHT : 0;
+	}
+
+	// 分层窗口只有非透明像素能收到命中测试。大圆角的 5 × 5 DIP 交点可能全透明，
+	// 沿两条边及可见圆弧向内延伸，保留滚动条和中部的单向缩放区域。
+	internal static bool InBottomRightGrip(RECT rect, int x, int y, double scale, double radius, bool scrolling)
+	{
+		int dx = rect.Right - x, dy = rect.Bottom - y;
+		double r = Math.Min(radius * scale, Math.Min(rect.Width, rect.Height) * 0.5);
+		int border = (int)Math.Ceiling(ResizeBorderDip * scale);
+		double reach = Math.Min(Math.Min(rect.Width, rect.Height) * 0.4, Math.Max(17 * scale, r * 0.55 + border));
+		if (dx <= 0 || dy <= 0 || dx > reach || dy > reach)
+		{
+			return false;
+		}
+		if (dx <= border || dy <= border)
+		{
+			return true;
+		}
+		if (scrolling && dx <= Math.Ceiling(10 * scale))
+		{
+			return false;
+		}
+		double a = Math.Max(0, r - dx), b = Math.Max(0, r - dy);
+		double inner = Math.Max(0, r - border - 2 * scale);
+		return dx + dy <= 17 * scale || a * a + b * b > inner * inner;
 	}
 
 	sealed class SnapLines
@@ -2243,9 +2277,10 @@ internal partial class FenceWindow : Window
 
 	public bool UsesGlass => BackgroundKind == BackgroundEffect.LiquidGlass && Settings.HardwareAcceleration && !_glassFailed && !_manager.GlassSuppressed;
 
-	public bool UsesBlur => BackgroundKind == BackgroundEffect.Blur || BackgroundKind == BackgroundEffect.LiquidGlass && !UsesGlass && !_manager.GlassSuppressed;
+	public bool UsesBlur => BackgroundKind == BackgroundEffect.Blur || BackgroundKind == BackgroundEffect.Acrylic && _acrylicFailed
+			|| BackgroundKind == BackgroundEffect.LiquidGlass && !UsesGlass && !_manager.GlassSuppressed;
 
-	bool UsesAcrylic => BackgroundKind == BackgroundEffect.Acrylic;
+	bool UsesAcrylic => BackgroundKind == BackgroundEffect.Acrylic && !_acrylicFailed;
 
 	/// <summary>
 	/// 分区的圆角。用系统亚克力时只能取 DWM 窗口圆角的三档：直角、小圆角 4、圆角 8，分区的背景、边框跟着取同样的值，和亚克力对齐。
@@ -2258,6 +2293,10 @@ internal partial class FenceWindow : Window
 		if (_hwnd == IntPtr.Zero)
 		{
 			return;
+		}
+		if (BackgroundKind != BackgroundEffect.Acrylic)
+		{
+			_acrylicFailed = false;
 		}
 		if (BackgroundKind != BackgroundEffect.LiquidGlass || !Settings.HardwareAcceleration)
 		{
@@ -2272,8 +2311,19 @@ internal partial class FenceWindow : Window
 		}
 		if (UsesAcrylic)
 		{
-			_backdrop ??= new AcrylicBackdrop();
-			((AcrylicBackdrop)_backdrop).SetCorner(Radius <= 0 ? DWMWCP_DONOTROUND : Radius <= 4 ? DWMWCP_ROUNDSMALL : DWMWCP_ROUND);
+			try
+			{
+				_backdrop ??= new AcrylicBackdrop();
+				((AcrylicBackdrop)_backdrop).SetCorner(Radius <= 0 ? DWMWCP_DONOTROUND : Radius <= 4 ? DWMWCP_ROUNDSMALL : DWMWCP_ROUND);
+			}
+			catch (Exception ex)
+			{
+				Log.Warn("创建亚克力背景失败，改用毛玻璃", ex);
+				_acrylicFailed = true;
+				_backdrop?.Dispose();
+				_backdrop = null;
+				Frame.CornerRadius = new CornerRadius(Radius);
+			}
 		}
 		else if (UsesGlass && _backdrop == null)
 		{
@@ -4561,7 +4611,7 @@ internal partial class FenceWindow : Window
 			}
 			else if (UsesGlass && WallpaperBlur.HasLiveWallpaper())
 			{
-				appearance.Add(new(_manager.Glass.WindowCaptureFailed ? L.GlassChooseSource : L.GlassConnect,
+				appearance.Add(new(_manager.Glass.CaptureFailure != null ? L.GlassChooseSource : L.GlassConnect,
 						() => GlassStudio.OfferWallpaper(_manager, this, null, true)));
 			}
 			if (Model.GlassMaterial != null)
@@ -4914,6 +4964,7 @@ internal partial class FenceWindow : Window
 	void ApplyPasswordLock()
 	{
 		bool locked = IsLockedAway;
+		ApplyTabBackground();
 		if (locked && UsesGlass)
 		{
 			_manager.Glass.Stop();

@@ -23,6 +23,7 @@ internal sealed class GlassLive : IDisposable
 	GlassSource? _checkedSource;
 	bool _live;
 	public GlassFeedStatus Status { get; private set; }
+	public GlassCaptureStage Stage { get; private set; }
 
 	public GlassLive(GlassDevice device) => _device = device;
 
@@ -33,7 +34,11 @@ internal sealed class GlassLive : IDisposable
 		{
 			if (GetWindowThreadProcessId(hwnd, out uint process) != 0 && GetWindowRect(hwnd, out var r) && r.Width > 0 && r.Height > 0)
 			{
-				result.Add(new(hwnd, false, r.Left, r.Top, r.Width, r.Height, process, false));
+				var root = GetAncestor(hwnd, GA_ROOT);
+				if (root != 0 && process != Environment.ProcessId)
+				{
+					result.Add(new(hwnd, false, r.Left, r.Top, r.Width, r.Height, process, false) { Embedded = root != hwnd });
+				}
 			}
 		}
 		EnumDisplayMonitors(0, 0, (nint monitor, nint _, ref RECT r, nint _) =>
@@ -70,6 +75,30 @@ internal sealed class GlassLive : IDisposable
 			}
 		}
 		return best;
+	}
+
+	// 只有唯一相交的显示器可以作为确认对话框中的建议。跨屏来源由用户自己选定。
+	internal static GlassSource? DisplayFor(GlassSource wallpaper, IEnumerable<GlassSource> choices)
+	{
+		if (wallpaper.Monitor)
+		{
+			return null;
+		}
+		var area = new RECT(wallpaper.Left, wallpaper.Top, wallpaper.Left + wallpaper.Width, wallpaper.Top + wallpaper.Height);
+		GlassSource? match = null;
+		foreach (var screen in choices)
+		{
+			if (!screen.Monitor || !area.IntersectsWith(new RECT(screen.Left, screen.Top, screen.Left + screen.Width, screen.Top + screen.Height)))
+			{
+				continue;
+			}
+			if (match != null)
+			{
+				return null;
+			}
+			match = screen;
+		}
+		return match;
 	}
 
 	bool CoversGlass(GlassSource source, IEnumerable<GlassFrame> frames, out bool inUse)
@@ -130,6 +159,7 @@ internal sealed class GlassLive : IDisposable
 
 	public bool Tick(GlassSource? source, IEnumerable<GlassFrame> frames, bool pause)
 	{
+		Stage = GlassCaptureStage.Source;
 		long now = Environment.TickCount64;
 		bool wasLive = _live;
 		_live = false;
@@ -151,6 +181,10 @@ internal sealed class GlassLive : IDisposable
 				throw new InvalidOperationException("取景来源或桌面会话已变化");
 			}
 		}
+		if (source.Embedded)
+		{
+			throw new InvalidOperationException("嵌入式壁纸不能直接作为独立窗口取景");
+		}
 		bool blocked = CoversGlass(source, frames, out bool visible);
 		if (!visible || blocked)
 		{
@@ -166,12 +200,14 @@ internal sealed class GlassLive : IDisposable
 		else if (source.Monitor)
 		{
 			bool ready = _capture.Ready;
+			Stage = GlassCaptureStage.Exclusion;
 			_capture.SetExclusions(_own.ToArray());
 			if (ready && !_capture.Ready)
 			{
 				_started = now;
 			}
 		}
+		Stage = _capture.Ready ? GlassCaptureStage.Frame : GlassCaptureStage.FirstFrame;
 		bool fresh = _capture.Update();
 		if (!_capture.Ready && now - _started > 5000)
 		{

@@ -130,6 +130,10 @@ internal static class GlassChecks
 		}
 		var final = timeline.Resolve(startTick * 2, out bool remaining);
 		Require(!remaining && final.Motion.Capsule == timeline.Motion.Capsule && final.Motion.Travel.Z == 0, "标签与扫光按时间推进并自动停止");
+		var movingGlass = gpu.Readback(frame with { Motion = new GlassMotionFrame { Travel = new(-10, 5, 0, 0) } });
+		int middle = 4 * (frame.Width * (frame.Height / 2) + frame.Width / 2 - 10);
+		Require(still.AsSpan(middle, 80).SequenceEqual(movingGlass.AsSpan(middle, 80)) && !still.SequenceEqual(movingGlass),
+				"拖动惯性改变曲面，中央壁纸保持在原坐标");
 		var states = new Dictionary<string, GlassMotionFrame>
 		{
 			["光源扫过"] = new() { Travel = new(0, 0, 0.5f, 0), Elastic = new(0, 0, 0, 1) },

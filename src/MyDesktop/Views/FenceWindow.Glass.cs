@@ -40,6 +40,7 @@ internal partial class FenceWindow
 	{
 		_darkGlassText = darkText;
 		GlassAccents = UsesGlass && Material.Accent != 0;
+		Resources["FenceTabHover"] = Resources["FenceHover"];
 		if (!GlassAccents)
 		{
 			return;
@@ -58,6 +59,7 @@ internal partial class FenceWindow
 			brush.Freeze();
 			return brush;
 		}
+		Resources["FenceTabHover"] = Sheen(16);
 		Resources["FenceHover"] = Sheen(37);
 		Resources["FenceSelected"] = Sheen(60);
 		Resources["FenceSelectedBorder"] = Sheen(118);
@@ -110,6 +112,7 @@ internal partial class FenceWindow
 		// 避免目标处的 WPF 选中底色提前跳过去。在底色过厚或不能绘制玻璃时保留普通选中提示。
 		bool animated = UsesGlass && !Settings.PrivacyMode && Material.Tab > 0 && Material.Shine > 0 && (Model.Opacity ?? Settings.DefaultOpacity) <= 0.7;
 		Resources["ActiveTabBackground"] = animated ? Brushes.Transparent : Resources["FenceSelected"];
+		Resources["GlassSelectionStrength"] = UsesGlass && !Settings.PrivacyMode && !IsLockedAway ? Material.Glow * 0.01 : 0.0;
 	}
 
 	void AdoptTabGlass(FenceWindow current)
@@ -234,7 +237,7 @@ internal partial class FenceWindow
 		_lastTick = now;
 		var m = Material;
 		var q = Quality;
-		var rect = _glassRect;
+		var rect = _glassRect.Inflate(-_glassPadding);
 		if (now >= _nextEnvironment)
 		{
 			_nextEnvironment = now + Stopwatch.Frequency / 4;
@@ -389,12 +392,29 @@ internal partial class FenceWindow
 		return new Vector4(point, age, strength * 0.012f * MathF.Exp(-age * (1 + Material.Decay * 0.045f)));
 	}
 
+	internal static Color IconTintFor(ImageSource icon) => IconTints.GetValue(icon, static key => new(Privacy.ThemeColor(key))).Value;
+
+	internal static Image? VisibleIcon(ListBoxItem container)
+	{
+		// 展开完整名称后普通内容被隐藏，图标改由展开层的另一个 Image 显示。
+		if (container.DataContext is not FenceItem { IsInFlight: false })
+		{
+			return null;
+		}
+		if (ItemOps.FindChild<Image>(container, "IconImage") is { IsVisible: true, Opacity: > 0 } normal)
+		{
+			return normal;
+		}
+		string name = container.Tag as string == "List" ? "ExpandedListIcon" : "ExpandedIcon";
+		return container.Template?.FindName(name, container) is Image { IsVisible: true, Opacity: > 0 } expanded ? expanded : null;
+	}
+
 	Vector4 IconSpot(RECT rect)
 	{
 		_iconColor = default;
 		if (IsLockedAway || Settings.PrivacyMode || !IsMouseOver || Material.Glow == 0 || Mouse.DirectlyOver is not DependencyObject source
 				|| ItemsControl.ContainerFromElement(ItemsList, source) is not ListBoxItem { DataContext: FenceItem { Icon: { } icon } } container
-				|| ItemOps.FindChild<Image>(container, "IconImage") is not { IsVisible: true, Opacity: > 0 } image)
+				|| VisibleIcon(container) is not { } image || Privacy.GetIconsHidden(image))
 		{
 			return default;
 		}
@@ -403,7 +423,7 @@ internal partial class FenceWindow
 		{
 			return default;
 		}
-		var c = IconTints.GetValue(icon, static key => new(Privacy.ThemeColor(key))).Value;
+		var c = IconTintFor(icon);
 		_iconColor = new Vector4(c.R, c.G, c.B, 255) / 255;
 		float size = Math.Max(24 * (float)ScaleFactor, r.Width);
 		return new Vector4((r.Left + r.Right) * 0.5f - rect.Left, (r.Top + r.Bottom) * 0.5f - rect.Top, size, Material.Glow * 0.01f);

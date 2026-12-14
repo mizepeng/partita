@@ -258,7 +258,8 @@ float4 Pixel(float4 position : SV_Position) : SV_Target
 	displacement *= 1 + sCompress * 0.014 * fromEdge;
 	float center = saturate(1 - dot(normPos, normPos));
 	displacement -= local * (sMagnify * 0.002 * slope + sCenterZoom * 0.004 * center * center);
-	displacement -= pull * (1 - 0.65 * slope);
+	// 仅让曲面随拖动发生形变，玻璃中央仍对齐壁纸的屏幕坐标。
+	displacement -= pull * (0.35 * slope);
 	float2 uv = uv0 + displacement * pixel;
 	float2 delta = displacement * pixel * dispersion;
 	float3 color = blurred(uv, (softness + sEdgeBlur * slope) * scale);

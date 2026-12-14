@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Windows.Threading;
 using MyDesktop.Core;
 using MyDesktop.Native;
+using MyDesktop.Models;
 using MyDesktop.Views;
 
 namespace MyDesktop.Services;
@@ -19,7 +20,13 @@ internal sealed class GlassRenderer
 	GlassFeedStatus _status;
 	public event Action? StatusChanged;
 	public bool WallpaperOffered { get; set; }
-	public bool WindowCaptureFailed { get; private set; }
+	Failure? _failure;
+	internal sealed record Failure(GlassCaptureStage Stage, int Code, bool Window);
+	public Failure? CaptureFailure
+	{
+		get { lock (_gate) { return _failure; } }
+	}
+
 	[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
 	struct PowerStatus
 	{
@@ -56,13 +63,13 @@ internal sealed class GlassRenderer
 	{
 		lock (_gate)
 		{
+			_failure = null;
 			if (source != null && _frames.Count == 0)
 			{
 				_source = null;
 				SetStatus(GlassFeedStatus.Unavailable);
 				return;
 			}
-			WindowCaptureFailed = false;
 			_source = source;
 			SetStatus(source == null ? GlassFeedStatus.Off : GlassFeedStatus.Starting);
 			_signal?.Set();
@@ -136,6 +143,41 @@ internal sealed class GlassRenderer
 			while (true)
 			{
 				_signal!.WaitOne(delay);
+				GlassQuality? performance;
+				bool fullscreen;
+				lock (_gate)
+				{
+					if (_frames.Count == 0)
+					{
+						return;
+					}
+					performance = _frames.First().Value.Quality;
+					fullscreen = _frames.Values.All(v => v.Motion.State.Z != 0);
+				}
+				gpu ??= new GlassDevice();
+				feed ??= new GlassLive(gpu);
+				if (Environment.TickCount64 >= powerCheck)
+				{
+					saving = GetSystemPowerStatus(out var power) && power.Saver != 0;
+					powerCheck = Environment.TickCount64 + 2000;
+				}
+				bool pause = fullscreen && performance?.Fullscreen == 2 || saving && performance?.Saver == 2;
+				int fps = performance?.Fps ?? 60;
+				if (fullscreen && performance?.Fullscreen == 1 || saving && performance?.Saver == 1)
+				{
+					fps = 15;
+				}
+				double interval = fps == 0 ? 0 : 1000.0 / fps;
+				if (fps == 0 && !pause && NativeMethods.DwmFlush() < 0)
+				{
+					interval = 16;
+				}
+				if (last != 0 && Stopwatch.GetElapsedTime(last).TotalMilliseconds < interval)
+				{
+					Thread.Sleep(Math.Max(0, (int)(interval - Stopwatch.GetElapsedTime(last).TotalMilliseconds)));
+				}
+				last = Stopwatch.GetTimestamp();
+				// 等待刷新期间分区可能已移动。临绘制时再取最新的坐标和授权状态，避免落后一帧。
 				GlassSource? source;
 				snapshot.Clear();
 				lock (_gate)
@@ -158,31 +200,6 @@ internal sealed class GlassRenderer
 						surfaces.Remove(window);
 					}
 				}
-				gpu ??= new GlassDevice();
-				feed ??= new GlassLive(gpu);
-				var performance = snapshot.First().Value.Quality;
-				if (Environment.TickCount64 >= powerCheck)
-				{
-					saving = GetSystemPowerStatus(out var power) && power.Saver != 0;
-					powerCheck = Environment.TickCount64 + 2000;
-				}
-				bool fullscreen = snapshot.Values.All(v => v.Motion.State.Z != 0);
-				bool pause = fullscreen && performance?.Fullscreen == 2 || saving && performance?.Saver == 2;
-				int fps = performance?.Fps ?? 60;
-				if (fullscreen && performance?.Fullscreen == 1 || saving && performance?.Saver == 1)
-				{
-					fps = 15;
-				}
-				double interval = fps == 0 ? 0 : 1000.0 / fps;
-				if (fps == 0 && !pause && NativeMethods.DwmFlush() < 0)
-				{
-					interval = 16;
-				}
-				if (last != 0 && Stopwatch.GetElapsedTime(last).TotalMilliseconds < interval)
-				{
-					Thread.Sleep(Math.Max(0, (int)(interval - Stopwatch.GetElapsedTime(last).TotalMilliseconds)));
-				}
-				last = Stopwatch.GetTimestamp();
 				bool fresh;
 				try
 				{
@@ -204,12 +221,14 @@ internal sealed class GlassRenderer
 				catch (Exception ex)
 				{
 					feed.Dispose();
-					Log.Warn("实时取景已停止，改用壁纸或透明反光", ex);
+					var stage = ex.Data[nameof(GlassCaptureStage)] is GlassCaptureStage step ? step : feed.Stage;
+					string kind = source is { Monitor: true } ? "显示器" : "窗口";
+					Log.Warn($"实时取景已停止，来源={kind}，阶段={stage}，返回值=0x{ex.HResult:X8}，尺寸={source?.Width}×{source?.Height}，HDR={source?.Hdr}", ex);
 					lock (_gate)
 					{
 						if (ReferenceEquals(_source, source))
 						{
-							WindowCaptureFailed = source is { Monitor: false };
+							_failure = new Failure(stage, ex.HResult, source is { Monitor: false });
 							_source = null;
 							SetStatus(GlassFeedStatus.Unavailable);
 						}

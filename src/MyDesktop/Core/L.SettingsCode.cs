@@ -120,12 +120,8 @@ internal static partial class L
 					+ "wallpapers."),
 			Models.BackgroundEffect.LiquidGlass => T("默认折射静态壁纸。实时取景请在液态玻璃设置中单独开启。关闭硬件加速或渲染不可用时回到毛玻璃。",
 					"Uses static wallpaper by default. Enable live capture in the glass editor. Falls back to frosted glass without GPU rendering."),
-			Models.BackgroundEffect.Acrylic => T("由系统实时模糊，动态壁纸、视频壁纸也能透出来；用的是系统未公开的功能，可能有显示问题，以后的 Windows 版本也可能失效；"
-					+ "圆角只有直角、小圆角、圆角三档。系统关掉透明效果或开着节电模式时没有模糊",
-					"Windows blurs what's behind in real time, including animated and video wallpapers. It relies on an undocumented Windows feature, so it may have display "
-					+ "issues "
-					+ "or stop working in future versions of Windows. Only three corner options are available. There's no blur when transparency effects are off or energy saver "
-					+ "is on."),
+			Models.BackgroundEffect.Acrylic => T("系统实时模糊背景，支持动态壁纸。圆角有三档。系统关闭透明效果或开启节电时可能不显示模糊。",
+					"Windows blurs the background in real time, including live wallpapers. Three corner sizes are available. Energy saver or disabled transparency may remove the blur."),
 		};
 	}
 
