@@ -207,6 +207,13 @@
 										<TextBlock x:Name="PreviewSeerStatus" Margin="10,0,0,0" VerticalAlignment="Center" FontSize="12" Opacity="0.65" />
 									</StackPanel>
 								</RadioButton>
+								<RadioButton x:Name="PreviewPulseRadio" Margin="0,0,0,6" GroupName="PreviewTool" Click="PreviewTool_Click">
+									<DockPanel>
+										<TextBlock Text="{x:Static core:L.PreviewPulse}" />
+										<TextBlock x:Name="PreviewPulseStatus" Style="{StaticResource Hint}" Margin="10,0,0,0" VerticalAlignment="Center" />
+									</DockPanel>
+								</RadioButton>
+								<TextBlock x:Name="PreviewPulseHint" Style="{StaticResource Hint}" Margin="24,0,0,8" Visibility="Collapsed" />
 								<RadioButton x:Name="PreviewCustomRadio" GroupName="PreviewTool" Content="{x:Static core:L.PreviewCustom}" Click="PreviewTool_Click" />
 							</StackPanel>
 							<StackPanel x:Name="PreviewCustomPanel" Margin="24,10,0,0" Visibility="Collapsed">

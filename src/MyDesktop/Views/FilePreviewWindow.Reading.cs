@@ -31,59 +31,6 @@ internal partial class FilePreviewWindow
 		PreviewKind.Information => "\uE946",
 	};
 
-	PreviewEntry[] _entries = [];
-	bool _bySize;
-	bool _descending;
-
-	void ShowEntries(PreviewEntry[] rows)
-	{
-		if (rows.Length == 0)
-		{
-			ShowNotice(L.FilePreviewEmpty);
-			return;
-		}
-		_entries = rows;
-		Sorting.Visibility = Tools.Visibility = Entries.Visibility = Visibility.Visible;
-		SortSize.Visibility = rows.Any(e => e.Size.HasValue) ? Visibility.Visible : Visibility.Collapsed;
-		SortEntries(false, true);
-	}
-
-	void SortEntries(bool bySize, bool first = false)
-	{
-		_descending = first || bySize != _bySize ? bySize : !_descending;
-		_bySize = bySize;
-		string arrow = _descending ? " ↓" : " ↑";
-		SortName.Content = L.FilePreviewByName + (bySize ? "" : arrow);
-		SortSize.Content = L.FilePreviewBySize + (bySize ? arrow : "");
-		SortName.SetResourceReference(BackgroundProperty, bySize ? "Group" : "Selection");
-		SortSize.SetResourceReference(BackgroundProperty, bySize ? "Selection" : "Group");
-		var ordered = _entries.OrderByDescending(e => e.Folder);
-		if (bySize)
-		{
-			ordered = _descending ? ordered.ThenByDescending(e => e.Size) : ordered.ThenBy(e => e.Size);
-		}
-		ordered = !bySize && _descending
-				? ordered.ThenByDescending(e => e.Name, StringComparer.CurrentCultureIgnoreCase)
-				: ordered.ThenBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase);
-		Entries.ItemsSource = ordered.Select(e => new
-		{
-			e.Name,
-			Detail = e.Folder ? L.FilePreviewFolder : e.Size is long size ? FenceItem.FormatSize(size) : "",
-			Glyph = Glyph(e.Folder ? PreviewKind.Folder : Path.GetExtension(e.Name).ToLowerInvariant() switch
-			{
-				".jpg" or ".jpeg" or ".png" or ".bmp" or ".gif" or ".webp" or ".svg" => PreviewKind.Image,
-				".pdf" => PreviewKind.Pdf,
-				".zip" or ".7z" or ".rar" or ".tar" => PreviewKind.Archive,
-				".pptx" or ".odp" => PreviewKind.Slides,
-				".csv" or ".tsv" or ".xlsx" or ".ods" => PreviewKind.Spreadsheet,
-				".mp3" or ".wav" or ".flac" => PreviewKind.Audio,
-				".mkv" or ".mp4" or ".mov" => PreviewKind.Video,
-				_ => PreviewKind.Document,
-			}),
-		}).ToArray();
-		Entries.ScrollIntoView(Entries.Items[0]);
-	}
-
 	void SwitchRaw(bool raw)
 	{
 		if (_rawMode == raw || _reading == null || _item == null)

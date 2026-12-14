@@ -45,12 +45,18 @@ internal partial class FilePreviewWindow : Window
 		_showHidden = settings.ShowHiddenFiles;
 		InitializeComponent();
 		ApplyAppearance();
-		LocationChanged += (_, _) => UpdateWallpaperPosition();
+		LocationChanged += (_, _) => PositionBackdrop();
+		IsVisibleChanged += (_, _) => PositionBackdrop();
+		StateChanged += (_, _) => PositionBackdrop();
+		Activated += (_, _) => PositionBackdrop();
+		MouseMove += (_, e) => UpdateGlassPointer(e.GetPosition(this));
+		MouseLeave += (_, _) => UpdateGlassPointer(null);
 		ToggleSide.Click += (_, _) =>
 		{
 			_sideWanted = !_sideWanted;
 			UpdateSidebar();
 		};
+		Entries.AddHandler(Mouse.MouseUpEvent, new MouseButtonEventHandler(EntryClick), true);
 		SortName.Click += (_, _) => SortEntries(false);
 		SortSize.Click += (_, _) => SortEntries(true);
 		Formatted.Click += (_, _) => SwitchRaw(false);
@@ -81,7 +87,7 @@ internal partial class FilePreviewWindow : Window
 		SizeChanged += (_, _) =>
 		{
 			UpdateLayoutMode();
-			UpdateWallpaperPosition();
+			PositionBackdrop();
 			UpdateScale();
 		};
 		ContentArea.SizeChanged += (_, _) => UpdateClip();
@@ -319,8 +325,8 @@ internal partial class FilePreviewWindow : Window
 			case PreviewKind.Archive:
 			case PreviewKind.Folder:
 				var rows = result.Entries ?? [];
-				Status.Text = Join(L.FilePreviewCount(rows.Length), note);
 				ShowEntries(rows);
+				Status.Text = Join(L.FilePreviewCount(Entries.Items.Count), note);
 				break;
 			case PreviewKind.Document:
 			case PreviewKind.Spreadsheet:
@@ -563,6 +569,14 @@ internal partial class FilePreviewWindow : Window
 			return;
 		}
 		e.Handled = true;
+		if (Entries.IsVisible && e.Key == Key.Enter && Entries.SelectedItem is Listing entry)
+		{
+			if (!e.IsRepeat)
+			{
+				ToggleEntry(entry);
+			}
+			return;
+		}
 		if (Entries.IsVisible && e.Key is Key.Up or Key.Down or Key.PageUp or Key.PageDown or Key.Home or Key.End)
 		{
 			var index = Entries.SelectedIndex;
@@ -615,6 +629,7 @@ internal partial class FilePreviewWindow : Window
 	protected override void OnClosed(EventArgs e)
 	{
 		_closed = true;
+		ReleaseBackdrop();
 		_timer.Stop();
 		_request?.Cancel();
 		_request?.Dispose();

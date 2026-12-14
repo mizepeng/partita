@@ -122,10 +122,10 @@ internal static partial class PreviewTests
 		string config = Local("sample.json");
 		var options = new (string, PreviewProvider)[]
 		{
-			("6", PreviewProvider.BuiltIn), ("\"Pulse\"", PreviewProvider.BuiltIn), ("\"pulse\"", PreviewProvider.BuiltIn),
-			("0", PreviewProvider.None), ("1", PreviewProvider.Auto), ("2", PreviewProvider.QuickLook), ("3", PreviewProvider.PowerToysPeek),
+			("6", PreviewProvider.Pulse), ("\"Pulse\"", PreviewProvider.Pulse), ("\"pulse\"", PreviewProvider.Pulse),
+			("7", PreviewProvider.BuiltIn), ("0", PreviewProvider.None), ("1", PreviewProvider.Auto), ("2", PreviewProvider.QuickLook), ("3", PreviewProvider.PowerToysPeek),
 			("4", PreviewProvider.Seer), ("5", PreviewProvider.Custom), ("99", PreviewProvider.None), ("\"Later\"", PreviewProvider.None),
-			("\"None\",\"UseBuiltInPreview\":true", PreviewProvider.BuiltIn),
+			("\"None\",\"UseBuiltInPreview\":true", PreviewProvider.BuiltIn), ("\"None\",\"UsePulsePreview\":true", PreviewProvider.Pulse),
 		};
 		foreach (var (value, expected) in options)
 		{
@@ -135,7 +135,8 @@ internal static partial class PreviewTests
 			SettingsStore.SaveTo(settings, config);
 			Check(SettingsStore.ReadFrom(config).PreviewTool == expected, "roundtrip " + value);
 			using var doc = JsonDocument.Parse(File.ReadAllText(config));
-			Check(doc.RootElement.GetProperty("PreviewTool").GetString() == (expected == PreviewProvider.BuiltIn ? "None" : expected.ToString()), "compat");
+			string stored = expected is PreviewProvider.BuiltIn or PreviewProvider.Pulse ? "None" : expected.ToString();
+			Check(doc.RootElement.GetProperty("PreviewTool").GetString() == stored, "compat");
 		}
 		Check(FilePreview.BuildCustomArgs("--test \"{path}\"", @"C:\a b\文件.txt") == "--test \"C:\\a b\\文件.txt\"", "custom quote");
 		Check(FilePreview.BuildCustomArgs("--test", @"C:\目录\") == "--test \"C:\\目录\\\\\"", "custom trailing slash");
@@ -311,6 +312,7 @@ internal static partial class PreviewTests
 		MoreArchives();
 		Pdf();
 		await MediaSamples();
+		Archive("tree.zip", ("中文/子目录/a.txt", "test"), ("中文/", ""), ("中文/子目录/b.txt", "more text"), ("照片\\img.jpg", "photo"), ("z.txt", "end"));
 		Archive("names.zip", ("中文/abc.txt", "test"), ("../outside.txt", "must stay in zip"));
 		Archive("doc.docx", ("word/document.xml", "<doc><p><pStyle val='Heading1'/><t>格律正文</t></p><p><blip embed='fig'/></p></doc>"),
 				("word/_rels/document.xml.rels", "<links><Relationship Id='fig' Target='media/figure.png'/></links>"));
@@ -421,7 +423,10 @@ internal static partial class PreviewTests
 		var settings = new AppSettings { PreviewTool = PreviewProvider.BuiltIn };
 		var manager = new FenceManager(settings);
 		settings.DefaultColor = "#16212B";
-		var model = new FenceSettings { Title = "Zone", IsPortal = true, FolderPath = _root, Color = "#F0FAFE", Opacity = 0.92, Border = true };
+		var model = new FenceSettings
+		{
+			Title = "Zone", IsPortal = true, FolderPath = _root, Color = "#F0FAFE", Opacity = 0.92, Border = true, Background = BackgroundEffect.Translucent,
+		};
 		var fence = new FenceWindow(manager, model) { Width = 600, Height = 320 };
 		fence.Show();
 		fence.Activate();
@@ -448,6 +453,7 @@ internal static partial class PreviewTests
 		}
 		File.AppendAllText(report, $"zone {watch.ElapsedMilliseconds}ms {body.Text.Length}\n");
 		Check(body.Text.Contains("格律") && list.SelectedItem == test, "zone content");
+		Check(preview.Backdrop == null && !preview.UsesBlur, "zone overrides global material");
 		Check(SystemParameters.HighContrast || preview.Resources["Ink"] is SolidColorBrush ink && ink.Color.R < 90, "use zone appearance");
 		model.PasswordLocked = true;
 		await Task.Delay(350);

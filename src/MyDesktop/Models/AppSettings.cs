@@ -42,7 +42,7 @@ public enum PreviewProvider
 	PowerToysPeek = 3,
 	Seer = 4,
 	Custom = 5,
-	// 旧开发版曾使用 6，保留该编号给迁移逻辑。
+	Pulse = 6,
 	BuiltIn = 7,
 }
 
@@ -597,23 +597,26 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 	[JsonIgnore]
 	public PreviewProvider PreviewTool
 	{
-		get => _previewTool == PreviewProvider.None && _useBuiltInPreview ? PreviewProvider.BuiltIn : _previewTool;
+		get => _previewTool != PreviewProvider.None ? _previewTool :
+				_useBuiltInPreview ? PreviewProvider.BuiltIn : _usePulsePreview ? PreviewProvider.Pulse : PreviewProvider.None;
 		set
 		{
 			_previewTool = value;
 			_useBuiltInPreview = value == PreviewProvider.BuiltIn;
+			_usePulsePreview = value == PreviewProvider.Pulse;
 		}
 	}
 
 	PreviewProvider _previewTool = PreviewProvider.Auto;
 	bool _useBuiltInPreview;
+	bool _usePulsePreview;
 
-	// 旧版不能识别新增的枚举名称。将内置预览保存成关闭和独立标记，回退时仍能读出整份配置。
+	// 旧版不能识别新增的枚举名称。将内置预览和 Pulse 保存成关闭和各自的独立标记，回退时仍能读出整份配置。
 	[JsonPropertyName(nameof(PreviewTool))]
 	[JsonConverter(typeof(PreviewProviderConverter))]
 	public PreviewProvider StoredPreviewTool
 	{
-		get => PreviewTool == PreviewProvider.BuiltIn ? PreviewProvider.None : PreviewTool;
+		get => PreviewTool is PreviewProvider.BuiltIn or PreviewProvider.Pulse ? PreviewProvider.None : PreviewTool;
 		set => _previewTool = value;
 	}
 
@@ -622,6 +625,13 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 	{
 		get => PreviewTool == PreviewProvider.BuiltIn;
 		set => _useBuiltInPreview = value;
+	}
+
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+	public bool UsePulsePreview
+	{
+		get => PreviewTool == PreviewProvider.Pulse;
+		set => _usePulsePreview = value;
 	}
 
 	/// <summary>

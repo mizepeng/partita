@@ -45,9 +45,11 @@
 	- `FenceWindow`、`DesktopLayerWindow` 和 `DesktopMouseWatcher` 通过 `FenceManager` 进入 `PreviewController`。钩子查选区快照。内置和自动不受外部工具两秒缓存过期影响，不注册全局空格。桌面速览、重命名、菜单和输入框优先。
 	- `PreviewSource` 按当前视图排列，排除虚拟对象，单选浏览来源列表，多选只浏览已选项。`FilePreviewWindow` 管理浮层、缩放、翻页与键盘。密码锁、隐私打码、隐藏来源或失焦时收起。只在主动收起且仍有前台时恢复原焦点。
 	- `Core/Preview` 通过同一可执行程序的 `--preview-worker` 模式解析文件，不启动桌面应用。按需启动并在会话结束时退出。命名管道传递受限的文本、清单和像素。媒体在普通权限主窗口内用 WPF 播放。系统归档工具只列目录。
-	- 预览窗口的 `Appearance`、`Navigation`、`Reading` 分别处理来源外观、目录与缩略图、阅读和表格。主图和缩略图复用解析进程，依次发送请求。Office 包内图片只在工作进程解码。液态玻璃只复用配色、圆角与高光，预览不申请桌面取景。
+	- 预览窗口的 `Appearance`、`Navigation`、`Reading` 分别处理来源外观、目录与缩略图、阅读和表格。主图和缩略图复用解析进程，依次发送请求。Office 包内图片只在工作进程解码。压缩包清单由 `Entries` 按层级组织。
+	- `FilePreviewWindow` 的原生背景只跟随预览 HWND，不加入桌面分区的层级序列。复用 `AcrylicBackdrop`、`GlassBackdrop`，液态玻璃通过独立合成器按材质、静态壁纸和指针渲染，不接入分区实时取景。
 	- `Core/FilePreview` 继续通过 QuickLook 管道、Peek 多路径命令、Seer 单路径或自定义参数传递选区。`Core/PeekPreview` 只跟踪自己启动的实例，同选区再按关闭，慢启动保留最新请求。
-	- `AppSettings.PreviewTool` 的运行时内置值以旧版能读的 `None` 加 `UseBuiltInPreview` 保存。旧开发版值由 `PreviewProviderConverter` 单独迁移，避免整份配置因单个枚举值失效。
+	- 手动选择 Pulse 时仅向已连接的 `src/PulsePreview` 配套插件发送一个有效路径，由宿主的 Workbench 接口打开独立浮层。插件不参与自动选择，不用定位文件或模拟快捷键。
+	- `AppSettings.PreviewTool` 的内置和 Pulse 选项分别以 `None` 加 `UseBuiltInPreview` 或 `UsePulsePreview` 保存，兼容旧设置。
 ## 桌面右键菜单
 签名的外部位置稀疏包 `MyDesktop.DesktopMenu`（`ShellExtension/AppxManifest.xml`）加进程外 COM：系统以包身份按需启动 `MyDesktop.exe --shell-extension`（`Core/DesktopMenuServer`，实现 IExplorerCommand）。程序启动时注册扩展包（`Core/DesktopMenuPackage`，注册记录在 `%LOCALAPPDATA%\MyDesktop\desktop-menu-package.txt`），注册失败时退回写当前用户注册表的静态菜单（`Core/DesktopMenu`）。设置里关掉菜单时后台注销扩展包要好几秒，菜单服务弹出菜单前都向主程序查询状态（`AppCommands.EncodeState`），关掉了就立即隐藏。
 - 映射文件夹（`--map-folder <文件夹>…`）和用文件夹新建智能分区（`--smart-folder <文件夹>…`）：同一个扩展包在文件夹上注册一个「MyDesktop」子菜单，下面是「映射到桌面分区」「用这个文件夹新建智能分区」（`DesktopMenuServer.FolderMenuCommand`，第二个 CLSID；只登记一个命令，因为同一个包提供多个命令时 Files 等文件管理器会收进没有图标的分组），安装包在「发送到」里建快捷方式「MyDesktop 映射分区」「MyDesktop 智能分区」（参数只有 `--map-folder`、`--smart-folder`，资源管理器把选中项追加在后面）；商店版没有「发送到」：MSIX 清单放不了这类快捷方式，程序自己建的话卸载时清不掉，文件夹右键菜单已有同样的两个命令（Max 2026-12-07 定不补）。已有实例时用 `WM_COPYDATA` 把「数据目录 + 文件夹」发给托盘窗口（`AppCommands.SendFolders`，`MapFolderData`、`SmartFolderData` 区分两种，各实例只收数据目录相同的）；没有实例时菜单服务经资源管理器带参数启动主程序，不继承包身份。新分区放在空位、名字用文件夹名，已映射过的定位到那个分区并提示（`FenceManager.MapFoldersAsync`）。智能分区逐个弹出条件对话框，来源文件夹填好、名称用文件夹名（`FenceManager.CreateSmartFencesFor`）。桌面右键菜单的 MyDesktop 子菜单里「新建智能分区…」是运行时生成的子命令（`AppCommand.NewSmartFence`），不用改清单。扩展包版本跟程序版本走，同一版本的清单变了时系统拒绝原地更新（见 `DesktopMenuPackage.Register`），测试包要先注销旧包才看得到新菜单项。
