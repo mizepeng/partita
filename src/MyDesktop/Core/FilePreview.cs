@@ -9,10 +9,10 @@ using MyDesktop.Views;
 
 namespace MyDesktop.Core;
 
-internal sealed record DetectedPreviewTool(PreviewProvider Provider, string Name, bool Installed, bool Running, string? ExePath, string StatusText);
+internal sealed record DetectedPreviewTool(PreviewProvider Provider, string Name, bool Installed, bool Running, string? ExePath, string StatusText, string? SetupHint = null);
 
 /// <summary>
-/// 空格键预览文件（#32）：自动检测本机常见的第三方文件预览工具（QuickLook、PowerToys Peek、Seer），
+/// 空格键预览文件（#32、#40）：检测第三方预览工具和 Pulse 配套插件，
 /// 同时只激活一个；按空格时直接把选中文件的路径传给它，不依赖资源管理器的桌面选区，桌面分区和映射分区都有效。
 /// </summary>
 internal static class FilePreview
@@ -24,7 +24,7 @@ internal static class FilePreview
 	static int _installCheckQueued;
 	static volatile HookAvailability? _hook;
 
-	sealed record InstallPaths(string? QuickLook, string? Peek, string? Seer);
+	sealed record InstallPaths(string? QuickLook, string? Peek, string? Seer, string? Pulse);
 
 	sealed class HookAvailability(PreviewProvider provider, string? customPath)
 	{
@@ -50,7 +50,7 @@ internal static class FilePreview
 		InstallPaths installed;
 		lock (DetectGate)
 		{
-			installed = _installed = new(FindQuickLook(), FindPowerToysPeek(), FindSeer());
+			installed = _installed = new(FindQuickLook(), FindPowerToysPeek(), FindSeer(), FindPulse());
 			Volatile.Write(ref _nextInstallCheck, Environment.TickCount64 + 60000);
 		}
 		QueueHookRefresh(_hook, allowInstallCheck: false);
@@ -81,10 +81,13 @@ internal static class FilePreview
 		});
 	}
 
-	public static IReadOnlyList<DetectedPreviewTool> DetectAll(bool refresh = false) =>
-		DetectAll(refresh ? RefreshInstallPaths() : _installed ?? RefreshInstallPaths());
+	public static IReadOnlyList<DetectedPreviewTool> DetectAll(bool refresh = false)
+	{
+		var installed = refresh ? RefreshInstallPaths() : _installed ?? RefreshInstallPaths();
+		return [.. DetectAutomaticTools(installed), DetectPulse(installed.Pulse)];
+	}
 
-	static DetectedPreviewTool[] DetectAll(InstallPaths? installed)
+	static DetectedPreviewTool[] DetectAutomaticTools(InstallPaths? installed)
 	{
 		var quickLook = DetectQuickLook(installed?.QuickLook);
 		var peek = installed?.Peek;
@@ -95,7 +98,7 @@ internal static class FilePreview
 
 	public static DetectedPreviewTool? ResolveAuto(IReadOnlyList<DetectedPreviewTool> detected)
 	{
-		// 优先正在运行的常驻工具，其次按常见安装顺序挑选已安装的
+		// Pulse 需要用户明确选择，不改变已有工具的自动选择顺序。
 		return detected.FirstOrDefault(t => t.Provider == PreviewProvider.QuickLook && t.Running)
 				?? detected.FirstOrDefault(t => t.Provider == PreviewProvider.Seer && t.Running && t.Installed)
 				?? detected.FirstOrDefault(t => t.Provider == PreviewProvider.PowerToysPeek && t.Installed)
@@ -179,7 +182,7 @@ internal static class FilePreview
 					{
 						bool available = IsHookAvailable(monitor.Provider, monitor.CustomPath, _installed);
 						monitor.RecordResult(available);
-						if (!available && checkInstall && monitor.Provider != PreviewProvider.Custom)
+						if (!available && checkInstall && monitor.Provider is not (PreviewProvider.Custom or PreviewProvider.Pulse))
 						{
 							ScheduleInstallCheck();
 						}
@@ -211,6 +214,7 @@ internal static class FilePreview
 	{
 		PreviewProvider.None => false,
 		PreviewProvider.Custom => File.Exists(customPath),
+		PreviewProvider.Pulse => PulsePreview.IsReady,
 		PreviewProvider.PowerToysPeek => File.Exists(installed?.Peek),
 		PreviewProvider.QuickLook => File.Exists(installed?.QuickLook) || DetectQuickLook(null).Running,
 		PreviewProvider.Seer => File.Exists(installed?.Seer) || DetectSeer(null).Installed,
@@ -244,7 +248,7 @@ internal static class FilePreview
 
 	static DetectedPreviewTool? ResolveForPreview(PreviewProvider provider)
 	{
-		var tool = Resolve(provider, DetectAll(_installed));
+		var tool = Resolve(provider, DetectAutomaticTools(_installed));
 		if (tool == null)
 		{
 			ScheduleInstallCheck();
@@ -266,6 +270,17 @@ internal static class FilePreview
 		if (paths.Count == 0)
 		{
 			return false;
+		}
+		// Pulse 插件随宿主加载和退出，只有找到插件窗口时才能接收预览请求。
+		if (settings.PreviewTool == PreviewProvider.Pulse)
+		{
+			bool ready = PulsePreview.IsReady;
+			UpdateHookAvailability(PreviewProvider.Pulse, null, ready);
+			if (ready)
+			{
+				PulsePreview.Enqueue(paths[0]);
+			}
+			return ready;
 		}
 		var tool = settings.PreviewTool == PreviewProvider.Custom ? null : ResolveForPreview(settings.PreviewTool);
 		var target = tool?.Provider ?? (settings.PreviewTool == PreviewProvider.Custom ? PreviewProvider.Custom : PreviewProvider.None);
@@ -381,6 +396,44 @@ internal static class FilePreview
 		bool installed = exe != null;
 		string status = running ? L.PreviewToolRunning : exe != null ? L.PreviewToolInstalled : L.PreviewToolNotFound;
 		return new DetectedPreviewTool(PreviewProvider.Seer, "Seer", installed, running, exe, status);
+	}
+
+	static string? FindPulse()
+	{
+		// 安装器允许自定义目录，运行时的 pulse.exe 则在 AppRuntime 下随版本切换。
+		return FindInUninstall("Pulse", "pulse.exe") ?? FindAppPath("pulse.exe") ?? FindExistingFile(
+				Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Pulse", "pulse.exe"),
+				Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Pulse", "pulse.exe"));
+	}
+
+	static DetectedPreviewTool DetectPulse(string? installedPath)
+	{
+		var (_, processExe) = FindRunningProcess("pulse");
+		bool ready = PulsePreview.IsReady;
+		bool running = ready || IsPulseFileManager(processExe);
+		string? exe = IsPulseFileManager(installedPath) ? installedPath : running ? processExe : null;
+		// 检测到程序即可预选。空格预览仍只发给已连接的插件，不能把程序路径当作预览入口。
+		bool installed = running || exe != null;
+		string status = ready ? L.PreviewPulseReady : running ? L.PreviewPulseDisconnected : installed ? L.PreviewToolInstalledNotRunning : L.PreviewToolNotFound;
+		return new DetectedPreviewTool(PreviewProvider.Pulse, L.PreviewPulse, installed, running, exe, status, installed && !ready ? L.PreviewPulseSetup : null);
+	}
+
+	static bool IsPulseFileManager(string? path)
+	{
+		if (!File.Exists(path))
+		{
+			return false;
+		}
+		try
+		{
+			var version = FileVersionInfo.GetVersionInfo(path);
+			return version.ProductName == "Pulse" && version.CompanyName == "Pulse Project";
+		}
+		catch (Exception)
+		{
+			// 程序正好退出或更新时可能已经读不到旧文件。
+			return false;
+		}
 	}
 
 	static (bool Running, string? ExePath) FindRunningProcess(string processName)
@@ -510,7 +563,7 @@ internal static class FilePreview
 			return;
 		}
 		// 管道连接失败时重新检测一次，处理选定工具后进程刚退出或安装路径已改变的情况。
-		var tool = DetectAll(refresh: true).First(t => t.Provider == PreviewProvider.QuickLook);
+		var tool = DetectQuickLook(RefreshInstallPaths().QuickLook);
 		if (!tool.Running && tool.ExePath is string exePath)
 		{
 			Launch(exePath, string.Empty, Path.GetDirectoryName(exePath)!);

@@ -42,6 +42,7 @@ public enum PreviewProvider
 	PowerToysPeek = 3,
 	Seer = 4,
 	Custom = 5,
+	Pulse = 6,
 }
 
 public enum IconSizeMode
