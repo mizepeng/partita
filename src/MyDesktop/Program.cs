@@ -8,6 +8,12 @@ internal static class Program
 	[STAThread]
 	static void Main(string[] args)
 	{
+		if (args.FirstOrDefault() == PreviewWorker.Argument)
+		{
+			// 预览进程不参与单实例、守护、桌面接管或用户配置初始化。
+			PreviewWorker.Run(args);
+			return;
+		}
 		if (args.FirstOrDefault() == PeekPreview.LaunchArgument)
 		{
 			if (args is [_, var request, var exe, .. var paths] && paths.Length > 0 && Guid.TryParseExact(request, "N", out var id))

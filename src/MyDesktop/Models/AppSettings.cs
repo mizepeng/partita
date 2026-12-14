@@ -32,7 +32,7 @@ public enum OverlayMode
 }
 
 /// <summary>
-/// 选中图标后按空格键调用的第三方预览工具（同时只能启用一个）。
+/// 选中图标后按空格键使用的预览工具（同时只能启用一个）。
 /// </summary>
 public enum PreviewProvider
 {
@@ -42,7 +42,8 @@ public enum PreviewProvider
 	PowerToysPeek = 3,
 	Seer = 4,
 	Custom = 5,
-	Pulse = 6,
+	// 旧开发版曾使用 6，保留该编号给迁移逻辑。
+	BuiltIn = 7,
 }
 
 public enum IconSizeMode
@@ -581,9 +582,37 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 	public double FenceRelockSeconds { get; set; } = 3;
 
 	/// <summary>
-	/// 空格预览文件使用的第三方工具；默认自动选择本机检测到的已安装工具（同时只能启用一个）。
+	/// 空格预览文件时只使用一种工具。自动模式优先第三方，其次使用内置预览。
 	/// </summary>
-	public PreviewProvider PreviewTool { get; set; } = PreviewProvider.Auto;
+	[JsonIgnore]
+	public PreviewProvider PreviewTool
+	{
+		get => _previewTool == PreviewProvider.None && _useBuiltInPreview ? PreviewProvider.BuiltIn : _previewTool;
+		set
+		{
+			_previewTool = value;
+			_useBuiltInPreview = value == PreviewProvider.BuiltIn;
+		}
+	}
+
+	PreviewProvider _previewTool = PreviewProvider.Auto;
+	bool _useBuiltInPreview;
+
+	// 旧版不能识别新增的枚举名称。将内置预览保存成关闭和独立标记，回退时仍能读出整份配置。
+	[JsonPropertyName(nameof(PreviewTool))]
+	[JsonConverter(typeof(PreviewProviderConverter))]
+	public PreviewProvider StoredPreviewTool
+	{
+		get => PreviewTool == PreviewProvider.BuiltIn ? PreviewProvider.None : PreviewTool;
+		set => _previewTool = value;
+	}
+
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+	public bool UseBuiltInPreview
+	{
+		get => PreviewTool == PreviewProvider.BuiltIn;
+		set => _useBuiltInPreview = value;
+	}
 
 	/// <summary>
 	/// 自定义预览工具的可执行文件路径（PreviewTool 为 Custom 时使用）。

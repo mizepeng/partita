@@ -216,29 +216,48 @@ internal partial class SettingsWindow : Window
 		// 快捷键被其他程序占用时，打开设置就能看到提示
 		ApplyHotkey();
 		ApplyPrivacyHotkey();
-		LoadPreviewSettings(refresh: false);
+		LoadPreviewSettings();
 		_loading = false;
 	}
 
+	int _previewScan;
+
 	async Task RefreshPreviewToolsAsync()
 	{
-		var detected = await Task.Run(() => FilePreview.DetectAll(refresh: true));
-		ApplyPreviewToolStates(detected);
-		_manager.ApplyMouseHookSettings();
+		int scan = ++_previewScan;
+		try
+		{
+			var detected = await Task.Run(() => FilePreview.DetectAll(refresh: true));
+			if (scan == _previewScan && IsLoaded)
+			{
+				ApplyPreviewToolStates(detected);
+				_manager.ApplyMouseHookSettings();
+			}
+		}
+		catch (Exception ex)
+		{
+			Log.Warn("重新检测预览工具失败", ex);
+		}
 	}
 
-	void LoadPreviewSettings(bool refresh)
+	void LoadPreviewSettings()
 	{
-		var detected = FilePreview.DetectAll(refresh);
-		ApplyPreviewToolStates(detected);
+		if (IsLoaded)
+		{
+			_ = RefreshPreviewToolsAsync();
+		}
+		else
+		{
+			PreviewQuickLookRadio.IsEnabled = PreviewPeekRadio.IsEnabled = PreviewSeerRadio.IsEnabled = false;
+		}
 		bool prevLoading = _loading;
 		_loading = true;
 		PreviewNoneRadio.IsChecked = Settings.PreviewTool == PreviewProvider.None;
 		PreviewAutoRadio.IsChecked = Settings.PreviewTool == PreviewProvider.Auto;
+		PreviewBuiltInRadio.IsChecked = Settings.PreviewTool == PreviewProvider.BuiltIn;
 		PreviewQuickLookRadio.IsChecked = Settings.PreviewTool == PreviewProvider.QuickLook;
 		PreviewPeekRadio.IsChecked = Settings.PreviewTool == PreviewProvider.PowerToysPeek;
 		PreviewSeerRadio.IsChecked = Settings.PreviewTool == PreviewProvider.Seer;
-		PreviewPulseRadio.IsChecked = Settings.PreviewTool == PreviewProvider.Pulse;
 		PreviewCustomRadio.IsChecked = Settings.PreviewTool == PreviewProvider.Custom;
 		CustomPreviewPathBox.Text = Settings.CustomPreviewPath ?? string.Empty;
 		CustomPreviewArgsBox.Text = Settings.CustomPreviewArgs;
@@ -249,19 +268,10 @@ internal partial class SettingsWindow : Window
 	void ApplyPreviewToolStates(IReadOnlyList<DetectedPreviewTool> detected)
 	{
 		var auto = FilePreview.ResolveAuto(detected);
-		PreviewAutoStatus.Text = auto != null ? L.PreviewAutoCurrent(auto.Name, auto.StatusText) : L.PreviewAutoNone;
+		PreviewAutoStatus.Text = auto != null ? L.PreviewAutoCurrent(auto.Name, auto.StatusText) : L.PreviewAutoCurrent(L.BuiltInPreview, L.PreviewIncluded);
 		ApplyToolRadioState(PreviewQuickLookRadio, PreviewQuickLookStatus, detected.First(t => t.Provider == PreviewProvider.QuickLook), PreviewProvider.QuickLook);
 		ApplyToolRadioState(PreviewPeekRadio, PreviewPeekStatus, detected.First(t => t.Provider == PreviewProvider.PowerToysPeek), PreviewProvider.PowerToysPeek);
 		ApplyToolRadioState(PreviewSeerRadio, PreviewSeerStatus, detected.First(t => t.Provider == PreviewProvider.Seer), PreviewProvider.Seer);
-		var pulse = detected.First(t => t.Provider == PreviewProvider.Pulse);
-		ApplyToolRadioState(PreviewPulseRadio, PreviewPulseStatus, pulse, PreviewProvider.Pulse);
-		PreviewPulseHint.Text = pulse.SetupHint ?? string.Empty;
-		UpdatePulseHint();
-	}
-
-	void UpdatePulseHint()
-	{
-		PreviewPulseHint.Visibility = Settings.PreviewTool == PreviewProvider.Pulse && PreviewPulseHint.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 	}
 
 	void ApplyToolRadioState(RadioButton radio, TextBlock status, DetectedPreviewTool tool, PreviewProvider provider)
@@ -282,15 +292,14 @@ internal partial class SettingsWindow : Window
 		{
 			_ when ReferenceEquals(sender, PreviewNoneRadio) => PreviewProvider.None,
 			_ when ReferenceEquals(sender, PreviewAutoRadio) => PreviewProvider.Auto,
+			_ when ReferenceEquals(sender, PreviewBuiltInRadio) => PreviewProvider.BuiltIn,
 			_ when ReferenceEquals(sender, PreviewQuickLookRadio) => PreviewProvider.QuickLook,
 			_ when ReferenceEquals(sender, PreviewPeekRadio) => PreviewProvider.PowerToysPeek,
 			_ when ReferenceEquals(sender, PreviewSeerRadio) => PreviewProvider.Seer,
-			_ when ReferenceEquals(sender, PreviewPulseRadio) => PreviewProvider.Pulse,
 			_ when ReferenceEquals(sender, PreviewCustomRadio) => PreviewProvider.Custom,
 			_ => Settings.PreviewTool,
 		};
 		PreviewCustomPanel.Visibility = Settings.PreviewTool == PreviewProvider.Custom ? Visibility.Visible : Visibility.Collapsed;
-		UpdatePulseHint();
 		_manager.ApplyMouseHookSettings();
 		_manager.SaveSoon();
 	}
@@ -352,6 +361,7 @@ internal partial class SettingsWindow : Window
 
 	protected override void OnClosed(EventArgs e)
 	{
+		_previewScan++;
 		SaveRules();
 		base.OnClosed(e);
 		if (_restart)

@@ -1,0 +1,7 @@
+<Project>
+	<!-- 只在测试构建注入测试入口。禁用右键菜单的打包和签名。 -->
+	<Target Name="PackDesktopMenu" />
+	<ItemGroup>
+		<Compile Include="$(MSBuildThisFileDirectory)PreviewTests.cs" />
+	</ItemGroup>
+</Project>

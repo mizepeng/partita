@@ -12,7 +12,9 @@ internal static partial class L
 	// 文件预览
 	public static string PreviewAutoCurrent(string name, string status) => T($"当前：{name}（{status}）", $"Current: {name} ({status})");
 
-	public static string PreviewAutoNone => T("未检测到已安装的预览工具", "No preview tool found");
+	public static string BuiltInPreview => T("格律内置预览", "Partita Preview");
+
+	public static string PreviewIncluded => T("无需安装", "Built in");
 
 	public static string PreviewToolInstalled => T("已安装", "Installed");
 
@@ -23,15 +25,6 @@ internal static partial class L
 	public static string PreviewToolRunningStore => T("运行中（商店版可能受沙盒限制）", "Running (the Store version may be limited by its sandbox)");
 
 	public static string PreviewToolInstalledNotRunning => T("已安装（未运行）", "Installed (not running)");
-
-	public static string PreviewPulse => T("Pulse", "Pulse");
-
-	public static string PreviewPulseReady => T("预览已就绪", "Ready to preview");
-
-	public static string PreviewPulseDisconnected => T("运行中（预览插件未连接）", "Running (preview extension not connected)");
-
-	public static string PreviewPulseSetup => T("首次使用时，请在 Pulse 中导入并启用「格律预览」插件，然后重启 Pulse。预览时请保持 Pulse 运行。",
-			"To set up previews, import and enable Partita Preview in Pulse, then restart Pulse. Keep Pulse running to preview files.");
 
 	public static string PickPreviewProgram => T("选择预览程序", "Choose a preview program");
 
