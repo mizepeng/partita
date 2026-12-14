@@ -10,7 +10,7 @@ internal enum GlassFeedStatus
 	Off, Starting, Running, Partial, Occluded, Checking, Unavailable, Stopped, Paused,
 }
 
-internal readonly record struct GlassCoverage(int Total, int Covered, int Unknown, int Waiting)
+internal readonly record struct GlassCoverage(int Total, int Covered, int Unknown, int Waiting, int Partial = 0)
 {
 	public int Active => Total - Covered - Unknown - Waiting;
 	public GlassFeedStatus PausedStatus => Total == 0 ? GlassFeedStatus.Paused
@@ -18,7 +18,7 @@ internal readonly record struct GlassCoverage(int Total, int Covered, int Unknow
 }
 
 /// <summary>
-/// 逐个前景分区检查获准显示器内的实际采样区。窗口从上至下遍历，越过某个分区后不再给它添加遮挡。
+/// 逐个前景分区检查获准范围内的实际采样区。窗口从上至下遍历，越过某个分区后不再给它添加遮挡。
 /// 渲染线程独占，不缓存外部窗口标题、路径或画面。
 /// </summary>
 internal sealed class GlassOcclusion(Action<string>? log = null)
@@ -44,6 +44,8 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 	sealed class Zone
 	{
 		public RECT Area;
+		public nint Backdrop;
+		public GlassTiles Tiles = new();
 		public bool Seen;
 		public bool Unknown;
 		public bool Overlay;
@@ -56,8 +58,11 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 	Dictionary<nint, Zone> _zones = [];
 	Dictionary<nint, Zone> _reuse = [];
 	readonly HashSet<nint> _visited = [];
+	readonly HashSet<nint> _tabs = [];
 	readonly List<nint> _own = [];
+	readonly List<nint> _visible = [];
 	readonly List<nint> _overlays = [];
+	readonly List<RECT> _copies = [];
 	RECT _screen;
 	bool _complete;
 	long _lastLog;
@@ -65,6 +70,7 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 	uint _lastBlocker;
 
 	public List<nint> Own => _own;
+	public List<nint> Visible => _visible;
 	public List<nint> Overlays => _overlays;
 	public int Count => _zones.Count;
 	public static long Clock => Stopwatch.GetElapsedTime(0).Ticks;
@@ -109,6 +115,8 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 	internal void Begin(GlassSource source, IEnumerable<GlassFrame> frames)
 	{
 		_screen = new RECT(source.Left, source.Top, source.Left + source.Width, source.Top + source.Height);
+		_tabs.Clear();
+		_visible.Clear();
 		_own.Clear();
 		_overlays.Clear();
 		_visited.Clear();
@@ -128,8 +136,32 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 			{
 				continue;
 			}
-			var zone = _reuse.GetValueOrDefault(f.Fence) ?? new Zone { Held = true };
+			if (f.TabWindows != null)
+			{
+				_tabs.UnionWith(f.TabWindows);
+			}
+			var zone = _reuse.GetValueOrDefault(f.Fence);
+			if (zone == null)
+			{
+				zone = new Zone { Held = true };
+				// 只在同组、同一原生背景和同一采样区交接时继承等待状态。新前景仍要重新检查层级。
+				if (f.Backdrop != 0 && f.TabWindows != null)
+				{
+					foreach (var handle in f.TabWindows)
+					{
+						if (_reuse.TryGetValue(handle, out var old) && old.Backdrop == f.Backdrop && old.Area.Equals(area))
+						{
+							zone.Tiles = old.Tiles;
+							zone.Held = old.Held;
+							zone.ResumeAfter = old.ResumeAfter;
+							break;
+						}
+					}
+				}
+			}
+			zone.Backdrop = f.Backdrop;
 			zone.Area = area;
+			zone.Tiles.Begin(area);
 			zone.Seen = zone.Unknown = zone.Overlay = zone.Blocked = false;
 			zone.Blocker = 0;
 			_zones[f.Fence] = zone;
@@ -137,9 +169,19 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 		_reuse.Clear();
 	}
 
+	// 预先排除同组隐藏窗口，不把它们当成正在显示的分区。
+	internal void HiddenWindow(nint hwnd)
+	{
+		if (_tabs.Contains(hwnd))
+		{
+			_own.Add(hwnd);
+		}
+	}
+
 	internal void OwnWindow(nint hwnd, bool visible)
 	{
 		_own.Add(hwnd);
+		_visible.Add(hwnd);
 		if (_zones.TryGetValue(hwnd, out var zone))
 		{
 			zone.Seen = true;
@@ -147,7 +189,7 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 		}
 	}
 
-	internal void Obstacle(nint hwnd, uint process, RECT bounds, bool overlay, bool uncertain, nint region = 0, RECT origin = default)
+	internal void Obstacle(nint hwnd, uint process, RECT bounds, bool overlay, bool uncertain, nint region = 0, RECT origin = default, bool solid = true)
 	{
 		if (!bounds.IntersectsWith(_screen))
 		{
@@ -180,7 +222,8 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 			}
 			else
 			{
-				z.Blocked = true;
+				// 半透明、异形和信息不完整的窗口继续保护整个相交分区。
+				z.Blocked = !solid || region != 0 || !z.Tiles.Subtract(bounds);
 			}
 		}
 		if (candidate)
@@ -191,9 +234,10 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 
 	internal void Complete(bool valid)
 	{
+		_visible.Sort();
 		_own.Sort();
 		_overlays.Sort();
-		_complete = valid && _own.Count != 0;
+		_complete = valid && _visible.Count != 0;
 	}
 
 	static bool IsCloaked(nint hwnd) => DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out int value, sizeof(int)) == 0 && value != 0;
@@ -219,6 +263,11 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 				window = GetWindow(hwnd, GW_HWNDNEXT);
 				if (!IsWindowVisible(hwnd) || IsIconic(hwnd))
 				{
+					// 只接纳遍历中仍存在且仍归本进程所有的窗口，防止拆分、关闭或句柄复用引入外部窗口。
+					if (_tabs.Contains(hwnd) && GetWindowThreadProcessId(hwnd, out uint owner) != 0 && owner == Environment.ProcessId)
+					{
+						HiddenWindow(hwnd);
+					}
 					continue;
 				}
 				bool known = GetWindowThreadProcessId(hwnd, out uint pid) != 0;
@@ -232,7 +281,7 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 					OwnWindow(hwnd, !anchor || !IsCloaked(hwnd));
 					continue;
 				}
-				if (remaining == 0 || known && pid == explorer && GetClassName(hwnd) is "Progman" or "WorkerW")
+				if (remaining == 0 || !source.Monitor && hwnd == source.Handle || known && pid == explorer && GetClassName(hwnd) is "Progman" or "WorkerW")
 				{
 					continue;
 				}
@@ -246,7 +295,7 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 				if (!gotRect && !gotFrame)
 				{
 					// 已消失或位于其他屏幕的窗口不影响本屏。仍可见但位置未知时尝试从会话排除。
-					if (IsWindow(hwnd) && IsWindowVisible(hwnd) && MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) == source.Handle)
+					if (IsWindow(hwnd) && IsWindowVisible(hwnd) && (!source.Monitor || MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) == source.Handle))
 					{
 						Obstacle(hwnd, pid, _screen, true, true);
 					}
@@ -274,7 +323,7 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 				}
 				// 鼠标穿透不等于视觉透明。此类覆盖层必须从本次捕获中确认排除后才放行。
 				bool overlay = layered && (style & WS_EX_TRANSPARENT) != 0;
-				Obstacle(hwnd, pid, bounds, overlay, !known, shape > EmptyRegion ? region : 0, rect);
+				Obstacle(hwnd, pid, bounds, overlay, !known, shape > EmptyRegion ? region : 0, rect, !layered);
 			}
 			Complete(window == 0);
 		}
@@ -287,9 +336,24 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 		}
 	}
 
+	public List<RECT> Copies(bool overlaysExcluded)
+	{
+		_copies.Clear();
+		foreach (var z in _zones.Values)
+		{
+			if (_complete && z.Seen && !z.Blocked && !z.Unknown && (!z.Overlay || overlaysExcluded))
+			{
+				z.Tiles.CopyAreas(_copies);
+			}
+		}
+		return _copies;
+	}
+
+	public RECT[]? Regions(nint fence) => _zones.TryGetValue(fence, out var z) ? z.Tiles.Visible : null;
+
 	public GlassCoverage Finish(bool overlaysExcluded, long now, long frameTime)
 	{
-		int covered = 0, unknown = 0, waiting = 0;
+		int covered = 0, unknown = 0, waiting = 0, partial = 0;
 		uint blocker = 0;
 		foreach (var z in _zones.Values)
 		{
@@ -310,20 +374,26 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 					z.ResumeAfter = now;
 					z.Held = false;
 				}
-				if (frameTime < z.ResumeAfter)
+				z.Tiles.Resolve(now, frameTime);
+				if (frameTime < z.ResumeAfter || z.Tiles.Visible.Length == 0)
 				{
 					waiting++;
 				}
+				else if (z.Tiles.Visible.Length != 1 || !z.Area.Equals(z.Tiles.Visible[0]))
+				{
+					partial++;
+				}
 				continue;
 			}
+			z.Tiles.Hold();
 			blocker = blocker == 0 ? z.Blocker : blocker;
 		}
-		var result = new GlassCoverage(Count, covered, unknown, waiting);
+		var result = new GlassCoverage(Count, covered, unknown, waiting, partial);
 		if ((result != _logged || blocker != _lastBlocker) && Environment.TickCount64 - _lastLog >= 1000)
 		{
 			if (covered + unknown + _logged.Covered + _logged.Unknown > 0)
 			{
-				log?.Invoke($"显示器取景检查：分区 {Count}，遮挡 {covered}，待核实 {unknown}，首个关联进程 {blocker}");
+				log?.Invoke($"取景检查：分区 {Count}，遮挡 {covered}，局部 {partial}，待核实 {unknown}，首个关联进程 {blocker}");
 			}
 			_lastLog = Environment.TickCount64;
 			_logged = result;
@@ -333,5 +403,127 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 	}
 
 	public bool Allows(nint fence, long frameTime) =>
-			_zones.TryGetValue(fence, out var zone) && !zone.Held && frameTime >= zone.ResumeAfter;
+			_zones.TryGetValue(fence, out var zone) && !zone.Held && frameTime >= zone.ResumeAfter && zone.Tiles.Visible.Length != 0;
+}
+
+/// <summary>
+/// 将取景区裁成不重叠的可见矩形。只保留几何信息，复杂度超过上限时保守地暂停本区。
+/// 遮挡变化后，队列里的旧帧只能使用从当时到现在一直露出的交集。
+/// </summary>
+internal sealed class GlassTiles
+{
+	const int Limit = 12;
+	readonly List<RECT> _parts = [];
+	readonly List<(long Until, RECT[] Parts)> _history = [];
+	readonly List<RECT> _scratch = [];
+	RECT[] _last = [];
+	public RECT[] Visible { get; private set; } = [];
+
+	public void Begin(RECT area)
+	{
+		_parts.Clear();
+		_parts.Add(area);
+	}
+
+	public void Hold()
+	{
+		_history.Clear();
+		Visible = _last = [];
+	}
+
+	public bool Subtract(RECT cut)
+	{
+		for (int i = _parts.Count - 1; i >= 0; i--)
+		{
+			var a = _parts[i];
+			if (!a.IntersectsWith(cut))
+			{
+				continue;
+			}
+			_parts.RemoveAt(i);
+			int top = Math.Max(a.Top, cut.Top), bottom = Math.Min(a.Bottom, cut.Bottom);
+			if (top > a.Top)
+			{
+				_parts.Add(new(a.Left, a.Top, a.Right, top));
+			}
+			if (bottom < a.Bottom)
+			{
+				_parts.Add(new(a.Left, bottom, a.Right, a.Bottom));
+			}
+			if (cut.Left > a.Left)
+			{
+				_parts.Add(new(a.Left, top, cut.Left, bottom));
+			}
+			if (cut.Right < a.Right)
+			{
+				_parts.Add(new(cut.Right, top, a.Right, bottom));
+			}
+			if (_parts.Count > Limit)
+			{
+				_parts.Clear();
+				return false;
+			}
+		}
+		return _parts.Count > 0;
+	}
+
+	static bool Same(List<RECT> parts, RECT[] snapshot) => MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(parts))
+			.SequenceEqual(MemoryMarshal.AsBytes(snapshot.AsSpan()));
+
+	public void Resolve(long now, long frameTime)
+	{
+		while (_history.Count != 0 && _history[0].Until <= frameTime)
+		{
+			_history.RemoveAt(0);
+		}
+		if (!Same(_parts, _last))
+		{
+			if (_last.Length != 0 && frameTime < now)
+			{
+				// 旧帧长期停留时不无限累积历史。合并为全区等待，收到新帧后自动解开。
+				if (_history.Count >= 4)
+				{
+					_history.Clear();
+					_history.Add((now, []));
+				}
+				else
+				{
+					_history.Add((now, _last));
+				}
+			}
+			_last = _parts.ToArray();
+		}
+		if (_history.Count == 0)
+		{
+			Visible = _last;
+			return;
+		}
+		foreach (var prior in _history)
+		{
+			_scratch.Clear();
+			foreach (var a in _parts)
+			{
+				foreach (var b in prior.Parts)
+				{
+					if (a.IntersectsWith(b))
+					{
+						if (_scratch.Count == Limit)
+						{
+							Visible = [];
+							return;
+						}
+						_scratch.Add(new(Math.Max(a.Left, b.Left), Math.Max(a.Top, b.Top), Math.Min(a.Right, b.Right), Math.Min(a.Bottom, b.Bottom)));
+					}
+				}
+			}
+			_parts.Clear();
+			_parts.AddRange(_scratch);
+		}
+		if (!Same(_parts, Visible))
+		{
+			Visible = _parts.ToArray();
+		}
+	}
+
+	public void CopyAreas(List<RECT> destination) => destination.AddRange(_parts);
 }

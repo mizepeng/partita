@@ -52,6 +52,8 @@ internal static class GlassChecks
 		var leftScene = gpu.Readback(scene);
 		var rightScene = gpu.Readback(scene with { Left = 320 });
 		Require(!leftScene.SequenceEqual(rightScene), "流动样图在物理位置改变后重新取样");
+		var ice = GlassStyle.Presets[10];
+		Require(ice.Tint == 0 && ice.Ice > 0 && GlassStyle.Presets[9].Tint > 0 && GlassStyle.Match(ice) == 10, "冰晶取消默认染色，保留冰纹和独立染色预设");
 		var styles = GlassStyle.Presets.Distinct().ToArray();
 		var signatures = new HashSet<string>();
 		foreach (var style in styles)
@@ -163,6 +165,69 @@ internal static class GlassChecks
 			}
 		}
 		Require(still.SequenceEqual(gpu.Readback(frame)), "撤销动效后恢复静止像素");
+		VerifyClickWaves(gpu);
+	}
+
+	static void VerifyClickWaves(GlassDevice gpu)
+	{
+		var tick = System.Diagnostics.Stopwatch.Frequency;
+		long At(int ms) => tick + tick * ms / 1000;
+		var center = new Vector2(160, 140);
+		var style = GlassStyle.Standard;
+		var clicks = new GlassRipples().Press(center, tick);
+		var flat = new GlassFrame(0, 0, 320, 280, 18, 1, 0.85f, 2, 0.08f, 1, 0, 0, 0, []) { Style = style };
+		var wave = flat with { Transition = new GlassTransition { Clicks = clicks } };
+		var quiet = gpu.Readback(flat);
+		var initial = wave.Resolve(tick, out bool started);
+		var end = wave.Resolve(At(1500), out bool running);
+		Require(started && !running && quiet.SequenceEqual(gpu.Readback(initial)) && quiet.SequenceEqual(gpu.Readback(end)),
+				"点击从静止起势，结束时停止调度并逐像素恢复");
+
+		// 测量透明背景上反光与暗部的分布。直接检查着色器输出，不把波速公式复制到测试中。
+		(double Radius, double Peak) Profile(int ms)
+		{
+			var pixels = gpu.Readback(wave.Resolve(At(ms), out _));
+			double sum = 0, moment = 0, peak = 0;
+			for (int y = 16; y < flat.Height - 16; y++)
+			{
+				for (int x = 16; x < flat.Width - 16; x++)
+				{
+					int offset = (y * flat.Width + x) * 4;
+					int weight = Math.Abs(pixels[offset + 3] - quiet[offset + 3]);
+					sum += weight;
+					moment += weight * Vector2.Distance(new Vector2(x + 0.5f, y + 0.5f), center);
+					peak = Math.Max(peak, weight);
+				}
+			}
+			return (moment / Math.Max(sum, 1), peak);
+		}
+
+		var a = Profile(90);
+		var b = Profile(250);
+		var c = Profile(410);
+		Require(a.Radius > 5 && b.Radius > a.Radius && c.Radius > b.Radius && b.Radius - a.Radius > c.Radius - b.Radius
+				&& a.Peak > b.Peak && b.Peak > c.Peak && c.Peak > 0, "无取景时点击水波仍可见，向外减速并逐渐衰减");
+		var second = wave with { Transition = new GlassTransition { Clicks = clicks.Press(center + new Vector2(56, 0), At(130)) } };
+		var old = wave.Resolve(At(130), out _);
+		var overlap = second.Resolve(At(220), out _);
+		Require(gpu.Readback(old).SequenceEqual(gpu.Readback(second.Resolve(At(130), out _))) && overlap.Motion.PreviousRipple.W > 0
+				&& !gpu.Readback(overlap).SequenceEqual(gpu.Readback(overlap with { Motion = overlap.Motion with { PreviousRipple = default } })),
+				"再次按下时旧波连续，随后两处波面共同影响实际像素");
+		var reduced = second with { Quality = GlassQuality.Standard with { Motion = 1 } };
+		var light = reduced.Resolve(At(220), out _);
+		var disabled = second with { Quality = GlassQuality.Standard with { Motion = 0 } };
+		var zero = wave with { Style = style with { Ripple = 0 } };
+		Require(light.Motion.PreviousRipple == default && light.Motion.Ripple.W > 0 && light.Motion.Ripple.W < overlap.Motion.Ripple.W
+				&& disabled.Resolve(At(220), out var disabledActive).Motion == default && !disabledActive
+				&& zero.Resolve(At(90), out var zeroActive).Motion == default && !zeroActive, "轻微动效只保留弱主波，关闭动效或强度为零时不调度");
+		var fast = wave with { Style = style with { Speed = 200 } };
+		var slowFade = wave with { Style = style with { Decay = 10 } };
+		Require(fast.Resolve(At(125), out _).Motion.Ripple == wave.Resolve(At(250), out _).Motion.Ripple
+				&& slowFade.Resolve(At(410), out _).Motion.Ripple.W > wave.Resolve(At(410), out _).Motion.Ripple.W, "动画速度和波纹衰减分别控制传播与余波");
+
+		var lines = flat with { Screens = [GlassDevice.SampleImage(1)], Shine = 0, Quality = GlassQuality.Standard with { Lighting = 0 } };
+		var refracted = lines with { Transition = wave.Transition };
+		Require(!gpu.Readback(lines).SequenceEqual(gpu.Readback(refracted.Resolve(At(130), out _))), "关闭反光后仍有局部壁纸折射");
 	}
 
 	public static void Surfaces(GlassDevice gpu, nint hwnd, GlassFrame frame)

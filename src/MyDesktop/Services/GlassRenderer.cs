@@ -14,11 +14,15 @@ internal sealed class GlassRenderer
 {
 	readonly Dictionary<GlassBackdrop, GlassFrame> _frames = [];
 	readonly Lock _gate = new();
+	int _layoutVersion;
 	AutoResetEvent? _signal;
 	readonly Dispatcher _dispatcher = Dispatcher.CurrentDispatcher;
 	GlassSource? _source;
 	GlassFeedStatus _status;
 	GlassCoverage _coverage;
+	bool _borderRequired;
+	int _consentVersion;
+	bool _pending;
 	public event Action? StatusChanged;
 	public bool WallpaperOffered { get; set; }
 	Failure? _failure;
@@ -51,25 +55,64 @@ internal sealed class GlassRenderer
 		get { lock (_gate) { return _status; } }
 	}
 
-	public (GlassFeedStatus Status, GlassCoverage Coverage) Progress
+	public (GlassFeedStatus Status, GlassCoverage Coverage, bool BorderRequired) Progress
 	{
-		get { lock (_gate) { return (_status, _coverage); } }
+		get { lock (_gate) { return (_status, _coverage, _borderRequired); } }
 	}
 
-	void SetStatus(GlassFeedStatus status, GlassCoverage coverage = default)
+	void SetStatus(GlassFeedStatus status, GlassCoverage coverage = default, bool borderRequired = false)
 	{
-		if (_status != status || _coverage != coverage)
+		if (_status != status || _coverage != coverage || _borderRequired != borderRequired)
 		{
 			_status = status;
 			_coverage = coverage;
+			_borderRequired = borderRequired;
 			_dispatcher.BeginInvoke(() => StatusChanged?.Invoke());
 		}
 	}
 
-	public void Select(GlassSource? source)
+	// 等待系统权限框期间若停止、锁屏或重新选源，迟到的授权结果不能再次启动取景。
+	public bool Pending
+	{
+		get { lock (_gate) { return _pending; } }
+	}
+
+	public int BeginConsent()
 	{
 		lock (_gate)
 		{
+			_pending = true;
+			_dispatcher.BeginInvoke(() => StatusChanged?.Invoke());
+			return ++_consentVersion;
+		}
+	}
+
+	public bool ConsentCurrent(int version)
+	{
+		lock (_gate) { return _pending && version == _consentVersion; }
+	}
+
+	public void EndConsent(int? version = null)
+	{
+		lock (_gate)
+		{
+			if (_pending && (version == null || version == _consentVersion))
+			{
+				_pending = false;
+				_dispatcher.BeginInvoke(() => StatusChanged?.Invoke());
+			}
+		}
+	}
+
+	public void Select(GlassSource? source, int? consent = null)
+	{
+		lock (_gate)
+		{
+			if (consent is int version && !ConsentCurrent(version))
+			{
+				return;
+			}
+			EndConsent();
 			_failure = null;
 			if (source != null && _frames.Count == 0)
 			{
@@ -87,6 +130,7 @@ internal sealed class GlassRenderer
 	{
 		lock (_gate)
 		{
+			EndConsent();
 			if (_source != null)
 			{
 				_source = null;
@@ -110,6 +154,10 @@ internal sealed class GlassRenderer
 			{
 				return;
 			}
+			if (previous.Fence != frame.Fence || previous.TabWindows != frame.TabWindows)
+			{
+				Interlocked.Increment(ref _layoutVersion);
+			}
 			_frames[window] = frame;
 			if (_signal == null)
 			{
@@ -128,6 +176,7 @@ internal sealed class GlassRenderer
 		{
 			if (_frames.Remove(window) && _signal != null)
 			{
+				Interlocked.Increment(ref _layoutVersion);
 				_signal.Set();
 			}
 		}
@@ -145,6 +194,8 @@ internal sealed class GlassRenderer
 		long powerCheck = 0;
 		bool saving = false;
 		bool invalidate = false;
+		int snapshotVersion = 0;
+		Func<bool> layoutChanged = () => snapshotVersion != Volatile.Read(ref _layoutVersion);
 		try
 		{
 			while (true)
@@ -194,6 +245,7 @@ internal sealed class GlassRenderer
 						return;
 					}
 					source = _source;
+					snapshotVersion = _layoutVersion;
 					foreach (var entry in _frames)
 					{
 						snapshot.Add(entry.Key, entry.Value);
@@ -210,7 +262,13 @@ internal sealed class GlassRenderer
 				bool fresh;
 				try
 				{
-					fresh = feed.Tick(source, snapshot.Values, pause);
+					var update = feed.Tick(source, snapshot.Values, pause, layoutChanged);
+					if (!update.HasValue)
+					{
+						delay = 0;
+						continue;
+					}
+					fresh = update.Value;
 					lock (_gate)
 					{
 						if (!ReferenceEquals(_source, source))
@@ -221,7 +279,7 @@ internal sealed class GlassRenderer
 						}
 						if (source != null)
 						{
-							SetStatus(feed.Status, feed.Coverage);
+							SetStatus(feed.Status, feed.Coverage, feed.BorderRequired);
 						}
 					}
 				}
@@ -262,7 +320,12 @@ internal sealed class GlassRenderer
 					try
 					{
 						// 使用权也是表面状态的一部分。即使取景没有新帧，被挡的分区也必须立刻撤掉旧图。
-						var frame = requested.Resolve(renderTime, out bool running) with { SuppressLive = !feed.Allows(requested) };
+						bool allowed = feed.Allows(requested);
+						var frame = requested.Resolve(renderTime, out bool running) with
+						{
+							SuppressLive = !allowed,
+							LiveAreas = allowed ? feed.Regions(requested.Fence) : null,
+						};
 						bool update = fresh && !frame.SuppressLive;
 						bool suspend = pause || frame.Motion.State.Z != 0 && frame.Quality?.Fullscreen == 2;
 						if (running && !suspend)
@@ -325,10 +388,14 @@ internal sealed class GlassRenderer
 			// 释放资源时可能已有新窗口入队，交接期间不能同时操作同一 HWND。
 			lock (_gate)
 			{
-				if (_frames.Count == 0 && _source != null)
+				if (_frames.Count == 0)
 				{
-					_source = null;
-					SetStatus(GlassFeedStatus.Stopped);
+					EndConsent();
+					if (_source != null)
+					{
+						_source = null;
+						SetStatus(GlassFeedStatus.Stopped);
+					}
 				}
 				_signal?.Dispose();
 				_signal = null;

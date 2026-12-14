@@ -2871,7 +2871,7 @@ internal sealed class FenceManager
 				sub.Add(target.DisplayName(), () => SetDoubleClickTarget(target), isChecked: Settings.DoubleClickTarget == target, radio: true);
 			}
 		}, enabled: Settings.DoubleClickToHide);
-		if (Glass.Source != null)
+		if (Glass.Source != null || Glass.Pending)
 		{
 			menu.Add($"{L.GlassCaptureStatus(Glass)} · {L.GlassStop}", () => Glass.Select(null));
 		}

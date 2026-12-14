@@ -71,11 +71,39 @@ internal partial class FenceWindow
 	RECT _bridgeRect;
 	long _breakAt;
 	bool _previewBridge;
-	long _clickAt, _landAt, _sweepAt, _birthAt, _rollAt, _tabAt;
-	Vector2 _clickPoint, _landPoint, _pull, _velocity;
+	GlassRipples _clicks;
+	long _landAt, _sweepAt, _birthAt, _rollAt, _tabAt;
+	Vector2 _landPoint, _pull, _velocity;
 	Vector4 _oldTab;
 	GlassStyle? _previousGlass;
 	bool _deferTabGlass;
+	bool _preparingTab;
+	List<FenceWindow>? _glassTabs;
+	nint[]? _tabWindows;
+
+	// 界面线程发布只读的句柄快照。交换背景、改变材质或拆分标签后按实际窗口更新。
+	nint[]? CaptureTabWindows()
+	{
+		if (_glassTabs is not { Count: > 1 } tabs)
+		{
+			return null;
+		}
+		for (int i = 0; i < tabs.Count; i++)
+		{
+			if (_tabWindows == null || _tabWindows[2 * i] != tabs[i].Handle || _tabWindows[2 * i + 1] != tabs[i].BackdropHandle)
+			{
+				var handles = new nint[tabs.Count * 2];
+				for (int j = 0; j < tabs.Count; j++)
+				{
+					handles[2 * j] = tabs[j].Handle;
+					handles[2 * j + 1] = tabs[j].BackdropHandle;
+				}
+				_tabWindows = handles;
+				break;
+			}
+		}
+		return _tabWindows;
+	}
 
 	bool CanShareTabGlass(FenceWindow current) =>
 			_backdrop is GlassBackdrop && current._backdrop is GlassBackdrop && current.IsVisible
@@ -184,7 +212,8 @@ internal partial class FenceWindow
 		_iconColor = default;
 		_hover = _hoverSpeed = _approach = 0;
 		_velocity = _pull = default;
-		_clickAt = _landAt = _sweepAt = _rollAt = _birthAt = _tabAt = 0;
+		_clicks = default;
+		_landAt = _sweepAt = _rollAt = _birthAt = _tabAt = 0;
 		_previousGlass = null;
 	}
 
@@ -219,8 +248,14 @@ internal partial class FenceWindow
 		}
 		else
 		{
-			_clickAt = Now;
-			_clickPoint = local;
+			if (Material.Ripple == 0)
+			{
+				return;
+			}
+			_clicks = _clicks.Press(local, Now);
+			// 按下时只提交一次。后续波纹由渲染线程按时钟推进，无需等待鼠标移动或布局刷新。
+			RefreshGlass();
+			return;
 		}
 		WakeGlass();
 	}
@@ -293,7 +328,7 @@ internal partial class FenceWindow
 		}
 		float speed = m.Speed / 100f;
 		bool active = _hover != target || previous != target || _pull != default || _inSizeMove || _bridge != null
-				|| Age(Math.Max(_clickAt, _landAt), speed) < 1.65f || Age(_rollAt, speed) < 0.61f
+				|| Age(_landAt, speed) < 1.65f || Age(_rollAt, speed) < 0.61f
 				|| Age(_birthAt, speed) < 0.37f;
 		int fps = q.Fps == 0 ? 240 : q.Fps;
 		if (_fullScreen && q.Fullscreen != 0)
@@ -431,7 +466,7 @@ internal partial class FenceWindow
 
 	public void RefreshGlass()
 	{
-		if (_backdrop is not GlassBackdrop glass || !IsVisible || _autoHidden || _glassRect.Width <= 0)
+		if (_deferTabGlass || _backdrop is not GlassBackdrop glass || !IsVisible || _autoHidden || _glassRect.Width <= 0)
 		{
 			return;
 		}
@@ -459,7 +494,6 @@ internal partial class FenceWindow
 		var motion = new GlassMotionFrame
 		{
 			Travel = new(_pull * (m.Deform / 100f), 0, birth < 0.36f ? 0.94f * MathF.Pow(1 - birth / 0.36f, 3) : 0),
-			Ripple = Wave(_clickPoint, _clickAt, m.Ripple),
 			Landing = Wave(_landPoint, _landAt, m.Landing),
 			State = new(_glassDrag ? 1 : 0, m.Tab * 0.01f, _fullScreen ? 1 : 0, m.Readability * 0.01f),
 			Title = title == default ? default : title - origin,
@@ -473,6 +507,11 @@ internal partial class FenceWindow
 		if (!AnimateGlass || Settings.PrivacyMode || IsLockedAway)
 		{
 			_tabAt = _sweepAt = 0;
+			_clicks = default;
+		}
+		else if (!_clicks.Active(Now, m))
+		{
+			_clicks = default;
 		}
 		if (Age(_tabAt, speed) >= 0.25f)
 		{
@@ -483,8 +522,11 @@ internal partial class FenceWindow
 		glass.Submit(GlassFrameFor(r, motion) with
 		{
 			Margin = _glassPadding,
-			Fence = _hwnd,
-			Transition = new GlassTransition(slide ? _tabAt : 0, from, IsVerticalRoll, _previousGlass, _sweepAt),
+			// 新标签仍在遮蔽状态时只准备材质，不能和旧标签分别占用取景区。
+			Fence = _preparingTab ? 0 : _hwnd,
+			Backdrop = glass.Handle,
+			TabWindows = CaptureTabWindows(),
+			Transition = new GlassTransition(slide ? _tabAt : 0, from, IsVerticalRoll, _previousGlass, _sweepAt) { Clicks = _clicks },
 		});
 	}
 

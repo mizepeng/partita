@@ -19,7 +19,11 @@ internal readonly record struct GlassFrame(int Left, int Top, int Width, int Hei
 	public float Margin { get; init; }
 	// 使用实际接收输入的分区 HWND 判断前后关系，不能用始终在最下层的装饰窗口代替。
 	public nint Fence { get; init; }
+	// 标签页切换时前景句柄会变，共用的背景和整组窗口名单保持不变。
+	public nint Backdrop { get; init; }
+	public nint[]? TabWindows { get; init; }
 	public bool SuppressLive { get; init; }
+	public RECT[]? LiveAreas { get; init; }
 	public float Ratio => (Quality?.Percent ?? 100) * 0.01f;
 	public GlassTransition Transition { get; init; }
 
@@ -53,6 +57,7 @@ internal readonly record struct GlassFrame(int Left, int Top, int Width, int Hei
 				}
 			}
 		}
+		running |= Transition.Clicks.Apply(now, m, Quality?.Motion ?? 2, ref motion);
 		if (Transition.SweepStart != 0 && m.HoverSweep > 0)
 		{
 			float t = Math.Max(0, (float)Stopwatch.GetElapsedTime(Transition.SweepStart, now).TotalSeconds * speed * 1.7f);
@@ -70,12 +75,69 @@ internal readonly record struct GlassFrame(int Left, int Top, int Width, int Hei
 	}
 }
 
-internal readonly record struct GlassTransition(long TabStart, Vector4 From, bool Vertical, GlassStyle? Previous, long SweepStart);
+internal readonly record struct GlassTransition(long TabStart, Vector4 From, bool Vertical, GlassStyle? Previous, long SweepStart)
+{
+	public GlassRipples Clicks { get; init; }
+}
+
+/// <summary>
+/// 记录最近两次点击的落点与时间。预览和桌面共用同一条衰减曲线，按实际绘制时刻采样。
+/// </summary>
+internal readonly record struct GlassRipples(Vector2 Point, long Start, Vector2 PreviousPoint, long PreviousStart)
+{
+	public GlassRipples Press(Vector2 point, long now) => new(point, now, Point, Start);
+
+	static float Duration(GlassStyle style) => 1.38f - style.Decay * 0.005f;
+
+	public bool Active(long now, GlassStyle style) => Start != 0 && style.Ripple > 0
+			&& Stopwatch.GetElapsedTime(Start, now).TotalSeconds * (style.Speed * 0.01f) < Duration(style);
+
+	static float Smooth(float x)
+	{
+		float t = Math.Clamp(x, 0, 1);
+		return t * t * (3 - 2 * t);
+	}
+
+	public bool Apply(long now, GlassStyle style, int motion, ref GlassMotionFrame frame)
+	{
+		if (motion == 0 || !Active(now, style))
+		{
+			return false;
+		}
+		float speed = style.Speed * 0.01f;
+		float duration = Duration(style);
+		float gain = style.Ripple * (motion == 1 ? 0.007f : 0.0135f);
+		float decay = 1.1f + style.Decay * 0.026f;
+
+		Vector4 Sample(Vector2 point, long start)
+		{
+			float t = Math.Max(0, (float)Stopwatch.GetElapsedTime(start, now).TotalSeconds * speed);
+			if (t >= duration)
+			{
+				return default;
+			}
+			// 落指时从静止起势，尾段平滑收至零，低衰减下也不截断余波。
+			float envelope = Smooth(t / 0.036f) * Smooth((duration - t) / (duration * 0.48f));
+			return new Vector4(point, t, gain * envelope * MathF.Exp(-decay * t));
+		}
+
+		var current = Sample(Point, Start);
+		var previous = motion == 2 && PreviousStart != 0 ? Sample(PreviousPoint, PreviousStart) : default;
+		// 再次落指时延续旧波，再逐渐让出主光，避免快速连点叠成白斑。
+		if (previous.W > 0)
+		{
+			previous.W *= 1 - Smooth(current.Z / 0.38f);
+		}
+		frame = frame with { Ripple = current, PreviousRipple = previous };
+		return true;
+	}
+}
 
 internal readonly record struct GlassMotionFrame
 {
 	public Vector4 Travel { get; init; }
 	public Vector4 Ripple { get; init; }
+	public Vector4 PreviousRipple { get; init; }
 	public Vector4 Landing { get; init; }
 	public Vector4 State { get; init; }
 	public Vector4 Title { get; init; }
@@ -95,7 +157,7 @@ internal readonly record struct GlassMotionFrame
 internal sealed unsafe partial class GlassDevice : IDisposable
 {
 	const int Bgra8 = 87;
-	const int ConstantCount = 116;
+	const int ConstantCount = 124;
 	const int TriangleList = 4;
 	const int BindConstantBuffer = 4;
 	const int BindShaderResource = 8;
@@ -289,6 +351,14 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 			((delegate* unmanaged[Stdcall]<nint, nint, nint, int, void>)Slot(_context, 9))(_context, _pixel, 0, 0);
 			Bind(10, _sampler);
 			Bind(16, _constants);
+			// 整窗处于取景范围时只画可见块。避开先画整窗静态效果再覆盖的重复工作。
+			if (!frame.SuppressLive && frame.LiveAreas != null && _live is { } display
+					&& frame.Left >= display.Left && frame.Top >= display.Top && frame.Left + frame.Width <= display.Left + display.Width
+					&& frame.Top + frame.Height <= display.Top + display.Height)
+			{
+				DrawVisible(frame, display, frame.LiveAreas);
+				return;
+			}
 			// 跨屏窗口可能只有一侧有静态壁纸，先为未覆盖区域画透明反光。单一纹理覆盖全窗时跳过这遍。
 			bool covered = false;
 			foreach (var screen in frame.Screens)
@@ -302,7 +372,7 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 			}
 			if (!covered)
 			{
-				DrawRegion(frame, null, 0, 0, frame.Width, frame.Height);
+				DrawBase(frame, null, 0, 0, frame.Width, frame.Height);
 			}
 			// 最后用实时纹理覆盖获准区域，其余屏幕继续绘制自己的壁纸。
 			for (int index = 0; index <= frame.Screens.Length; index++)
@@ -311,6 +381,11 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 				if (image == null)
 				{
 					break;
+				}
+				if (ReferenceEquals(image, _live) && frame.LiveAreas != null)
+				{
+					DrawVisible(frame, image, frame.LiveAreas);
+					continue;
 				}
 				int x = image.Left - frame.Left, y = image.Top - frame.Top;
 				int left = Math.Max(0, x), top = Math.Max(0, y);
@@ -324,7 +399,7 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 				}
 				if (width > 0 && height > 0)
 				{
-					DrawRegion(frame, image, left, top, width, height);
+					DrawBase(frame, image, left, top, width, height);
 				}
 			}
 		}
@@ -335,7 +410,58 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 		}
 	}
 
-	void DrawRegion(GlassFrame frame, GlassImage? image, int x, int y, int width, int height)
+	// 跨屏时只在取景范围之外补静态底图，不能在被挡区域先跑一遍完整的玻璃着色器。
+	void DrawBase(GlassFrame frame, GlassImage? image, int x, int y, int width, int height)
+	{
+		int right = x + width, bottom = y + height;
+		if (frame.LiveAreas == null || _live == null || frame.SuppressLive)
+		{
+			DrawRegion(frame, image, x, y, width, height);
+			return;
+		}
+		int top = Math.Max(y, _live.Top - frame.Top);
+		int end = Math.Min(bottom, _live.Top + _live.Height - frame.Top);
+		int left = Math.Max(x, _live.Left - frame.Left);
+		int last = Math.Min(right, _live.Left + _live.Width - frame.Left);
+		if (left >= last || top >= end)
+		{
+			DrawRegion(frame, image, x, y, width, height);
+			return;
+		}
+		if (top > y)
+		{
+			DrawRegion(frame, image, x, y, width, top - y);
+		}
+		if (end < bottom)
+		{
+			DrawRegion(frame, image, x, end, width, bottom - end);
+		}
+		if (left > x)
+		{
+			DrawRegion(frame, image, x, top, left - x, end - top);
+		}
+		if (last < right)
+		{
+			DrawRegion(frame, image, last, top, right - last, end - top);
+		}
+	}
+
+	void DrawVisible(GlassFrame frame, GlassImage image, RECT[] areas)
+	{
+		// 只有贴着分区外缘的可见块才能带上外投影，切口不产生新的圆角或阴影。
+		int margin = (int)frame.Margin;
+		foreach (var area in areas)
+		{
+			var local = area.Offset(-frame.Left, -frame.Top);
+			int x = local.Left == margin ? Math.Max(0, image.Left - frame.Left) : local.Left;
+			int y = local.Top == margin ? Math.Max(0, image.Top - frame.Top) : local.Top;
+			int right = local.Right == frame.Width - margin ? Math.Min(frame.Width, image.Left + image.Width - frame.Left) : local.Right;
+			int bottom = local.Bottom == frame.Height - margin ? Math.Min(frame.Height, image.Top + image.Height - frame.Top) : local.Bottom;
+			DrawRegion(frame, image, x, y, right - x, bottom - y, area.Offset(-image.Left, -image.Top));
+		}
+	}
+
+	void DrawRegion(GlassFrame frame, GlassImage? image, int x, int y, int width, int height, RECT clip = default)
 	{
 		float sx = Scaled(frame.Width, frame.Ratio) / (float)frame.Width;
 		float sy = Scaled(frame.Height, frame.Ratio) / (float)frame.Height;
@@ -360,6 +486,7 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 			q.Samples, q.Antialias, q.Lighting, _liveHdr && image == _live ? 1 : 0,
 			f.Travel.X, f.Travel.Y, f.Travel.Z, f.Travel.W,
 			f.Ripple.X, f.Ripple.Y, f.Ripple.Z, f.Ripple.W,
+			f.PreviousRipple.X, f.PreviousRipple.Y, f.PreviousRipple.Z, f.PreviousRipple.W,
 			f.Landing.X, f.Landing.Y, f.Landing.Z, f.Landing.W,
 			f.State.X, f.State.Y, f.State.Z, f.State.W,
 			f.Title.X, f.Title.Y, f.Title.Z, f.Title.W,
@@ -379,8 +506,9 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 			m.Reflection, m.Clarity, m.InnerLight, m.Ambient,
 			m.Bloom, m.InnerShadow, m.Shadow, m.Elevation,
 			m.ShadowSoftness, m.Occlusion, m.Pointer, m.Lift,
-			m.Readability, _monitorSource && image == _live && image != null ? 1 : 0, m.CenterZoom, m.FillAngle,
+			m.Readability, (_monitorSource || clip.Width > 0) && image == _live && image != null ? 1 : 0, m.CenterZoom, m.FillAngle,
 			m.FillHue, m.FillColor, 0, 0,
+			clip.Left, clip.Top, clip.Right, clip.Bottom,
 		};
 		var update = (delegate* unmanaged[Stdcall]<nint, nint, int, void*, float*, int, int, void>)Slot(_context, 48);
 		update(_context, _constants, 0, null, values, 0, 0);

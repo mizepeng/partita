@@ -31,6 +31,7 @@ cbuffer Glass : register(b0)
 	float hdr;
 	float4 mTravel;
 	float4 mRipple;
+	float4 mPreviousRipple;
 	float4 mLanding;
 	float4 mState;
 	float4 mTitle;
@@ -84,6 +85,7 @@ cbuffer Glass : register(b0)
 	float sFillHue;
 	float sFillColor;
 	float2 reserved;
+	float4 liveClip;
 };
 
 float3 readColor(float2 uv)
@@ -93,6 +95,12 @@ float3 readColor(float2 uv)
 	{
 		float2 low = (offset + margin + 0.5) * pixel;
 		float2 high = (offset + size - margin - 0.5) * pixel;
+		// 双线性过滤也必须留在当前可见块的像素中心之间，色散和大半径模糊不能读到遮挡内容。
+		if (liveClip.z > liveClip.x)
+		{
+			low = (liveClip.xy + 0.5) * pixel;
+			high = (liveClip.zw - 0.5) * pixel;
+		}
 		uv = clamp(uv, max(low, pixel * 0.5), min(high, 1 - pixel * 0.5));
 	}
 	float3 c = wallpaper.SampleLevel(linearMirror, uv, 0).rgb;
@@ -162,6 +170,41 @@ float2 wave(float2 p, float4 ripple)
 	float r = length(d);
 	float front = (r - ripple.z * 235) * 0.12;
 	return d / max(1, r) * sin(front) * exp2(-0.09 * front * front) * ripple.w;
+}
+
+// 点击激起的水面斜率。波前先快后慢，向外传播时渐宽，波峰后跟着较弱、速度略慢的回波。
+float2 clickWave(float2 p, float4 ripple)
+{
+	[branch]
+	if (ripple.w <= 0)
+	{
+		return 0;
+	}
+	float t = ripple.z;
+	float2 v = (p - ripple.xy) / scale;
+	float r2 = dot(v, v);
+	float travel = 302 * t / (1 + 1.14 * t);
+	float width = 5.4 + travel * 0.06;
+	float extent = travel + 4 * width + 18;
+	[branch]
+	if (r2 > extent * extent)
+	{
+		return 0;
+	}
+	float2 radial = v * rsqrt(r2 + 18);
+	// 三个方向的微弱曲率差随传播逐渐展开，保持落点稳定，不逐帧抖动。
+	float bend = radial.x * (radial.x * radial.x - 3 * radial.y * radial.y);
+	float skew = radial.y * (radial.y * radial.y - 3 * radial.x * radial.x);
+	float drift = lerp(bend, skew, saturate(travel * 0.008));
+	float r = sqrt(r2) - travel * (0.03 * drift + 0.042 * radial.x * radial.y);
+	float crest = (r - travel) / width;
+	float wake = (r - 0.68 * travel + 8) / (width * 0.86);
+	float slope = 1.94 * crest * exp2(-0.95 * crest * crest);
+	slope += 0.84 * wake * exp2(-0.90 * wake * wake) * smoothstep(0.062, 0.195, t);
+	slope *= 1 + 0.21 * drift;
+	// 接触点先凹陷，回弹后交给向外扩散的波峰。中心法线连续，避免针孔。
+	float dent = exp2(-r2 * 0.009) * (1 - smoothstep(0.025, 0.145, t));
+	return (radial * slope * smoothstep(0.008, 0.085, t) - v * (0.17 * dent)) * ripple.w;
 }
 
 float insideShape(float2 p, float2 halfSize, float corner)
@@ -244,7 +287,10 @@ float4 Pixel(float4 position : SV_Position) : SV_Target
 		return float4(tint * glow, saturate(outer + glow)) * saturate((margin + d) / (3 * scale));
 	}
 
-	float2 ripples = wave(p, mRipple) + wave(p, mLanding);
+	float2 landing = wave(p, mLanding);
+	float2 click = clickWave(p, mRipple) + clickWave(p, mPreviousRipple);
+	// 连点时保留两个波面的干涉，柔和地限制叠加后的最大偏转。
+	click *= rsqrt(1 + 0.58 * dot(click, click));
 	float2 surface = direction * slope;
 	if (sIce > 0)
 	{
@@ -252,7 +298,7 @@ float4 Pixel(float4 position : SV_Position) : SV_Target
 		float2 ice = float2(hash(cell), hash(cell + 29)) - 0.5;
 		surface += ice * sIce * 0.007;
 	}
-	surface += ripples * 0.26;
+	surface += landing * 0.26 + click * 0.37;
 	float power = strength * sThickness * 0.01;
 	float2 displacement = -surface * (band * power / (1 + 0.32 * abs(power)));
 	displacement *= 1 + sCompress * 0.014 * fromEdge;
@@ -303,7 +349,12 @@ float4 Pixel(float4 position : SV_Position) : SV_Target
 	if (lighting > 0)
 	{
 		light += intensity * (slope * pow(spot, 4) + rim * 0.5);
-		light += length(ripples) * 0.13;
+		light += length(landing) * 0.13;
+		// 朝向光源的坡面接光，背光面变暗；给平滑背景留一段柔和的反光，而非整圈描白。
+		float glint = dot(click, lightDir);
+		float bounce = dot(click, fillDir) * sFill * 0.01;
+		light += saturate(glint) * (0.19 + 0.35 * saturate(glint)) + saturate(bounce) * 0.08;
+		shadow += saturate(-glint) * 0.11;
 		float leading = rcp(1 + dot(cursor, cursor) / 6300);
 		light += mState.x * (rim + slope) * (0.12 + 0.64 * leading);
 		if (mTravel.z > 0)
@@ -326,7 +377,10 @@ float4 Pixel(float4 position : SV_Position) : SV_Target
 		float2 dx = ddx(displacement);
 		float2 dy = ddy(displacement);
 		float focus = saturate(1 - abs((1 + dx.x) * (1 + dy.y) - dy.x * dx.y));
+		float convergence = saturate(-dx.x - dy.y);
 		light += focus * sCaustics * 0.005 * slope * (0.2 + luminance);
+		float catchLight = saturate(0.3 + 1.8 * abs(dot(click, lightDir)));
+		light += convergence * sCaustics * 0.006 * saturate(dot(click, click) * 4) * catchLight;
 		light += sBloom * 0.0015 * slope * (key + intensity);
 	}
 	float reflection = saturate(sFresnel * 0.015 * fresnel + sReflection * 0.007 * slope);

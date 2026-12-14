@@ -1939,6 +1939,9 @@ internal partial class FenceWindow : Window
 	public void UpdateTabs()
 	{
 		var tabs = _manager.TabsOf(this);
+		bool refreshCapture = _glassTabs != null || tabs.Count > 1;
+		_glassTabs = tabs.Count > 1 ? tabs : null;
+		_tabWindows = null;
 		bool vertical = _titleEdge is RollEdge.Left or RollEdge.Right;
 		bool fill = Settings.TabsFillWidth;
 		TabStripPanel.SetFill(TabStrip, fill);
@@ -1946,6 +1949,10 @@ internal partial class FenceWindow : Window
 		TabStrip.ItemsSource = tabs.Count > 1 ? tabs.Select(window => new FenceTab(window, window == this, vertical, fill)).ToList() : null;
 		ShowTitleText(TitleEditor.Visibility != Visibility.Visible);
 		UpdateBadges();
+		if (refreshCapture)
+		{
+			RefreshGlass();
+		}
 	}
 
 	/// <summary>
@@ -2070,6 +2077,7 @@ internal partial class FenceWindow : Window
 		}
 		ApplyBounds();
 		SetCloaked(true);
+		_preparingTab = true;
 		_deferTabGlass = CanShareTabGlass(current);
 		try
 		{
@@ -2099,6 +2107,7 @@ internal partial class FenceWindow : Window
 		}
 		catch
 		{
+			_preparingTab = false;
 			_deferTabGlass = false;
 			SetCloaked(false);
 			throw;
@@ -2115,19 +2124,23 @@ internal partial class FenceWindow : Window
 	public void TakeOverFrom(FenceWindow current)
 	{
 		bool reuse = _deferTabGlass && IsVisible && CanShareTabGlass(current);
+		if (!reuse)
+		{
+			DwmFlush();
+		}
+		BeginTabTransition(current);
+		// 先让新前景可见再提交新句柄，避免渲染线程读到仍被 DWM 隐藏的取景目标。
+		SetCloaked(false);
 		_deferTabGlass = false;
+		_preparingTab = false;
 		if (reuse)
 		{
-			BeginTabTransition(current);
 			AdoptTabGlass(current);
 		}
 		else
 		{
-			DwmFlush();
-			BeginTabTransition(current);
 			RefreshGlass();
 		}
-		SetCloaked(false);
 		current.SetCloaked(true);
 	}
 
