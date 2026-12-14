@@ -238,6 +238,7 @@ internal partial class SettingsWindow : Window
 		PreviewQuickLookRadio.IsChecked = Settings.PreviewTool == PreviewProvider.QuickLook;
 		PreviewPeekRadio.IsChecked = Settings.PreviewTool == PreviewProvider.PowerToysPeek;
 		PreviewSeerRadio.IsChecked = Settings.PreviewTool == PreviewProvider.Seer;
+		PreviewPulseRadio.IsChecked = Settings.PreviewTool == PreviewProvider.Pulse;
 		PreviewCustomRadio.IsChecked = Settings.PreviewTool == PreviewProvider.Custom;
 		CustomPreviewPathBox.Text = Settings.CustomPreviewPath ?? string.Empty;
 		CustomPreviewArgsBox.Text = Settings.CustomPreviewArgs;
@@ -252,6 +253,15 @@ internal partial class SettingsWindow : Window
 		ApplyToolRadioState(PreviewQuickLookRadio, PreviewQuickLookStatus, detected.First(t => t.Provider == PreviewProvider.QuickLook), PreviewProvider.QuickLook);
 		ApplyToolRadioState(PreviewPeekRadio, PreviewPeekStatus, detected.First(t => t.Provider == PreviewProvider.PowerToysPeek), PreviewProvider.PowerToysPeek);
 		ApplyToolRadioState(PreviewSeerRadio, PreviewSeerStatus, detected.First(t => t.Provider == PreviewProvider.Seer), PreviewProvider.Seer);
+		var pulse = detected.First(t => t.Provider == PreviewProvider.Pulse);
+		ApplyToolRadioState(PreviewPulseRadio, PreviewPulseStatus, pulse, PreviewProvider.Pulse);
+		PreviewPulseHint.Text = pulse.SetupHint ?? string.Empty;
+		UpdatePulseHint();
+	}
+
+	void UpdatePulseHint()
+	{
+		PreviewPulseHint.Visibility = Settings.PreviewTool == PreviewProvider.Pulse && PreviewPulseHint.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 	}
 
 	void ApplyToolRadioState(RadioButton radio, TextBlock status, DetectedPreviewTool tool, PreviewProvider provider)
@@ -275,10 +285,12 @@ internal partial class SettingsWindow : Window
 			_ when ReferenceEquals(sender, PreviewQuickLookRadio) => PreviewProvider.QuickLook,
 			_ when ReferenceEquals(sender, PreviewPeekRadio) => PreviewProvider.PowerToysPeek,
 			_ when ReferenceEquals(sender, PreviewSeerRadio) => PreviewProvider.Seer,
+			_ when ReferenceEquals(sender, PreviewPulseRadio) => PreviewProvider.Pulse,
 			_ when ReferenceEquals(sender, PreviewCustomRadio) => PreviewProvider.Custom,
 			_ => Settings.PreviewTool,
 		};
 		PreviewCustomPanel.Visibility = Settings.PreviewTool == PreviewProvider.Custom ? Visibility.Visible : Visibility.Collapsed;
+		UpdatePulseHint();
 		_manager.ApplyMouseHookSettings();
 		_manager.SaveSoon();
 	}

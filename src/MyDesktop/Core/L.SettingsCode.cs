@@ -24,6 +24,15 @@ internal static partial class L
 
 	public static string PreviewToolInstalledNotRunning => T("已安装（未运行）", "Installed (not running)");
 
+	public static string PreviewPulse => T("Pulse", "Pulse");
+
+	public static string PreviewPulseReady => T("预览已就绪", "Ready to preview");
+
+	public static string PreviewPulseDisconnected => T("运行中（预览插件未连接）", "Running (preview extension not connected)");
+
+	public static string PreviewPulseSetup => T("首次使用时，请在 Pulse 中导入并启用「格律预览」插件，然后重启 Pulse。预览时请保持 Pulse 运行。",
+			"To set up previews, import and enable Partita Preview in Pulse, then restart Pulse. Keep Pulse running to preview files.");
+
 	public static string PickPreviewProgram => T("选择预览程序", "Choose a preview program");
 
 	public static string ExeFilter => T("可执行文件 (*.exe)|*.exe|所有文件 (*.*)|*.*", "Programs (*.exe)|*.exe|All files (*.*)|*.*");
