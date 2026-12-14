@@ -73,6 +73,7 @@ internal sealed unsafe partial class GlassDevice
 		public GlassSource Source { get; }
 		public GlassImage Image { get; }
 		public bool Ready { get; private set; }
+		public long FrameTime { get; private set; }
 
 		static nint Factory(string name, Guid iid)
 		{
@@ -236,7 +237,7 @@ internal sealed unsafe partial class GlassDevice
 				}
 				if (pending.Count != 0)
 				{
-					throw new InvalidDataException("取景会话没有排除全部本进程窗口");
+					throw new InvalidDataException("取景会话没有排除全部指定窗口");
 				}
 			}
 			finally
@@ -245,7 +246,7 @@ internal sealed unsafe partial class GlassDevice
 			}
 		}
 
-		public void SetExclusions(nint[] windows)
+		public void SetExclusions(ReadOnlySpan<nint> windows, bool force = false)
 		{
 			if (!Source.Monitor)
 			{
@@ -255,7 +256,7 @@ internal sealed unsafe partial class GlassDevice
 			{
 				throw new InvalidOperationException("没有可验证的排除窗口");
 			}
-			if (_excluded.AsSpan().SequenceEqual(windows))
+			if (!force && _excluded.AsSpan().SequenceEqual(windows))
 			{
 				return;
 			}
@@ -271,7 +272,8 @@ internal sealed unsafe partial class GlassDevice
 				Check(((delegate* unmanaged[Stdcall]<nint, nint, ulong*, int>)Slot(_display, 6))(_display, list, &iteration));
 				VerifyExclusions(ids);
 				_iteration = iteration;
-				_excluded = windows;
+				_excluded = windows.ToArray();
+				FrameTime = 0;
 				Ready = false;
 				_owner.UseLive(null, 0, false);
 			}
@@ -305,7 +307,10 @@ internal sealed unsafe partial class GlassDevice
 							continue;
 						}
 					}
-					if (!CheckSize(frame, 8))
+					// SystemRelativeTime 以 100 纳秒计，和本机性能计数器同源。撤掉遮挡后不能复用之前排队的帧。
+					long timestamp;
+					Check(((delegate* unmanaged[Stdcall]<nint, long*, int>)Slot(frame, 7))(frame, &timestamp));
+					if (timestamp <= 0 || timestamp < FrameTime || !CheckSize(frame, 8))
 					{
 						continue;
 					}
@@ -321,6 +326,7 @@ internal sealed unsafe partial class GlassDevice
 					}
 					var context = _owner._context;
 					((delegate* unmanaged[Stdcall]<nint, nint, nint, void>)Slot(context, 47))(context, _texture, texture);
+					FrameTime = timestamp;
 					Ready = changed = true;
 					_owner.UseLive(Image, _view, Source.Hdr, Source.Monitor);
 				}

@@ -18,6 +18,7 @@ internal sealed class GlassRenderer
 	readonly Dispatcher _dispatcher = Dispatcher.CurrentDispatcher;
 	GlassSource? _source;
 	GlassFeedStatus _status;
+	GlassCoverage _coverage;
 	public event Action? StatusChanged;
 	public bool WallpaperOffered { get; set; }
 	Failure? _failure;
@@ -50,11 +51,17 @@ internal sealed class GlassRenderer
 		get { lock (_gate) { return _status; } }
 	}
 
-	void SetStatus(GlassFeedStatus status)
+	public (GlassFeedStatus Status, GlassCoverage Coverage) Progress
 	{
-		if (_status != status)
+		get { lock (_gate) { return (_status, _coverage); } }
+	}
+
+	void SetStatus(GlassFeedStatus status, GlassCoverage coverage = default)
+	{
+		if (_status != status || _coverage != coverage)
 		{
 			_status = status;
+			_coverage = coverage;
 			_dispatcher.BeginInvoke(() => StatusChanged?.Invoke());
 		}
 	}
@@ -214,7 +221,7 @@ internal sealed class GlassRenderer
 						}
 						if (source != null)
 						{
-							SetStatus(feed.Status);
+							SetStatus(feed.Status, feed.Coverage);
 						}
 					}
 				}
@@ -236,7 +243,7 @@ internal sealed class GlassRenderer
 					source = null;
 					fresh = true;
 				}
-				delay = source == null ? Timeout.Infinite : feed.Status is GlassFeedStatus.Occluded or GlassFeedStatus.Paused ? 220 : (int)interval;
+				delay = source == null ? Timeout.Infinite : feed.Status is GlassFeedStatus.Occluded or GlassFeedStatus.Checking or GlassFeedStatus.Paused ? 220 : (int)interval;
 				fresh |= invalidate;
 				invalidate = false;
 				used.Clear();
@@ -254,7 +261,9 @@ internal sealed class GlassRenderer
 					}
 					try
 					{
-						var frame = requested.Resolve(renderTime, out bool running);
+						// 使用权也是表面状态的一部分。即使取景没有新帧，被挡的分区也必须立刻撤掉旧图。
+						var frame = requested.Resolve(renderTime, out bool running) with { SuppressLive = !feed.Allows(requested) };
+						bool update = fresh && !frame.SuppressLive;
 						bool suspend = pause || frame.Motion.State.Z != 0 && frame.Quality?.Fullscreen == 2;
 						if (running && !suspend)
 						{
@@ -262,7 +271,7 @@ internal sealed class GlassRenderer
 							delay = 0;
 						}
 						used.UnionWith(frame.Screens);
-						if (!fresh && suspend
+						if (!update && suspend
 								&& surfaces.TryGetValue(window, out var frozen)
 								&& (frozen.Frame with { PointerX = frame.PointerX, PointerY = frame.PointerY, Hover = frame.Hover, Motion = frame.Motion }) == frame)
 						{
@@ -270,7 +279,7 @@ internal sealed class GlassRenderer
 						}
 						if (surfaces.TryGetValue(window, out var previous))
 						{
-							if (fresh || previous.Frame != frame)
+							if (update || previous.Frame != frame)
 							{
 								previous.Surface.Present(frame);
 								window.RecordPresentation(frame);

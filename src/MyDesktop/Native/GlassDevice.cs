@@ -17,6 +17,9 @@ internal readonly record struct GlassFrame(int Left, int Top, int Width, int Hei
 	public GlassQuality? Quality { get; init; }
 	public GlassMotionFrame Motion { get; init; }
 	public float Margin { get; init; }
+	// 使用实际接收输入的分区 HWND 判断前后关系，不能用始终在最下层的装饰窗口代替。
+	public nint Fence { get; init; }
+	public bool SuppressLive { get; init; }
 	public float Ratio => (Quality?.Percent ?? 100) * 0.01f;
 	public GlassTransition Transition { get; init; }
 
@@ -304,7 +307,7 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 			// 最后用实时纹理覆盖获准区域，其余屏幕继续绘制自己的壁纸。
 			for (int index = 0; index <= frame.Screens.Length; index++)
 			{
-				var image = index < frame.Screens.Length ? frame.Screens[index] : _live;
+				var image = index < frame.Screens.Length ? frame.Screens[index] : frame.SuppressLive ? null : _live;
 				if (image == null)
 				{
 					break;

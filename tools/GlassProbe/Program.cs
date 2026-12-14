@@ -75,6 +75,7 @@ internal static class Program
 		}
 		Console.WriteLine("通过 预乘透明度");
 		GlassChecks.Verify(gpu, frame);
+		GlassDevice.VerifyOcclusion();
 		// 与原生背景相同的穿透、不激活、分层工具窗口。不显示到用户桌面。
 		nint window = CreateWindowEx(0x082800a0, "STATIC", "", 0x80000000, -32000, -32000, 160, 120, 0, 0, 0, 0);
 		if (window == 0)

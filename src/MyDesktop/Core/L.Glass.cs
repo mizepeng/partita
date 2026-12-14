@@ -83,7 +83,8 @@ internal static partial class L
 	public static string GlassRunning => T("正在取景", "Capturing");
 	public static string GlassStarting => T("等待第一帧", "Waiting for a frame");
 	public static string GlassPaused => T("暂停取景", "Paused");
-	public static string GlassOccluded => T("取景区域有遮挡，已暂停", "Paused while covered");
+	public static string GlassOccluded => T("当前显示器的玻璃分区均被遮挡，移开窗口后自动恢复。", "All glass zones on this display are covered. Capture resumes when uncovered.");
+	public static string GlassChecking => T("暂时无法核实窗口层级或排除覆盖层，正在重试。", "Checking window order and overlay exclusions. Retrying…");
 	public static string GlassFailure => T("取景不可用，已恢复壁纸或反光。检查系统支持、授权或重新选择来源。",
 			"Capture unavailable. Using wallpaper or highlights. Check support and permissions or select the source again.");
 	public static string GlassStopped => T("取景已停止，需手动重新开启", "Capture stopped. Start again manually.");
@@ -110,11 +111,35 @@ internal static partial class L
 			? T($"显示器 {index} · {detail}", $"Display {index} · {detail}")
 			: T($"壁纸窗口 {index} · {detail}", $"Wallpaper window {index} · {detail}");
 
-	public static string GlassCaptureStatus(GlassFeedStatus status) => status switch
+	public static string GlassCaptureStatus(GlassRenderer renderer)
+	{
+		var (status, coverage) = renderer.Progress;
+		if (status == GlassFeedStatus.Partial)
+		{
+			var counts = T($"{coverage.Active}/{coverage.Total} 个分区正在取景", $"Capturing {coverage.Active}/{coverage.Total} zones");
+			if (coverage.Covered > 0)
+			{
+				counts += T($" · {coverage.Covered} 个被遮挡", $" · {coverage.Covered} covered");
+			}
+			if (coverage.Unknown > 0)
+			{
+				counts += T($" · {coverage.Unknown} 个待核实", $" · {coverage.Unknown} unverified");
+			}
+			if (coverage.Waiting > 0)
+			{
+				counts += T($" · {coverage.Waiting} 个等待新帧", $" · {coverage.Waiting} awaiting fresh frames");
+			}
+			return counts;
+		}
+		return GlassStatusText(status);
+	}
+
+	static string GlassStatusText(GlassFeedStatus status) => status switch
 	{
 		GlassFeedStatus.Off => GlassOff,
 		GlassFeedStatus.Starting => GlassStarting,
-		GlassFeedStatus.Running => GlassRunning,
+		GlassFeedStatus.Running or GlassFeedStatus.Partial => GlassRunning,
+		GlassFeedStatus.Checking => GlassChecking,
 		GlassFeedStatus.Occluded => GlassOccluded,
 		GlassFeedStatus.Unavailable => GlassFailure,
 		GlassFeedStatus.Stopped => GlassStopped,
