@@ -4,12 +4,14 @@ using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using MyDesktop.Core;
 using MyDesktop.Models;
 using MyDesktop.Services;
 using MyDesktop.Views;
+using static MyDesktop.Native.NativeMethods;
 
 namespace MyDesktop.Tests;
 
@@ -155,24 +157,59 @@ internal static partial class PreviewTests
 		ClickRow(sections, 1);
 		await Until(() => Get<ScrollViewer>("Reader").VerticalOffset > 200, "jump to end");
 		Check(sections.SelectedIndex == 1, "keep last heading selected");
-#if PARTITA_LIQUID_GLASS
+		void CheckBackdrop(NativeBackdrop layer)
+		{
+			var hwnd = new WindowInteropHelper(window).Handle;
+			Check(IsWindowVisible(layer.Handle) && GetWindow(hwnd, GW_HWNDNEXT) == layer.Handle, "preview backdrop z-order");
+			Check(!DesktopHost.Backdrops.Contains(layer.Handle) && GetWindow(layer.Handle, GW_OWNER) == 0, "independent preview layer");
+			Check(GetWindowRect(hwnd).Equals(GetWindowRect(layer.Handle)), "preview backdrop bounds");
+			Check(window.IsActive && window.AllowsTransparency && window.Resources["Surface"] is SolidColorBrush wash && wash.Color.A < 255, "transparent surface");
+		}
+		var acrylic = window.Backdrop;
+		if (acrylic != null)
+		{
+			Check(acrylic is AcrylicBackdrop, "native acrylic");
+			CheckBackdrop(acrylic);
+		}
+		File.AppendAllText(report, $"background {acrylic?.GetType().Name}\n");
 		settings.DefaultEffect = BackgroundEffect.LiquidGlass;
 		settings.GlassMaterial = settings.GlassMaterial with { Radius = 4, Tint = 45, LightHue = 80 };
 		controller.RefreshAppearance();
 		Check(Get<Border>("Frame").CornerRadius.TopLeft == 4, "glass material radius");
+		if (acrylic != null)
+		{
+			Check(!IsWindow(acrylic.Handle), "release previous acrylic");
+			await Until(() => window.GlassPresents > 0, "liquid glass presentation");
+			Check(window.Backdrop is GlassBackdrop, "liquid glass native layer");
+			CheckBackdrop(window.Backdrop!);
+			var count = window.GlassPresents;
+			window.Left += 15;
+			window.Width -= 45;
+			await Until(() => window.GlassPresents > count, "liquid glass resize");
+			CheckBackdrop(window.Backdrop!);
+		}
+		var liquid = window.Backdrop;
+		File.AppendAllText(report, $"glass {window.Backdrop?.GetType().Name} presents={window.GlassPresents}\n");
 		Snapshot("glass");
 		settings.DefaultEffect = BackgroundEffect.Acrylic;
-#endif
 		settings.DefaultOpacity = 0.82;
 		settings.DefaultColor = "#E4F0ED";
 		settings.DefaultBorder = false;
 		settings.CornerRadius = 0;
 		settings.DesktopFontSize = 16;
 		controller.RefreshAppearance();
+		if (acrylic != null)
+		{
+			Check(window.Backdrop is AcrylicBackdrop && liquid is GlassBackdrop { Closed: true }, "return to acrylic");
+			CheckBackdrop(window.Backdrop!);
+		}
 		Check(Get<Border>("Frame").CornerRadius.TopLeft == 0 && Get<TextBlock>("Body").FontSize >= 18, "appearance");
 		Check(SystemParameters.HighContrast || window.Resources["Ink"] is SolidColorBrush ink && ink.Color.R < 100, "dark text");
 		const string py = "# comment\ndef add(value):\n    return value + 42\n";
 		File.WriteAllText(Local("colors.py"), py);
+		var last = window.Backdrop;
+		controller.Close();
+		Check(last == null || !IsWindow(last.Handle), "release preview layer");
 		await Open(Local("colors.py"));
 		var body = Get<TextBlock>("Body");
 		var code = string.Concat(body.Inlines.OfType<System.Windows.Documents.Run>().Select(run => run.Text));
@@ -196,14 +233,19 @@ internal static partial class PreviewTests
 		await Open(Local("sheet.xlsx"));
 		Check(Get<DataGrid>("Table").Columns.Count == 3 && Get<ListBox>("Sections").Items.Count == 1, "spreadsheet");
 		ClickCell(Get<DataGrid>("Table"));
-		await Open(Local("names.zip"));
-		Check(Get<ListBox>("Entries").Items.Count == 2, "archive table");
+		await Open(Local("tree.zip"));
+		Check(Get<ListBox>("Entries").Items.Count == 7, "archive implicit folders");
 		Click("SortSize");
 		var entries = Get<ListBox>("Entries");
-		ClickRow(entries, 1);
-		string? largest = entries.Items[0].ToString();
+		string Name(int index) => ((FilePreviewWindow.Listing)entries.Items[index]).Name;
+		int sub = Enumerable.Range(0, entries.Items.Count).Single(i => Name(i) == "子目录");
+		Check(Name(sub + 1) == "b.txt" && Name(sub + 2) == "a.txt", "sort within directory");
+		ClickRow(entries, sub);
+		Check(entries.Items.Count == 5 && !((FilePreviewWindow.Listing)entries.Items[sub]).Expanded, "collapse directory");
 		Click("SortSize");
-		Check(entries.Items[1].ToString() == largest, "archive size sorting");
+		Check(entries.Items.Count == 5, "keep collapsed when sorting");
+		ClickRow(entries, sub);
+		Check(entries.Items.Count == 7 && Name(sub + 1) == "a.txt", "expand directory");
 		if (Environment.GetEnvironmentVariable("PARTITA_PREVIEW_SAMPLES") is string samples)
 		{
 			foreach (string extension in new[] { "md", "pptx", "pdf", "xlsx", "docx", "csv", "py", "jpg", "zip", "ods", "odp", "odt" })
@@ -235,6 +277,12 @@ internal static partial class PreviewTests
 				if (extension is "docx" or "odt")
 				{
 					Check(nav.Items.Count >= 2 && Get<StackPanel>("Article").Children.OfType<Image>().Any(), "document headings and pictures");
+				}
+				if (extension == "zip")
+				{
+					var tree = Get<ListBox>("Entries").Items.Cast<FilePreviewWindow.Listing>().ToList();
+					int folder = tree.FindIndex(item => item.Name == "photos");
+					Check(folder >= 0 && tree[folder + 1].Name == "harbour.jpg" && tree[folder + 1].Indent.Left > tree[folder].Indent.Left, "implicit archive directory");
 				}
 				Snapshot("sample-" + extension);
 				if (extension is "docx" or "odt")

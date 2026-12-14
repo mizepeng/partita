@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
@@ -19,7 +18,6 @@ internal partial class FilePreviewWindow
 	readonly FenceSettings? _zone;
 	readonly FenceManager? _manager;
 	ImageBrush? _wallpaper;
-	bool _legacyAccent;
 	bool _highContrast;
 	bool _compact;
 	double _paperRadius;
@@ -35,7 +33,7 @@ internal partial class FilePreviewWindow
 		return brush;
 	}
 
-	// 标题和操作区跟随分区的有效配色。阅读区始终有不透明底色，图片、视频、文字不跟随背景变淡。
+	// 背景跟随来源分区，内容区叠加阅读底色，不让文字和图像本身变透明。
 	public void ApplyAppearance()
 	{
 		if (_closed)
@@ -48,43 +46,20 @@ internal partial class FilePreviewWindow
 		double radius = Math.Clamp(_settings.CornerRadius, 0, 32);
 		bool border = _zone?.Border ?? _settings.DefaultBorder;
 		bool light = Appearance.Luminance(tint) > 0.6 && opacity >= 0.35;
-		var effect = _zone?.Background ?? _settings.DefaultBackground;
-		bool transparency = !_highContrast && TransparencyEnabled();
-		MaterialLight.Background = null;
-#if PARTITA_LIQUID_GLASS
-		effect = _zone?.Effect ?? _settings.DefaultEffect;
-		if (effect == BackgroundEffect.LiquidGlass)
+		var effect = _zone?.Effect ?? _settings.DefaultEffect;
+		bool glass = effect == BackgroundEffect.LiquidGlass;
+		bool transparency = !_highContrast && (glass
+				? !(_manager?.GlassSuppressed ?? (_settings.GlassQuality.FollowTransparency && !TransparencyEnabled()))
+				: TransparencyEnabled());
+		if (glass && Material.Radius >= 0)
 		{
-			// 只取材质的颜色、轮廓和高光。预览窗口不注册为分区背景，也不申请或扩大实时取景。
-			var glass = _zone?.GlassMaterial ?? _settings.GlassMaterial;
-			if (glass.Radius >= 0)
-			{
-				radius = Math.Min(32, glass.Radius);
-			}
-			bool available = _settings.HardwareAcceleration && _manager?.GlassSuppressed != true && transparency;
-			if (available)
-			{
-				var hue = Hue(glass.TintHue);
-				tint = Mix(tint, hue, glass.Tint / 150.0);
-				var glint = Mix(Colors.White, Hue(glass.LightHue), glass.LightColor / 100.0);
-				var start = Color.FromArgb(Byte(glass.Shine * 0.36), glint.R, glint.G, glint.B);
-				var finish = Color.FromArgb(Byte(glass.Fill * 0.35), hue.R, hue.G, hue.B);
-				var wash = new LinearGradientBrush(start, finish, glass.Angle);
-				wash.GradientStops.Add(new GradientStop(Color.FromArgb(0, tint.R, tint.G, tint.B), 0.48));
-				wash.Freeze();
-				MaterialLight.Background = wash;
-			}
-			effect = available ? BackgroundEffect.Acrylic : BackgroundEffect.Blur;
+			radius = Math.Min(32, Material.Radius);
 		}
-#endif
-		bool blur = transparency && effect == BackgroundEffect.Blur;
-		var image = blur ? _manager?.Wallpaper.Image : null;
+		ConfigureBackdrop(new WindowInteropHelper(this).Handle, effect, transparency, radius);
+		var image = UsesBlur ? _manager?.Wallpaper.Image : null;
 		_wallpaper = image == null ? null : new ImageBrush(image) { ViewboxUnits = BrushMappingMode.Absolute, Stretch = Stretch.Fill };
 		WallpaperLayer.Background = _wallpaper;
-		UpdateWallpaperPosition();
-		var handle = new WindowInteropHelper(this).Handle;
-		bool native = handle != IntPtr.Zero && ApplyBackdrop(handle, light, radius, transparency && image == null, effect);
-		bool blended = native || _wallpaper != null;
+		PositionBackdrop();
 		var baseColor = light ? Color.FromRgb(248, 249, 252) : Color.FromRgb(32, 34, 40);
 		var surface = Mix(baseColor, tint, 0.2 + opacity * 0.52);
 		// 遇到明度居中的自选颜色时，给标题和次要文字留出对比度。
@@ -93,16 +68,15 @@ internal partial class FilePreviewWindow
 		{
 			surface = Mix(surface, baseColor, ((light ? 0.78 : 0.30) - luminance) / (Appearance.Luminance(baseColor) - luminance));
 		}
-		// 无法预知真实背景的明暗，保留足够遮罩，避免在亮壁纸上读不清白字。
-		if (blended)
+		// 保留可见的材质层，透明度最低时仍给文件名和快捷键提示留出对比度。
+		if (transparency)
 		{
-			surface.A = Byte(255 * (0.79 + 0.21 * opacity));
+			surface.A = Byte(255 * Math.Max(UsesGlass ? 0.24 : 0.38, opacity));
 		}
-		Background = blended ? Brushes.Transparent : BrushOf(surface);
+		Background = Brushes.Transparent;
 		SetPalette(tint, surface, light, border);
-		// 原生窗口外角只有三档，内部圆角保留格律的设置。
-		var outer = new CornerRadius(radius <= 0 ? 0 : radius <= 4 ? 4 : 8);
-		WallpaperLayer.CornerRadius = SurfaceLayer.CornerRadius = MaterialLight.CornerRadius = Frame.CornerRadius = outer;
+		double outer = _backdrop is AcrylicBackdrop ? radius <= 0 ? 0 : radius <= 4 ? 4 : 8 : radius;
+		WallpaperLayer.CornerRadius = SurfaceLayer.CornerRadius = Frame.CornerRadius = new CornerRadius(outer);
 		_paperRadius = Math.Min(radius, 16);
 		Resources["GroupRadius"] = new CornerRadius(_paperRadius);
 		Resources["ButtonRadius"] = new CornerRadius(Math.Min(7, _paperRadius));
@@ -130,14 +104,6 @@ internal partial class FilePreviewWindow
 		UpdateZoomButtons();
 	}
 
-#if PARTITA_LIQUID_GLASS
-	static Color Hue(double degrees)
-	{
-		byte Channel(int phase) => Byte(255 * Math.Clamp(Math.Abs((phase + degrees / 60) % 6 - 3) - 1, 0, 1));
-		return Color.FromRgb(Channel(0), Channel(4), Channel(2));
-	}
-#endif
-
 	void SetPalette(Color tint, Color surface, bool light, bool border)
 	{
 		if (_highContrast)
@@ -158,6 +124,10 @@ internal partial class FilePreviewWindow
 		var accent = neutral ? Color.FromRgb(62, 142, 193) : tint;
 		accent = light ? Mix(accent, Color.FromRgb(0, 43, 81), 0.65) : Mix(accent, Color.FromRgb(200, 237, 255), 0.7);
 		Resources["Surface"] = BrushOf(surface);
+		if (_backdrop != null)
+		{
+			stage.A = light ? (byte)177 : (byte)145;
+		}
 		Resources["Stage"] = BrushOf(stage);
 		Resources["PageDesk"] = BrushOf(Mix(stage, body, light ? 0.095 : 0.02));
 		Resources["SideFill"] = BrushOf(Mix(stage, body, 0.045));
@@ -191,71 +161,142 @@ internal partial class FilePreviewWindow
 		}
 	}
 
-	void UpdateWallpaperPosition()
+	// 预览有独立的合成目标，渲染分区使用的同一套液态玻璃着色器。
+	// 只读已有的壁纸图，不订阅分区的屏幕取景，也不让预览参与取景遮挡统计。
+	readonly GlassRenderer _previewGlass = new();
+	NativeBackdrop? _backdrop;
+	bool _glassFailed;
+	bool _placing;
+	Point? _pointer;
+	double _radius;
+	public bool UsesGlass => _backdrop is GlassBackdrop;
+	public bool UsesBlur { get; private set; }
+	internal NativeBackdrop? Backdrop => _backdrop;
+	internal long GlassPresents => _previewGlass.Presents;
+
+	GlassStyle Material => _zone != null ? _manager?.GlassFor(_zone) ?? _zone.GlassMaterial ?? _settings.GlassMaterial : _settings.GlassMaterial;
+
+	void ConfigureBackdrop(nint hwnd, BackgroundEffect effect, bool enabled, double radius)
 	{
-		if (_wallpaper != null && _manager != null && new WindowInteropHelper(this).Handle is var handle && handle != IntPtr.Zero)
+		bool glass = effect == BackgroundEffect.LiquidGlass;
+		if (!glass)
 		{
-			_wallpaper.Viewbox = _manager.Wallpaper.ViewboxFor(GetWindowRect(handle));
+			_glassFailed = false;
+		}
+		bool useGlass = glass && enabled && !_glassFailed && _settings.HardwareAcceleration;
+		bool acrylic = effect == BackgroundEffect.Acrylic && enabled;
+		_radius = radius;
+		if (_backdrop is GlassBackdrop && !useGlass || _backdrop is AcrylicBackdrop && !acrylic)
+		{
+			_backdrop.Dispose();
+			_backdrop = null;
+		}
+		if (hwnd != 0)
+		{
+			try
+			{
+				if (useGlass)
+				{
+					_backdrop ??= new GlassBackdrop(_previewGlass, GlassFailed, hwnd);
+				}
+				else if (acrylic)
+				{
+					_backdrop ??= new AcrylicBackdrop(hwnd);
+					((AcrylicBackdrop)_backdrop).SetCorner(radius <= 0 ? DWMWCP_DONOTROUND : radius <= 4 ? DWMWCP_ROUNDSMALL : DWMWCP_ROUND);
+				}
+			}
+			catch (Exception ex)
+			{
+				Log.Warn("无法创建文件预览背景，改用毛玻璃", ex);
+				_backdrop?.Dispose();
+				_backdrop = null;
+				_glassFailed = glass;
+			}
+		}
+		UsesBlur = enabled && (effect == BackgroundEffect.Blur || (glass || acrylic) && _backdrop == null && hwnd != 0);
+		if (hwnd != 0)
+		{
+			_manager?.UpdateWallpaperUsage();
 		}
 	}
 
-	bool ApplyBackdrop(IntPtr handle, bool light, double radius, bool enabled, BackgroundEffect effect)
+	void GlassFailed()
 	{
-		// 预览是可激活的普通窗口，直接合成边框与标题栏。绝不把它加入桌面分区的背景窗口队列。
-		const int immersiveDark = 20;
-		const int systemBackdrop = 38;
-		int dark = light ? 0 : 1;
-		int corner = radius <= 0 ? DWMWCP_DONOTROUND : radius <= 4 ? DWMWCP_ROUNDSMALL : DWMWCP_ROUND;
-		int none = DWMWA_COLOR_NONE;
-		DwmSetWindowAttribute(handle, immersiveDark, ref dark, sizeof(int));
-		DwmSetWindowAttribute(handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, sizeof(int));
-		DwmSetWindowAttribute(handle, DWMWA_BORDER_COLOR, ref none, sizeof(int));
-		bool acrylic = enabled && effect is BackgroundEffect.Acrylic or BackgroundEffect.Blur;
-		bool applied = false;
-		var chrome = WindowChrome.GetWindowChrome(this);
-		chrome.GlassFrameThickness = enabled ? WindowChrome.GlassFrameCompleteThickness : new Thickness(0);
-		if (_legacyAccent)
+		if (!_closed)
 		{
-			SetAccent(handle, 0);
-			_legacyAccent = false;
+			_glassFailed = true;
+			ApplyAppearance();
 		}
-		if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22621))
-		{
-			// DWMSBT_TRANSIENTWINDOW 用于短时出现的窗口，DWMSBT_NONE 清除上次的系统背景。
-			int backdrop = acrylic ? 3 : 1;
-			applied = DwmSetWindowAttribute(handle, systemBackdrop, ref backdrop, sizeof(int)) == 0 && acrylic;
-		}
-		if (enabled && !applied)
-		{
-			const int transparentGradient = 2;
-			applied = _legacyAccent = SetAccent(handle, acrylic ? ACCENT_ENABLE_ACRYLICBLURBEHIND : transparentGradient);
-		}
-		if (!applied)
-		{
-			chrome.GlassFrameThickness = new Thickness(0);
-		}
-		return applied;
 	}
 
-	static bool SetAccent(IntPtr handle, int state)
+	void PositionBackdrop()
 	{
-		var policy = new ACCENT_POLICY { AccentState = state };
-		int size = Marshal.SizeOf<ACCENT_POLICY>();
-		var data = Marshal.AllocHGlobal(size);
+		if (_closed || _placing || _backdrop == null && _wallpaper == null)
+		{
+			return;
+		}
+		if (!IsVisible || WindowState == WindowState.Minimized)
+		{
+			_backdrop?.Hide();
+			return;
+		}
+		var hwnd = new WindowInteropHelper(this).Handle;
+		if (hwnd == 0)
+		{
+			return;
+		}
+		_placing = true;
 		try
 		{
-			Marshal.StructureToPtr(policy, data, false);
-			var attribute = new WINDOWCOMPOSITIONATTRIBDATA { Attribute = WCA_ACCENT_POLICY, Data = data, SizeOfData = size };
-			return SetWindowCompositionAttribute(handle, ref attribute) != 0;
-		}
-		catch (EntryPointNotFoundException)
-		{
-			return false;
+			var rect = GetWindowRect(hwnd);
+			if (rect.Width <= 0 || rect.Height <= 0)
+			{
+				return;
+			}
+			if (_wallpaper != null && _manager != null)
+			{
+				_wallpaper.Viewbox = _manager.Wallpaper.ViewboxFor(rect);
+			}
+			if (_backdrop is GlassBackdrop glass)
+			{
+				SubmitGlass(glass, rect);
+			}
+			_backdrop?.Show(rect, 255);
 		}
 		finally
 		{
-			Marshal.FreeHGlobal(data);
+			_placing = false;
 		}
+	}
+
+	void UpdateGlassPointer(Point? pointer)
+	{
+		if (!_closed && _backdrop is GlassBackdrop glass && IsVisible && _pointer != pointer)
+		{
+			_pointer = pointer;
+			SubmitGlass(glass, GetWindowRect(new WindowInteropHelper(this).Handle));
+		}
+	}
+
+	void SubmitGlass(GlassBackdrop glass, RECT rect)
+	{
+		var style = Material;
+		float scale = (float)VisualTreeHelper.GetDpi(this).DpiScaleX;
+		var point = _pointer ?? new Point(ActualWidth / 2, ActualHeight / 2);
+		glass.Submit(new GlassFrame(rect.Left, rect.Top, rect.Width, rect.Height, (float)_radius * scale, scale,
+				style.Refraction * 0.01f, style.Softness, style.Dispersion * 0.01f, style.Shine * 0.01f,
+				(float)point.X * scale, (float)point.Y * scale, _pointer.HasValue ? 1 : 0, _manager?.Wallpaper.GlassImages ?? [])
+		{
+			Style = style, Quality = _manager?.PreviewQuality ?? _settings.GlassQuality,
+		});
+	}
+
+	void ReleaseBackdrop()
+	{
+		_backdrop?.Dispose();
+		_backdrop = null;
+		UsesBlur = false;
+		_manager?.UpdateWallpaperUsage();
 	}
 
 	void UpdateClip()

@@ -17,7 +17,7 @@ internal sealed class GlassBackdrop : NativeBackdrop
 	readonly Dispatcher _dispatcher = Dispatcher.CurrentDispatcher;
 	volatile bool _closed;
 
-	public GlassBackdrop(GlassRenderer renderer, Action fallback) : base(composition: true)
+	public GlassBackdrop(GlassRenderer renderer, Action fallback, nint preview = 0) : base(composition: true, preview: preview)
 	{
 		_renderer = renderer;
 		_fallback = fallback;

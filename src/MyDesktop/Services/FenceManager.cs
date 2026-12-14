@@ -2584,12 +2584,13 @@ internal sealed class FenceManager
 	{
 		if (!_shutdown)
 		{
-			Wallpaper.SetUsage(_windows.Any(w => w.UsesBlur), _windows.Any(w => w.UsesGlass));
+			Wallpaper.SetUsage(Preview.UsesBlur || _windows.Any(w => w.UsesBlur), Preview.UsesGlass || _windows.Any(w => w.UsesGlass));
 		}
 	}
 
 	public void RefreshGlass()
 	{
+		Preview.RefreshAppearance();
 		foreach (var window in _windows)
 		{
 			window.RefreshGlass();

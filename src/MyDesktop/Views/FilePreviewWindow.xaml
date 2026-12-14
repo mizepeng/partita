@@ -4,7 +4,7 @@
 		xmlns:core="clr-namespace:MyDesktop.Core"
 		xmlns:local="clr-namespace:MyDesktop.Views"
 		Title="{x:Static core:L.BuiltInPreview}" WindowStartupLocation="Manual" ShowInTaskbar="False"
-		Width="820" Height="560" MinWidth="380" MinHeight="282" WindowStyle="None" ResizeMode="CanResize"
+		Width="820" Height="560" MinWidth="380" MinHeight="282" WindowStyle="None" AllowsTransparency="True" ResizeMode="CanResize"
 		UseLayoutRounding="True" Background="Transparent" Foreground="{DynamicResource Ink}" TextOptions.TextFormattingMode="Display">
 	<WindowChrome.WindowChrome>
 		<WindowChrome CaptionHeight="72" GlassFrameThickness="0" ResizeBorderThickness="6" CornerRadius="0" UseAeroCaptionButtons="False" />
@@ -160,7 +160,6 @@
 	<Grid x:Name="Shell">
 		<Border x:Name="WallpaperLayer" IsHitTestVisible="False" />
 		<Border x:Name="SurfaceLayer" Background="{DynamicResource Surface}" IsHitTestVisible="False" />
-		<Border x:Name="MaterialLight" IsHitTestVisible="False" />
 		<Border x:Name="Frame" BorderThickness="1" BorderBrush="{DynamicResource Rim}">
 			<Grid Margin="13,0">
 				<Grid.RowDefinitions>
@@ -320,10 +319,11 @@
 								</ListBox.ItemContainerStyle>
 								<ListBox.ItemTemplate>
 									<DataTemplate>
-										<DockPanel>
-											<TextBlock Text="{Binding Glyph}" FontFamily="Segoe MDL2 Assets" FontSize="16" Foreground="{DynamicResource Accent}" VerticalAlignment="Center" />
+										<DockPanel Margin="{Binding Indent}" Cursor="{Binding Pointer}" ToolTip="{Binding PathText}">
+											<TextBlock Text="{Binding Arrow}" FontFamily="Segoe MDL2 Assets" FontSize="11" Width="20" VerticalAlignment="Center" />
+											<TextBlock Text="{Binding Icon}" FontFamily="Segoe MDL2 Assets" FontSize="16" Foreground="{DynamicResource Accent}" VerticalAlignment="Center" />
 											<TextBlock DockPanel.Dock="Right" Text="{Binding Detail}" Foreground="{DynamicResource Quiet}" Margin="16,0,0,0" />
-											<TextBlock Text="{Binding Name}" ToolTip="{Binding Name}" TextTrimming="CharacterEllipsis" Margin="12,0,0,0" />
+											<TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" Margin="12,0,0,0" />
 										</DockPanel>
 									</DataTemplate>
 								</ListBox.ItemTemplate>

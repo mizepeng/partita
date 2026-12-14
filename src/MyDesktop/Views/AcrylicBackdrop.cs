@@ -14,7 +14,7 @@ internal sealed class AcrylicBackdrop : NativeBackdrop
 {
 	int _corner = -1;
 
-	public AcrylicBackdrop()
+	public AcrylicBackdrop(nint preview = 0) : base(preview: preview)
 	{
 		// 系统亚克力自己不叠色（AccentFlags 为 0），分区的背景颜色叠在上面当作叠色；指定叠色的话不论透明度多少都几乎只剩叠色（实测）
 		var policy = new ACCENT_POLICY { AccentState = ACCENT_ENABLE_ACRYLICBLURBEHIND };

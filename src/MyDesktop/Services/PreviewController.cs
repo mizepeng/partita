@@ -38,6 +38,8 @@ internal sealed record PreviewSource(Window Owner, FenceItem[] Items, FenceItem[
 
 internal sealed class PreviewController(FenceManager? manager = null)
 {
+	public bool UsesGlass => _window?.UsesGlass == true;
+	public bool UsesBlur => _window?.UsesBlur == true;
 	public void RefreshAppearance() => _window?.ApplyAppearance();
 
 	PreviewSource? _source;
@@ -132,7 +134,7 @@ internal sealed class PreviewController(FenceManager? manager = null)
 				Close();
 				if (provider == PreviewProvider.Custom || tool != null)
 				{
-					FilePreview.DispatchExternal(settings, tool, source.Selection);
+					_ = FilePreview.DispatchExternal(settings, tool, source.Selection);
 				}
 				return;
 			}
