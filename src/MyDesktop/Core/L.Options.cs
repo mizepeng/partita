@@ -66,6 +66,7 @@ internal static partial class L
 		{
 			BackgroundEffect.Translucent => T("半透明", "Translucent"),
 			BackgroundEffect.Blur => T("毛玻璃", "Frosted glass"),
+			BackgroundEffect.LiquidGlass => T("液态玻璃（实验性）", "Liquid glass (experimental)"),
 			BackgroundEffect.Acrylic => T("系统亚克力（实验性）", "System acrylic (experimental)"),
 		};
 	}

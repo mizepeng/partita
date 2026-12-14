@@ -80,8 +80,10 @@ internal partial class FenceWindow : Window
 	ImageBrush? _blurBrush;
 	// 拖动或调整大小期间毛玻璃暂时淡出
 	bool _blurHidden;
-	// 背景效果是系统亚克力时垫在下面的窗口
-	AcrylicBackdrop? _backdrop;
+	// 系统亚克力与液态玻璃共用同一层级，一次只启用一个背景窗口。
+	NativeBackdrop? _backdrop;
+	bool _glassFailed;
+	RECT _glassRect;
 	bool _folderExisted;
 	// 映射分区里进入的子文件夹；为空时显示映射的文件夹本身
 	string? _subFolder;
@@ -192,6 +194,11 @@ internal partial class FenceWindow : Window
 			if (e.ViewportWidthChange != 0 || e.ExtentHeightChange != 0 || e.ViewportHeightChange != 0)
 			{
 				UpdateDetailsColumns();
+			}
+			if (UsesGlass && e.OriginalSource is ScrollViewer viewer)
+			{
+				_scroller = viewer;
+				RefreshGlass();
 			}
 		}));
 		_refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
@@ -452,7 +459,7 @@ internal partial class FenceWindow : Window
 				SyncExpandedZOrder();
 			}
 		};
-		UpdateAcrylic();
+		UpdateNativeBackdrop();
 	}
 
 	public void CloseForReal()
@@ -464,7 +471,9 @@ internal partial class FenceWindow : Window
 		// 关掉之前先退出悬停展开的置顶，别把已销毁的窗口留在置顶名单里
 		SyncExpandedZOrder(deferCollapse: false);
 		_standIn?.Dispose();
+		StopGlassClock();
 		_backdrop?.Dispose();
+		_backdrop = null;
 		_refreshTimer.Stop();
 		_collapseTimer.Stop();
 		_revealTimer.Stop();
@@ -490,6 +499,10 @@ internal partial class FenceWindow : Window
 	protected override void OnClosed(EventArgs e)
 	{
 		base.OnClosed(e);
+		StopGlassClock();
+		_backdrop?.Dispose();
+		_backdrop = null;
+		CompositionTarget.Rendering -= OnRollFrame;
 		Privacy.Changed -= ApplyPrivacy;
 		_titleRevealTimer.Stop();
 		StopWatcher();
@@ -1351,6 +1364,11 @@ internal partial class FenceWindow : Window
 	/// </summary>
 	void ApplyRollBounds()
 	{
+		if (AnimateGlass)
+		{
+			_sweepAt = _rollAt = Now;
+			WakeGlass();
+		}
 		bool running = _rollClip != null;
 		bool shownCollapsed = ContentHost.Visibility != Visibility.Visible;
 		if (_hwnd == IntPtr.Zero || !IsVisible || (!running && shownCollapsed == IsCollapsed))
@@ -1420,7 +1438,7 @@ internal partial class FenceWindow : Window
 		var clip = new RectangleGeometry(rect, Radius, Radius);
 		_rollClip = clip;
 		((UIElement)Content).Clip = clip;
-		// 动画期间亚克力窗口逐帧跟着裁剪改大小
+		// 动画期间原生背景逐帧跟着裁剪改大小
 		CompositionTarget.Rendering -= OnRollFrame;
 		CompositionTarget.Rendering += OnRollFrame;
 		return clip;
@@ -1534,7 +1552,7 @@ internal partial class FenceWindow : Window
 	/// <summary>
 	/// 没显示的标签预热自己的亚克力窗口，第一次切过来时不闪（见 AcrylicBackdrop.WarmUpAsync）；显示着的、不用亚克力的什么也不做。
 	/// </summary>
-	public Task WarmUpBackdropAsync() => _backdrop != null && !IsVisible ? _backdrop.WarmUpAsync(TargetRect()) : Task.CompletedTask;
+	public Task WarmUpBackdropAsync() => _backdrop is AcrylicBackdrop && !IsVisible ? _backdrop.WarmUpAsync(TargetRect()) : Task.CompletedTask;
 
 	/// <summary>
 	/// 用 DWM 藏起（cloak）分区，亚克力窗口一起藏。
@@ -2003,6 +2021,12 @@ internal partial class FenceWindow : Window
 	/// </summary>
 	public async Task ShowInPlaceOf(FenceWindow current)
 	{
+		if (AnimateGlass)
+		{
+			_previousGlass = current.UsesGlass && !current.IsLockedAway && !Settings.PrivacyMode ? current._shownGlass ?? current.Material : null;
+			_oldTab = current.ActiveTab();
+			_tabAt = _sweepAt = Now;
+		}
 		CopyExpandStateFrom(current);
 		// 隐私模式：鼠标停在标题栏上切换标签时，新标签的标题接着露出，不先打码再露出；藏起来之前留下的露出状态不算
 		SetTitleRevealed(current._titleRevealed);
@@ -2062,6 +2086,14 @@ internal partial class FenceWindow : Window
 	/// </summary>
 	void SetMergeTarget(FenceWindow? target)
 	{
+		if (target != null && target.UsesGlass && !target.IsLockedAway)
+		{
+			ConnectGlass(target.GetBounds(), true);
+		}
+		else
+		{
+			BreakGlass();
+		}
 		if (target == _mergeTarget)
 		{
 			return;
@@ -2120,6 +2152,12 @@ internal partial class FenceWindow : Window
 	{
 		var baseColor = Appearance.ParseColor(Model.Color ?? Settings.DefaultColor, Color.FromRgb(0x1E, 0x1E, 0x1E));
 		double opacity = Math.Clamp(Model.Opacity ?? Settings.DefaultOpacity, 0, 1);
+		bool accessible = BackgroundKind == BackgroundEffect.LiquidGlass && _manager.GlassSuppressed;
+		if (accessible)
+		{
+			baseColor = SystemColors.WindowColor;
+			opacity = 1;
+		}
 		// 浅色且足够不透明的背景上改用深色文字
 		bool light = Appearance.Luminance(baseColor) > 0.6 && opacity >= 0.35;
 		// 设成 0% 时也至少留 1/255：分层窗口完全透明的像素不接收鼠标，分区空白处会点穿到桌面，1/255 看上去和全透明一样
@@ -2136,12 +2174,13 @@ internal partial class FenceWindow : Window
 		// 背景调成全透明、只留图标时不会剩一条灰底；至少留 1/255，标题栏照样能拖（见上面背景色的说明）
 		double titleScale = Math.Min(1, opacity / 0.45);
 		byte titleAlpha = (byte)Math.Max(1, Math.Round((light ? 0x12 : 0x30) * titleScale));
-		_titleBackground = Frozen(Color.FromArgb(titleAlpha, 0, 0, 0));
+		_titleBackground = Frozen(Color.FromArgb(UsesGlass ? (byte)Math.Max(1, titleAlpha / 4) : titleAlpha, 0, 0, 0));
 		TitleBar.Background = _titleBackground;
-		Resources["FenceForeground"] = Frozen(light ? Color.FromRgb(0x1F, 0x1F, 0x1F) : Colors.White);
+		Resources["FenceForeground"] = Frozen(accessible ? SystemColors.WindowTextColor : light ? Color.FromRgb(0x1F, 0x1F, 0x1F) : Colors.White);
 		Resources["FenceHover"] = Frozen(light ? Color.FromArgb(0x14, 0, 0, 0) : Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF));
 		Resources["FenceSelected"] = Frozen(light ? Color.FromArgb(0x1E, 0, 0, 0) : Color.FromArgb(0x33, 0xFF, 0xFF, 0xFF));
 		Resources["FenceSelectedBorder"] = Frozen(light ? Color.FromArgb(0x40, 0, 0, 0) : Color.FromArgb(0x59, 0xFF, 0xFF, 0xFF));
+		ApplyGlassBrushes(light);
 		Resources["TextShadow"] = Settings.TextShadow && !light ? TextShadowEffect : null;
 		// 图标和文字跟着背景一起变淡（设置「外观」里的开关），至少留 10%
 		double content = Settings.ContentFollowsOpacity ? Math.Max(0.1, opacity) : 1;
@@ -2159,12 +2198,7 @@ internal partial class FenceWindow : Window
 	/// </summary>
 	void UpdateBlur()
 	{
-		UpdateAcrylic();
-		// 用毛玻璃时让 WallpaperBlur 开始读壁纸，读好后会再刷新外观
-		if (UsesBlur)
-		{
-			_manager.Wallpaper.Enabled = true;
-		}
+		UpdateNativeBackdrop();
 		var image = _manager.Wallpaper.Image;
 		if (!UsesBlur || image == null)
 		{
@@ -2188,43 +2222,71 @@ internal partial class FenceWindow : Window
 		UpdateBlurViewbox();
 	}
 
-	BackgroundEffect BackgroundKind => Model.Background ?? Settings.DefaultBackground;
+	BackgroundEffect BackgroundKind => Model.Effect ?? Settings.DefaultEffect;
 
-	public bool UsesBlur => BackgroundKind == BackgroundEffect.Blur;
+	public bool UsesGlass => BackgroundKind == BackgroundEffect.LiquidGlass && Settings.HardwareAcceleration && !_glassFailed && !_manager.GlassSuppressed;
+
+	public bool UsesBlur => BackgroundKind == BackgroundEffect.Blur || BackgroundKind == BackgroundEffect.LiquidGlass && !UsesGlass && !_manager.GlassSuppressed;
 
 	bool UsesAcrylic => BackgroundKind == BackgroundEffect.Acrylic;
 
 	/// <summary>
 	/// 分区的圆角。用系统亚克力时只能取 DWM 窗口圆角的三档：直角、小圆角 4、圆角 8，分区的背景、边框跟着取同样的值，和亚克力对齐。
 	/// </summary>
-	double Radius => !UsesAcrylic ? Settings.CornerRadius : Settings.CornerRadius <= 0 ? 0 : Settings.CornerRadius <= 4 ? 4 : 8;
+	double Radius => UsesGlass && Material.Radius >= 0 ? Material.Radius
+			: !UsesAcrylic ? Settings.CornerRadius : Settings.CornerRadius <= 0 ? 0 : Settings.CornerRadius <= 4 ? 4 : 8;
 
-	/// <summary>
-	/// 毛玻璃改用系统亚克力时，由 DWM 实时模糊分区后面的内容，动态壁纸也能透出来，分区的背景颜色叠在上面当作叠色。
-	/// 亚克力画在垫在分区下面的另一个窗口上（AcrylicBackdrop，原因见那里）。
-	/// </summary>
-	void UpdateAcrylic()
+	void UpdateNativeBackdrop()
 	{
 		if (_hwnd == IntPtr.Zero)
 		{
 			return;
 		}
-		if (!UsesAcrylic)
+		if (BackgroundKind != BackgroundEffect.LiquidGlass || !Settings.HardwareAcceleration)
 		{
-			_backdrop?.Dispose();
-			_backdrop = null;
-			SyncExpandedZOrder();
-			return;
+			_glassFailed = false;
+			_glassRetries = 0;
 		}
-		_backdrop ??= new AcrylicBackdrop();
-		_backdrop.SetCorner(Radius <= 0 ? DWMWCP_DONOTROUND : Radius <= 4 ? DWMWCP_ROUNDSMALL : DWMWCP_ROUND);
-		// 展开置顶时亚克力要跟着上去，先登记再摆位置，摆的时候才不会被按平时的规则拉回桌面层
+		if ((_backdrop is AcrylicBackdrop && !UsesAcrylic) || (_backdrop is GlassBackdrop && !UsesGlass))
+		{
+			StopGlassClock();
+			_backdrop.Dispose();
+			_backdrop = null;
+		}
+		if (UsesAcrylic)
+		{
+			_backdrop ??= new AcrylicBackdrop();
+			((AcrylicBackdrop)_backdrop).SetCorner(Radius <= 0 ? DWMWCP_DONOTROUND : Radius <= 4 ? DWMWCP_ROUNDSMALL : DWMWCP_ROUND);
+		}
+		else if (UsesGlass && _backdrop == null)
+		{
+			try
+			{
+				_backdrop = new GlassBackdrop(_manager.Glass, GlassFailed);
+			}
+			catch (Exception ex)
+			{
+				Log.Warn("创建液态玻璃背景窗口失败，改用毛玻璃", ex);
+				_glassFailed = true;
+			}
+		}
 		SyncExpandedZOrder();
 		UpdateBackdrop();
 	}
 
+	void GlassFailed()
+	{
+		_glassFailed = true;
+		ApplyAppearance();
+		_manager.UpdateWallpaperUsage();
+		if (!_allowClose && _glassRetries < 2)
+		{
+			_ = RetryGlassAsync(++_glassRetries);
+		}
+	}
+
 	/// <summary>
-	/// 亚克力窗口跟着分区：摆在所有分区下面，范围是分区现在露出来的部分（卷起展开的动画期间按裁剪），整体透明度跟着分区的淡入淡出。
+	/// 背景跟随当前可见区域，卷起时以裁剪后的实际矩形计算新的曲面。
 	/// </summary>
 	void UpdateBackdrop()
 	{
@@ -2234,6 +2296,7 @@ internal partial class FenceWindow : Window
 		}
 		if (!IsVisible || _autoHidden)
 		{
+			StopGlassClock();
 			_backdrop.Hide();
 			return;
 		}
@@ -2245,6 +2308,14 @@ internal partial class FenceWindow : Window
 			double scale = ScaleFactor;
 			rect = new RECT(bounds.Left + (int)Math.Round(visible.Left * scale), bounds.Top + (int)Math.Round(visible.Top * scale),
 					bounds.Left + (int)Math.Round(visible.Right * scale), bounds.Top + (int)Math.Round(visible.Bottom * scale));
+		}
+		if (_backdrop is GlassBackdrop)
+		{
+			_glassPadding = PaddingForGlass();
+			rect = rect.Inflate(_glassPadding);
+			_glassRect = rect;
+			StartGlassClock();
+			RefreshGlass();
 		}
 		_backdrop.Show(rect, (byte)Math.Round(Math.Clamp(Opacity, 0, 1) * 255));
 	}
@@ -2672,12 +2743,15 @@ internal partial class FenceWindow : Window
 	/// </summary>
 	void SetDropHighlight(bool on)
 	{
+		_glassDrag = on;
+		RefreshGlass();
 		Frame.BorderBrush = on ? Frozen(Color.FromArgb(0xE6, 0x60, 0xA5, 0xFA)) : _fenceSelected ? Frozen(Color.FromArgb(0xCC, 0x60, 0xA5, 0xFA)) : _frameBorder;
 	}
 
 	protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
 	{
 		base.OnDpiChanged(oldDpi, newDpi);
+		RefreshGlass();
 		foreach (var item in _items)
 		{
 			RequestIcon(item);
@@ -2817,6 +2891,11 @@ internal partial class FenceWindow : Window
 	protected override void OnMouseEnter(MouseEventArgs e)
 	{
 		base.OnMouseEnter(e);
+		if (AnimateGlass)
+		{
+			_sweepAt = Now;
+			WakeGlass();
+		}
 		// 悬停时立即出现，移开后延迟消失
 		_buttonsTimer.Stop();
 		_collapseTimer.Stop();
@@ -2889,12 +2968,28 @@ internal partial class FenceWindow : Window
 	protected override void OnPreviewMouseDown(MouseButtonEventArgs e)
 	{
 		base.OnPreviewMouseDown(e);
+		if (e.ChangedButton == MouseButton.Left && AnimateGlass)
+		{
+			GlassPulse(NativeMethods.GetCursorPos(), false);
+		}
 		_manager.BringToFront(this);
+	}
+
+	protected override void OnPreviewMouseMove(MouseEventArgs e)
+	{
+		base.OnPreviewMouseMove(e);
+		if (_backdrop is GlassBackdrop && Material.Pointer != 0)
+		{
+			_pointer = NativeMethods.GetCursorPos();
+			WakeGlass();
+			RefreshGlass();
+		}
 	}
 
 	protected override void OnMouseLeave(MouseEventArgs e)
 	{
 		base.OnMouseLeave(e);
+		RefreshGlass();
 		SetTitlePeek(false);
 		if (_unlocked)
 		{
@@ -3321,6 +3416,10 @@ internal partial class FenceWindow : Window
 		if (FindItem(key) is { } item)
 		{
 			item.IsInFlight = false;
+			if (AnimateGlass && GetIconRect(key) is RECT rect)
+			{
+				GlassPulse(new POINT((rect.Left + rect.Right) / 2, (rect.Top + rect.Bottom) / 2), true);
+			}
 		}
 	}
 
@@ -4000,9 +4099,12 @@ internal partial class FenceWindow : Window
 		if (_tabDetaching)
 		{
 			_detachPreview ??= DrawFrameWindow.CreateFrame();
-			_detachPreview.ShowAt(tab.Window.LayoutBoundsOf(tab.Window.DetachedBoundsAt(cursor)));
+			var preview = tab.Window.LayoutBoundsOf(tab.Window.DetachedBoundsAt(cursor));
+			_detachPreview.ShowAt(preview);
+			ConnectGlass(preview, true);
 			return;
 		}
+		BreakGlass();
 		_detachPreview?.Hide();
 		if (TabIndexAt(cursor) is int index and >= 0)
 		{
@@ -4054,6 +4156,7 @@ internal partial class FenceWindow : Window
 	{
 		_draggedTab = null;
 		_tabDetaching = false;
+		BreakGlass();
 		_detachPreview?.Hide();
 		if (TitleBar.IsMouseCaptured)
 		{
@@ -4419,11 +4522,24 @@ internal partial class FenceWindow : Window
 		]));
 
 		var effects = Enum.GetValues<BackgroundEffect>()
-				.Select(effect => new ExtraMenuItem(effect.DisplayName(), () => SetBackground(effect), Checked: Model.Background == effect, Radio: true))
+				.Select(effect => new ExtraMenuItem(effect.DisplayName(), () => SetBackground(effect), Checked: Model.Effect == effect, Radio: true))
 				.ToList();
 		effects.Add(separator);
-		effects.Add(new(L.MenuFollowGlobal, () => SetBackground(null), Checked: Model.Background == null, Radio: true));
+		effects.Add(new(L.MenuFollowGlobal, () => SetBackground(null), Checked: Model.Effect == null, Radio: true));
 		appearance.Add(new(L.MenuBackgroundEffect, Children: effects));
+		if (BackgroundKind == BackgroundEffect.LiquidGlass)
+		{
+			appearance.Add(new(L.GlassEdit, () => GlassStudio.Open(_manager, this, null)));
+			if (Model.GlassMaterial != null)
+			{
+				appearance.Add(new(L.GlassDefaultMaterial, () =>
+				{
+					Model.GlassMaterial = null;
+					ApplyAppearance();
+					_manager.SaveSoon();
+				}));
+			}
+		}
 
 		appearance.Add(new(L.MenuBorder, Children:
 		[
@@ -4622,7 +4738,7 @@ internal partial class FenceWindow : Window
 		{
 			names.Add(L.MenuOpacity);
 		}
-		if (Model.Background != null)
+		if (Model.Effect != null)
 		{
 			names.Add(L.MenuBackgroundEffect);
 		}
@@ -4664,7 +4780,7 @@ internal partial class FenceWindow : Window
 		CloseOpacityDialog();
 		Model.Color = null;
 		Model.Opacity = null;
-		Model.Background = null;
+		Model.Effect = null;
 		Model.Border = null;
 		Model.IconSize = null;
 		Model.ShowIconNames = null;
@@ -4672,6 +4788,7 @@ internal partial class FenceWindow : Window
 		Model.AutoHide = null;
 		Log.Info($"分区「{Model.Title}」全部跟随全局设置：{string.Join("、", custom)}");
 		ApplyAppearance();
+		_manager.UpdateWallpaperUsage();
 		ApplyViewMode();
 		UpdateRollVisuals();
 		_manager.SyncGroup(this);
@@ -4728,7 +4845,7 @@ internal partial class FenceWindow : Window
 
 	void SetBackground(BackgroundEffect? background)
 	{
-		Model.Background = background;
+		Model.Effect = background;
 		ApplyAppearance();
 		_manager.UpdateWallpaperUsage();
 		_manager.SaveSoon();
@@ -4759,6 +4876,11 @@ internal partial class FenceWindow : Window
 	void ApplyPasswordLock()
 	{
 		bool locked = IsLockedAway;
+		if (locked && UsesGlass)
+		{
+			_manager.Glass.Stop();
+			RefreshGlass();
+		}
 		if (locked)
 		{
 			_relockTimer.Stop();
@@ -5408,6 +5530,7 @@ internal partial class FenceWindow : Window
 			}
 		}
 		e.Effects = ComputeEffect(e);
+		_glassDrag = e.Effects != DragDropEffects.None;
 		if (firstEnter)
 		{
 			_dropPreview.Enter(_hwnd, e);
@@ -5424,6 +5547,7 @@ internal partial class FenceWindow : Window
 		base.OnDragOver(e);
 		_dragVersion++;
 		e.Effects = ComputeEffect(e);
+		_glassDrag = e.Effects != DragDropEffects.None;
 		_dropPreview.Over(e);
 		HoverTab(e);
 		e.Handled = true;
@@ -5518,6 +5642,10 @@ internal partial class FenceWindow : Window
 		if (_forwarder.Drop(e) is DragDropEffects done)
 		{
 			// 图标自己完成了放置（移进文件夹、用程序打开、删除到回收站）
+			if (done != DragDropEffects.None)
+			{
+				GlassPulse(NativeMethods.GetCursorPos(), true);
+			}
 			_dropPreview.Drop(e, done);
 			EndDragInside(false);
 			e.Effects = done;
@@ -5541,6 +5669,10 @@ internal partial class FenceWindow : Window
 		var freeCell = UsesFreeLayout ? _freeDropCell : null;
 		// 从别处拖进来：放在松手的位置（见 InsertsAtDrop）
 		int dropIndex = !reorder && InsertsAtDrop(effect) ? insertIndex : -1;
+		if (reorder || effect != DragDropEffects.None)
+		{
+			GlassPulse(NativeMethods.GetCursorPos(), true);
+		}
 		_dropPreview.Drop(e, effect);
 		EndDragInside(false);
 		e.Handled = true;

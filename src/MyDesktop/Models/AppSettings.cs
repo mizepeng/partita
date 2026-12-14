@@ -130,6 +130,10 @@ public enum BackgroundEffect
 	/// 系统亚克力（实验性，Views/AcrylicBackdrop）：能透出动态壁纸，用的是系统未公开的接口。
 	/// </summary>
 	Acrylic,
+	/// <summary>
+	/// 自绘液态玻璃。保存时用旧版可读的毛玻璃加独立标记。
+	/// </summary>
+	LiquidGlass,
 }
 
 /// <summary>
@@ -532,6 +536,10 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 
 	void IJsonOnDeserialized.OnDeserialized()
 	{
+		GlassMaterial ??= GlassStyle.Standard;
+		GlassQuality = (GlassQuality ?? GlassQuality.Standard).Validated();
+		GlassLibrary = (GlassLibrary ?? []).Where(p => p.Value != null && p.Key.Length is > 0 and <= 48)
+				.Take(100).DistinctBy(p => p.Key, StringComparer.OrdinalIgnoreCase).ToDictionary(p => p.Key, p => p.Value, StringComparer.OrdinalIgnoreCase);
 		if (PrivacyAreas == null)
 		{
 			// 旧配置升级保留现状：四个区域都按旧的全局开关打码，桌面图标也照旧打码，不用新装的默认值；下次保存时写回新字段，只迁移这一次
@@ -681,6 +689,27 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 	public IconSizeMode DefaultIconSize { get; set; } = IconSizeMode.Medium;
 
 	public BackgroundEffect DefaultBackground { get; set; } = BackgroundEffect.Blur;
+
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+	[JsonConverter(typeof(GlassFieldConverter<bool>))]
+	public bool DefaultGlass { get; set; }
+
+	[JsonIgnore]
+	public BackgroundEffect DefaultEffect
+	{
+		get => DefaultGlass && DefaultBackground == BackgroundEffect.Blur ? BackgroundEffect.LiquidGlass : DefaultBackground;
+		set
+		{
+			DefaultGlass = value == BackgroundEffect.LiquidGlass;
+			DefaultBackground = DefaultGlass ? BackgroundEffect.Blur : value;
+		}
+	}
+
+	public GlassStyle GlassMaterial { get; set; } = GlassStyle.Standard;
+	[JsonConverter(typeof(GlassFieldConverter<GlassQuality>))]
+	public GlassQuality GlassQuality { get; set; } = GlassQuality.Standard;
+	[JsonConverter(typeof(GlassFieldConverter<Dictionary<string, GlassStyle>>))]
+	public Dictionary<string, GlassStyle> GlassLibrary { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
 	/// <summary>
 	/// 1.2.0 及以前的「毛玻璃背景」开关：只读不写，关着的改成半透明。
@@ -894,6 +923,28 @@ public sealed class FenceSettings
 	public double? Opacity { get; set; }
 
 	public BackgroundEffect? Background { get; set; }
+
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+	[JsonConverter(typeof(GlassFieldConverter<bool>))]
+	public bool Glass { get; set; }
+
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public GlassStyle? GlassMaterial { get; set; }
+
+	[JsonIgnore]
+	public BackgroundEffect? Effect
+	{
+		get => Glass && Background == BackgroundEffect.Blur ? BackgroundEffect.LiquidGlass : Background;
+		set
+		{
+			Glass = value == BackgroundEffect.LiquidGlass;
+			if (!Glass)
+			{
+				GlassMaterial = null;
+			}
+			Background = Glass ? BackgroundEffect.Blur : value;
+		}
+	}
 
 	/// <summary>
 	/// 1.2.0 及以前单独设置的「毛玻璃背景」开关：只读不写，开着的改成毛玻璃、关着的改成半透明。

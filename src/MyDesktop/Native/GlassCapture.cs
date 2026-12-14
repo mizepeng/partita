@@ -1,0 +1,422 @@
+using System.Runtime.InteropServices;
+
+namespace MyDesktop.Native;
+
+/// <summary>
+/// 只存在于本次用户选取期间，不能序列化进样式或备份。屏幕和壁纸窗口有各自的授权范围。
+/// </summary>
+internal sealed record GlassSource(nint Handle, bool Monitor, int Left, int Top, int Width, int Height, uint Process, bool Hdr);
+
+internal sealed unsafe partial class GlassDevice
+{
+	GlassImage? _live;
+	nint _liveView;
+	bool _liveHdr;
+	bool _monitorSource;
+
+	public void UseLive(GlassImage? image, nint view, bool hdr, bool monitor = false)
+	{
+		_live = image;
+		_liveView = view;
+		_liveHdr = hdr;
+		_monitorSource = monitor;
+	}
+
+	/// <summary>
+	/// WinRT 帧池和 D3D11 纹理均归渲染线程所有。帧先在显存内复制，归还帧池后才绘制各分区。
+	/// ABI 见 Windows SDK 的 windows.graphics.capture.h 和 windows.graphics.capture.interop.h。
+	/// </summary>
+	internal sealed class Capture : IDisposable
+	{
+		[DllImport("combase.dll")]
+		static extern int RoInitialize(int type);
+
+		[DllImport("combase.dll")]
+		static extern void RoUninitialize();
+
+		[DllImport("combase.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+		static extern int WindowsCreateString(string text, int length, out nint handle);
+
+		[DllImport("combase.dll")]
+		static extern int WindowsDeleteString(nint handle);
+
+		[DllImport("combase.dll")]
+		static extern int RoGetActivationFactory(nint name, in Guid iid, out nint value);
+
+		[DllImport("d3d11.dll")]
+		static extern int CreateDirect3D11DeviceFromDXGIDevice(nint device, out nint value);
+
+		[DllImport("windows.ui.dll")]
+		static extern int GetWindowIdFromWindow(nint hwnd, out ulong id);
+
+		readonly GlassDevice _owner;
+		readonly int _format;
+		readonly long _size;
+		bool _initialized;
+		nint _device;
+		nint _item;
+		nint _pool;
+		nint _session;
+		nint _display;
+		nint _texture;
+		nint _view;
+		ulong _iteration;
+		nint[] _excluded = [];
+		public GlassSource Source { get; }
+		public GlassImage Image { get; }
+		public bool Ready { get; private set; }
+
+		static nint Factory(string name, Guid iid)
+		{
+			Check(WindowsCreateString(name, name.Length, out var str));
+			try
+			{
+				Check(RoGetActivationFactory(str, in iid, out nint value));
+				return value;
+			}
+			finally
+			{
+				WindowsDeleteString(str);
+			}
+		}
+
+		static nint Query(nint value, Guid iid)
+		{
+			Check(Marshal.QueryInterface(value, in iid, out nint result));
+			return result;
+		}
+
+		static void Close(ref nint value)
+		{
+			if (value == 0)
+			{
+				return;
+			}
+			Guid iid = new("30d5a829-7fa4-4026-83bb-d75bae4ea99e");
+			if (Marshal.QueryInterface(value, in iid, out var closable) >= 0)
+			{
+				((delegate* unmanaged[Stdcall]<nint, int>)Slot(closable, 6))(closable);
+				Release(ref closable);
+			}
+			Release(ref value);
+		}
+
+		public Capture(GlassDevice owner, GlassSource source, nint[] excluded, nint suppliedItem = 0)
+		{
+			_owner = owner;
+			Source = source;
+			Image = new GlassImage(source.Left, source.Top, source.Width, source.Height, []);
+			_format = source.Hdr ? 10 : Bgra8;
+			_size = (long)source.Height << 32 | (uint)source.Width;
+			nint interop = 0, poolFactory = 0, dxgi = 0, cursor = 0;
+			try
+			{
+				Check(RoInitialize(1));
+				_initialized = true;
+				nint item;
+				if (suppliedItem != 0)
+				{
+					// 独立图形测试使用进程内合成视觉对象，和真实窗口共用同一帧池。
+					Marshal.AddRef(suppliedItem);
+					item = suppliedItem;
+				}
+				else
+				{
+					interop = Factory("Windows.Graphics.Capture.GraphicsCaptureItem", new("3628e81b-3cac-4c60-b7f4-23ce0e0c3356"));
+					Guid itemId = new("79c3f95b-31f7-4ec2-a464-632ef5d30760");
+					var createItem = (delegate* unmanaged[Stdcall]<nint, nint, Guid*, nint*, int>)Slot(interop, source.Monitor ? 4 : 3);
+					Check(createItem(interop, source.Handle, &itemId, &item));
+				}
+				_item = item;
+				CheckSize(item, 7);
+				dxgi = Query(owner._device, new("54ec77fa-1377-44e6-8c32-88fd5f44c84c"));
+				Check(CreateDirect3D11DeviceFromDXGIDevice(dxgi, out var inspectable));
+				try
+				{
+					_device = Query(inspectable, new("a37624ab-8d5f-4650-9d3e-9eae3d9bc670"));
+				}
+				finally
+				{
+					Release(ref inspectable);
+				}
+				poolFactory = Factory("Windows.Graphics.Capture.Direct3D11CaptureFramePool", new("589b103f-6bbc-5df5-a991-02e28b3b66d5"));
+				var createPool = (delegate* unmanaged[Stdcall]<nint, nint, int, int, long, nint*, int>)Slot(poolFactory, 6);
+				nint pool;
+				Check(createPool(poolFactory, _device, _format, 2, _size, &pool));
+				_pool = pool;
+				nint session;
+				Check(((delegate* unmanaged[Stdcall]<nint, nint, nint*, int>)Slot(pool, 10))(pool, item, &session));
+				_session = session;
+				cursor = Query(session, new("2c39ae40-7d2e-5044-804e-8b6799d4cf9e"));
+				Check(((delegate* unmanaged[Stdcall]<nint, byte, int>)Slot(cursor, 7))(cursor, 0));
+				if (source.Monitor)
+				{
+					// 不能隔离本会话时不启动屏幕捕获，也不修改窗口的全局录屏属性。
+					_display = Query(session, new("bb91f61b-218a-587d-8580-2701a74c0525"));
+					SetExclusions(excluded);
+				}
+				var desc = new TextureDesc { Width = source.Width, Height = source.Height, Format = _format, Mips = 1, Layers = 1, Samples = 1, Bind = BindShaderResource };
+				nint texture;
+				Check(((delegate* unmanaged[Stdcall]<nint, TextureDesc*, void*, nint*, int>)Slot(owner._device, 5))(owner._device, &desc, null, &texture));
+				_texture = texture;
+				_view = owner.CreateView(texture, 7);
+				Check(((delegate* unmanaged[Stdcall]<nint, int>)Slot(session, 6))(session));
+			}
+			catch
+			{
+				Release(ref cursor);
+				Release(ref dxgi);
+				Release(ref poolFactory);
+				Release(ref interop);
+				Dispose();
+				throw;
+			}
+			finally
+			{
+				Release(ref cursor);
+				Release(ref dxgi);
+				Release(ref poolFactory);
+				Release(ref interop);
+			}
+		}
+
+		bool CheckSize(nint obj, int slot)
+		{
+			long size;
+			Check(((delegate* unmanaged[Stdcall]<nint, long*, int>)Slot(obj, slot))(obj, &size));
+			// 创建项的首个尺寸可能尚未就绪，允许等待有效帧。已运行的源变为零则立即失效。
+			if (size == 0 && !Ready)
+			{
+				return false;
+			}
+			if (size != _size)
+			{
+				throw new InvalidDataException($"取景尺寸变化，期望 {Source.Width}×{Source.Height}，收到 {(uint)size}×{size >> 32}");
+			}
+			return true;
+		}
+
+		void VerifyExclusions(ulong[] ids)
+		{
+			nint view;
+			Check(((delegate* unmanaged[Stdcall]<nint, nint*, int>)Slot(_display, 7))(_display, &view));
+			if (view == 0)
+			{
+				throw new InvalidDataException("无法确认取景窗口排除列表");
+			}
+			try
+			{
+				uint count;
+				Check(((delegate* unmanaged[Stdcall]<nint, uint*, int>)Slot(view, 7))(view, &count));
+				var pending = ids.ToHashSet();
+				for (uint index = 0; index < count; index++)
+				{
+					ulong id;
+					Check(((delegate* unmanaged[Stdcall]<nint, uint, ulong*, int>)Slot(view, 6))(view, index, &id));
+					pending.Remove(id);
+				}
+				if (pending.Count != 0)
+				{
+					throw new InvalidDataException("取景会话没有排除全部本进程窗口");
+				}
+			}
+			finally
+			{
+				Release(ref view);
+			}
+		}
+
+		public void SetExclusions(nint[] windows)
+		{
+			if (!Source.Monitor)
+			{
+				return;
+			}
+			if (windows.Length == 0)
+			{
+				throw new InvalidOperationException("没有可验证的排除窗口");
+			}
+			if (_excluded.AsSpan().SequenceEqual(windows))
+			{
+				return;
+			}
+			var ids = new ulong[windows.Length];
+			for (int i = 0; i < windows.Length; i++)
+			{
+				Check(GetWindowIdFromWindow(windows[i], out ids[i]));
+			}
+			nint list = Marshal.GetComInterfaceForObject(new WindowIds(ids), typeof(IWindowIds));
+			try
+			{
+				ulong iteration;
+				Check(((delegate* unmanaged[Stdcall]<nint, nint, ulong*, int>)Slot(_display, 6))(_display, list, &iteration));
+				VerifyExclusions(ids);
+				_iteration = iteration;
+				_excluded = windows;
+				Ready = false;
+				_owner.UseLive(null, 0, false);
+			}
+			finally
+			{
+				Release(ref list);
+			}
+		}
+
+		public bool Update()
+		{
+			bool changed = false;
+			// 最多取双缓冲中的两帧，避免高帧率源持续占用渲染线程。
+			for (int i = 0; i < 2; ++i)
+			{
+				nint frame = 0, revision = 0, surface = 0, access = 0, texture = 0;
+				try
+				{
+					Check(((delegate* unmanaged[Stdcall]<nint, nint*, int>)Slot(_pool, 7))(_pool, &frame));
+					if (frame == 0)
+					{
+						break;
+					}
+					if (Source.Monitor)
+					{
+						revision = Query(frame, new("71616dc8-fea5-5741-a3d8-591acc39a9ee"));
+						ulong version;
+						Check(((delegate* unmanaged[Stdcall]<nint, ulong*, int>)Slot(revision, 6))(revision, &version));
+						if (version != _iteration)
+						{
+							continue;
+						}
+					}
+					if (!CheckSize(frame, 8))
+					{
+						continue;
+					}
+					Check(((delegate* unmanaged[Stdcall]<nint, nint*, int>)Slot(frame, 6))(frame, &surface));
+					access = Query(surface, new("a9b3d012-3df2-4ee3-b8d1-8695f457d3c1"));
+					Guid textureId = new("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
+					Check(((delegate* unmanaged[Stdcall]<nint, Guid*, nint*, int>)Slot(access, 3))(access, &textureId, &texture));
+					TextureDesc desc;
+					((delegate* unmanaged[Stdcall]<nint, TextureDesc*, void>)Slot(texture, 10))(texture, &desc);
+					if (desc.Width != Source.Width || desc.Height != Source.Height || desc.Format != _format)
+					{
+						throw new InvalidDataException("取景帧与目标纹理不一致");
+					}
+					var context = _owner._context;
+					((delegate* unmanaged[Stdcall]<nint, nint, nint, void>)Slot(context, 47))(context, _texture, texture);
+					Ready = changed = true;
+					_owner.UseLive(Image, _view, Source.Hdr, Source.Monitor);
+				}
+				finally
+				{
+					Release(ref texture);
+					Release(ref access);
+					Release(ref surface);
+					Release(ref revision);
+					Close(ref frame);
+				}
+			}
+			return changed;
+		}
+
+		public void Dispose()
+		{
+			_owner.UseLive(null, 0, false);
+			Release(ref _display);
+			Close(ref _session);
+			Close(ref _pool);
+			Release(ref _item);
+			Close(ref _device);
+			Release(ref _view);
+			Release(ref _texture);
+			if (_initialized)
+			{
+				RoUninitialize();
+				_initialized = false;
+			}
+		}
+	}
+}
+
+// WinRT 的 IIterable<WindowId> 与 IIterator<WindowId>。保留 IInspectable 的三个槽，窗口标识为 UInt64。
+[ComVisible(true), Guid("745698bf-22ad-5c0d-b0e0-07d35a1c9719"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IWindowIds
+{
+	[PreserveSig] int GetIids(out int count, out nint values);
+	[PreserveSig] int GetRuntimeClassName(out nint name);
+	[PreserveSig] int GetTrustLevel(out int level);
+	[PreserveSig] int First(out nint iterator);
+}
+
+[ComVisible(true), Guid("ba0a30a1-c082-5671-ac07-7aaa4f269670"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IWindowIterator
+{
+	[PreserveSig] int GetIids(out int count, out nint values);
+	[PreserveSig] int GetRuntimeClassName(out nint name);
+	[PreserveSig] int GetTrustLevel(out int level);
+	[PreserveSig] int Current(out ulong id);
+	[PreserveSig] int HasCurrent(out byte has);
+	[PreserveSig] int MoveNext(out byte has);
+	[PreserveSig] int GetMany(uint capacity, nint buffer, out uint written);
+}
+
+[ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+public sealed class WindowIds(ulong[] values) : IWindowIds, IWindowIterator
+{
+	int _position;
+	public int GetIids(out int count, out nint ids)
+	{
+		count = 0;
+		ids = 0;
+		return 0;
+	}
+
+	public int GetRuntimeClassName(out nint name)
+	{
+		name = 0;
+		return 0;
+	}
+
+	public int GetTrustLevel(out int level)
+	{
+		level = 0;
+		return 0;
+	}
+
+	public int First(out nint iterator)
+	{
+		iterator = Marshal.GetComInterfaceForObject(new WindowIds(values), typeof(IWindowIterator));
+		return 0;
+	}
+
+	public int Current(out ulong id)
+	{
+		bool valid = _position < values.Length;
+		id = valid ? values[_position] : 0;
+		return valid ? 0 : unchecked((int)0x8000000b);
+	}
+
+	public int HasCurrent(out byte has)
+	{
+		has = (byte)(_position < values.Length ? 1 : 0);
+		return 0;
+	}
+
+	public int MoveNext(out byte has)
+	{
+		if (_position < values.Length)
+		{
+			_position++;
+		}
+		return HasCurrent(out has);
+	}
+
+	public int GetMany(uint capacity, nint buffer, out uint written)
+	{
+		written = 0;
+		while (written < capacity && _position < values.Length)
+		{
+			Marshal.WriteInt64(buffer, checked((int)written * 8), unchecked((long)values[_position++]));
+			written++;
+		}
+		return 0;
+	}
+}

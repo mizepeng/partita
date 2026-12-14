@@ -496,6 +496,9 @@
 												</Setter.Value>
 											</Setter>
 										</DataTrigger>
+										<DataTrigger Binding="{Binding GlassAccents, RelativeSource={RelativeSource AncestorType=Window}}" Value="True">
+											<Setter TargetName="Tab" Property="CornerRadius" Value="12" />
+										</DataTrigger>
 										<Trigger SourceName="TabHit" Property="IsMouseOver" Value="True">
 											<Setter TargetName="Tab" Property="Background" Value="{DynamicResource FenceHover}" />
 										</Trigger>

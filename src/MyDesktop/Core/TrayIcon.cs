@@ -20,6 +20,12 @@ internal sealed class TrayIcon : IDisposable
 
 	const int SPI_SETWORKAREA = 0x002F;
 	const int SPI_SETDESKWALLPAPER = 0x0014;
+	const int SPI_SETHIGHCONTRAST = 0x0043;
+	const int SPI_SETCLIENTAREAANIMATION = 0x1043;
+	const int WTS_CONSOLE_DISCONNECT = 2;
+	const int WTS_REMOTE_DISCONNECT = 4;
+	const int WTS_SESSION_LOGOFF = 6;
+	const int WTS_SESSION_LOCK = 7;
 	const uint IconId = 1;
 
 	/// <summary>
@@ -81,8 +87,10 @@ internal sealed class TrayIcon : IDisposable
 	/// 只在 Win10 上触发：会话解锁、登录或睡眠唤醒（参数是原因），查 Win10 桌面背景变黑用（见 DesktopDiagnostics）。
 	/// </summary>
 	public event Action<string>? SessionResumed;
+	public event Action? SessionInterrupted;
+	public event Action? GlassEnvironmentChanged;
 
-	// 是否注册了会话通知（只在 Win10 上注册），退出时要注销
+	// Win10 和 Win11 都需要在会话中断时停止取景，退出时注销通知。
 	bool _sessionNotification;
 	// 显示器开关的电源设置通知（只在 Win10 上注册，查黑屏用），退出时要注销
 	IntPtr _displayStateNotification;
@@ -120,13 +128,13 @@ internal sealed class TrayIcon : IDisposable
 		_addRetryTimer.Tick += (_, _) => RetryAdd();
 		Add();
 		AddClipboardFormatListener(Handle);
+		_sessionNotification = WTSRegisterSessionNotification(Handle, NOTIFY_FOR_THIS_SESSION);
+		if (!_sessionNotification)
+		{
+			Log.Warn($"注册会话通知失败（错误码 {Marshal.GetLastWin32Error()}）");
+		}
 		if (DesktopHost.IsWindows10)
 		{
-			_sessionNotification = WTSRegisterSessionNotification(Handle, NOTIFY_FOR_THIS_SESSION);
-			if (!_sessionNotification)
-			{
-				Log.Warn($"注册会话通知失败（错误码 {Marshal.GetLastWin32Error()}），解锁后不会检测桌面背景");
-			}
 			var displayState = GUID_CONSOLE_DISPLAY_STATE;
 			_displayStateNotification = RegisterPowerSettingNotification(Handle, ref displayState, DEVICE_NOTIFY_WINDOW_HANDLE);
 			if (_displayStateNotification == IntPtr.Zero)
@@ -312,6 +320,11 @@ internal sealed class TrayIcon : IDisposable
 			HotkeyPressed?.Invoke((int)wParam);
 			handled = true;
 		}
+		else if (msg == WM_WTSSESSION_CHANGE && (int)wParam is WTS_CONSOLE_DISCONNECT or WTS_REMOTE_DISCONNECT or WTS_SESSION_LOGOFF or WTS_SESSION_LOCK
+				|| msg == WM_POWERBROADCAST && (int)wParam == PBT_APMSUSPEND)
+		{
+			SessionInterrupted?.Invoke();
+		}
 		else if (DesktopHost.IsWindows10 && msg == WM_WTSSESSION_CHANGE && (int)wParam is WTS_SESSION_UNLOCK or WTS_SESSION_LOGON)
 		{
 			SessionResumed?.Invoke((int)wParam == WTS_SESSION_UNLOCK ? "会话解锁" : "会话登录");
@@ -329,6 +342,11 @@ internal sealed class TrayIcon : IDisposable
 		}
 		else if (msg == WM_SETTINGCHANGE)
 		{
+			// 延迟到 WPF 更新高对比度和系统动画偏好后再刷新材质。
+			if ((int)wParam is SPI_SETHIGHCONTRAST or SPI_SETCLIENTAREAANIMATION || lParam != 0 && Marshal.PtrToStringUni(lParam) == "ImmersiveColorSet")
+			{
+				GlassEnvironmentChanged?.Invoke();
+			}
 			if ((int)wParam == SPI_SETWORKAREA)
 			{
 				DisplayChanged?.Invoke();

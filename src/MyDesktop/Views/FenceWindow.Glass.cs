@@ -1,0 +1,553 @@
+using System.Diagnostics;
+using System.Numerics;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using MyDesktop.Core;
+using MyDesktop.Models;
+using MyDesktop.Native;
+
+namespace MyDesktop.Views;
+
+internal partial class FenceWindow
+{
+	public static readonly DependencyProperty GlassAccentsProperty = DependencyProperty.Register(nameof(GlassAccents), typeof(bool), typeof(FenceWindow));
+	public bool GlassAccents
+	{
+		get => (bool)GetValue(GlassAccentsProperty);
+		private set => SetValue(GlassAccentsProperty, value);
+	}
+
+	bool _darkGlassText;
+	int _glassRetries;
+
+	async Task RetryGlassAsync(int attempt)
+	{
+		// 设备重置时限次恢复。已关闭或用户切换过设置的窗口不接收迟到结果。
+		await Task.Delay(TimeSpan.FromSeconds(attempt * 2));
+		if (!_allowClose && _glassFailed && _glassRetries == attempt && BackgroundKind == BackgroundEffect.LiquidGlass && IsLoaded)
+		{
+			_glassFailed = false;
+			ApplyAppearance();
+			_manager.UpdateWallpaperUsage();
+		}
+	}
+
+	void ApplyGlassBrushes(bool darkText)
+	{
+		_darkGlassText = darkText;
+		GlassAccents = UsesGlass && Material.Accent != 0;
+		if (!GlassAccents)
+		{
+			return;
+		}
+		LinearGradientBrush Sheen(byte alpha)
+		{
+			var brush = new LinearGradientBrush { StartPoint = new Point(0.2, 0), EndPoint = new Point(0.65, 1) };
+			byte c = darkText ? (byte)0 : (byte)255;
+			double strength = Material.Accent / 100.0;
+			var color = Color.FromRgb(c, c, c);
+			foreach (var (at, factor) in new[] { (0.0, 1.6), (0.24, 0.82), (0.74, 0.46), (1.0, 1.15) })
+			{
+				color.A = (byte)Math.Clamp(alpha * (0.35 + strength * factor), 0, 255);
+				brush.GradientStops.Add(new GradientStop(color, at));
+			}
+			brush.Freeze();
+			return brush;
+		}
+		Resources["FenceHover"] = Sheen(37);
+		Resources["FenceSelected"] = Sheen(60);
+		Resources["FenceSelectedBorder"] = Sheen(118);
+	}
+
+	DispatcherTimer? _glassTimer;
+	GlassBackdrop? _bridge;
+	Vector4 _bridgeAxis;
+	RECT _bridgeRect;
+	long _breakAt;
+	bool _previewBridge;
+	long _clickAt, _landAt, _sweepAt, _birthAt, _rollAt, _tabAt;
+	Vector2 _clickPoint, _landPoint, _pull, _velocity;
+	Vector4 _oldTab;
+	GlassStyle? _previousGlass, _shownGlass;
+	float _hover, _hoverSpeed, _approach;
+	long _lastTick, _nextEnvironment;
+	POINT _pointer;
+	RECT _lastGlass;
+	bool _fullScreen;
+	Vector4 _neighbor;
+	ImageSource? _iconSource;
+	Vector4 _iconColor;
+	bool _glassDrag;
+	int _glassPadding;
+
+	GlassStyle Material => _manager.GlassFor(Model);
+	GlassQuality Quality => _manager.PreviewQuality ?? Settings.GlassQuality;
+	bool AnimateGlass => UsesGlass && Quality.Motion > 0 && SystemParameters.ClientAreaAnimation;
+	static long Now => Stopwatch.GetTimestamp();
+
+	static float Age(long timestamp, float speed) =>
+			timestamp == 0 ? float.MaxValue : (float)Stopwatch.GetElapsedTime(timestamp).TotalSeconds * speed;
+
+	int PaddingForGlass()
+	{
+		var m = Material;
+		return (int)Math.Ceiling(ScaleFactor * Math.Min(84, Math.Max(8, m.ShadowSoftness * 2 + m.Elevation + 4)));
+	}
+
+	void StartGlassClock()
+	{
+		if (_glassTimer != null)
+		{
+			return;
+		}
+		_lastTick = Now;
+		_pointer = NativeMethods.GetCursorPos();
+		_glassTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(16) };
+		_glassTimer.Tick += TickGlass;
+		_glassTimer.Start();
+	}
+
+	void StopGlassClock()
+	{
+		if (_glassTimer != null)
+		{
+			_glassTimer.Stop();
+			_glassTimer.Tick -= TickGlass;
+			_glassTimer = null;
+		}
+		_bridge?.Dispose();
+		_bridge = null;
+		_lastGlass = default;
+		_iconSource = null;
+		_iconColor = default;
+		_hover = _hoverSpeed = _approach = 0;
+		_velocity = _pull = default;
+	}
+
+	void WakeGlass()
+	{
+		if (_glassTimer != null)
+		{
+			_glassTimer.Interval = TimeSpan.FromMilliseconds(1);
+		}
+	}
+
+	public void BeginGlassBirth()
+	{
+		if (AnimateGlass)
+		{
+			_birthAt = _sweepAt = Now;
+			WakeGlass();
+		}
+	}
+
+	void GlassPulse(POINT point, bool landing)
+	{
+		if (!AnimateGlass || Settings.PrivacyMode || IsLockedAway)
+		{
+			return;
+		}
+		var local = new Vector2(point.X - _glassRect.Left, point.Y - _glassRect.Top);
+		if (landing)
+		{
+			_landAt = Now;
+			_landPoint = local;
+		}
+		else
+		{
+			_clickAt = Now;
+			_clickPoint = local;
+		}
+		WakeGlass();
+	}
+
+	void TickGlass(object? sender, EventArgs e)
+	{
+		if (_glassTimer == null || _backdrop is not GlassBackdrop || !IsVisible || _autoHidden)
+		{
+			StopGlassClock();
+			return;
+		}
+		long now = Now;
+		float dt = Math.Clamp((float)Stopwatch.GetElapsedTime(_lastTick, now).TotalSeconds, 0.001f, 0.05f);
+		_lastTick = now;
+		var m = Material;
+		var q = Quality;
+		var rect = _glassRect;
+		if (now >= _nextEnvironment)
+		{
+			_nextEnvironment = now + Stopwatch.Frequency / 4;
+			_fullScreen = IsFullscreenAbove(rect);
+			_neighbor = Neighbor(rect);
+		}
+		float scale = (float)ScaleFactor;
+		bool animate = AnimateGlass && !(_fullScreen && q.Fullscreen == 2);
+		var pointer = NativeMethods.GetCursorPos();
+		int dx = Math.Max(Math.Max(rect.Left - pointer.X, pointer.X - rect.Right), 0);
+		int dy = Math.Max(Math.Max(rect.Top - pointer.Y, pointer.Y - rect.Bottom), 0);
+		float range = 84 * scale;
+		float proximity = animate && !IsMouseOver && (dx != 0 || dy != 0) ? Math.Max(0, 1 - MathF.Sqrt((float)dx * dx + (float)dy * dy) / range) : 0;
+		_approach = proximity * m.Proximity * 0.01f;
+		if (animate && (IsMouseOver || proximity > 0 || _dragInside))
+		{
+			_pointer = pointer;
+		}
+		float t = dt * m.Speed / 100;
+		float target = animate && IsMouseOver ? 1 : 0;
+		float previous = _hover;
+		// 使用按时间衰减的弹簧，限制积分步长，在界面忙时依然稳定。
+		while (t > 0)
+		{
+			float step = Math.Min(t, 1f / 120);
+			_hoverSpeed += ((target - _hover) * (240 + m.Elasticity * 4) - _hoverSpeed * (12 + m.Damping * 0.35f)) * step;
+			_hover += _hoverSpeed * step;
+			_velocity += (-_pull * (190 + m.Elasticity * 3) - _velocity * (9 + m.Damping * 0.28f)) * step;
+			_pull += _velocity * step;
+			t -= step;
+		}
+		if (Math.Abs(_hover - target) < 0.002 && Math.Abs(_hoverSpeed) < 0.02)
+		{
+			_hover = target;
+			_hoverSpeed = 0;
+		}
+		if (animate && q.Motion == 2 && _lastGlass.Width != 0)
+		{
+			var motion = new Vector2(rect.Left - _lastGlass.Left, rect.Top - _lastGlass.Top) / scale;
+			if (motion.LengthSquared() < 90000)
+			{
+				_pull = Vector2.Clamp(_pull - motion * (m.Inertia / 100f), new(-22), new(22));
+			}
+		}
+		else
+		{
+			_pull = _velocity = default;
+		}
+		_lastGlass = rect;
+		if (_pull.LengthSquared() < 0.0001f && _velocity.LengthSquared() < 0.0004f)
+		{
+			_pull = _velocity = default;
+		}
+		float speed = m.Speed / 100f;
+		bool active = _hover != target || previous != target || _pull != default || _inSizeMove || _bridge != null
+				|| Age(Math.Max(Math.Max(_clickAt, _landAt), Math.Max(_sweepAt, Math.Max(_rollAt, _birthAt))), speed) < 1.7f || Age(_tabAt, speed) < 0.4f;
+		int fps = q.Fps == 0 ? 240 : q.Fps;
+		if (_fullScreen && q.Fullscreen != 0)
+		{
+			fps = q.Fullscreen == 1 ? 15 : 4;
+		}
+		if (!active)
+		{
+			fps = Math.Min(fps, IsMouseOver ? 30 : 12);
+		}
+		_glassTimer.Interval = TimeSpan.FromMilliseconds(1000.0 / fps);
+		RefreshGlass();
+		UpdateBridge();
+	}
+
+	static bool IsFullscreenAbove(RECT rect)
+	{
+		nint hwnd = NativeMethods.GetForegroundWindow();
+		if (hwnd == 0 || NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid) == 0 || pid == Environment.ProcessId
+				|| NativeMethods.GetClassName(hwnd) is "Progman" or "WorkerW")
+		{
+			return false;
+		}
+		var monitor = NativeMethods.MonitorFromRect(ref rect, NativeMethods.MONITOR_DEFAULTTONEAREST);
+		var info = new MONITORINFO { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<MONITORINFO>() };
+		if (!NativeMethods.GetMonitorInfo(monitor, ref info))
+		{
+			return false;
+		}
+		var area = info.rcMonitor;
+		var r = NativeMethods.GetWindowRect(hwnd);
+		return r.Left <= area.Left && r.Top <= area.Top && r.Right >= area.Right && r.Bottom >= area.Bottom;
+	}
+
+	Vector4 Neighbor(RECT r)
+	{
+		Vector4 result = default;
+		foreach (var other in _manager.Windows)
+		{
+			if (other == this || !other.IsVisible || other._autoHidden)
+			{
+				continue;
+			}
+			var o = other.GetBounds();
+			var d = new Vector2(Math.Max(0, o.Left - r.Right) - Math.Max(0, r.Left - o.Right), Math.Max(0, o.Top - r.Bottom) - Math.Max(0, r.Top - o.Bottom));
+			if (d == default)
+			{
+				d = new Vector2(o.Left + o.Right - r.Left - r.Right, o.Top + o.Bottom - r.Top - r.Bottom);
+				if (d == default)
+				{
+					continue;
+				}
+				d = Vector2.Normalize(d);
+			}
+			float factor = 1 - d.Length() / (float)(48 * ScaleFactor);
+			if (factor > result.Z)
+			{
+				result = new Vector4(Vector2.Normalize(d), factor, 0);
+			}
+		}
+		return result;
+	}
+
+	static Vector4 ScreenArea(FrameworkElement element)
+	{
+		if (!element.IsVisible || !element.IsLoaded || element.ActualWidth <= 0 || element.ActualHeight <= 0)
+		{
+			return default;
+		}
+		var r = ItemOps.ScreenRect(element);
+		return new(Math.Min(r.Left, r.Right), Math.Min(r.Top, r.Bottom), Math.Max(r.Left, r.Right), Math.Max(r.Top, r.Bottom));
+	}
+
+	Vector4 ActiveTab()
+	{
+		if (TabStrip.IsVisible)
+		{
+			foreach (var item in TabStrip.Items)
+			{
+				if (item is FenceTab { IsActive: true } && TabStrip.ItemContainerGenerator.ContainerFromItem(item) is FrameworkElement element)
+				{
+					return ScreenArea(element);
+				}
+			}
+		}
+		return default;
+	}
+
+	Vector4 Wave(Vector2 point, long at, int strength)
+	{
+		float age = Age(at, Material.Speed * 0.01f);
+		if (age > 1.6f || strength == 0 || !AnimateGlass || Settings.PrivacyMode || IsLockedAway)
+		{
+			return default;
+		}
+		return new Vector4(point, age, strength * 0.012f * MathF.Exp(-age * (1 + Material.Decay * 0.045f)));
+	}
+
+	Vector4 IconSpot(RECT rect)
+	{
+		if (IsLockedAway || Settings.PrivacyMode || !IsMouseOver || Material.Glow == 0 || Mouse.DirectlyOver is not DependencyObject source
+				|| ItemFromSource(source) is not FenceItem { Icon: { } icon } item || GetIconRect(item.FullPath) is not RECT r)
+		{
+			_iconSource = null;
+			_iconColor = default;
+			return default;
+		}
+		if (!ReferenceEquals(icon, _iconSource))
+		{
+			_iconSource = icon;
+			var c = Privacy.ThemeColor(icon);
+			_iconColor = new Vector4(c.R, c.G, c.B, 255) / 255;
+		}
+		return new Vector4((r.Left + r.Right) * 0.5f - rect.Left, (r.Top + r.Bottom) * 0.5f - rect.Top, Math.Max(1, r.Width), Material.Glow * 0.01f);
+	}
+
+	public void RefreshGlass()
+	{
+		if (_backdrop is not GlassBackdrop glass || !IsVisible || _autoHidden || _glassRect.Width <= 0)
+		{
+			return;
+		}
+		if ((Settings.PrivacyMode || IsLockedAway) && _manager.Glass.Source != null)
+		{
+			// 已上锁的隐藏标签重新显示时也必须终止原来的会话。
+			_manager.Glass.Stop();
+		}
+		var r = _glassRect;
+		float scale = (float)ScaleFactor;
+		var m = Material;
+		float speed = m.Speed / 100f;
+		var origin = new Vector4(r.Left, r.Top, r.Left, r.Top);
+		var title = ScreenArea(TitleBar);
+		var tab = ActiveTab();
+		float tabTime = Math.Min(1, Age(_tabAt, speed) * 4);
+		if (tab != default && _oldTab != default && tabTime < 1)
+		{
+			tab = Vector4.Lerp(_oldTab, tab, 1 - MathF.Pow(1 - tabTime, 3));
+			float stretch = MathF.Sin(tabTime * MathF.PI) * 6 * scale;
+			tab += IsVerticalRoll ? new Vector4(0, -stretch, 0, stretch) : new Vector4(-stretch, 0, stretch, 0);
+		}
+		Vector4 scroll = default;
+		if (_scroller is { IsVisible: true, ScrollableHeight: > 0 } viewer && m.Scroll != 0)
+		{
+			var bounds = ScreenArea(viewer);
+			scroll = new Vector4(bounds.Y - r.Top, bounds.W - r.Top, viewer.VerticalOffset > 0 ? m.Scroll * 0.01f : 0,
+					viewer.VerticalOffset < viewer.ScrollableHeight ? m.Scroll * 0.01f : 0);
+		}
+		float roll = Age(_rollAt, speed);
+		float sweep = Age(_sweepAt, speed) * 1.7f;
+		float birth = Age(_birthAt, speed);
+		var motion = new GlassMotionFrame
+		{
+			Travel = new(_pull * (m.Deform / 100f), sweep < 1 ? sweep : 0, birth < 0.36f ? 0.94f * MathF.Pow(1 - birth / 0.36f, 3) : 0),
+			Ripple = Wave(_clickPoint, _clickAt, m.Ripple),
+			Landing = Wave(_landPoint, _landAt, m.Landing),
+			State = new(_glassDrag ? 1 : 0, m.Tab * 0.01f, _fullScreen ? 1 : 0, m.Readability * 0.01f),
+			Title = title == default ? default : title - origin,
+			Capsule = tab == default || Settings.PrivacyMode ? default : tab - origin,
+			Scroll = scroll,
+			Icon = IconSpot(r),
+			Glow = _iconColor with { W = _darkGlassText ? -1 : 1 },
+			Near = _neighbor,
+			Elastic = new(_approach, _hover, roll < 0.6f ? MathF.Sin(roll * 28) * MathF.Exp(-roll * 6) * m.Elasticity * 0.025f : 0, m.Sweep * 0.01f),
+		};
+		if (tabTime >= 1 || !AnimateGlass || Settings.PrivacyMode || IsLockedAway)
+		{
+			_previousGlass = null;
+		}
+		_shownGlass = _previousGlass == null ? m : m.BlendFrom(_previousGlass, tabTime);
+		glass.Submit(GlassFrameFor(r, motion, _shownGlass) with { Margin = _glassPadding });
+	}
+
+	// 液桥只在同屏、相距较近的合法目标间出现，窗口只占两端附近，不干预拖放命中。
+	void ConnectGlass(RECT other, bool preview)
+	{
+		if (!AnimateGlass || !IsVisible || _autoHidden || Material.Fusion == 0 || Settings.PrivacyMode || IsLockedAway)
+		{
+			return;
+		}
+		var r = GetBounds();
+		if (NativeMethods.MonitorFromRect(ref r, 2) != NativeMethods.MonitorFromRect(ref other, 2))
+		{
+			BreakGlass();
+			return;
+		}
+		Vector2 a = new((r.Left + r.Right) / 2f, (r.Top + r.Bottom) / 2f);
+		Vector2 b = new((other.Left + other.Right) / 2f, (other.Top + other.Bottom) / 2f);
+		Vector2 start = Vector2.Clamp(b, new(r.Left, r.Top), new(r.Right, r.Bottom));
+		Vector2 end = Vector2.Clamp(a, new(other.Left, other.Top), new(other.Right, other.Bottom));
+		float scale = (float)ScaleFactor;
+		if (r.IntersectsWith(other))
+		{
+			var center = (start + end) * 0.5f;
+			start = center - new Vector2(22, 0) * scale;
+			end = center + new Vector2(22, 0) * scale;
+		}
+		float length = Vector2.Distance(start, end);
+		if (length > 180 * scale)
+		{
+			BreakGlass();
+			return;
+		}
+		var axis = length > 0.01f ? (end - start) / length : Vector2.UnitX;
+		var mid = (start + end) * 0.5f;
+		float half = length * 0.5f + 8 * scale;
+		var extent = Vector2.Abs(axis) * half + new Vector2(36 * scale);
+		_bridgeRect = new RECT((int)(mid.X - extent.X), (int)(mid.Y - extent.Y), (int)(mid.X + extent.X), (int)(mid.Y + extent.Y));
+		_bridgeAxis = new Vector4(axis, half, scale * (6 + 12 * Material.Fusion * 0.01f) * (1 - 0.65f * length / (180 * scale)));
+		_previewBridge = preview;
+		_breakAt = preview ? 0 : Now;
+		try
+		{
+			_bridge ??= new GlassBackdrop(_manager.Glass, ClearBridge);
+			UpdateBridge();
+			WakeGlass();
+		}
+		catch (Exception ex)
+		{
+			Log.Warn("液桥窗口不可用", ex);
+			ClearBridge();
+		}
+	}
+
+	void ClearBridge()
+	{
+		_bridge?.Dispose();
+		_bridge = null;
+		_previewBridge = false;
+	}
+
+	void BreakGlass()
+	{
+		if (_previewBridge)
+		{
+			_previewBridge = false;
+			_breakAt = Now;
+			WakeGlass();
+		}
+	}
+
+	void UpdateBridge()
+	{
+		if (_bridge == null)
+		{
+			return;
+		}
+		float progress = _previewBridge ? 0 : Age(_breakAt, Material.Speed * 0.01f) * 3.5f;
+		if (progress >= 1 || Settings.PrivacyMode || !AnimateGlass || IsLockedAway)
+		{
+			ClearBridge();
+			return;
+		}
+		var shape = _bridgeAxis;
+		shape.W *= 1 - progress * 1.85f;
+		_bridge.Submit(GlassFrameFor(_bridgeRect, new GlassMotionFrame { Link = shape }));
+		_bridge.Show(_bridgeRect, (byte)(255 * (1 - progress * progress)));
+	}
+
+	public void GlassDetach(RECT original)
+	{
+		ConnectGlass(original, false);
+		BeginGlassBirth();
+	}
+
+	public void GlassDelete()
+	{
+		if (!AnimateGlass || !IsVisible || _autoHidden || Settings.PrivacyMode || IsLockedAway)
+		{
+			return;
+		}
+		// 删除后只保留短时的空玻璃轮廓，绝不缓存文件图像和正文。
+		GlassBackdrop? ghost = null;
+		var manager = _manager;
+		var rect = _glassRect;
+		var frame = GlassFrameFor(rect, default) with { Margin = _glassPadding };
+		float speed = Material.Speed * 0.01f;
+		long at = Now;
+		var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(12) };
+		void Finish()
+		{
+			timer.Stop();
+			ghost?.Dispose();
+			ghost = null;
+		}
+		try
+		{
+			ghost = new GlassBackdrop(manager.Glass, Finish);
+			timer.Tick += (_, _) =>
+			{
+				float t = Age(at, speed) * 3.7f;
+				if (t >= 1 || manager.Settings.PrivacyMode || ghost == null || manager.FencesHidden)
+				{
+					Finish();
+					return;
+				}
+				ghost.Submit(frame with { Motion = new GlassMotionFrame { Travel = new(0, 0, 0, t * t) } });
+				ghost.Show(rect, (byte)(255 * (1 - t)));
+			};
+			timer.Start();
+		}
+		catch (Exception ex)
+		{
+			Finish();
+			Log.Warn("删除时的收缩效果不可用", ex);
+		}
+	}
+
+	GlassFrame GlassFrameFor(RECT r, GlassMotionFrame motion, GlassStyle? transition = null)
+	{
+		var m = transition ?? Material;
+		float scale = (float)ScaleFactor;
+		return new GlassFrame(r.Left, r.Top, r.Width, r.Height, (float)Radius * scale, scale, m.Refraction * 0.01f, m.Softness, m.Dispersion * 0.01f,
+				m.Shine * 0.01f, _pointer.X - r.Left, _pointer.Y - r.Top, _hover, _manager.Wallpaper.GlassImages)
+		{
+			Style = m, Motion = motion, Quality = Quality,
+		};
+	}
+}

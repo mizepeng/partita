@@ -1,0 +1,116 @@
+<Window x:Class="MyDesktop.Views.GlassStudio"
+		x:ClassModifier="internal"
+		xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+		xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+		xmlns:core="clr-namespace:MyDesktop.Core"
+		Title="{x:Static core:L.GlassEditor}" Width="1000" Height="740" MinWidth="760" MinHeight="540"
+		WindowStartupLocation="CenterScreen" ThemeMode="System" ShowInTaskbar="False" Icon="/Assets/app.ico">
+	<Window.Resources>
+		<Style x:Key="Note" TargetType="TextBlock">
+			<Setter Property="TextWrapping" Value="Wrap" />
+			<Setter Property="Opacity" Value="0.72" />
+			<Setter Property="Margin" Value="0,5,0,10" />
+			<Setter Property="FontSize" Value="12" />
+		</Style>
+		<Style x:Key="Heading" TargetType="TextBlock">
+			<Setter Property="FontSize" Value="16" />
+			<Setter Property="FontWeight" Value="SemiBold" />
+			<Setter Property="Margin" Value="0,10,0,6" />
+		</Style>
+	</Window.Resources>
+	<Grid Margin="24,16,24,18">
+		<Grid.RowDefinitions>
+			<RowDefinition Height="Auto" />
+			<RowDefinition Height="*" />
+			<RowDefinition Height="Auto" />
+		</Grid.RowDefinitions>
+		<DockPanel Margin="0,0,0,15">
+			<Button DockPanel.Dock="Right" x:Name="StopTop" Click="StopCapture" Content="{x:Static core:L.GlassStop}" Visibility="Collapsed" />
+			<StackPanel>
+				<TextBlock FontSize="24" FontWeight="SemiBold" Text="{x:Static core:L.GlassEditor}" />
+				<TextBlock x:Name="Scope" Opacity="0.7" TextWrapping="Wrap" />
+			</StackPanel>
+		</DockPanel>
+		<Grid Grid.Row="1">
+			<Grid.ColumnDefinitions>
+				<ColumnDefinition Width="0.86*" />
+				<ColumnDefinition Width="24" />
+				<ColumnDefinition Width="1.24*" />
+			</Grid.ColumnDefinitions>
+			<ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,0,12,0">
+				<StackPanel>
+					<Grid>
+						<Border Background="#131A44" CornerRadius="12" MinHeight="170" />
+						<Image x:Name="Preview" Stretch="Uniform" MouseMove="PointPreview" MouseLeave="LeavePreview" MouseLeftButtonDown="ClickPreview" />
+						<TextBlock x:Name="PreviewFailure" Text="{x:Static core:L.GlassFailedPreview}" Foreground="White" TextWrapping="Wrap" Margin="18" Visibility="Collapsed" />
+					</Grid>
+					<TextBlock Style="{StaticResource Note}" Text="{x:Static core:L.GlassPreview}" />
+					<ComboBox x:Name="Scenes" SelectionChanged="ChangeScene" HorizontalAlignment="Stretch" Margin="0,0,0,6" />
+					<WrapPanel>
+						<CheckBox x:Name="Compare" Click="RefreshPreview" Content="{x:Static core:L.GlassOriginal}" Margin="0,0,14,0" />
+						<CheckBox x:Name="LivePreview" Click="RefreshPreview" Content="{x:Static core:L.GlassOnDesktop}" />
+					</WrapPanel>
+					<TextBlock Text="{x:Static core:L.GlassProfiles}" Style="{StaticResource Heading}" />
+					<DockPanel>
+						<Button Content="{x:Static core:L.GlassRestore}" Click="Restore" DockPanel.Dock="Right" Margin="8,0,0,0" />
+						<ComboBox x:Name="Profiles" HorizontalAlignment="Stretch" SelectionChanged="ChooseProfile" />
+					</DockPanel>
+					<UniformGrid x:Name="Thumbnails" Columns="5" Rows="2" Margin="-2,6,-2,0" />
+					<TextBlock Text="{x:Static core:L.GlassStyleName}" Margin="0,12,0,4" />
+					<TextBox x:Name="ProfileName" MaxLength="48" />
+					<WrapPanel Margin="0,8,0,0">
+						<Button Content="{x:Static core:L.GlassDuplicate}" Margin="0,0,6,6" Click="Duplicate" />
+						<Button x:Name="RenameButton" Content="{x:Static core:L.GlassRename}" Margin="0,0,6,6" Click="Rename" />
+						<Button x:Name="DeleteButton" Content="{x:Static core:L.GlassDelete}" Margin="0,0,6,6" Click="Delete" />
+						<Button Content="{x:Static core:L.GlassImport}" Margin="0,0,6,6" Click="Import" />
+						<Button Content="{x:Static core:L.GlassExport}" Margin="0,0,0,6" Click="Export" />
+					</WrapPanel>
+					<TextBlock Style="{StaticResource Note}" Text="{x:Static core:L.GlassCopyInfo}" />
+				</StackPanel>
+			</ScrollViewer>
+			<TabControl x:Name="Pages" Grid.Column="2">
+				<TabItem Header="{x:Static core:L.GlassTabLens}">
+					<ScrollViewer Padding="8,0,18,0"><StackPanel x:Name="Lens" /></ScrollViewer>
+				</TabItem>
+				<TabItem Header="{x:Static core:L.GlassTabMaterial}">
+					<ScrollViewer Padding="8,0,18,0"><StackPanel x:Name="Surface" /></ScrollViewer>
+				</TabItem>
+				<TabItem Header="{x:Static core:L.GlassTabLight}">
+					<ScrollViewer Padding="8,0,18,0"><StackPanel x:Name="Light" /></ScrollViewer>
+				</TabItem>
+				<TabItem Header="{x:Static core:L.GlassTabMotion}">
+					<ScrollViewer Padding="8,0,18,0"><StackPanel x:Name="Motion" /></ScrollViewer>
+				</TabItem>
+				<TabItem Header="{x:Static core:L.GlassTabDevice}">
+					<ScrollViewer Padding="8,0,18,0">
+						<StackPanel x:Name="Device">
+							<TextBlock Style="{StaticResource Heading}" Text="{x:Static core:L.GlassDeviceCard}" />
+							<TextBlock Style="{StaticResource Note}" Text="{x:Static core:L.GlassDeviceHint}" />
+						</StackPanel>
+					</ScrollViewer>
+				</TabItem>
+				<TabItem Header="{x:Static core:L.GlassTabSource}">
+					<ScrollViewer Padding="8,0,18,0">
+						<StackPanel>
+							<TextBlock Text="{x:Static core:L.GlassSourceTitle}" Style="{StaticResource Heading}" />
+							<TextBlock x:Name="LiveStatus" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,8" />
+							<TextBlock Style="{StaticResource Note}" Text="{x:Static core:L.GlassSourceHelp}" />
+							<Button Content="{x:Static core:L.GlassRescan}" Click="Scan" />
+							<ComboBox x:Name="Sources" Margin="0,10" HorizontalAlignment="Stretch" />
+							<CheckBox x:Name="HdrBox" Content="{x:Static core:L.GlassHdr}" />
+							<WrapPanel Margin="0,14,0,0">
+								<Button Content="{x:Static core:L.GlassStart}" Click="StartCapture" Margin="0,0,8,8" />
+								<Button x:Name="StopButton" Content="{x:Static core:L.GlassStop}" Click="StopCapture" Margin="0,0,0,8" />
+							</WrapPanel>
+						</StackPanel>
+					</ScrollViewer>
+				</TabItem>
+			</TabControl>
+		</Grid>
+		<DockPanel Grid.Row="2" Margin="0,16,0,0">
+			<Button DockPanel.Dock="Right" Content="{x:Static core:L.Cancel}" IsCancel="True" MinWidth="90" Margin="10,0,0,0" />
+			<Button DockPanel.Dock="Right" Content="{x:Static core:L.Apply}" Click="Apply" MinWidth="90" />
+			<TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Text="{x:Static core:L.GlassSpeedHint}" />
+		</DockPanel>
+	</Grid>
+</Window>

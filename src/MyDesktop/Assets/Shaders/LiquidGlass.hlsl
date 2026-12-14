@@ -1,0 +1,363 @@
+// 全屏三角形覆盖当前显示器与分区的交集。像素着色器中的 SV_Position 始终相对分区左上角。
+float4 Vertex(uint id : SV_VertexID) : SV_Position
+{
+	float2 uv = float2((id << 1) & 2, id & 2);
+	return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+
+Texture2D wallpaper : register(t0);
+SamplerState linearMirror : register(s0);
+
+cbuffer Glass : register(b0)
+{
+	float2 size;
+	float2 offset;
+	float2 pixel;
+	float radius;
+	float scale;
+	float strength;
+	float softness;
+	float dispersion;
+	float shine;
+	float2 pointer;
+	float hover;
+	float hasImage;
+	float2 inverseRatio;
+	float margin;
+	float advanced;
+	float samples;
+	float aa;
+	float lighting;
+	float hdr;
+	float4 mTravel;
+	float4 mRipple;
+	float4 mLanding;
+	float4 mState;
+	float4 mTitle;
+	float4 mScroll;
+	float4 mIcon;
+	float4 mGlow;
+	float4 mLink;
+	float4 mElastic;
+	float4 mCapsule;
+	float4 mNear;
+	float sWidth;
+	float sThickness;
+	float sCurve;
+	float sMagnify;
+	float sCompress;
+	float sDouble;
+	float sCaustics;
+	float sContinuity;
+	float sEdgeBlur;
+	float sGrain;
+	float sIce;
+	float sIceScale;
+	float sSaturation;
+	float sBrightness;
+	float sContrast;
+	float sTint;
+	float sTintHue;
+	float sIridescence;
+	float sShineWidth;
+	float sAngle;
+	float sLightHue;
+	float sLightColor;
+	float sFill;
+	float sFresnel;
+	float sReflection;
+	float sClarity;
+	float sInnerLight;
+	float sAmbient;
+	float sBloom;
+	float sInnerShadow;
+	float sShadow;
+	float sElevation;
+	float sShadowSoftness;
+	float sOcclusion;
+	float sPointer;
+	float sLift;
+	float sReadability;
+	float liveDisplay;
+	float sCenterZoom;
+	float sFillAngle;
+	float sFillHue;
+	float sFillColor;
+	float2 reserved;
+};
+
+float3 readColor(float2 uv)
+{
+	// 显示器来源只能读取分区可见范围以内的像素，避免模糊和色散从边缘外带入相邻应用。
+	if (liveDisplay > 0)
+	{
+		float2 low = (offset + margin + 0.5) * pixel;
+		float2 high = (offset + size - margin - 0.5) * pixel;
+		uv = clamp(uv, max(low, pixel * 0.5), min(high, 1 - pixel * 0.5));
+	}
+	float3 c = wallpaper.SampleLevel(linearMirror, uv, 0).rgb;
+	if (hdr > 0)
+	{
+		// 捕获帧为线性 scRGB，压缩高亮并转换到当前 SDR 合成目标。
+		c = max(c, 0);
+		c = c / (1 + 0.33 * c);
+		c = lerp(12.92 * c, 1.055 * pow(max(c, 0.00001), 1.0 / 2.4) - 0.055, step(0.0031308, c));
+	}
+	return saturate(c);
+}
+
+float3 blurred(float2 uv, float spread)
+{
+	float3 original = readColor(uv);
+	if (spread < 0.01)
+	{
+		return original;
+	}
+	float2 r = pixel * spread;
+	float3 sum = 4 * original;
+	sum += 2 * (readColor(uv + r * float2(0.5, 0)) + readColor(uv - r * float2(0.5, 0)));
+	sum += 2 * (readColor(uv + r * float2(0, 0.5)) + readColor(uv - r * float2(0, 0.5)));
+	if (samples < 0.5)
+	{
+		return sum / 12;
+	}
+	sum += readColor(uv + r * 0.7) + readColor(uv - r * 0.7);
+	sum += readColor(uv + r * float2(-0.7, 0.7)) + readColor(uv - r * float2(-0.7, 0.7));
+	if (samples < 1.5 || spread < 1)
+	{
+		return sum / 16;
+	}
+	float3 baseBlur = sum / 16;
+	// 黄金角圆盘分布，减少柔化半径较大时的重复轮廓。
+	[unroll]
+	for (int i = 0; i < 12; ++i)
+	{
+		float angle = 2.399963 * i;
+		sum += 2 * readColor(uv + float2(cos(angle), sin(angle)) * sqrt((i + 0.5) / 12.0) * r);
+	}
+	return lerp(baseBlur, sum / 40, smoothstep(1, 3.5, spread));
+}
+
+float3 hue(float degrees)
+{
+	return saturate(abs(frac(degrees / 360 + float3(0, 0.666667, 0.333333)) * 6 - 3) - 1);
+}
+
+float hash(float2 p)
+{
+	float3 p3 = frac(p.xyx * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return frac((p3.x + p3.y) * p3.z);
+}
+
+float2 wave(float2 p, float4 ripple)
+{
+	float2 d = (p - ripple.xy) / scale;
+	float r = length(d);
+	float front = (r - ripple.z * 235) * 0.12;
+	return d / max(1, r) * sin(front) * exp2(-0.09 * front * front) * ripple.w;
+}
+
+float insideShape(float2 p, float2 halfSize, float corner)
+{
+	float2 q = abs(p) - halfSize + corner;
+	float2 v = max(q, 0);
+	float2 v2 = v * v;
+	float curve = lerp(length(v), sqrt(length(v2)), sContinuity * 0.01);
+	return corner - (curve + min(max(q.x, q.y), 0));
+}
+
+float insideLink(float2 p)
+{
+	float x = dot(p, mLink.xy);
+	float y = dot(p, float2(-mLink.y, mLink.x));
+	float end = abs(x) / max(1, mLink.z);
+	// 两端与分区相接，中间最细。断开时中央先收窄，余下两端缩回各自分区。
+	float thickness = mLink.w + min(20 * scale, mLink.z * 0.6) * end * end;
+	return min(thickness - abs(y), mLink.z - abs(x));
+}
+
+float rectMask(float2 p, float4 area, float fade)
+{
+	float2 d = min(p - area.xy, area.zw - p);
+	return smoothstep(-fade, fade, min(d.x, d.y)) * step(1, area.z - area.x);
+}
+
+float4 Pixel(float4 position : SV_Position) : SV_Target
+{
+	float2 p = position.xy * inverseRatio;
+	float2 local = p - size * 0.5;
+	float2 halfSize = max(size * 0.5 - margin, 1);
+	float2 normPos = local / halfSize;
+	float2 pull = mTravel.xy * scale;
+	float2 bent = local - pull * (1 - saturate(dot(normPos, normPos) * 0.45));
+	float lift = mElastic.y * sLift * 0.01;
+	halfSize = max(halfSize * (1 - mTravel.w) + (lift + mElastic.z) * scale, 0.5);
+	float shortSide = min(halfSize.x, halfSize.y);
+	float corner = min(radius, shortSide);
+	float d = insideShape(bent, halfSize, corner);
+	float2 q = abs(bent) - halfSize + corner;
+	float band = min(sWidth * scale, shortSide * 0.72);
+	// 以圆弧的法线作为主方向，向带宽方向平滑延拓，抑制大曲率处的尖角。
+	float2 edge = max(q + max(0, band - corner), 0);
+	edge = edge * lerp(float2(1, 1), edge * edge / max(1, band * band), 0.44 * sContinuity * 0.01);
+	float2 direction = sign(bent) * edge / max(length(edge), 0.001);
+	if (mLink.z > 0)
+	{
+		d = insideLink(local);
+		float2 grad = float2(insideLink(local + float2(1, 0)), insideLink(local + float2(0, 1))) - d;
+		direction = -grad / max(length(grad), 0.001);
+		band = max(1, min(band, abs(mLink.w) + 1));
+	}
+	float feather = aa < 0.5 ? 0.001 : (aa < 1.5 ? 1 : max(1, abs(ddx(d)) + abs(ddy(d))));
+	float mask = saturate(d / feather + 0.5);
+	if (aa > 2.5 && abs(d) < 1.5 && mLink.z == 0)
+	{
+		float2 jitter = inverseRatio * 0.28;
+		float4 distances = float4(insideShape(bent + jitter, halfSize, corner), insideShape(bent - jitter, halfSize, corner),
+				insideShape(bent + float2(jitter.x, -jitter.y), halfSize, corner), insideShape(bent + float2(-jitter.x, jitter.y), halfSize, corner));
+		mask = dot(saturate(distances * 2 + 0.5), float4(0.25, 0.25, 0.25, 0.25));
+	}
+	float fromEdge = saturate(d / max(band, 1));
+	float slope = pow(max(0, 1 - fromEdge), 0.6 + sCurve * 0.014);
+	float2 uv0 = (p + offset) * pixel;
+	float2 cursor = (pointer - p) / max(scale, 0.01);
+	float intensity = saturate(hover + mElastic.x) * sPointer * 0.0125 / (1 + dot(cursor, cursor) / 18000);
+
+	if (d < -1)
+	{
+		if (mLink.z > 0 || margin < 1)
+		{
+			return 0;
+		}
+		float falloff = (sShadowSoftness + 0.65 * sElevation * lift + 1) * scale;
+		float shadowD = insideShape(bent - float2(0, sElevation * scale * (0.5 + lift)), halfSize, corner);
+		float outer = saturate(sShadow * 0.009 * exp2(min(0, shadowD) * 2.5 / falloff));
+		float glow = sBloom * 0.0025 * (0.18 + intensity + mState.x) * exp2(d / (4 * scale));
+		float3 tint = lerp(hue(sLightHue), readColor(uv0), hasImage * 0.75);
+		return float4(tint * glow, saturate(outer + glow)) * saturate((margin + d) / (3 * scale));
+	}
+
+	float2 ripples = wave(p, mRipple) + wave(p, mLanding);
+	float2 surface = direction * slope;
+	if (sIce > 0)
+	{
+		float2 cell = floor((local + 0.32 * local.yx) / (sIceScale * scale));
+		float2 ice = float2(hash(cell), hash(cell + 29)) - 0.5;
+		surface += ice * sIce * 0.007;
+	}
+	surface += ripples * 0.26;
+	float power = strength * sThickness * 0.01;
+	float2 displacement = -surface * (band * power / (1 + 0.32 * abs(power)));
+	displacement *= 1 + sCompress * 0.014 * fromEdge;
+	float center = saturate(1 - dot(normPos, normPos));
+	displacement -= local * (sMagnify * 0.002 * slope + sCenterZoom * 0.004 * center * center);
+	displacement -= pull * (1 - 0.65 * slope);
+	float2 uv = uv0 + displacement * pixel;
+	float2 delta = displacement * pixel * dispersion;
+	float3 color = blurred(uv, (softness + sEdgeBlur * slope) * scale);
+	if (dispersion > 0 && (slope > 0 || sIce > 0))
+	{
+		// 色散趋近于零时逐渐回到同一模糊层，防止磨砂与厚玻璃内缘出现矩形的清晰度分界。
+		float2 shift = delta / max(pixel, 0.000001);
+		float splitWeight = saturate(length(shift) * 0.8) / (1 + softness * 0.12);
+		float3 split = float3(readColor(uv + delta).r, color.g, readColor(uv - delta).b);
+		color = lerp(color, split, splitWeight);
+	}
+	if (sDouble > 0 && slope > 0)
+	{
+		color = lerp(color, readColor(uv0 + displacement * pixel * 0.55), sDouble * 0.01 * slope);
+	}
+	float luminance = dot(color, float3(0.2126, 0.7152, 0.0722));
+	if (advanced > 0)
+	{
+		color = lerp(luminance.xxx, color, sSaturation * 0.01);
+		color = ((color - 0.5) * sContrast * 0.01 + 0.5) * sBrightness * 0.01;
+		color = lerp(color, hue(sTintHue), saturate(sTint * (0.01 + 0.004 * slope)));
+		color += (hash(floor(local)) - 0.5) * sGrain * 0.002;
+	}
+	float3 normal = normalize(float3(surface, 0.28 + fromEdge));
+	float fresnel = pow(saturate(1 - normal.z), 3);
+	float angle = radians(sAngle);
+	float2 lightDir = float2(cos(angle), sin(angle));
+	float key = saturate(dot(normal, normalize(float3(lightDir, 0.32))));
+	float fillAngle = radians(sFillAngle);
+	float2 fillDir = float2(cos(fillAngle), sin(fillAngle));
+	float fill = saturate(dot(normal, normalize(float3(fillDir, 0.26)))) * sFill * 0.01;
+	float spot = saturate(dot(normal, normalize(float3(cursor, 14))));
+	float rim = 1 - smoothstep(0, max(1.2, 1.6 * scale), d);
+	float inner = exp2(-100 * pow(abs(fromEdge - 0.42), 2)) * step(0.001, slope);
+	float facing = dot(direction, mNear.xy);
+	float occlusion = saturate(facing) * mNear.z * sOcclusion * 0.01;
+	float shadow = saturate(sInnerShadow * 0.005 * slope * (1 - key) + occlusion * slope);
+	float light = (0.14 + 0.72 * key + 0.68 * fill) * rim + 0.22 * fresnel + 0.003 * inner * key * sInnerLight;
+	float shininess = 2 + 32 * (1 - sShineWidth * 0.01);
+	light += slope * (0.65 * pow(key, shininess) + 0.46 * pow(fill, 4));
+	if (lighting > 0)
+	{
+		light += intensity * (slope * pow(spot, 4) + rim * 0.5);
+		light += length(ripples) * 0.13;
+		float leading = rcp(1 + dot(cursor, cursor) / 6300);
+		light += mState.x * (rim + slope) * (0.12 + 0.64 * leading);
+		if (mTravel.z > 0)
+		{
+			float sweep = (normPos.x + normPos.y * 0.36 + 1.6 - mTravel.z * 3.2);
+			light += exp2(-21 * sweep * sweep) * (0.15 + slope * 0.72) * mElastic.w;
+		}
+	}
+	float3 specular = lerp(float3(1, 1, 1), hue(sLightHue), sLightColor * 0.01);
+	float3 fillColor = lerp(float3(1, 1, 1), hue(sFillHue), sFillColor * 0.01);
+	specular = lerp(specular, fillColor, fill / (0.15 + fill + key));
+	float2 reflected = uv0 - displacement * pixel * 0.55;
+	float3 environment = blurred(reflected, (100 - sClarity) * 0.07 * scale);
+	if (lighting > 1)
+	{
+		specular = lerp(specular, environment, sAmbient * 0.007 * hasImage);
+		float sheen = sIridescence * 0.01 * slope;
+		float3 film = hue((normal.x + normal.y + normal.z * 4 + intensity) * 95);
+		specular = lerp(specular, film, sheen);
+		float2 dx = ddx(displacement);
+		float2 dy = ddy(displacement);
+		float focus = saturate(1 - abs((1 + dx.x) * (1 + dy.y) - dy.x * dx.y));
+		light += focus * sCaustics * 0.005 * slope * (0.2 + luminance);
+		light += sBloom * 0.0015 * slope * (key + intensity);
+	}
+	float reflection = saturate(sFresnel * 0.015 * fresnel + sReflection * 0.007 * slope);
+	color = lerp(color, environment, reflection);
+	// 标题和滚动视口的明暗衬底只改变背景，不对前景文字做二次栅格化。
+	float contrast = rectMask(p, mTitle, 5 * scale) * sReadability * 0.005;
+	float scroll = max(mScroll.z * saturate(1 - abs(p.y - mScroll.x) / (18 * scale)), mScroll.w * saturate(1 - abs(p.y - mScroll.y) / (18 * scale)));
+	if (scroll > 0 && hasImage > 0)
+	{
+		color = lerp(color, blurred(uv, 6 * scale), scroll);
+	}
+	float contrastAmount = (contrast + mState.w * 0.07) * (mGlow.w < 0 ? 1 - luminance : luminance);
+	if (mGlow.w < 0)
+	{
+		light += contrastAmount;
+	}
+	else
+	{
+		shadow += contrastAmount;
+	}
+	shadow = saturate(shadow + scroll * 0.28);
+	float3 accent = mGlow.rgb;
+	if (mIcon.z > 0)
+	{
+		float2 a = (p - mIcon.xy) / mIcon.z;
+		float icon = exp2(-dot(a, a) * 1.8) * mIcon.w;
+		color = lerp(color, accent, icon * 0.62);
+		specular = lerp(specular, accent, icon);
+		light += icon * 0.38;
+	}
+	if (mCapsule.z > mCapsule.x)
+	{
+		float2 h = 0.5 * (mCapsule.zw - mCapsule.xy);
+		float label = insideShape(p - mCapsule.xy - h, h, min(h.x, h.y));
+		light += mState.y * (0.13 * saturate(label) + 0.32 * saturate(1 - abs(label)));
+	}
+	light = saturate(light * shine);
+	float alpha = lerp(light + shadow * (1 - light), 1, hasImage);
+	color = lerp(color * hasImage * (1 - shadow), specular, light);
+	return float4(min(saturate(color), alpha), alpha) * mask;
+}
