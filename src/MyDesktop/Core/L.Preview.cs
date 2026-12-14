@@ -2,6 +2,19 @@ namespace MyDesktop.Core;
 
 internal static partial class L
 {
+	public static string FilePreviewOverview => T("目录", "Contents");
+	public static string FilePreviewPages => T("页面", "Pages");
+	public static string FilePreviewDeck => T("幻灯片", "Slides");
+	public static string FilePreviewSheets => T("工作表", "Sheets");
+	public static string FilePreviewToggle => T("显示或隐藏目录", "Show or hide navigation");
+	public static string FilePreviewReading => T("阅读", "Read");
+	public static string FilePreviewSource => T("源码", "Source");
+	public static string FilePreviewByName => T("名称", "Name");
+	public static string FilePreviewBySize => T("大小", "Size");
+	public static string FilePreviewGrid => T("表格", "Table");
+	public static string FilePreviewSlide(int page, int total) => T($"第 {page} / {total} 张", $"Slide {page} / {total}");
+	public static string FilePreviewSheet(int page, int total) => T($"表 {page} / {total}", $"Sheet {page} / {total}");
+	public static string FilePreviewTableSize(int rows, int columns) => T($"{rows} 行 × {columns} 列", $"{rows} rows × {columns} columns");
 	public static string FilePreviewLoading => T("正在读取…", "Loading…");
 	public static string FilePreviewPrevious => T("上一项", "Previous item");
 	public static string FilePreviewNext => T("下一项", "Next item");
@@ -19,7 +32,6 @@ internal static partial class L
 	public static string FilePreviewEmpty => T("没有可显示的内容", "Nothing to display");
 	public static string FilePreviewFolder => T("文件夹", "Folder");
 	public static string FilePreviewDocument => T("正文摘录", "Document text");
-	public static string FilePreviewSlides => T("幻灯片文字", "Slide text");
 	public static string FilePreviewCells => T("单元格内容", "Cell values");
 	public static string FilePreviewFrame => T("仅显示首帧", "First frame only");
 	public static string FilePreviewReduced => T("已缩小预览", "Reduced resolution");

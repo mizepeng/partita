@@ -3,5 +3,6 @@
 	<Target Name="PackDesktopMenu" />
 	<ItemGroup>
 		<Compile Include="$(MSBuildThisFileDirectory)PreviewTests.cs" />
+		<Compile Include="$(MSBuildThisFileDirectory)PreviewVisualChecks.cs" />
 	</ItemGroup>
 </Project>

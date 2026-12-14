@@ -45,6 +45,7 @@
 	- `FenceWindow`、`DesktopLayerWindow` 和 `DesktopMouseWatcher` 通过 `FenceManager` 进入 `PreviewController`。钩子查选区快照。内置和自动不受外部工具两秒缓存过期影响，不注册全局空格。桌面速览、重命名、菜单和输入框优先。
 	- `PreviewSource` 按当前视图排列，排除虚拟对象，单选浏览来源列表，多选只浏览已选项。`FilePreviewWindow` 管理浮层、缩放、翻页与键盘。密码锁、隐私打码、隐藏来源或失焦时收起。只在主动收起且仍有前台时恢复原焦点。
 	- `Core/Preview` 通过同一可执行程序的 `--preview-worker` 模式解析文件，不启动桌面应用。按需启动并在会话结束时退出。命名管道传递受限的文本、清单和像素。媒体在普通权限主窗口内用 WPF 播放。系统归档工具只列目录。
+	- 预览窗口的 `Appearance`、`Navigation`、`Reading` 分别处理来源外观、目录与缩略图、阅读和表格。主图和缩略图复用解析进程，依次发送请求。Office 包内图片只在工作进程解码。液态玻璃只复用配色、圆角与高光，预览不申请桌面取景。
 	- `Core/FilePreview` 继续通过 QuickLook 管道、Peek 多路径命令、Seer 单路径或自定义参数传递选区。`Core/PeekPreview` 只跟踪自己启动的实例，同选区再按关闭，慢启动保留最新请求。
 	- `AppSettings.PreviewTool` 的运行时内置值以旧版能读的 `None` 加 `UseBuiltInPreview` 保存。旧开发版值由 `PreviewProviderConverter` 单独迁移，避免整份配置因单个枚举值失效。
 ## 桌面右键菜单

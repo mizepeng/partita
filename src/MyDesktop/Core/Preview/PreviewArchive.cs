@@ -7,7 +7,7 @@ using System.Xml.Linq;
 
 namespace MyDesktop.Core;
 
-internal sealed class PreviewArchive(ZipArchive archive)
+internal sealed partial class PreviewArchive(ZipArchive archive)
 {
 	const int MaxParts = 12000;
 	const int MaxXml = 8 * 1024 * 1024;
@@ -15,7 +15,7 @@ internal sealed class PreviewArchive(ZipArchive archive)
 	bool _partial;
 	readonly StringBuilder _text = new();
 
-	public static PreviewResult Read(FileStream stream, string extension)
+	public static PreviewResult Read(FileStream stream, string extension, PreviewRequest request)
 	{
 		// Entries 会先读整个中央目录。分卷和 ZIP64 暂不解读，不解压到磁盘。
 		if (!CheckDirectory(stream))
@@ -29,10 +29,12 @@ internal sealed class PreviewArchive(ZipArchive archive)
 		{
 			return extension switch
 			{
-				".docx" or ".docm" => reader.Word(),
-				".pptx" or ".pptm" => reader.Slides(),
-				".xlsx" or ".xlsm" => reader.Spreadsheet(),
-				".odt" or ".odp" or ".ods" => reader.OpenDocument(),
+				".docx" or ".docm" => reader.Document(false),
+				".pptx" or ".pptm" => reader.Slides(request),
+				".xlsx" or ".xlsm" => reader.Spreadsheet(request),
+				".odt" => reader.Document(true),
+				".ods" => reader.OpenSheets(request),
+				".odp" => reader.OpenSlides(request),
 				_ => reader.List(),
 			};
 		}
@@ -167,6 +169,8 @@ internal sealed class PreviewArchive(ZipArchive archive)
 
 	sealed class LimitException : Exception;
 
+	ZipArchiveEntry? Entry(string name) => archive.GetEntry(name);
+
 	XDocument Load(string name)
 	{
 		var entry = archive.GetEntry(name) ?? throw new InvalidDataException();
@@ -205,30 +209,6 @@ internal sealed class PreviewArchive(ZipArchive archive)
 
 	PreviewResult Finish(PreviewKind kind) => PreviewDecoder.Text(kind, _text.ToString(), _partial);
 
-	PreviewResult Word()
-	{
-		foreach (var paragraph in Elements(Load("word/document.xml"), "p"))
-		{
-			if (!Append(Content(paragraph)))
-			{
-				break;
-			}
-		}
-		return Finish(PreviewKind.Document);
-	}
-
-	PreviewResult OpenDocument()
-	{
-		foreach (var paragraph in Load("content.xml").Descendants().Where(e => e.Name.LocalName is "p" or "h"))
-		{
-			if (!Append(paragraph.Value))
-			{
-				break;
-			}
-		}
-		return Finish(PreviewKind.Document);
-	}
-
 	// 只取同一压缩包内的部件，遵循文档中记录的顺序，绝不打开外部链接。
 	IEnumerable<(string Name, string Label)> Parts(string main, string element, string folder)
 	{
@@ -259,89 +239,78 @@ internal sealed class PreviewArchive(ZipArchive archive)
 		}
 	}
 
-	PreviewResult Slides()
+	PreviewResult Spreadsheet(PreviewRequest request)
 	{
-		int index = 0;
-		foreach (var part in Parts("ppt/presentation.xml", "sldId", "slides"))
+		var sheets = Parts("xl/workbook.xml", "sheet", "worksheets").Take(129).ToList();
+		if (sheets.Count > 128)
 		{
-			if (++index > 50 || _partial && _text.Length >= PreviewProtocol.MaxText)
-			{
-				_partial = true;
-				break;
-			}
-			Append($"── {index} ──");
-			foreach (var p in Elements(Load(part.Name), "p"))
-			{
-				if (!Append(Content(p)))
-				{
-					return Finish(PreviewKind.Slides);
-				}
-			}
+			sheets.RemoveAt(128);
+			_partial = true;
 		}
-		return Finish(PreviewKind.Slides);
-	}
-
-	PreviewResult Spreadsheet()
-	{
+		if (request.Page < 0 || request.Page >= sheets.Count)
+		{
+			return PreviewResult.Info(PreviewStatus.Unavailable);
+		}
 		var shared = archive.GetEntry("xl/sharedStrings.xml") == null ? [] : Elements(Load("xl/sharedStrings.xml"), "si").Select(Content).ToArray();
 		int rows = 0;
-		foreach (var part in Parts("xl/workbook.xml", "sheet", "worksheets"))
+		var part = sheets[request.Page];
+		PreviewResult Sheet() => Finish(PreviewKind.Spreadsheet) with
 		{
-			Append($"── {part.Label} ──");
-			foreach (var row in Elements(Load(part.Name), "row"))
+			Pages = sheets.Count, SheetNames = sheets.Select(s => s.Label.Length <= 64 ? s.Label : s.Label[..64]).ToArray(),
+		};
+		foreach (var row in Elements(Load(part.Name), "row"))
+		{
+			if ((string?)row.Attribute("hidden") is "1" or "true")
 			{
-				if ((string?)row.Attribute("hidden") is "1" or "true")
+				_partial = true;
+				continue;
+			}
+			if (++rows > 300)
+			{
+				_partial = true;
+				return Sheet();
+			}
+			var line = new StringBuilder();
+			int previous = 0;
+			foreach (var cell in row.Elements().Where(e => e.Name.LocalName == "c"))
+			{
+				int column = 0;
+				foreach (char c in (string?)cell.Attribute("r") ?? "")
 				{
-					_partial = true;
-					continue;
-				}
-				if (++rows > 300)
-				{
-					_partial = true;
-					return Finish(PreviewKind.Spreadsheet);
-				}
-				var line = new StringBuilder();
-				int previous = 0;
-				foreach (var cell in row.Elements().Where(e => e.Name.LocalName == "c"))
-				{
-					int column = 0;
-					foreach (char c in (string?)cell.Attribute("r") ?? "")
+					if (c is < 'A' or > 'Z')
 					{
-						if (c is < 'A' or > 'Z')
-						{
-							break;
-						}
-						column = Math.Min(16384, column * 26 + c - 'A' + 1);
-					}
-					if (column == 0)
-					{
-						column = previous + 1;
-					}
-					if (column > 64 || line.Length >= 4096)
-					{
-						_partial = true;
 						break;
 					}
-					line.Append('\t', Math.Max(0, column - Math.Max(1, previous)));
-					previous = column;
-					string value = Elements(cell, "v").FirstOrDefault()?.Value ?? "";
-					string? type = (string?)cell.Attribute("t");
-					if (type == "s" && int.TryParse(value, out int index) && (uint)index < shared.Length)
-					{
-						value = shared[index];
-					}
-					else if (type == "inlineStr")
-					{
-						value = Content(cell);
-					}
-					line.Append(value);
+					column = Math.Min(16384, column * 26 + c - 'A' + 1);
 				}
-				if (!Append(line.ToString()))
+				if (column == 0)
 				{
-					return Finish(PreviewKind.Spreadsheet);
+					column = previous + 1;
 				}
+				if (column > 64 || line.Length >= 4096)
+				{
+					_partial = true;
+					break;
+				}
+				line.Append('\t', Math.Max(0, column - Math.Max(1, previous)));
+				previous = column;
+				string value = Elements(cell, "v").FirstOrDefault()?.Value ?? "";
+				string? type = (string?)cell.Attribute("t");
+				if (type == "s" && int.TryParse(value, out int index) && (uint)index < shared.Length)
+				{
+					value = shared[index];
+				}
+				else if (type == "inlineStr")
+				{
+					value = Content(cell);
+				}
+				line.Append(value.Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' '));
+			}
+			if (!Append(line.ToString()))
+			{
+				return Sheet();
 			}
 		}
-		return Finish(PreviewKind.Spreadsheet);
+		return Sheet();
 	}
 }

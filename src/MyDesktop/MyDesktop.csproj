@@ -17,6 +17,8 @@
 		<Description>Desktop zones for Windows</Description>
 		<Version>1.21.0</Version>
 		<SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>
+		<!-- 液态玻璃模块随独立需求集成；只有包含其模型的构建才读取该材质的参数。 -->
+		<DefineConstants Condition="Exists('Models/GlassStyle.cs')">$(DefineConstants);PARTITA_LIQUID_GLASS</DefineConstants>
 		<!-- 枚举 switch 表达式漏掉分支时直接编译失败；未命名枚举值的提示无意义，关闭 -->
 		<WarningsAsErrors>$(WarningsAsErrors);CS8509</WarningsAsErrors>
 		<NoWarn>$(NoWarn);CS8524;WPF0001</NoWarn>
