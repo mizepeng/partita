@@ -533,6 +533,7 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 	{
 		// 旧配置可能省略原默认毛玻璃。只有全新配置和主动重置使用新的亚克力默认值。
 		DefaultBackground = BackgroundEffect.Blur;
+		GlassPresetRevision = 0;
 		PrivacyAreas = null!;
 		Language = LanguagePreference.Chinese;
 	}
@@ -540,6 +541,24 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 	void IJsonOnDeserialized.OnDeserialized()
 	{
 		GlassMaterial ??= GlassStyle.Standard;
+		if (GlassPresetRevision < 1)
+		{
+			// 仅迁移完全匹配旧冰晶预设的当前外观。保留微调、预设库和后续主动添加的蓝色。
+			var ice = GlassStyle.Presets[10];
+			var oldIce = ice with { Tint = 24, TintHue = 205 };
+			if (GlassMaterial == oldIce)
+			{
+				GlassMaterial = ice;
+			}
+			foreach (var fence in Fences ?? [])
+			{
+				if (fence?.GlassMaterial == oldIce)
+				{
+					fence.GlassMaterial = ice;
+				}
+			}
+			GlassPresetRevision = 1;
+		}
 		GlassQuality = (GlassQuality ?? GlassQuality.Standard).Validated();
 		GlassLibrary = (GlassLibrary ?? []).Where(p => p.Value != null && p.Key.Length is > 0 and <= 48)
 				.Take(100).DistinctBy(p => p.Key, StringComparer.OrdinalIgnoreCase).ToDictionary(p => p.Key, p => p.Value, StringComparer.OrdinalIgnoreCase);
@@ -747,6 +766,8 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 	}
 
 	public GlassStyle GlassMaterial { get; set; } = GlassStyle.Standard;
+	[JsonConverter(typeof(GlassFieldConverter<int>))]
+	public int GlassPresetRevision { get; set; } = 1;
 	[JsonConverter(typeof(GlassFieldConverter<GlassQuality>))]
 	public GlassQuality GlassQuality { get; set; } = GlassQuality.Standard;
 	[JsonConverter(typeof(GlassFieldConverter<Dictionary<string, GlassStyle>>))]

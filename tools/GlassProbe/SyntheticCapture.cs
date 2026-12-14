@@ -180,6 +180,8 @@ internal sealed unsafe partial class GlassDevice
 			using var capture = new Capture(device, new GlassSource(0, false, 0, 0, 160, 120, 0, false), [], item);
 			var sample = new GlassFrame(0, 0, 160, 120, 16, 1, 0.85f, 0, 0, 1, 0, 0, 0, []);
 			var colors = new HashSet<int>();
+			var outside = new HashSet<int>();
+			List<RECT> visible = [new RECT(55, 15, 135, 100)];
 			int frames = 0;
 			var time = Stopwatch.StartNew();
 			var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
@@ -191,7 +193,8 @@ internal sealed unsafe partial class GlassDevice
 				dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, () => loop.Continue = false);
 				System.Windows.Threading.Dispatcher.PushFrame(loop);
 				Thread.Sleep(20);
-				if (capture.Update())
+				// 先铺满合成画面作为对照，后续只复制中央一块。外部像素必须保持首帧颜色。
+				if (capture.Update(frames == 0 ? null : visible))
 				{
 					if (capture.FrameTime <= 0 || capture.FrameTime > System.Diagnostics.Stopwatch.GetElapsedTime(0).Ticks)
 					{
@@ -199,6 +202,7 @@ internal sealed unsafe partial class GlassDevice
 					}
 					var pixels = device.SyntheticPixels(sample);
 					colors.Add(BitConverter.ToInt32(pixels, (60 * 160 + 80) * 4));
+					outside.Add(BitConverter.ToInt32(pixels, (60 * 160 + 30) * 4));
 					frames++;
 				}
 			}
@@ -206,6 +210,11 @@ internal sealed unsafe partial class GlassDevice
 			{
 				throw new InvalidOperationException($"只收到 {frames} 帧");
 			}
+			if (outside.Count != 1)
+			{
+				throw new InvalidDataException("可见区域之外的显存像素被更新");
+			}
+			Console.WriteLine("通过 局部显存复制只刷新合成画面的可见区域");
 			Console.WriteLine($"通过 进程内动态画面、WinRT 帧池和显存纹理，共 {frames} 次更新、{colors.Count} 种中心像素");
 		}
 		finally

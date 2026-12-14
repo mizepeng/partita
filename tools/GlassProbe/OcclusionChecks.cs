@@ -17,10 +17,13 @@ internal sealed unsafe partial class GlassDevice
 		}
 
 		var screen = new GlassSource(90, true, -320, -30, 320, 120, 0, false);
+		Require((screen with { Hdr = true, Borderless = true }).ForLookup() == screen && (screen with { Handle = 91 }).ForLookup() != screen,
+				"取景范围复核忽略会话选项，仍识别来源变化");
 		var a = new GlassFrame(-320, -30, 160, 120, 14, 1, 1, 2, 0.05f, 1, 0, 0, 0, []) { Fence = 1, Margin = 12 };
 		var b = a with { Left = -160, Fence = 2 };
 		var view = new GlassOcclusion();
 		var left = new RECT(-305, -14, -285, 12);
+		var wholeLeft = new RECT(-320, -30, -160, 90);
 		var both = new RECT(-320, -30, 0, 90);
 		var right = new RECT(-129, -11, -21, 73);
 		void Begin() => view.Begin(screen, [a, b, a with { Fence = 0 }, b with { Fence = 3, Left = 0 }]);
@@ -36,19 +39,22 @@ internal sealed unsafe partial class GlassDevice
 		Require(End(1, 1).Active == 2, "独立分区计数排除其他屏幕和装饰层");
 		using var gpu = new GlassDevice();
 		var frame = new GlassImage(-320, -30, 320, 120, new byte[320 * 120 * 4]);
-		(byte[] Left, byte[] Right) Draw(byte value, long timestamp)
+		(byte[] Left, byte[] Right) Draw(byte value, long timestamp, RECT masked = default)
 		{
 			var next = frame with { Pixels = new byte[frame.Pixels.Length] };
 			for (int i = 0; i < next.Pixels.Length; i += 4)
 			{
-				next.Pixels[i] = value;
+				next.Pixels[i] = masked.Contains(new POINT(next.Left + i / 4 % next.Width, next.Top + i / 4 / next.Width)) ? (byte)250 : value;
 				next.Pixels[i + 3] = 255;
 			}
 			gpu.UseLive(next, gpu.Texture(next), false, true);
 			try
 			{
-				return (gpu.SyntheticPixels(a with { SuppressLive = !view.Allows(1, timestamp) }),
-						gpu.SyntheticPixels(b with { SuppressLive = !view.Allows(2, timestamp) }));
+				return (gpu.SyntheticPixels(a with
+				{
+					SuppressLive = !view.Allows(1, timestamp), LiveAreas = view.Regions(1),
+					Strength = -1.5f, Softness = 16, Dispersion = 0.35f, Style = new() { Width = 46, Thickness = 200, CenterZoom = -60, Ice = 100 },
+				}), gpu.SyntheticPixels(b with { SuppressLive = !view.Allows(2, timestamp), LiveAreas = view.Regions(2) }));
 			}
 			finally
 			{
@@ -58,12 +64,12 @@ internal sealed unsafe partial class GlassDevice
 
 		var unblocked = Draw(40, 1);
 		Begin();
-		view.Obstacle(10, 111, left, false, false);
+		view.Obstacle(10, 111, wholeLeft, false, false);
 		var partial = End(2, 2);
 		var dark = Draw(80, 2);
 		var bright = Draw(230, 3);
 		Require(partial.Covered == 1 && partial.Active == 1 && view.CanCapture(false) && !unblocked.Left.SequenceEqual(dark.Left)
-				&& dark.Left.SequenceEqual(bright.Left) && !dark.Right.SequenceEqual(bright.Right), "左区局部被挡立即撤下旧图，右区持续更新实际像素");
+				&& dark.Left.SequenceEqual(bright.Left) && !dark.Right.SequenceEqual(bright.Right), "左区完全被挡立即撤下旧图，右区持续更新实际像素");
 		Begin();
 		Require(End(5, 4).Waiting == 1 && !view.Allows(1, 4) && view.Allows(2, 4), "遮挡移开后丢弃旧帧，其他分区不等候");
 		Begin();
@@ -97,11 +103,79 @@ internal sealed unsafe partial class GlassDevice
 		Require(End(14, 14).Active == 1, "跨屏分区只检测所选显示器内的交集");
 		Begin();
 		view.Obstacle(18, 118, left, true, false);
-		view.Obstacle(19, 119, left, false, false);
+		view.Obstacle(19, 119, wholeLeft, false, false);
 		Require(End(15, 15, false) is { Active: 1, Covered: 1, Unknown: 0 }, "同一分区同时遇到浮层和普通窗口时只计一次真实遮挡");
 		Begin();
 		view.OwnWindow(2, true);
 		view.Complete(true);
 		Require(view.Finish(false, 16, 16) is { Active: 1, Unknown: 1 } && view.Allows(2, 16), "前景窗口短暂消失时只影响对应分区");
+
+		view.Reset();
+		var middle = new RECT(-270, 10, -210, 48);
+		Begin();
+		view.Obstacle(44, 220, middle, false, false);
+		Require(End(30, 30) is { Active: 2, Partial: 1, Covered: 0 } && view.Allows(1, 30) && view.Allows(2, 30), "遮住中央只裁掉交集，两个分区都能刷新");
+		var copies = view.Copies(true);
+		Require(copies.Count == 5 && copies.All(r => !r.IntersectsWith(middle))
+				&& copies.Sum(r => r.Width * r.Height) == 136 * 96 * 2 - middle.Width * middle.Height, "显示器仅复制分区可见像素，不复制遮挡和投影");
+		var normal = Draw(50, 30);
+		var changed = Draw(200, 30);
+		int center = (160 * 60 + 80) * 4;
+		Require(normal.Left[center + 3] == 0 && changed.Left[center + 3] == 0 && !normal.Left.SequenceEqual(changed.Left)
+				&& !normal.Right.SequenceEqual(changed.Right), "实际像素验证被挡块未着色，左区余下部分与右区持续刷新");
+		Require(normal.Left.SequenceEqual(Draw(50, 30, middle).Left), "大幅色散、柔化与折射不会将遮挡内容带入可见块");
+		Begin();
+		Require(End(31, 30).Partial == 1 && Draw(50, 30).Left[center + 3] == 0, "移开遮挡时不从旧帧恢复刚露出的像素");
+		Begin();
+		Require(End(32, 31).Partial == 0 && Draw(50, 31).Left[center + 3] > 0, "收到安全新帧后恢复完整画面");
+		Begin();
+		view.Obstacle(45, 221, middle, false, false);
+		view.Obstacle(46, 222, left, false, false);
+		Require(End(33, 33).Partial == 1 && view.Regions(1)!.All(r => !r.IntersectsWith(left) && !r.IntersectsWith(middle)), "多个窗口只扣除各自相交范围");
+		Begin();
+		for (int i = 0; i < 14; i++)
+		{
+			view.Obstacle(50 + i, 223, new RECT(-305 + i * 8, -30, -302 + i * 8, 90), false, false);
+		}
+		Require(End(34, 34).Covered == 1 && !view.Allows(1, 34) && view.Allows(2, 34), "碎片过多时仅回退受影响分区");
+
+		view.Reset();
+		nint[] group = [1, 20, 2, 21];
+		var tab = a with { Backdrop = 20, TabWindows = group };
+		GlassCoverage Switch(GlassFrame active, long time, long available, bool preparing = false, bool blocked = false)
+		{
+			var other = active.Fence == 1 ? 2 : 1;
+			view.Begin(screen, [active, active with { Fence = 0 }]);
+			if (blocked)
+			{
+				view.Obstacle(31, 130, wholeLeft, false, false);
+			}
+			view.OwnWindow(active.Fence, true);
+			view.OwnWindow(20, true);
+			if (preparing)
+			{
+				view.OwnWindow(other, false);
+			}
+			else
+			{
+				view.HiddenWindow(other);
+			}
+			view.HiddenWindow(21);
+			view.HiddenWindow(99);
+			view.Complete(true);
+			return view.Finish(false, time, available);
+		}
+
+		var next = tab with { Fence = 2 };
+		Require(Switch(tab, 20, 20).Active == 1 && view.Own.SequenceEqual([1, 2, 20, 21]) && view.Visible.SequenceEqual([1, 20]),
+				"同组标签预先排除，兼容名单只列可见窗口，无关隐藏窗口不加入");
+		Require(Switch(tab, 21, 20, preparing: true) is { Total: 1, Active: 1 } && view.Own.SequenceEqual([1, 2, 20, 21])
+				&& view.Visible.SequenceEqual([1, 2, 20]), "预热中的新标签不重复计入分区，排除名单不变");
+		Require(Switch(next, 22, 20).Active == 1 && view.Own.SequenceEqual([1, 2, 20, 21]) && view.Allows(2, 20) && !view.Allows(1, 20),
+				"同一背景移交给新前景后无需等待新帧");
+		Require(Switch(tab, 23, 22, blocked: true).Covered == 1 && !view.Allows(1, 22) && Switch(next, 24, 23).Waiting == 1 && !view.Allows(2, 23),
+				"标签交接仍检查遮挡并保留旧帧隔离");
+		Require(Switch(next, 25, 25).Active == 1 && Switch(tab with { Left = tab.Left + 2 }, 26, 25).Waiting == 1,
+				"换到不同位置的标签不继承先前取景区的画面");
 	}
 }

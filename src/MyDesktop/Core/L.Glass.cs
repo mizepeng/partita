@@ -83,13 +83,15 @@ internal static partial class L
 	public static string GlassRunning => T("正在取景", "Capturing");
 	public static string GlassStarting => T("等待第一帧", "Waiting for a frame");
 	public static string GlassPaused => T("暂停取景", "Paused");
-	public static string GlassOccluded => T("当前显示器的玻璃分区均被遮挡，移开窗口后自动恢复。", "All glass zones on this display are covered. Capture resumes when uncovered.");
+	public static string GlassOccluded => T("取景范围内的玻璃分区均被遮挡，移开窗口后自动恢复。", "All glass zones in the capture area are covered. Capture resumes when uncovered.");
 	public static string GlassChecking => T("暂时无法核实窗口层级或排除覆盖层，正在重试。", "Checking window order and overlay exclusions. Retrying…");
 	public static string GlassFailure => T("取景不可用，已恢复壁纸或反光。检查系统支持、授权或重新选择来源。",
 			"Capture unavailable. Using wallpaper or highlights. Check support and permissions or select the source again.");
 	public static string GlassStopped => T("取景已停止，需手动重新开启", "Capture stopped. Start again manually.");
-	public static string GlassConfirm => T("仅在本机处理画面，不保存、不上传。Windows 可能显示彩色边框。是否开始？",
-			"Frames stay on this PC and are never saved or uploaded. Windows may show a colored border. Start capture?");
+	public static string GlassConfirm => T("仅在本机处理，不保存、不上传。Windows 可能询问是否允许隐藏取景边框。拒绝后仍会带边框取景。是否开始？",
+			"Frames stay on this PC and are never saved or uploaded. Windows may ask to hide the capture border. If denied, capture continues with a border. Start capture?");
+	public static string GlassConsentPending => T("正在等待 Windows 确认是否隐藏取景边框…", "Waiting for Windows to confirm borderless capture…");
+	public static string GlassBorderRequired => T(" · 系统保留取景边框", " · System border enabled");
 	public static string GlassWarnDisplay => T("将持续读取所选显示器上的画面，可能包含其他应用的内容。", "The selected display will be captured continuously, including any visible apps.");
 	public static string GlassWarnWindow => T("将持续读取下方指定的动态壁纸窗口。", "The selected wallpaper window will be captured continuously.");
 	public static string GlassUnavailable => T("请先启用硬件加速并显示液态玻璃分区。隐私模式、锁定或会话断开时无法取景。",
@@ -113,10 +115,19 @@ internal static partial class L
 
 	public static string GlassCaptureStatus(GlassRenderer renderer)
 	{
-		var (status, coverage) = renderer.Progress;
+		if (renderer.Pending)
+		{
+			return GlassConsentPending;
+		}
+		var (status, coverage, borderRequired) = renderer.Progress;
+		string border = borderRequired ? GlassBorderRequired : "";
 		if (status == GlassFeedStatus.Partial)
 		{
 			var counts = T($"{coverage.Active}/{coverage.Total} 个分区正在取景", $"Capturing {coverage.Active}/{coverage.Total} zones");
+			if (coverage.Partial > 0)
+			{
+				counts += T($" · {coverage.Partial} 个仅取可见部分", $" · {coverage.Partial} partially visible");
+			}
 			if (coverage.Covered > 0)
 			{
 				counts += T($" · {coverage.Covered} 个被遮挡", $" · {coverage.Covered} covered");
@@ -129,9 +140,9 @@ internal static partial class L
 			{
 				counts += T($" · {coverage.Waiting} 个等待新帧", $" · {coverage.Waiting} awaiting fresh frames");
 			}
-			return counts;
+			return counts + border;
 		}
-		return GlassStatusText(status);
+		return GlassStatusText(status) + border;
 	}
 
 	static string GlassStatusText(GlassFeedStatus status) => status switch

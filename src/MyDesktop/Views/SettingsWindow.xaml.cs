@@ -1227,12 +1227,14 @@ internal partial class SettingsWindow : Window
 	{
 		var status = _manager.Glass.Status;
 		bool available = GlassCard.Visibility == Visibility.Visible && WallpaperBlur.HasLiveWallpaper();
-		bool connected = _manager.Glass.Source != null;
-		GlassStatusCard.Visibility = status != GlassFeedStatus.Off || available ? Visibility.Visible : Visibility.Collapsed;
+		bool pending = _manager.Glass.Pending;
+		bool connected = pending || _manager.Glass.Source != null;
+		GlassStatusCard.Visibility = pending || status != GlassFeedStatus.Off || available ? Visibility.Visible : Visibility.Collapsed;
 		GlassStopButton.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
 		GlassConnectButton.Visibility = connected ? Visibility.Collapsed : Visibility.Visible;
 		GlassConnectButton.Content = available && _manager.Glass.CaptureFailure == null ? L.GlassConnect : L.GlassChooseSource;
 		GlassFeedText.Text = _manager.GlassSuppressed ? L.GlassSystemOff
+				: pending ? L.GlassConsentPending
 				: _manager.Glass.CaptureFailure is { } failure ? L.GlassProblem(failure)
 				: available && status == GlassFeedStatus.Off ? L.GlassWallpaperHint : L.GlassCaptureStatus(_manager.Glass);
 	}

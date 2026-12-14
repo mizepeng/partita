@@ -170,7 +170,7 @@ public sealed record GlassStyle
 		new() { Width = 27, Thickness = 122, Double = 26, Caustics = 74, Reflection = 67, Fresnel = 90, Shine = 130, Dispersion = 14, Radius = 24, Deform = 68 },
 		Standard,
 		new() { Tint = 48, TintHue = 197, Saturation = 140, Width = 22, Shadow = 28 },
-		new() { Ice = 68, IceScale = 30, Grain = 18, Softness = 3, EdgeBlur = 8, ShineWidth = 65, TintHue = 205, Tint = 24, Radius = 18 },
+		new() { Ice = 68, IceScale = 30, Grain = 18, Softness = 3, EdgeBlur = 8, ShineWidth = 65, Radius = 18 },
 	];
 
 	// 只插值材质，不混合前后标签的图标、标题或截图。角度走短弧，圆角与目标窗口立即对齐。

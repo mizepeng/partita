@@ -36,8 +36,8 @@ internal partial class GlassStudio : Window
 	List<GlassSource> _sources = [];
 	bool _loading = true;
 	bool _busy, _closed, _pending, _previewing;
-	long _click;
-	Vector2 _point, _origin;
+	GlassRipples _clicks;
+	Vector2 _point;
 	string? _selected;
 
 	public static void Open(FenceManager manager, FenceWindow? zone, Window? owner, bool sourcePage = false)
@@ -372,7 +372,7 @@ internal partial class GlassStudio : Window
 		renderer.WallpaperOffered = true;
 		if (source.Embedded)
 		{
-			if (ConfirmDisplay(manager, source, choices))
+			if (ConfirmDisplay(manager, source, choices, owner))
 			{
 				Open(manager, zone, owner, true);
 			}
@@ -387,12 +387,12 @@ internal partial class GlassStudio : Window
 		}
 		else if (result == 0)
 		{
-			Connect(manager, source);
+			Connect(manager, source, owner);
 		}
 	}
 
 	// 只有明确确认显示器后才允许扩大到屏幕。关闭、取消或要求改选都保持当前取景状态。
-	static bool ConfirmDisplay(FenceManager manager, GlassSource wallpaper, List<GlassSource> choices)
+	static bool ConfirmDisplay(FenceManager manager, GlassSource wallpaper, List<GlassSource> choices, Window? owner)
 	{
 		var display = GlassLive.DisplayFor(wallpaper, choices);
 		if (display == null)
@@ -409,19 +409,64 @@ internal partial class GlassStudio : Window
 				MessageDialog.Show(L.GlassSourceTitle, L.GlassSourceChanged, L.GlassClose);
 				return false;
 			}
-			Connect(manager, display with { Hdr = wallpaper.Hdr });
+			Connect(manager, display with { Hdr = wallpaper.Hdr }, owner);
 		}
 		return result == 1;
 	}
 
-	static void Connect(FenceManager manager, GlassSource source)
+	static async void Connect(FenceManager manager, GlassSource source, Window? owner)
 	{
-		if (source.Embedded || !CanConnect(manager) || !GlassLive.Choices().Contains(source with { Hdr = false }))
+		bool Valid() => !source.Embedded && CanConnect(manager) && GlassLive.Choices().Contains(source.ForLookup());
+		if (!Valid())
 		{
 			MessageDialog.Show(L.GlassSourceTitle, L.GlassUnavailable, L.GlassClose);
 			return;
 		}
-		manager.Glass.Select(source);
+
+		var renderer = manager.Glass;
+		int version = renderer.BeginConsent();
+		bool borderless = false;
+		if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348))
+		{
+			nint operation = 0;
+			try
+			{
+				// 在界面线程等待系统决定。用户已确认普通取景，拒绝无边框不影响原先的授权范围。
+				operation = GlassDevice.Capture.RequestBorderless();
+				while (renderer.ConsentCurrent(version) && owner is not { IsVisible: false })
+				{
+					if (GlassDevice.Capture.BorderlessResult(operation) is bool allowed)
+					{
+						borderless = allowed;
+						break;
+					}
+					await Task.Delay(50);
+				}
+			}
+			catch (Exception ex) when (ex is not OutOfMemoryException)
+			{
+				Log.Warn($"无法申请无边框取景，保留系统边框，返回值=0x{ex.HResult:X8}");
+			}
+			finally
+			{
+				if (operation != 0)
+				{
+					System.Runtime.InteropServices.Marshal.Release(operation);
+				}
+			}
+		}
+		if (!renderer.ConsentCurrent(version) || owner is { IsVisible: false } || !CanConnect(manager))
+		{
+			renderer.EndConsent(version);
+			return;
+		}
+		if (!Valid())
+		{
+			renderer.EndConsent(version);
+			MessageDialog.Show(L.GlassSourceTitle, L.GlassSourceChanged, L.GlassClose);
+			return;
+		}
+		renderer.Select(source with { Borderless = borderless }, version);
 	}
 
 	void Scan(object sender, RoutedEventArgs e)
@@ -430,14 +475,16 @@ internal partial class GlassStudio : Window
 		int screens = 0, windows = 0;
 		Sources.ItemsSource = _sources.Select(s => SourceName(s, s.Monitor ? ++screens : ++windows)).ToArray();
 		var suggested = _manager.Glass.Source ?? Suggested(_manager, _zone, _sources);
-		Sources.SelectedIndex = suggested == null || _manager.Glass.CaptureFailure != null ? -1 : _sources.IndexOf(suggested with { Hdr = false });
+		Sources.SelectedIndex = suggested == null || _manager.Glass.CaptureFailure != null ? -1 : _sources.IndexOf(suggested.ForLookup());
 		StatusChanged();
 	}
 
 	void StatusChanged()
 	{
 		var source = _manager.Glass.Source;
+		bool pending = _manager.Glass.Pending;
 		LiveStatus.Text = _manager.GlassSuppressed ? L.GlassSystemOff
+				: pending ? L.GlassConsentPending
 				: _manager.Glass.CaptureFailure is { } failure ? L.GlassProblem(failure)
 				: source == null && _sources.Any(s => s.Embedded) && _manager.Glass.Status == GlassFeedStatus.Off ? L.GlassEmbedded
 				: _manager.Glass.Status == GlassFeedStatus.Off && _sources.Any(s => !s.Monitor) ? L.GlassWallpaperHint : L.GlassCaptureStatus(_manager.Glass);
@@ -447,8 +494,8 @@ internal partial class GlassStudio : Window
 					Math.Max(1, _sources.Where(s => s.Monitor == source.Monitor).ToList().FindIndex(s => s.Handle == source.Handle) + 1),
 					$"{source.Width} × {source.Height}  ({source.Left}, {source.Top})");
 		}
-		StopButton.IsEnabled = source != null;
-		StopTop.Visibility = source == null ? Visibility.Collapsed : Visibility.Visible;
+		StopButton.IsEnabled = pending || source != null;
+		StopTop.Visibility = StopButton.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
 	}
 
 	void StartCapture(object sender, RoutedEventArgs e)
@@ -461,7 +508,7 @@ internal partial class GlassStudio : Window
 		var source = _sources[Sources.SelectedIndex] with { Hdr = HdrBox.IsChecked == true };
 		if (source.Embedded)
 		{
-			if (ConfirmDisplay(_manager, source, _sources))
+			if (ConfirmDisplay(_manager, source, _sources, this))
 			{
 				Sources.SelectedIndex = -1;
 				Sources.IsDropDownOpen = true;
@@ -473,7 +520,7 @@ internal partial class GlassStudio : Window
 		{
 			return;
 		}
-		Connect(_manager, source);
+		Connect(_manager, source, this);
 	}
 
 	void StopCapture(object sender, RoutedEventArgs e) => _manager.Glass.Select(null);
@@ -493,9 +540,8 @@ internal partial class GlassStudio : Window
 
 	void ClickPreview(object sender, MouseButtonEventArgs e)
 	{
-		_origin = _point;
-		_click = Stopwatch.GetTimestamp();
-		QueuePreview(false);
+		PointPreview(sender, e);
+		_clicks = _clicks.Press(_point, Stopwatch.GetTimestamp());
 	}
 
 	void ChangeScene(object sender, SelectionChangedEventArgs e)
@@ -508,12 +554,12 @@ internal partial class GlassStudio : Window
 
 	void RefreshPreview(object sender, RoutedEventArgs e) => QueuePreview();
 
-	static GlassFrame SampleFrame(GlassStyle m, GlassQuality q, GlassImage image, int left, float radius, Vector2 pointer, float hover, Vector4 ripple)
+	static GlassFrame SampleFrame(GlassStyle m, GlassQuality q, GlassImage image, int left, float radius, Vector2 pointer, float hover, GlassMotionFrame motion)
 	{
 		return new GlassFrame(left, 0, 640, 480, radius * 2, 2, m.Refraction * 0.01f, m.Softness, m.Dispersion * 0.01f,
 				m.Shine * 0.01f, pointer.X, pointer.Y, hover, [image])
 		{
-			Quality = q, Style = m, Margin = 74, Motion = new GlassMotionFrame { Ripple = ripple },
+			Quality = q, Style = m, Margin = 74, Motion = motion,
 		};
 	}
 
@@ -605,28 +651,27 @@ internal partial class GlassStudio : Window
 		{
 			return;
 		}
-		float age = _click == 0 ? 10 : (float)Stopwatch.GetElapsedTime(_click).TotalSeconds;
+		var style = Compare.IsChecked == true ? _original : _style;
 		bool motion = SystemParameters.ClientAreaAnimation && _quality.Motion != 0;
-		bool wave = motion && age < 1.25f;
+		var effects = new GlassMotionFrame();
+		bool wave = motion && _clicks.Apply(Stopwatch.GetTimestamp(), style, _quality.Motion, ref effects);
 		int scene = Math.Max(0, Scenes.SelectedIndex);
 		bool moving = motion && scene == 3 && IsVisible && WindowState != WindowState.Minimized && IsActive;
 		if (!wave && !moving)
 		{
 			_timer.Stop();
 		}
-		if (!_pending && !wave && !moving && _click == 0)
+		if (!_pending && !wave && !moving && _clicks == default)
 		{
 			return;
 		}
 		_pending = false;
 		if (!wave)
 		{
-			_click = 0;
+			_clicks = default;
 		}
-		var style = Compare.IsChecked == true ? _original : _style;
 		var q = _quality with { Percent = 100 };
 		var pointer = _point;
-		var ripple = wave ? new Vector4(_origin, age, style.Ripple * 0.012f * MathF.Exp(-age * (1 + style.Decay * 0.045f))) : default;
 		float radius = (float)(style.Radius < 0 ? _manager.Settings.CornerRadius : style.Radius);
 		_busy = true;
 		try
@@ -641,7 +686,7 @@ internal partial class GlassStudio : Window
 				_gpu ??= new GlassDevice();
 				var image = _scenes[scene] ??= GlassDevice.SampleImage(scene);
 				int left = moving ? (int)(160 + 159 * Math.Sin(Environment.TickCount64 * 0.00085)) : 0;
-				var frame = SampleFrame(style, q, image, left, radius, pointer, motion && pointer != default ? 1 : 0, ripple);
+				var frame = SampleFrame(style, q, image, left, radius, pointer, motion && pointer != default ? 1 : 0, effects);
 				return _gpu.Preview(frame);
 			});
 			PreviewFailure.Visibility = Visibility.Collapsed;

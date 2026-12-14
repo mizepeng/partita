@@ -8,6 +8,8 @@ namespace MyDesktop.Native;
 internal sealed record GlassSource(nint Handle, bool Monitor, int Left, int Top, int Width, int Height, uint Process, bool Hdr)
 {
 	public bool Embedded { get; init; }
+	public bool Borderless { get; init; }
+	public GlassSource ForLookup() => this with { Hdr = false, Borderless = false };
 }
 
 internal enum GlassCaptureStage
@@ -73,6 +75,7 @@ internal sealed unsafe partial class GlassDevice
 		public GlassSource Source { get; }
 		public GlassImage Image { get; }
 		public bool Ready { get; private set; }
+		public bool Borderless { get; }
 		public long FrameTime { get; private set; }
 
 		static nint Factory(string name, Guid iid)
@@ -108,6 +111,68 @@ internal sealed unsafe partial class GlassDevice
 				Release(ref closable);
 			}
 			Release(ref value);
+		}
+
+		// 在用户确认取景范围后由界面线程调用。只请求 Borderless，不请求 Programmatic。
+		internal static nint RequestBorderless()
+		{
+			var factory = Factory("Windows.Graphics.Capture.GraphicsCaptureAccess", new("743ed370-06ec-5040-a58a-901f0f757095"));
+			try
+			{
+				nint operation;
+				Check(((delegate* unmanaged[Stdcall]<nint, int, nint*, int>)Slot(factory, 6))(factory, 0, &operation));
+				return operation;
+			}
+			finally
+			{
+				Release(ref factory);
+			}
+		}
+
+		internal static bool? BorderlessResult(nint operation)
+		{
+			var info = Query(operation, new("00000036-0000-0000-c000-000000000046"));
+			try
+			{
+				int status;
+				Check(((delegate* unmanaged[Stdcall]<nint, int*, int>)Slot(info, 7))(info, &status));
+				if (status == 0)
+				{
+					return null;
+				}
+				if (status != 1)
+				{
+					return false;
+				}
+				// IAsyncOperation<AppCapabilityAccessStatus>.GetResults，只有 Allowed 才允许请求去掉边框。
+				int access;
+				Check(((delegate* unmanaged[Stdcall]<nint, int*, int>)Slot(operation, 8))(operation, &access));
+				return access == 4;
+			}
+			finally
+			{
+				Release(ref info);
+			}
+		}
+
+		static bool TryRemoveBorder(nint session)
+		{
+			Guid iid = new("f2cdd966-22ae-5ea1-9596-3a289344c3be");
+			if (Marshal.QueryInterface(session, in iid, out var options) < 0)
+			{
+				return false;
+			}
+			try
+			{
+				// IGraphicsCaptureSession3。系统可能忽略请求，读回本会话的设置。
+				byte required = 1;
+				return ((delegate* unmanaged[Stdcall]<nint, byte, int>)Slot(options, 7))(options, 0) >= 0
+						&& ((delegate* unmanaged[Stdcall]<nint, byte*, int>)Slot(options, 6))(options, &required) >= 0 && required == 0;
+			}
+			finally
+			{
+				Release(ref options);
+			}
 		}
 
 		public Capture(GlassDevice owner, GlassSource source, nint[] excluded, nint suppliedItem = 0)
@@ -162,6 +227,7 @@ internal sealed unsafe partial class GlassDevice
 				nint session;
 				Check(((delegate* unmanaged[Stdcall]<nint, nint, nint*, int>)Slot(pool, 10))(pool, item, &session));
 				_session = session;
+				Borderless = source.Borderless && TryRemoveBorder(session);
 				stage = GlassCaptureStage.Cursor;
 				cursor = Query(session, new("2c39ae40-7d2e-5044-804e-8b6799d4cf9e"));
 				Check(((delegate* unmanaged[Stdcall]<nint, byte, int>)Slot(cursor, 7))(cursor, 0));
@@ -283,7 +349,39 @@ internal sealed unsafe partial class GlassDevice
 			}
 		}
 
-		public bool Update()
+		void CopyFrame(nint source, List<RECT>? visible)
+		{
+			var context = _owner._context;
+			if (visible == null)
+			{
+				if (Source.Monitor)
+				{
+					throw new InvalidOperationException("显示器帧缺少可见区域");
+				}
+				((delegate* unmanaged[Stdcall]<nint, nint, nint, void>)Slot(context, 47))(context, _texture, source);
+				return;
+			}
+			// ID3D11DeviceContext.CopySubresourceRegion。坐标相对于源显示器，保留原位置供分区共同取样。
+			var copy = (delegate* unmanaged[Stdcall]<nint, nint, uint, uint, uint, uint, nint, uint, uint*, void>)Slot(context, 46);
+			uint* box = stackalloc uint[6];
+			foreach (var rect in visible)
+			{
+				var local = rect.Offset(-Source.Left, -Source.Top);
+				if (local.Left < 0 || local.Top < 0 || local.Width <= 0 || local.Height <= 0 || local.Right > Source.Width || local.Bottom > Source.Height)
+				{
+					throw new InvalidDataException("取景裁剪超出授权显示器");
+				}
+				box[0] = (uint)local.Left;
+				box[1] = (uint)local.Top;
+				box[2] = 0;
+				box[3] = (uint)local.Right;
+				box[4] = (uint)local.Bottom;
+				box[5] = 1;
+				copy(context, _texture, 0, box[0], box[1], 0, source, 0, box);
+			}
+		}
+
+		public bool Update(List<RECT>? visible = null)
 		{
 			bool changed = false;
 			// 最多取双缓冲中的两帧，避免高帧率源持续占用渲染线程。
@@ -324,8 +422,7 @@ internal sealed unsafe partial class GlassDevice
 					{
 						throw new InvalidDataException("取景帧与目标纹理不一致");
 					}
-					var context = _owner._context;
-					((delegate* unmanaged[Stdcall]<nint, nint, nint, void>)Slot(context, 47))(context, _texture, texture);
+					CopyFrame(texture, visible);
 					FrameTime = timestamp;
 					Ready = changed = true;
 					_owner.UseLive(Image, _view, Source.Hdr, Source.Monitor);
@@ -345,6 +442,7 @@ internal sealed unsafe partial class GlassDevice
 		public void Dispose()
 		{
 			_owner.UseLive(null, 0, false);
+			bool releaseTexture = _texture != 0;
 			Release(ref _display);
 			Close(ref _session);
 			Close(ref _pool);
@@ -352,6 +450,11 @@ internal sealed unsafe partial class GlassDevice
 			Close(ref _device);
 			Release(ref _view);
 			Release(ref _texture);
+			if (releaseTexture && _owner._context != 0)
+			{
+				// 停止后可能长期没有下一次呈现。此时提交 D3D11 推迟的资源释放，不在逐帧路径刷新。
+				((delegate* unmanaged[Stdcall]<nint, void>)Slot(_owner._context, 111))(_owner._context);
+			}
 			if (_initialized)
 			{
 				RoUninitialize();

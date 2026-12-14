@@ -14,6 +14,7 @@ internal sealed class GlassLive : IDisposable
 	readonly GlassOcclusion _visibility = new(Log.Info);
 	readonly List<nint> _exclusions = [];
 	nint[] _unsupported = [];
+	bool _visibleOnly;
 	GlassDevice.Capture? _capture;
 	long _started;
 	long _lastCheck;
@@ -21,6 +22,7 @@ internal sealed class GlassLive : IDisposable
 	public GlassCoverage Coverage { get; private set; }
 	public GlassFeedStatus Status { get; private set; }
 	public GlassCaptureStage Stage { get; private set; }
+	public bool BorderRequired => _capture is { Borderless: false };
 
 	public GlassLive(GlassDevice device) => _device = device;
 
@@ -98,14 +100,34 @@ internal sealed class GlassLive : IDisposable
 		return match;
 	}
 
-	bool SetExclusions()
+	bool PrepareDisplay(GlassSource source)
+	{
+		var own = _visibleOnly ? _visibility.Visible : _visibility.Own;
+		try
+		{
+			_capture ??= new GlassDevice.Capture(_device, source, own.ToArray());
+			Stage = GlassCaptureStage.Exclusion;
+			return SetExclusions(CollectionsMarshal.AsSpan(own));
+		}
+		catch (Exception ex) when (ex is not OutOfMemoryException && !_visibleOnly && own.Count > _visibility.Visible.Count
+				&& (ex.Data[nameof(GlassCaptureStage)] is GlassCaptureStage.Exclusion || Stage == GlassCaptureStage.Exclusion))
+		{
+			// 系统拒绝隐藏窗口时仍须完整验证可见窗口。仅本次授权降级，不扩大取景范围。
+			_visibleOnly = true;
+			Log.Warn($"取景无法预先排除隐藏标签，改为排除全部可见窗口，返回值=0x{ex.HResult:X8}");
+			bool recheck = _capture != null;
+			_capture ??= new GlassDevice.Capture(_device, source, _visibility.Visible.ToArray());
+			return SetExclusions(CollectionsMarshal.AsSpan(_visibility.Visible), force: recheck);
+		}
+	}
+
+	bool SetExclusions(ReadOnlySpan<nint> own, bool force = false)
 	{
 		var capture = _capture!;
-		var own = CollectionsMarshal.AsSpan(_visibility.Own);
 		var overlays = CollectionsMarshal.AsSpan(_visibility.Overlays);
 		if (overlays.IsEmpty || overlays.SequenceEqual(_unsupported))
 		{
-			capture.SetExclusions(own);
+			capture.SetExclusions(own, force);
 			return overlays.IsEmpty;
 		}
 
@@ -116,7 +138,7 @@ internal sealed class GlassLive : IDisposable
 		_exclusions.AddRange(overlays);
 		try
 		{
-			capture.SetExclusions(CollectionsMarshal.AsSpan(_exclusions));
+			capture.SetExclusions(CollectionsMarshal.AsSpan(_exclusions), force);
 			_unsupported = [];
 			return true;
 		}
@@ -129,27 +151,12 @@ internal sealed class GlassLive : IDisposable
 		}
 	}
 
-	public bool Allows(in GlassFrame frame)
-	{
-		if (_capture is not { Ready: true } capture)
-		{
-			return false;
-		}
-		if (capture.Source.Monitor)
-		{
-			return _visibility.Allows(frame.Fence, capture.FrameTime);
-		}
-		return InSource(capture.Source, frame);
-	}
+	public RECT[]? Regions(nint fence) => _visibility.Regions(fence);
 
-	static bool InSource(GlassSource source, GlassFrame frame)
-	{
-		var area = new RECT(source.Left, source.Top, source.Left + source.Width, source.Top + source.Height);
-		var r = new RECT(frame.Left, frame.Top, frame.Left + frame.Width, frame.Top + frame.Height);
-		return area.IntersectsWith(r.Inflate(-(int)frame.Margin));
-	}
+	public bool Allows(in GlassFrame frame) =>
+			_capture is { Ready: true } capture && _visibility.Allows(frame.Fence, capture.FrameTime);
 
-	public bool Tick(GlassSource? source, IEnumerable<GlassFrame> frames, bool pause)
+	public bool? Tick(GlassSource? source, IEnumerable<GlassFrame> frames, bool pause, Func<bool> layoutChanged)
 	{
 		Stage = GlassCaptureStage.Source;
 		long now = Environment.TickCount64;
@@ -169,26 +176,22 @@ internal sealed class GlassLive : IDisposable
 			CheckSource(source, now);
 		}
 
-		if (source.Monitor)
+		_visibility.Scan(source, frames);
+		// 窗口遍历横跨了标签交接，旧句柄可能已隐藏。用最新布局重查，避免误停或提交未经核验的帧。
+		if (layoutChanged())
 		{
-			_visibility.Scan(source, frames);
-			if (_visibility.Overlays.Count == 0)
-			{
-				_unsupported = [];
-			}
-			bool rejected = _unsupported.Length != 0 && CollectionsMarshal.AsSpan(_visibility.Overlays).SequenceEqual(_unsupported);
-			if (!_visibility.CanCapture(!rejected))
-			{
-				Coverage = _visibility.Finish(false, GlassOcclusion.Clock, 0);
-				CloseSession();
-				Status = Coverage.PausedStatus;
-				return false;
-			}
+			return null;
 		}
-		else if (!frames.Any(f => InSource(source, f)))
+		if (_visibility.Overlays.Count == 0)
 		{
+			_unsupported = [];
+		}
+		bool rejected = _unsupported.Length != 0 && CollectionsMarshal.AsSpan(_visibility.Overlays).SequenceEqual(_unsupported);
+		if (!_visibility.CanCapture(source.Monitor && !rejected))
+		{
+			Coverage = _visibility.Finish(false, GlassOcclusion.Clock, 0);
 			CloseSession();
-			Status = GlassFeedStatus.Paused;
+			Status = Coverage.PausedStatus;
 			return false;
 		}
 
@@ -202,14 +205,16 @@ internal sealed class GlassLive : IDisposable
 				CheckSource(source, now);
 			}
 			_started = now;
-			_capture = new GlassDevice.Capture(_device, source, source.Monitor ? _visibility.Own.ToArray() : []);
+			if (!source.Monitor)
+			{
+				_capture = new GlassDevice.Capture(_device, source, []);
+			}
 		}
 		bool excluded = false;
 		if (source.Monitor)
 		{
-			bool ready = _capture.Ready;
-			Stage = GlassCaptureStage.Exclusion;
-			excluded = SetExclusions();
+			bool ready = _capture is { Ready: true };
+			excluded = PrepareDisplay(source);
 			if (!excluded && !_visibility.CanCapture(false))
 			{
 				Coverage = _visibility.Finish(false, GlassOcclusion.Clock, 0);
@@ -217,29 +222,26 @@ internal sealed class GlassLive : IDisposable
 				Status = Coverage.PausedStatus;
 				return false;
 			}
-			if (ready && !_capture.Ready)
+			if (ready && !_capture!.Ready)
 			{
 				_started = now;
 			}
 		}
-		Stage = _capture.Ready ? GlassCaptureStage.Frame : GlassCaptureStage.FirstFrame;
-		bool fresh = _capture.Update();
+		Stage = _capture!.Ready ? GlassCaptureStage.Frame : GlassCaptureStage.FirstFrame;
+		bool fresh = _capture.Update(_visibility.Copies(excluded));
 		if (!_capture.Ready && now - _started > 5000)
 		{
 			throw new TimeoutException("没有收到有效的取景帧");
 		}
-		if (source.Monitor)
-		{
-			Coverage = _visibility.Finish(excluded, checkedAt, _capture.FrameTime);
-		}
-		Status = !_capture.Ready || source.Monitor && Coverage.Active == 0 ? GlassFeedStatus.Starting
-				: Coverage.Active < Coverage.Total ? GlassFeedStatus.Partial : GlassFeedStatus.Running;
+		Coverage = _visibility.Finish(excluded, checkedAt, _capture.FrameTime);
+		Status = !_capture.Ready || Coverage.Active == 0 ? GlassFeedStatus.Starting
+				: Coverage.Active < Coverage.Total || Coverage.Partial > 0 ? GlassFeedStatus.Partial : GlassFeedStatus.Running;
 		return fresh;
 	}
 
 	void CheckSource(GlassSource source, long now)
 	{
-		if (!SessionState.Query().IsActiveAndUnlocked || source.Embedded || !Choices().Contains(source with { Hdr = false }))
+		if (!SessionState.Query().IsActiveAndUnlocked || source.Embedded || !Choices().Contains(source.ForLookup()))
 		{
 			throw new InvalidOperationException("取景来源或桌面会话已变化");
 		}
@@ -257,6 +259,7 @@ internal sealed class GlassLive : IDisposable
 	{
 		CloseSession();
 		_checkedSource = null;
+		_visibleOnly = false;
 		_unsupported = [];
 		_visibility.Reset();
 		Coverage = default;
