@@ -515,7 +515,7 @@ internal static partial class PreviewTests
 		Check(Find<TextBlock>("PageLabel").Text.Contains("2 / 2"), "second PDF page");
 		var sections = Find<ListBox>("Sections");
 		Check(sections.Items.Count == 2 && sections.SelectedIndex == 1, "PDF navigation");
-		sections.SelectedIndex = 0;
+		ClickRow(sections, 0);
 		await WaitFor(() => Find<TextBlock>("PageLabel").Text.Contains("1 / 2"), "pdf-back");
 		Check(Find<TextBlock>("PageLabel").Text.Contains("1 / 2") && Find<Image>("Picture").Source != null, "PDF thumbnail");
 		Find<Button>("ToggleSide").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

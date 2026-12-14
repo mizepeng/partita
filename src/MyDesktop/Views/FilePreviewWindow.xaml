@@ -207,13 +207,12 @@
 								Background="{DynamicResource SideFill}">
 							<DockPanel>
 								<TextBlock x:Name="SideTitle" DockPanel.Dock="Top" Foreground="{DynamicResource Quiet}" Margin="16,13,8,8" FontWeight="SemiBold" />
-								<ListBox x:Name="Sections" BorderThickness="0" Focusable="False" Background="Transparent" Padding="6,0,4,8"
+								<ListBox x:Name="Sections" BorderThickness="0" Background="Transparent" Padding="6,0,4,8"
 										ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.CanContentScroll="True"
 										ScrollViewer.VerticalScrollBarVisibility="Auto" VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.VirtualizationMode="Recycling"
 										ScrollViewer.ScrollChanged="SectionsScrolled" SelectionChanged="SectionSelected">
 									<ListBox.ItemContainerStyle>
 										<Style TargetType="ListBoxItem">
-											<Setter Property="Focusable" Value="False" />
 											<Setter Property="Cursor" Value="Hand" />
 											<Setter Property="AutomationProperties.Name" Value="{Binding Caption}" />
 											<Setter Property="Foreground" Value="{DynamicResource BodyInk}" />
@@ -295,11 +294,10 @@
 							</ScrollViewer>
 							<ListBox x:Name="Entries" Visibility="Collapsed" BorderThickness="0" Background="Transparent"
 									ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto" Padding="8"
-									HorizontalContentAlignment="Stretch" Focusable="False" VirtualizingPanel.VirtualizationMode="Recycling">
+									HorizontalContentAlignment="Stretch" VirtualizingPanel.VirtualizationMode="Recycling">
 								<ListBox.ItemContainerStyle>
 									<Style TargetType="ListBoxItem">
 										<Setter Property="IsTabStop" Value="False" />
-										<Setter Property="Focusable" Value="False" />
 										<Setter Property="Foreground" Value="{DynamicResource BodyInk}" />
 										<Setter Property="Template">
 											<Setter.Value>
@@ -400,7 +398,7 @@
 								<ColumnDefinition Width="*" />
 								<ColumnDefinition Width="Auto" />
 							</Grid.ColumnDefinitions>
-							<Button x:Name="Play" Style="{StaticResource Glyph}" Background="{DynamicResource BadgeFill}" Foreground="{DynamicResource Accent}"
+							<Button x:Name="Play" Style="{StaticResource Glyph}" Background="{DynamicResource Accent}" Foreground="{DynamicResource OnAccent}"
 									Content="&#xE768;" ToolTip="{x:Static core:L.FilePreviewPlay}" />
 							<Slider Grid.Column="1" x:Name="Seek" Margin="12,0" VerticalAlignment="Center" AutomationProperties.Name="{x:Static core:L.FilePreviewSeek}" />
 							<TextBlock Grid.Column="2" x:Name="Time" VerticalAlignment="Center" Foreground="{DynamicResource Quiet}" />

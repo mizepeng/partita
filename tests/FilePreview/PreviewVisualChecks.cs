@@ -1,6 +1,9 @@
 using System.Diagnostics;
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using MyDesktop.Core;
@@ -12,6 +15,38 @@ namespace MyDesktop.Tests;
 
 internal static partial class PreviewTests
 {
+	// 通过窗口命中测试找到文字或图片，走 WPF 的鼠标路由，不向系统桌面发送输入。
+	static void MouseClick(FrameworkElement control)
+	{
+		var window = Window.GetWindow(control);
+		var point = control.TranslatePoint(new Point(control.ActualWidth / 2, control.ActualHeight / 2), window);
+		var target = window.InputHitTest(point) as UIElement;
+		Check(target != null && (target == control || control.IsAncestorOf(target)), "hit test " + control.GetType().Name);
+		foreach (var action in new[] { Mouse.MouseDownEvent, Mouse.MouseUpEvent })
+		{
+			target!.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = action });
+		}
+	}
+
+	static void ClickCell(DataGrid table)
+	{
+		var item = table.Items[0];
+		var column = table.Columns[0];
+		table.ScrollIntoView(item, column);
+		table.UpdateLayout();
+		MouseClick(column.GetCellContent(item));
+		Check(table.SelectedCells.Contains(new DataGridCellInfo(item, column)), "select cell with mouse");
+	}
+
+	static void ClickRow(ListBox list, int index)
+	{
+		list.ScrollIntoView(list.Items[index]);
+		list.UpdateLayout();
+		var row = (ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(index);
+		MouseClick(row);
+		Check(list.SelectedIndex == index, $"select {list.Name} with mouse {index} actual={list.SelectedIndex}, focusable={row.Focusable}");
+	}
+
 	static async Task VisualTest(string report)
 	{
 		File.WriteAllText(Local("guide.md"), "# Coastal journal\n\n## Sunrise\n> 06:00\n" + string.Concat(Enumerable.Repeat("Morning walk\n\n", 20))
@@ -73,6 +108,33 @@ internal static partial class PreviewTests
 					list.ItemContainerGenerator.ContainerFromIndex(i) is ListBoxItem box && ItemOps.FindDescendant<Image>(box)?.Source != null), "thumbnail pixels");
 		}
 
+		if (Environment.GetEnvironmentVariable("PARTITA_PREVIEW_SAMPLES") is string audioSamples)
+		{
+			await Open(Directory.EnumerateFiles(audioSamples, "*.mp3").Single());
+			var play = Get<Button>("Play");
+			var seek = Get<Slider>("Seek");
+			var player = Get<Grid>("PlayerHost").Children.OfType<MediaElement>().Single();
+			player.IsMuted = true;
+			await Until(() => player.NaturalDuration.HasTimeSpan, "MP3 duration");
+			await Until(() => play.IsEnabled && seek.IsEnabled, "MP3 ready");
+			File.AppendAllText(report, $"MP3 ready={play.IsEnabled}, seek={seek.IsEnabled}, duration={player.NaturalDuration}, audio={player.HasAudio}\n");
+			Snapshot("sample-mp3");
+			Check(play.IsEnabled && seek.IsEnabled && Get<TextBlock>("Message").Text.Length != 0, "MP3 controls and title");
+			var playback = (IInvokeProvider)new ButtonAutomationPeer(play).GetPattern(PatternInterface.Invoke)!;
+			playback.Invoke();
+			await Until(() => seek.Value > 0.1, "MP3 playing");
+			playback.Invoke();
+			await Until(() => Equals(play.ToolTip, L.FilePreviewPlay), "MP3 paused");
+			File.AppendAllText(report, $"MP3 playback {seek.Value}\n");
+			seek.Value = 4;
+			await Until(() => Math.Abs(player.Position.TotalSeconds - 4) < 0.5, "MP3 seek");
+			await Task.Delay(450);
+			Check(Math.Abs(player.Position.TotalSeconds - 4) < 0.2, "MP3 stays paused");
+			playback.Invoke();
+			await Until(() => seek.Value > 4.3, "MP3 resume");
+			File.AppendAllText(report, $"MP3 resumed {seek.Value}\n");
+			Snapshot("sample-mp3-playing");
+		}
 		await Open(Local("guide.md"));
 		var sections = Get<ListBox>("Sections");
 		Check(sections.Items.Count == 3 && sections.IsVisible, "Markdown outline");
@@ -80,7 +142,7 @@ internal static partial class PreviewTests
 		Check(!sections.IsVisible, "hide contents");
 		Click("ToggleSide");
 		Check(sections.IsVisible, "show contents");
-		sections.SelectedIndex = 2;
+		ClickRow(sections, 2);
 		await Until(() => Get<ScrollViewer>("Reader").VerticalOffset > 200, "heading jump");
 		Snapshot("outline");
 		Click("SourceMode");
@@ -90,7 +152,7 @@ internal static partial class PreviewTests
 		await Open(Local("tail.md"));
 		sections = Get<ListBox>("Sections");
 		Check(sections.Items.Count == 2, "setext headings");
-		sections.SelectedIndex = 1;
+		ClickRow(sections, 1);
 		await Until(() => Get<ScrollViewer>("Reader").VerticalOffset > 200, "jump to end");
 		Check(sections.SelectedIndex == 1, "keep last heading selected");
 #if PARTITA_LIQUID_GLASS
@@ -121,22 +183,24 @@ internal static partial class PreviewTests
 		Check(Get<TextBlock>("Body").Text.Contains("wind, low"), "CSV source");
 		await Open(Local("two.pdf"));
 		await Thumbnails(2);
-		Get<ListBox>("Sections").SelectedIndex = 1;
+		ClickRow(Get<ListBox>("Sections"), 1);
 		await Until(() => Get<TextBlock>("PageLabel").Text.Contains("2 / 2"), "PDF thumbnail navigation");
 		settings.DesktopFontSize = 12;
 		settings.CornerRadius = 12;
 		await Open(Local("deck.pptx"));
 		await Thumbnails(2);
-		Get<ListBox>("Sections").SelectedIndex = 1;
+		ClickRow(Get<ListBox>("Sections"), 1);
 		await Until(() => Get<TextBlock>("PageLabel").Text.Contains("2 / 2"), "slide navigation");
 		await Open(Local("doc.docx"));
 		Check(Get<ListBox>("Sections").Items.Count == 1 && Get<StackPanel>("Article").Children.OfType<Image>().Any(), "Word inline image");
 		await Open(Local("sheet.xlsx"));
 		Check(Get<DataGrid>("Table").Columns.Count == 3 && Get<ListBox>("Sections").Items.Count == 1, "spreadsheet");
+		ClickCell(Get<DataGrid>("Table"));
 		await Open(Local("names.zip"));
 		Check(Get<ListBox>("Entries").Items.Count == 2, "archive table");
 		Click("SortSize");
 		var entries = Get<ListBox>("Entries");
+		ClickRow(entries, 1);
 		string? largest = entries.Items[0].ToString();
 		Click("SortSize");
 		Check(entries.Items[1].ToString() == largest, "archive size sorting");
@@ -156,15 +220,16 @@ internal static partial class PreviewTests
 				if (extension is "pdf" or "pptx" or "odp")
 				{
 					await Thumbnails(3);
-					nav.SelectedIndex = 1;
+					ClickRow(nav, 1);
 					await Until(() => Get<TextBlock>("PageLabel").Text.Contains("2 / 3"), extension);
 				}
 				if (extension is "xlsx" or "ods")
 				{
 					Check(nav.Items.Count == 2, "sheet list");
-					nav.SelectedIndex = 1;
+					ClickRow(nav, 1);
 					await Until(() => Get<TextBlock>("PageLabel").Text.Contains("2 / 2"), "sheet switch");
-					nav.SelectedIndex = 0;
+					ClickCell(Get<DataGrid>("Table"));
+					ClickRow(nav, 0);
 					await Until(() => Get<TextBlock>("PageLabel").Text.Contains("1 / 2"), "sheet reset");
 				}
 				if (extension is "docx" or "odt")
@@ -172,6 +237,13 @@ internal static partial class PreviewTests
 					Check(nav.Items.Count >= 2 && Get<StackPanel>("Article").Children.OfType<Image>().Any(), "document headings and pictures");
 				}
 				Snapshot("sample-" + extension);
+				if (extension is "docx" or "odt")
+				{
+					ClickRow(nav, nav.Items.Count - 1);
+					await Until(() => Get<ScrollViewer>("Reader").VerticalOffset > 0, "Word heading click");
+					ClickRow(nav, 0);
+					await Until(() => Get<ScrollViewer>("Reader").VerticalOffset == 0, "Word first heading");
+				}
 				if (extension == "pptx")
 				{
 					window.Width = 405;
