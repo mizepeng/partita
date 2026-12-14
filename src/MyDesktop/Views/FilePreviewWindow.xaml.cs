@@ -6,6 +6,8 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using MyDesktop.Core;
+using MyDesktop.Models;
+using MyDesktop.Services;
 using MyDesktop.Native;
 using static MyDesktop.Native.NativeMethods;
 
@@ -35,11 +37,24 @@ internal partial class FilePreviewWindow : Window
 	public event Action? OpenCurrent;
 	public event Action<bool>? Dismiss;
 
-	public FilePreviewWindow(bool showHidden)
+	public FilePreviewWindow(AppSettings settings, Window owner, FenceManager? manager)
 	{
-		_showHidden = showHidden;
+		_settings = settings;
+		_zone = (owner as FenceWindow)?.Model;
+		_manager = manager;
+		_showHidden = settings.ShowHiddenFiles;
 		InitializeComponent();
-		ApplyTheme();
+		ApplyAppearance();
+		LocationChanged += (_, _) => UpdateWallpaperPosition();
+		ToggleSide.Click += (_, _) =>
+		{
+			_sideWanted = !_sideWanted;
+			UpdateSidebar();
+		};
+		SortName.Click += (_, _) => SortEntries(false);
+		SortSize.Click += (_, _) => SortEntries(true);
+		Formatted.Click += (_, _) => SwitchRaw(false);
+		SourceMode.Click += (_, _) => SwitchRaw(true);
 		Previous.Click += (_, _) => Navigate?.Invoke(-1);
 		Next.Click += (_, _) => Navigate?.Invoke(1);
 		Launch.Click += (_, _) => OpenCurrent?.Invoke();
@@ -65,15 +80,24 @@ internal partial class FilePreviewWindow : Window
 		_timer.Tick += Tick;
 		SizeChanged += (_, _) =>
 		{
-			KeyTip.Visibility = ActualWidth > 640 ? Visibility.Visible : Visibility.Collapsed;
+			UpdateLayoutMode();
+			UpdateWallpaperPosition();
 			UpdateScale();
 		};
-		ContentArea.SizeChanged += (_, _) => UpdateScale();
-		DpiChanged += (_, _) =>
+		ContentArea.SizeChanged += (_, _) => UpdateClip();
+		Viewport.SizeChanged += (_, _) => UpdateScale();
+		DpiChanged += (_, e) =>
 		{
-			if (Picture.Source != null)
+			// Image 换图也会冒泡 DPI 事件，只有实际窗口跨屏时才重新请求像素。
+			if (ReferenceEquals(e.OriginalSource, this) && !e.OldDpi.Equals(e.NewDpi) && Picture.Source != null && !_closed)
 			{
-				LoadCurrent();
+				Dispatcher.BeginInvoke(() =>
+				{
+					if (!_closed && Picture.Source != null)
+					{
+						LoadCurrent(paging: true);
+					}
+				});
 			}
 		};
 		Loaded += (_, _) =>
@@ -95,24 +119,10 @@ internal partial class FilePreviewWindow : Window
 		});
 	}
 
-	void ApplyTheme()
+	protected override void OnSourceInitialized(EventArgs e)
 	{
-		if (SystemParameters.HighContrast)
-		{
-			Resources["Surface"] = Resources["Stage"] = SystemColors.WindowBrush;
-			Resources["Ink"] = Resources["Quiet"] = Resources["Accent"] = Resources["Stroke"] = SystemColors.WindowTextBrush;
-			Resources["Hover"] = SystemColors.ControlBrush;
-		}
-		else if (SystemTheme.IsDark())
-		{
-			Resources["Surface"] = new SolidColorBrush(Color.FromRgb(37, 41, 54));
-			Resources["Stage"] = new SolidColorBrush(Color.FromRgb(25, 28, 38));
-			Resources["Ink"] = Brushes.WhiteSmoke;
-			Resources["Quiet"] = new SolidColorBrush(Color.FromRgb(184, 190, 209));
-			Resources["Stroke"] = new SolidColorBrush(Color.FromRgb(54, 60, 75));
-			Resources["Hover"] = new SolidColorBrush(Color.FromRgb(53, 61, 79));
-			Resources["Accent"] = new SolidColorBrush(Color.FromRgb(140, 206, 249));
-		}
+		base.OnSourceInitialized(e);
+		ApplyAppearance();
 	}
 
 	public void ShowAt(IntPtr source)
@@ -148,6 +158,7 @@ internal partial class FilePreviewWindow : Window
 		_size = item.Size;
 		_page = _pages = 0;
 		FileTitle.Text = item.FileName;
+		KindGlyph.Text = Glyph(item.IsFolder ? PreviewKind.Folder : PreviewKind.Information);
 		Counter.Text = $"{index + 1}  /  {total}";
 		Previous.IsEnabled = index > 0;
 		Next.IsEnabled = index + 1 < total;
@@ -186,7 +197,7 @@ internal partial class FilePreviewWindow : Window
 
 	static string Join(params string?[] parts) => string.Join("    ·    ", parts.Where(s => !string.IsNullOrWhiteSpace(s)));
 
-	void LoadCurrent()
+	void LoadCurrent(bool paging = false)
 	{
 		if (_item == null || _closed)
 		{
@@ -195,7 +206,13 @@ internal partial class FilePreviewWindow : Window
 		_request?.Cancel();
 		_request?.Dispose();
 		_request = new CancellationTokenSource();
-		ClearContent();
+		if (!paging)
+		{
+			ResetNavigation();
+			_rawMode = false;
+			ClearContent();
+		}
+		_renderingPage = true;
 		Status.Text = Join(_item.SizeText, _item.ModifiedText);
 		Launch.IsEnabled = false;
 		double scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
@@ -238,7 +255,14 @@ internal partial class FilePreviewWindow : Window
 			Notice.Visibility = Visibility.Collapsed;
 			Message.Text = "";
 			Launch.IsEnabled = true;
+			if (result.Kind == PreviewKind.Information)
+			{
+				ResetNavigation();
+				ClearContent();
+			}
+			_kind = result.Kind;
 			ShowResult(_item, result, image);
+			UpdateLayoutMode();
 		}
 		catch (OperationCanceledException) when (token.IsCancellationRequested)
 		{
@@ -251,25 +275,32 @@ internal partial class FilePreviewWindow : Window
 				ShowNotice(L.FilePreviewMessage(PreviewStatus.Invalid));
 			}
 		}
+		finally
+		{
+			if (!token.IsCancellationRequested && request.Id == _generation)
+			{
+				_renderingPage = false;
+				RequestTiles();
+			}
+		}
 	}
 
 	void ShowResult(FenceItem item, PreviewResult result, BitmapSource? image)
 	{
 		string note = L.FilePreviewMessage(result.Status);
+		KindGlyph.Text = Glyph(result.Kind);
+		Paper.SetResourceReference(BackgroundProperty, result.Kind == PreviewKind.Pdf ? "PageDesk" : "Stage");
+		Status.Text = Join(item.IsFolder ? L.FilePreviewFolder : Path.GetExtension(item.FileName).TrimStart('.').ToUpperInvariant(), item.SizeText, note);
 		switch (result.Kind)
 		{
 			case PreviewKind.Pdf:
+			case PreviewKind.Slides:
 			case PreviewKind.Image:
 				Picture.Source = image;
 				CanvasArea.Visibility = Tools.Visibility = Zoom.Visibility = Visibility.Visible;
-				if (result.Kind == PreviewKind.Pdf)
+				if (result.Kind is PreviewKind.Pdf or PreviewKind.Slides)
 				{
-					_pages = result.Pages;
-					Pages.Visibility = Visibility.Visible;
-					PageLabel.Text = L.FilePreviewPage(_page + 1, _pages);
-					BackPage.IsEnabled = _page > 0;
-					ForwardPage.IsEnabled = _page + 1 < _pages;
-					Status.Text = Join("PDF", item.SizeText);
+					ShowPages(item, result);
 				}
 				else
 				{
@@ -283,17 +314,13 @@ internal partial class FilePreviewWindow : Window
 			case PreviewKind.Folder:
 				var rows = result.Entries ?? [];
 				Status.Text = Join(L.FilePreviewCount(rows.Length), note);
-				string Describe(PreviewEntry e) => e.Folder ? L.FilePreviewFolder : e.Size is long size ? FenceItem.FormatSize(size) : "";
-				ShowText(string.Join(Environment.NewLine, rows.Select(e => $"{Describe(e),14}    {e.Name}")));
+				ShowEntries(rows);
 				break;
 			case PreviewKind.Document:
 			case PreviewKind.Spreadsheet:
-			case PreviewKind.Slides:
 			case PreviewKind.Text:
-				var label = result.Kind == PreviewKind.Document ? L.FilePreviewDocument : result.Kind == PreviewKind.Spreadsheet
-						? L.FilePreviewCells : result.Kind == PreviewKind.Slides ? L.FilePreviewSlides : result.Encoding;
-				Status.Text = Join(label, item.SizeText, note);
-				ShowText(result.Text);
+				_pictures = image;
+				ShowReading(item, result);
 				break;
 			case PreviewKind.Audio:
 			case PreviewKind.Video:
@@ -303,18 +330,6 @@ internal partial class FilePreviewWindow : Window
 				ShowNotice(note, Join(item.TypeName, item.SizeText, item.ModifiedText));
 				break;
 		}
-	}
-
-	void ShowText(string? text)
-	{
-		if (string.IsNullOrWhiteSpace(text))
-		{
-			ShowNotice(L.FilePreviewEmpty);
-			return;
-		}
-		Body.Text = text;
-		Reader.Visibility = Visibility.Visible;
-		Reader.ScrollToHome();
 	}
 
 	void ShowNotice(string message, string details = "", string mark = "\uE8A5")
@@ -368,7 +383,8 @@ internal partial class FilePreviewWindow : Window
 		};
 		PlayerHost.Children.Add(media);
 		Play.IsEnabled = Seek.IsEnabled = false;
-		Play.Content = Play.ToolTip = L.FilePreviewPlay;
+		Play.ToolTip = L.FilePreviewPlay;
+		Play.Content = "\uE768";
 		Playback.Visibility = Tools.Visibility = Visibility.Visible;
 		media.Source = new Uri(item.FullPath, UriKind.Absolute);
 		media.Pause();
@@ -389,7 +405,8 @@ internal partial class FilePreviewWindow : Window
 			_media.Pause();
 		}
 		_playing = value;
-		Play.Content = Play.ToolTip = value ? L.FilePreviewPause : L.FilePreviewPlay;
+		Play.ToolTip = value ? L.FilePreviewPause : L.FilePreviewPlay;
+		Play.Content = value ? "\uE769" : "\uE768";
 	}
 
 	void StopMedia()
@@ -410,32 +427,52 @@ internal partial class FilePreviewWindow : Window
 	{
 		StopMedia();
 		EndPan();
-		Tools.Visibility = Zoom.Visibility = Pages.Visibility = CanvasArea.Visibility = Reader.Visibility = Notice.Visibility = Visibility.Collapsed;
+		Tools.Visibility = Zoom.Visibility = Pages.Visibility = TextModes.Visibility = CanvasArea.Visibility = Reader.Visibility = Notice.Visibility = Visibility.Collapsed;
+		_entries = [];
+		Sorting.Visibility = Visibility.Collapsed;
+		Entries.ItemsSource = null;
+		Entries.Visibility = Visibility.Collapsed;
+		Table.ItemsSource = null;
+		Table.Columns.Clear();
+		Table.Visibility = Visibility.Collapsed;
+		Article.Children.Clear();
+		LineNumbers.Text = "";
+		_reading = null;
+		_pictures = null;
 		Picture.Source = null;
 		Body.Text = Mark.Text = Details.Text = Message.Text = PageLabel.Text = "";
 	}
 
 	void TurnPage(int step)
 	{
-		if (_page + step >= 0 && _page + step < _pages)
+		if (step != 0 && _page + step >= 0 && _page + step < _pages)
 		{
 			_page += step;
-			LoadCurrent();
+			SelectSection(_page - _sideStart);
+			LoadCurrent(paging: true);
 		}
 	}
 
 	void UpdateScale()
 	{
-		if (Picture.Source is not BitmapSource image || ContentArea.ActualWidth < 1)
+		if (Picture.Source is not BitmapSource image || Viewport.ActualWidth < 1)
 		{
 			return;
 		}
 		double limit = 1 / VisualTreeHelper.GetDpi(this).DpiScaleX;
-		double fit = Math.Min((ContentArea.ActualWidth - 16) / image.PixelWidth, (ContentArea.ActualHeight - 16) / image.PixelHeight);
+		double fit = Math.Min((Viewport.ActualWidth - 16) / image.PixelWidth, (Viewport.ActualHeight - 16) / image.PixelHeight);
 		double factor = Math.Max(0.001, Math.Min(limit, fit)) * _zoom;
 		Picture.Width = Math.Max(1, image.PixelWidth * factor);
 		Picture.Height = Math.Max(1, image.PixelHeight * factor);
 		Scale.Text = $"{_zoom:P0}";
+		UpdateZoomButtons();
+	}
+
+	void UpdateZoomButtons()
+	{
+		ZoomIn.IsEnabled = _zoom < 8;
+		ZoomOut.IsEnabled = _zoom > 0.25;
+		Fit.SetResourceReference(BackgroundProperty, Math.Abs(_zoom - 1) < 0.001 ? "Selection" : "Group");
 	}
 
 	void FitImage()
@@ -508,7 +545,23 @@ internal partial class FilePreviewWindow : Window
 		{
 			return;
 		}
+		if (Table.IsVisible && Table.IsKeyboardFocusWithin && e.Key is not (Key.Escape or Key.Space))
+		{
+			return;
+		}
 		e.Handled = true;
+		if (Entries.IsVisible && e.Key is Key.Up or Key.Down or Key.PageUp or Key.PageDown or Key.Home or Key.End)
+		{
+			var index = Entries.SelectedIndex;
+			int destination = e.Key switch
+			{
+				Key.Up => index - 1, Key.Down => index + 1, Key.PageUp => index - 8, Key.PageDown => index + 8,
+				Key.Home => 0, _ => Entries.Items.Count - 1,
+			};
+			Entries.SelectedIndex = Math.Clamp(destination, 0, Entries.Items.Count - 1);
+			Entries.ScrollIntoView(Entries.SelectedItem);
+			return;
+		}
 		switch (e.Key)
 		{
 			case Key.Escape:
@@ -526,6 +579,14 @@ internal partial class FilePreviewWindow : Window
 			case Key.PageUp when _pages > 0:
 				TurnPage(e.Key == Key.PageUp ? -1 : 1);
 				break;
+			case Key.Up or Key.Down when _pages > 0 && CanvasArea.ScrollableHeight < 1:
+				TurnPage(e.Key == Key.Up ? -1 : 1);
+				break;
+			case Key.Home or Key.End when _pages > 0:
+				TurnPage((e.Key == Key.Home ? 0 : _pages - 1) - _page);
+				break;
+			case Key.Up when CanvasArea.IsVisible: CanvasArea.LineUp(); break;
+			case Key.Down when CanvasArea.IsVisible: CanvasArea.LineDown(); break;
 			case Key.Up: Reader.LineUp(); break;
 			case Key.Down: Reader.LineDown(); break;
 			case Key.PageUp: Reader.PageUp(); break;
@@ -544,9 +605,12 @@ internal partial class FilePreviewWindow : Window
 		_timer.Stop();
 		_request?.Cancel();
 		_request?.Dispose();
+		ResetNavigation();
 		_worker.Dispose();
 		ClearContent();
-		FileTitle.Text = Counter.Text = Status.Text = "";
+		FileTitle.Text = Counter.Text = Status.Text = KindGlyph.Text = "";
+		WallpaperLayer.Background = null;
+		_wallpaper = null;
 		_item = null;
 		_valid = null;
 		base.OnClosed(e);

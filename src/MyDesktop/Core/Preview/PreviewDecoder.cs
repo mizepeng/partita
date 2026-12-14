@@ -143,7 +143,7 @@ internal static class PreviewDecoder
 			case ".7z" or ".rar" or ".tar" or ".tgz" or ".gz" or ".bz2" or ".xz" or ".cbr" or ".cb7":
 				return await PreviewArchive.SystemListAsync(request.Path);
 			case ".zip" or ".jar" or ".apk" or ".cbz" or ".docx" or ".xlsx" or ".pptx" or ".docm" or ".xlsm" or ".pptm" or ".odt" or ".ods" or ".odp":
-				return PreviewArchive.Read(file, ext);
+				return PreviewArchive.Read(file, ext, request);
 			default:
 				return PlainText(file, ext);
 		}
@@ -151,7 +151,8 @@ internal static class PreviewDecoder
 
 	static PreviewResult PlainText(FileStream file, string ext)
 	{
-		bool known = ext is ".txt" or ".csv" or ".tsv" or ".md" or ".log" or ".ini" or ".srt" or ".json" or ".xml" or ".htm" or ".html" or ".css" or ".svg"
+		bool known = ext is ".txt" or ".csv" or ".tsv" or ".md" or ".markdown" or ".mdown" or ".log" or ".ini" or ".srt" or ".json" or ".xml"
+				or ".htm" or ".html" or ".css" or ".svg"
 				or ".js" or ".jsx" or ".ts" or ".tsx" or ".vue" or ".cs" or ".c" or ".h" or ".cpp" or ".java" or ".py" or ".rs" or ".go" or ".sh" or ".ps1"
 				or ".bat" or ".cmd" or ".sql" or ".conf" or ".toml" or ".yaml" or ".yml" or ".xaml" or ".rb" or ".php" or ".lua" or ".tex" or ".vtt";
 		int count = (int)Math.Min(65536, file.Length);

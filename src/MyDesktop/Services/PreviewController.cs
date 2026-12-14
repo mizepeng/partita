@@ -36,8 +36,10 @@ internal sealed record PreviewSource(Window Owner, FenceItem[] Items, FenceItem[
 	public bool Valid(FenceItem item) => Owner.IsVisible && Eligible(item) && Contains(item);
 }
 
-internal sealed class PreviewController
+internal sealed class PreviewController(FenceManager? manager = null)
 {
+	public void RefreshAppearance() => _window?.ApplyAppearance();
+
 	PreviewSource? _source;
 	FilePreviewWindow? _window;
 	CancellationTokenSource? _pending;
@@ -134,7 +136,7 @@ internal sealed class PreviewController
 				}
 				return;
 			}
-			var window = new FilePreviewWindow(settings.ShowHiddenFiles);
+			var window = new FilePreviewWindow(settings, source.Owner, manager);
 			_window = window;
 			window.Navigate += Navigate;
 			window.OpenCurrent += OpenCurrent;

@@ -96,6 +96,7 @@ internal sealed class PreviewWorkerClient : IDisposable
 	Process? _process;
 	NamedPipeClientStream? _pipe;
 	long _lastUsed;
+	long _sequence;
 	int _failures;
 	long _retryAfter;
 
@@ -121,9 +122,11 @@ internal sealed class PreviewWorkerClient : IDisposable
 				await StartAsync(active.Token);
 			}
 			active.CancelAfter(4000);
-			await PreviewProtocol.SendAsync(_pipe!, request, active.Token);
+			// 主图和缩略图共用同一个进程，在真正发出时分配单调递增的协议编号。
+			var message = request with { Id = ++_sequence };
+			await PreviewProtocol.SendAsync(_pipe!, message, active.Token);
 			var result = await PreviewProtocol.ReceiveAsync<PreviewResult>(_pipe!, active.Token);
-			int length = result.Validate(request.Id);
+			int length = result.Validate(message.Id);
 			if (length > 0)
 			{
 				result.Pixels = new byte[length];
@@ -131,7 +134,7 @@ internal sealed class PreviewWorkerClient : IDisposable
 			}
 			_lastUsed = Environment.TickCount64;
 			_failures = 0;
-			return result;
+			return result with { Id = request.Id };
 		}
 		catch (Exception ex)
 		{

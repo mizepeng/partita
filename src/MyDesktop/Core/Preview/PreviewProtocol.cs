@@ -14,6 +14,7 @@ internal enum PreviewStatus
 }
 
 internal sealed record PreviewRequest(long Id, string Path, bool ShowHidden, int Edge, int Page = 0);
+internal sealed record PreviewPicture(int Line, int Y, int Width, int Height);
 internal sealed record PreviewEntry(string Name, bool Folder, long? Size);
 internal sealed record PreviewResult(PreviewKind Kind, PreviewStatus Status = PreviewStatus.Complete, string? Text = null, string? Encoding = null)
 {
@@ -23,6 +24,8 @@ internal sealed record PreviewResult(PreviewKind Kind, PreviewStatus Status = Pr
 	public int SourceWidth { get; init; }
 	public int SourceHeight { get; init; }
 	public int Pages { get; init; }
+	public string[]? SheetNames { get; init; }
+	public PreviewPicture[]? Illustrations { get; init; }
 	public PreviewEntry[]? Entries { get; init; }
 	public long Length { get; init; }
 	public long ModifiedUtc { get; init; }
@@ -35,16 +38,29 @@ internal sealed record PreviewResult(PreviewKind Kind, PreviewStatus Status = Pr
 	public int Validate(long requestId)
 	{
 		if (Id != requestId || !Enum.IsDefined(Kind) || !Enum.IsDefined(Status) || Pages < 0 || Length < 0 ||
+				SheetNames?.Length > 128 || SheetNames?.Any(n => n == null || n.Length > 64) == true ||
 				Text?.Length > PreviewProtocol.MaxText || Encoding?.Length > 64 || Entries?.Length > PreviewProtocol.MaxRows ||
 				Entries?.Any(e => e?.Name == null || e.Name.Length > 512 || e.Size < 0) == true)
 		{
 			throw new InvalidDataException();
 		}
-		if (Kind is not (PreviewKind.Image or PreviewKind.Pdf))
+		if (Kind is PreviewKind.Pdf or PreviewKind.Slides or PreviewKind.Spreadsheet &&
+				(Pages is < 1 or > 100000 || Kind == PreviewKind.Spreadsheet && SheetNames?.Length != Pages))
+		{
+			throw new InvalidDataException();
+		}
+		if (Kind == PreviewKind.Document && Illustrations is { Length: > 0 } images)
+		{
+			if (images.Length > 10 || images.Any(i => i == null || i.Line < 0 || i.Y < 0 || i.Width < 1 || i.Width > Width || i.Height < 1 || (long)i.Y + i.Height > Height))
+			{
+				throw new InvalidDataException();
+			}
+		}
+		else if (Kind is not (PreviewKind.Image or PreviewKind.Pdf or PreviewKind.Slides))
 		{
 			return 0;
 		}
-		if (Width is < 1 or > PreviewProtocol.MaxEdge || Height is < 1 or > PreviewProtocol.MaxEdge || Kind == PreviewKind.Pdf && Pages == 0)
+		if (Width is < 1 or > PreviewProtocol.MaxEdge || Height is < 1 or > PreviewProtocol.MaxEdge)
 		{
 			throw new InvalidDataException();
 		}

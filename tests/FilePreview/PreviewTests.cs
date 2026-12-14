@@ -16,7 +16,7 @@ using MyDesktop.Views;
 
 namespace MyDesktop.Tests;
 
-internal static class PreviewTests
+internal static partial class PreviewTests
 {
 	[DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
 	static extern IntPtr CreateDesktop(string name, IntPtr device, IntPtr mode, int flags, uint access, IntPtr security);
@@ -46,6 +46,7 @@ internal static class PreviewTests
 		_root = Path.Combine(folder, Guid.NewGuid().ToString("N"));
 		Directory.CreateDirectory(_root);
 		AppPaths.UseDataDir(_root);
+		Log.Init(_root);
 		string report = Path.Combine(folder, "test-" + language + ".log");
 		File.WriteAllText(report, "");
 		int result = 1;
@@ -85,6 +86,7 @@ internal static class PreviewTests
 				await Files(report);
 				await WindowTest(report);
 				await FenceTest(report);
+				await VisualTest(report);
 				if (Environment.GetEnvironmentVariable("PARTITA_PREVIEW_BENCH") == "1" && L.Current == UiLanguage.Chinese)
 				{
 					await Measure(report);
@@ -310,7 +312,12 @@ internal static class PreviewTests
 		Pdf();
 		await MediaSamples();
 		Archive("names.zip", ("中文/abc.txt", "test"), ("../outside.txt", "must stay in zip"));
-		Archive("doc.docx", ("word/document.xml", "<doc><p><t>格律正文</t></p></doc>"));
+		Archive("doc.docx", ("word/document.xml", "<doc><p><pStyle val='Heading1'/><t>格律正文</t></p><p><blip embed='fig'/></p></doc>"),
+				("word/_rels/document.xml.rels", "<links><Relationship Id='fig' Target='media/figure.png'/></links>"));
+		using (var doc = ZipFile.Open(Local("doc.docx"), ZipArchiveMode.Update))
+		{
+			doc.CreateEntryFromFile(Local("photo.png"), "word/media/figure.png");
+		}
 		Archive("bad.docx", ("word/document.xml", "<!DOCTYPE doc [<!ENTITY x 'no'>]><doc><p><t>&x;</t></p></doc>"));
 		Archive("sheet.xlsx", ("xl/sharedStrings.xml", "<sst><si><t>总计</t></si></sst>"),
 				("xl/workbook.xml", "<book xmlns:r='urn:r'><sheet name='Test' r:id='s'/></book>"),
@@ -318,7 +325,20 @@ internal static class PreviewTests
 				("xl/worksheets/sheet1.xml", "<doc><row><c r='A1' t='s'><v>0</v></c><c r='C1'><v>42</v></c></row></doc>"));
 		Archive("deck.pptx", ("ppt/presentation.xml", "<doc xmlns:r='urn:r'><sldId r:id='s2'/><sldId r:id='s1'/></doc>"),
 				("ppt/_rels/presentation.xml.rels", "<rels><Relationship Id='s1' Target='slides/slide1.xml'/><Relationship Id='s2' Target='slides/slide2.xml'/></rels>"),
-				("ppt/slides/slide1.xml", "<slide><p><t>second</t></p></slide>"), ("ppt/slides/slide2.xml", "<slide><p><t>first</t></p></slide>"));
+				("ppt/slides/slide1.xml", "<slide><p><t>second</t></p></slide>"),
+				("ppt/slides/_rels/slide2.xml.rels", "<links><Relationship Id='fig' Target='../media/figure.png'/></links>"),
+				("ppt/slides/slide2.xml", """
+						<slide><cSld><bg><solidFill><srgbClr val="224466"/></solidFill></bg><spTree>
+							<sp><p><t>first</t></p></sp>
+							<pic><blipFill><blip embed="fig"/></blipFill>
+								<spPr><xfrm><off x="6096000" y="1714500"/><ext cx="4572000" cy="3429000"/></xfrm></spPr>
+							</pic>
+						</spTree></cSld></slide>
+						"""));
+		using (var deck = ZipFile.Open(Local("deck.pptx"), ZipArchiveMode.Update))
+		{
+			deck.CreateEntryFromFile(Local("photo.png"), "ppt/media/figure.png");
+		}
 		using var worker = new PreviewWorkerClient();
 		int id = 0;
 		async Task<PreviewResult> Read(string name, int page = 0)
@@ -351,11 +371,16 @@ internal static class PreviewTests
 		var two = await Read("two.pdf", 1);
 		Check(one.Pages == 2 && one.Height > one.Width && two.Width > two.Height, "pdf");
 		Check((await Read("names.zip")).Entries?.Length == 2 && !File.Exists(Local("outside.txt")), "archive");
-		Check((await Read("doc.docx")).Text?.Contains("格律正文") == true, "docx");
+		var article = await Read("doc.docx");
+		Check(article.Text?.Contains("## 格律正文") == true && article.Illustrations is [{ Line: 1 }] && article.Pixels != null, "docx image and heading");
 		Check((await Read("bad.docx")).Kind == PreviewKind.Information, "DTD");
 		Check((await Read("sheet.xlsx")).Text?.Contains("总计\t\t42") == true, "xlsx");
 		var slides = await Read("deck.pptx");
-		Check(slides.Text != null && slides.Text.IndexOf("first") < slides.Text.IndexOf("second"), "slides");
+		var slide2 = await Read("deck.pptx", 1);
+		Check(slides is { Pages: 2, Pixels.Length: > 0 } && slides.Text!.Contains("first") && slide2.Text!.Contains("second"), "slides");
+		int center = (slides.Width * (slides.Height / 2) + slides.Width * 3 / 4) * 4;
+		Check(slides.Status == PreviewStatus.Complete && slides.Pixels is [0x66, 0x44, 0x22, 0xFF, ..] && slides.Pixels[center] == 0, "slide background and picture");
+		Check(slide2.Status == PreviewStatus.Partial, "slide without shape data");
 		Check((await worker.ReadAsync(new(++id, @"\\invalid\skip\never.txt", false, 128), CancellationToken.None)).Status == PreviewStatus.NotLocal, "UNC");
 		Check((await Read("names.rar")).Entries?.First().Name == "sample.txt", "rar");
 		Check((await Read("photo.ico")).Kind == PreviewKind.Image, "ico");
@@ -395,7 +420,8 @@ internal static class PreviewTests
 		Application.Current.Resources.MergedDictionaries.Add(resources);
 		var settings = new AppSettings { PreviewTool = PreviewProvider.BuiltIn };
 		var manager = new FenceManager(settings);
-		var model = new FenceSettings { Title = "Zone", IsPortal = true, FolderPath = _root };
+		settings.DefaultColor = "#16212B";
+		var model = new FenceSettings { Title = "Zone", IsPortal = true, FolderPath = _root, Color = "#F0FAFE", Opacity = 0.92, Border = true };
 		var fence = new FenceWindow(manager, model) { Width = 600, Height = 320 };
 		fence.Show();
 		fence.Activate();
@@ -422,6 +448,7 @@ internal static class PreviewTests
 		}
 		File.AppendAllText(report, $"zone {watch.ElapsedMilliseconds}ms {body.Text.Length}\n");
 		Check(body.Text.Contains("格律") && list.SelectedItem == test, "zone content");
+		Check(SystemParameters.HighContrast || preview.Resources["Ink"] is SolidColorBrush ink && ink.Color.R < 90, "use zone appearance");
 		model.PasswordLocked = true;
 		await Task.Delay(350);
 		Check(!preview.IsVisible && !manager.ToggleFilePreview(fence), "locked zone");
@@ -455,6 +482,8 @@ internal static class PreviewTests
 					+ $"{Find<TextBlock>("Message").Text} {Find<TextBlock>("Status").Text}\n");
 			if (window.IsVisible)
 			{
+				await Task.Delay(150);
+				window.UpdateLayout();
 				var bitmap = new RenderTargetBitmap((int)window.ActualWidth, (int)window.ActualHeight, 96, 96, PixelFormats.Pbgra32);
 				bitmap.Render(window);
 				var encoder = new PngBitmapEncoder();
@@ -484,6 +513,15 @@ internal static class PreviewTests
 		KeyDown(Key.PageDown);
 		await WaitFor(() => Find<TextBlock>("PageLabel").Text.Contains("2 / 2"), "page2");
 		Check(Find<TextBlock>("PageLabel").Text.Contains("2 / 2"), "second PDF page");
+		var sections = Find<ListBox>("Sections");
+		Check(sections.Items.Count == 2 && sections.SelectedIndex == 1, "PDF navigation");
+		sections.SelectedIndex = 0;
+		await WaitFor(() => Find<TextBlock>("PageLabel").Text.Contains("1 / 2"), "pdf-back");
+		Check(Find<TextBlock>("PageLabel").Text.Contains("1 / 2") && Find<Image>("Picture").Source != null, "PDF thumbnail");
+		Find<Button>("ToggleSide").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+		Check(!sections.IsVisible, "hide sidebar");
+		Find<Button>("ToggleSide").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+		Check(sections.IsVisible, "show sidebar");
 		for (int i = 0; i < 50; i++)
 		{
 			KeyDown(Key.Left);

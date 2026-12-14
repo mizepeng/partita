@@ -91,6 +91,7 @@ internal sealed class FenceManager
 	public FenceManager(AppSettings settings)
 	{
 		Settings = settings;
+		Preview = new PreviewController(this);
 		_startedWithHardware = settings.HardwareAcceleration;
 		ShellIconLoader.ShowShortcutArrows = settings.ShowShortcutArrows;
 		ShellIconLoader.ThumbnailExtensions = OrganizeRule.ParseExtensions(settings.ThumbnailExtensions);
@@ -135,7 +136,7 @@ internal sealed class FenceManager
 
 	public AppSettings Settings { get; }
 
-	public PreviewController Preview { get; } = new();
+	public PreviewController Preview { get; }
 	volatile bool _hasPreviewSelection;
 
 	// 选择在 UI 线程变化时刷新，钩子只读取结果，不遍历窗口或查询文件。
@@ -2563,10 +2564,12 @@ internal sealed class FenceManager
 			window.ApplyFonts();
 		}
 		_takeover?.ApplyFonts();
+		Preview.RefreshAppearance();
 	}
 
 	public void RefreshAllAppearance()
 	{
+		Preview.RefreshAppearance();
 		foreach (var window in _windows)
 		{
 			window.ApplyAppearance();
