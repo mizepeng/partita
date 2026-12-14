@@ -5,23 +5,20 @@ using static MyDesktop.Native.NativeMethods;
 
 namespace MyDesktop.Services;
 
-internal enum GlassFeedStatus
-{
-	Off, Starting, Running, Occluded, Unavailable, Stopped, Paused,
-}
-
 /// <summary>
 /// 由用户显式启动的单一取景范围。未获准或来源失效时撤掉纹理，绝不从窗口取景自动扩大到整屏。
 /// </summary>
 internal sealed class GlassLive : IDisposable
 {
 	readonly GlassDevice _device;
-	readonly List<nint> _own = [];
+	readonly GlassOcclusion _visibility = new(Log.Info);
+	readonly List<nint> _exclusions = [];
+	nint[] _unsupported = [];
 	GlassDevice.Capture? _capture;
 	long _started;
 	long _lastCheck;
 	GlassSource? _checkedSource;
-	bool _live;
+	public GlassCoverage Coverage { get; private set; }
 	public GlassFeedStatus Status { get; private set; }
 	public GlassCaptureStage Stage { get; private set; }
 
@@ -101,107 +98,125 @@ internal sealed class GlassLive : IDisposable
 		return match;
 	}
 
-	bool CoversGlass(GlassSource source, IEnumerable<GlassFrame> frames, out bool inUse)
+	bool SetExclusions()
 	{
-		var area = new RECT(source.Left, source.Top, source.Left + source.Width, source.Top + source.Height);
-		var regions = new List<RECT>();
-		foreach (var f in frames)
+		var capture = _capture!;
+		var own = CollectionsMarshal.AsSpan(_visibility.Own);
+		var overlays = CollectionsMarshal.AsSpan(_visibility.Overlays);
+		if (overlays.IsEmpty || overlays.SequenceEqual(_unsupported))
 		{
-			var r = new RECT(f.Left, f.Top, f.Left + f.Width, f.Top + f.Height);
-			if (area.IntersectsWith(r.Inflate(-(int)f.Margin)))
-			{
-				// 着色器将屏幕纹理钳制在此范围内，外投影只读内缘。
-				regions.Add(r.Inflate(-(int)f.Margin));
-			}
+			capture.SetExclusions(own);
+			return overlays.IsEmpty;
 		}
-		inUse = regions.Count != 0;
-		if (!source.Monitor || !inUse)
+
+		// 有些系统只能排除本进程的窗口。额外覆盖层不可排除时，重新核实基础名单，
+		// 并让与这些覆盖层相交的分区单独退回静态材质，不关闭其他分区共用的会话。
+		_exclusions.Clear();
+		_exclusions.AddRange(own);
+		_exclusions.AddRange(overlays);
+		try
+		{
+			capture.SetExclusions(CollectionsMarshal.AsSpan(_exclusions));
+			_unsupported = [];
+			return true;
+		}
+		catch (Exception ex) when (ex is not OutOfMemoryException)
+		{
+			_unsupported = overlays.ToArray();
+			Log.Warn($"本次取景无法排除附加覆盖层，改为分区保护，返回值=0x{ex.HResult:X8}");
+			capture.SetExclusions(own, force: true);
+			return false;
+		}
+	}
+
+	public bool Allows(in GlassFrame frame)
+	{
+		if (_capture is not { Ready: true } capture)
 		{
 			return false;
 		}
-		bool blocked = false;
-		_own.Clear();
-		var shell = FindWindowEx(0, 0, "Progman", null);
-		GetWindowThreadProcessId(shell, out uint explorer);
-		bool enumerated = EnumWindows((hwnd, _) =>
+		if (capture.Source.Monitor)
 		{
-			if (GetWindowThreadProcessId(hwnd, out uint pid) == 0)
-			{
-				blocked = true;
-				return false;
-			}
-			if (pid == Environment.ProcessId)
-			{
-				if (IsWindowVisible(hwnd))
-				{
-					_own.Add(hwnd);
-				}
-				return true;
-			}
-			if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || pid == explorer && GetClassName(hwnd) is "Progman" or "WorkerW")
-			{
-				return true;
-			}
-			if (DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
-			{
-				return true;
-			}
-			// 任务栏占屏幕保留区，同样不能用作采样来源。遮挡时暂停而不猜测窗口背后的图像。
-			if (!GetWindowRect(hwnd, out var r) || r.Width > 0 && r.Height > 0 && area.IntersectsWith(r) && regions.Any(r.IntersectsWith))
-			{
-				blocked = true;
-			}
-			return true;
-		}, 0);
-		_own.Sort();
-		return blocked || !enumerated || _own.Count == 0;
+			return _visibility.Allows(frame.Fence, capture.FrameTime);
+		}
+		return InSource(capture.Source, frame);
+	}
+
+	static bool InSource(GlassSource source, GlassFrame frame)
+	{
+		var area = new RECT(source.Left, source.Top, source.Left + source.Width, source.Top + source.Height);
+		var r = new RECT(frame.Left, frame.Top, frame.Left + frame.Width, frame.Top + frame.Height);
+		return area.IntersectsWith(r.Inflate(-(int)frame.Margin));
 	}
 
 	public bool Tick(GlassSource? source, IEnumerable<GlassFrame> frames, bool pause)
 	{
 		Stage = GlassCaptureStage.Source;
 		long now = Environment.TickCount64;
-		bool wasLive = _live;
-		_live = false;
-		if (source == null || pause || (_capture != null && !ReferenceEquals(_capture.Source, source)))
+		Coverage = default;
+		if (!ReferenceEquals(_checkedSource, source) || pause || source == null)
 		{
 			Dispose();
 			Status = pause && source != null ? GlassFeedStatus.Paused : GlassFeedStatus.Off;
 			if (source == null || pause)
 			{
-				return wasLive;
+				return false;
 			}
 		}
-		if (!ReferenceEquals(_checkedSource, source) || now - _lastCheck >= 450)
+		bool checkedNow = _checkedSource == null || now - _lastCheck >= 450;
+		if (checkedNow)
 		{
-			_checkedSource = source;
-			_lastCheck = now;
-			if (!SessionState.Query().IsActiveAndUnlocked || !Choices().Contains(source with { Hdr = false }))
+			CheckSource(source, now);
+		}
+
+		if (source.Monitor)
+		{
+			_visibility.Scan(source, frames);
+			if (_visibility.Overlays.Count == 0)
 			{
-				throw new InvalidOperationException("取景来源或桌面会话已变化");
+				_unsupported = [];
+			}
+			bool rejected = _unsupported.Length != 0 && CollectionsMarshal.AsSpan(_visibility.Overlays).SequenceEqual(_unsupported);
+			if (!_visibility.CanCapture(!rejected))
+			{
+				Coverage = _visibility.Finish(false, GlassOcclusion.Clock, 0);
+				CloseSession();
+				Status = Coverage.PausedStatus;
+				return false;
 			}
 		}
-		if (source.Embedded)
+		else if (!frames.Any(f => InSource(source, f)))
 		{
-			throw new InvalidOperationException("嵌入式壁纸不能直接作为独立窗口取景");
+			CloseSession();
+			Status = GlassFeedStatus.Paused;
+			return false;
 		}
-		bool blocked = CoversGlass(source, frames, out bool visible);
-		if (!visible || blocked)
-		{
-			Dispose();
-			Status = blocked ? GlassFeedStatus.Occluded : GlassFeedStatus.Paused;
-			return wasLive;
-		}
+
+		// 用完成窗口检查后的时刻作为帧界限。新建会话的第一张合格画面也可直接使用。
+		long checkedAt = GlassOcclusion.Clock;
 		if (_capture == null)
 		{
+			// 全部被挡期间无需每帧枚举壁纸。重开会话前仍要防止原句柄已被其他窗口复用。
+			if (!checkedNow)
+			{
+				CheckSource(source, now);
+			}
 			_started = now;
-			_capture = new GlassDevice.Capture(_device, source, _own.ToArray());
+			_capture = new GlassDevice.Capture(_device, source, source.Monitor ? _visibility.Own.ToArray() : []);
 		}
-		else if (source.Monitor)
+		bool excluded = false;
+		if (source.Monitor)
 		{
 			bool ready = _capture.Ready;
 			Stage = GlassCaptureStage.Exclusion;
-			_capture.SetExclusions(_own.ToArray());
+			excluded = SetExclusions();
+			if (!excluded && !_visibility.CanCapture(false))
+			{
+				Coverage = _visibility.Finish(false, GlassOcclusion.Clock, 0);
+				CloseSession();
+				Status = Coverage.PausedStatus;
+				return false;
+			}
 			if (ready && !_capture.Ready)
 			{
 				_started = now;
@@ -213,17 +228,37 @@ internal sealed class GlassLive : IDisposable
 		{
 			throw new TimeoutException("没有收到有效的取景帧");
 		}
-		_live = _capture.Ready;
-		Status = _live ? GlassFeedStatus.Running : GlassFeedStatus.Starting;
-		return fresh || wasLive != _live;
+		if (source.Monitor)
+		{
+			Coverage = _visibility.Finish(excluded, checkedAt, _capture.FrameTime);
+		}
+		Status = !_capture.Ready || source.Monitor && Coverage.Active == 0 ? GlassFeedStatus.Starting
+				: Coverage.Active < Coverage.Total ? GlassFeedStatus.Partial : GlassFeedStatus.Running;
+		return fresh;
+	}
+
+	void CheckSource(GlassSource source, long now)
+	{
+		if (!SessionState.Query().IsActiveAndUnlocked || source.Embedded || !Choices().Contains(source with { Hdr = false }))
+		{
+			throw new InvalidOperationException("取景来源或桌面会话已变化");
+		}
+		_checkedSource = source;
+		_lastCheck = now;
+	}
+
+	void CloseSession()
+	{
+		_capture?.Dispose();
+		_capture = null;
 	}
 
 	public void Dispose()
 	{
-		// 遮挡解除后同一 HWND 可能已换了归属，重建时必须重新核对来源。
+		CloseSession();
 		_checkedSource = null;
-		_capture?.Dispose();
-		_capture = null;
-		_live = false;
+		_unsupported = [];
+		_visibility.Reset();
+		Coverage = default;
 	}
 }

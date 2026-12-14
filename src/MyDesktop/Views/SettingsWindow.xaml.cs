@@ -1199,7 +1199,7 @@ internal partial class SettingsWindow : Window
 		GlassConnectButton.Content = available && _manager.Glass.CaptureFailure == null ? L.GlassConnect : L.GlassChooseSource;
 		GlassFeedText.Text = _manager.GlassSuppressed ? L.GlassSystemOff
 				: _manager.Glass.CaptureFailure is { } failure ? L.GlassProblem(failure)
-				: available && status == GlassFeedStatus.Off ? L.GlassWallpaperHint : L.GlassCaptureStatus(status);
+				: available && status == GlassFeedStatus.Off ? L.GlassWallpaperHint : L.GlassCaptureStatus(_manager.Glass);
 	}
 
 	void ConnectGlass(object sender, RoutedEventArgs e) => GlassStudio.OfferWallpaper(_manager, null, this, true);

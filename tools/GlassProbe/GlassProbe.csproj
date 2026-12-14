@@ -12,6 +12,8 @@
 		<Using Include="System.IO" />
 		<Compile Include="../../src/MyDesktop/Models/GlassStyle.cs" Link="GlassStyle.cs" />
 		<Compile Include="../../src/MyDesktop/Native/GlassPreview.cs" Link="GlassPreview.cs" />
+		<Compile Include="../../src/MyDesktop/Native/NativeMethods.cs" Link="NativeMethods.cs" />
+		<Compile Include="../../src/MyDesktop/Services/GlassOcclusion.cs" Link="GlassOcclusion.cs" />
 		<Compile Include="../../src/MyDesktop/Native/GlassCapture.cs" Link="GlassCapture.cs" />
 		<Compile Include="../../src/MyDesktop/Native/GlassDevice.cs" Link="GlassDevice.cs" />
 		<EmbeddedResource Include="../../src/MyDesktop/Assets/Shaders/LiquidGlass.vs" LogicalName="LiquidGlass.vs" />

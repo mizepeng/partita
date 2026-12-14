@@ -440,7 +440,7 @@ internal partial class GlassStudio : Window
 		LiveStatus.Text = _manager.GlassSuppressed ? L.GlassSystemOff
 				: _manager.Glass.CaptureFailure is { } failure ? L.GlassProblem(failure)
 				: source == null && _sources.Any(s => s.Embedded) && _manager.Glass.Status == GlassFeedStatus.Off ? L.GlassEmbedded
-				: _manager.Glass.Status == GlassFeedStatus.Off && _sources.Any(s => !s.Monitor) ? L.GlassWallpaperHint : L.GlassCaptureStatus(_manager.Glass.Status);
+				: _manager.Glass.Status == GlassFeedStatus.Off && _sources.Any(s => !s.Monitor) ? L.GlassWallpaperHint : L.GlassCaptureStatus(_manager.Glass);
 		if (source != null)
 		{
 			LiveStatus.Text += Environment.NewLine + L.GlassSourceName(source.Monitor,

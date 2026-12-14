@@ -79,10 +79,10 @@ internal sealed unsafe partial class GlassDevice
 		Console.WriteLine("通过 域外测试色变化只影响未限制采样的对照图，显示器模式的分区和投影像素均不变");
 	}
 
-	// 仅接收上述 160 × 120 进程内色块。与主程序的预览接口分离，后者仍拒绝一切实时来源。
+	// 仅接收单区或双区的进程内合成色块。与主程序的预览接口分离，后者仍拒绝一切实时来源。
 	byte[] SyntheticPixels(GlassFrame frame)
 	{
-		if (_live is not { Width: 160, Height: 120 } || frame.Width != 160 || frame.Height != 120)
+		if (_live is not { Width: 160 or 320, Height: 120 } || frame.Width != 160 || frame.Height != 120)
 		{
 			throw new InvalidOperationException();
 		}
@@ -193,6 +193,10 @@ internal sealed unsafe partial class GlassDevice
 				Thread.Sleep(20);
 				if (capture.Update())
 				{
+					if (capture.FrameTime <= 0 || capture.FrameTime > System.Diagnostics.Stopwatch.GetElapsedTime(0).Ticks)
+					{
+						throw new InvalidDataException("帧时间不在系统性能计数器的时间范围内");
+					}
 					var pixels = device.SyntheticPixels(sample);
 					colors.Add(BitConverter.ToInt32(pixels, (60 * 160 + 80) * 4));
 					frames++;

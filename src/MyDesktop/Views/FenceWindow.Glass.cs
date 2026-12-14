@@ -483,6 +483,7 @@ internal partial class FenceWindow
 		glass.Submit(GlassFrameFor(r, motion) with
 		{
 			Margin = _glassPadding,
+			Fence = _hwnd,
 			Transition = new GlassTransition(slide ? _tabAt : 0, from, IsVerticalRoll, _previousGlass, _sweepAt),
 		});
 	}

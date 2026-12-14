@@ -2873,7 +2873,7 @@ internal sealed class FenceManager
 		}, enabled: Settings.DoubleClickToHide);
 		if (Glass.Source != null)
 		{
-			menu.Add($"{L.GlassCaptureStatus(Glass.Status)} · {L.GlassStop}", () => Glass.Select(null));
+			menu.Add($"{L.GlassCaptureStatus(Glass)} · {L.GlassStop}", () => Glass.Select(null));
 		}
 		menu.Add(L.MenuPrivacyMode(language), () => SetPrivacyMode(!Settings.PrivacyMode), isChecked: Settings.PrivacyMode);
 		menu.Add(L.LockAllZones, () => SetAllLocked(!allLocked), isChecked: allLocked, enabled: _windows.Count > 0);
