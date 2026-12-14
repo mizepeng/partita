@@ -302,6 +302,9 @@ internal static class NativeMethods
 	public static extern bool ShowWindowAsync(IntPtr hwnd, int cmdShow);
 
 	[DllImport("user32.dll")]
+	public static extern bool InvalidateRect(IntPtr hwnd, IntPtr rect, bool erase);
+
+	[DllImport("user32.dll")]
 	public static extern IntPtr GetWindow(IntPtr hwnd, uint command);
 
 	[DllImport("user32.dll")]
