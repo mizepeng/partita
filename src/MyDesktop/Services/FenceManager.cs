@@ -144,6 +144,48 @@ internal sealed class FenceManager
 	/// </summary>
 	public WallpaperBlur Wallpaper { get; } = new();
 
+	public GlassRenderer Glass { get; } = new();
+	bool _transparency = true;
+
+	public bool GlassSuppressed => SystemParameters.HighContrast || (PreviewQuality ?? Settings.GlassQuality).FollowTransparency && !_transparency;
+
+	void CheckGlassEnvironment()
+	{
+		if (_shutdown)
+		{
+			return;
+		}
+		try
+		{
+			using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+			_transparency = key?.GetValue("EnableTransparency") is not 0;
+		}
+		catch (Exception ex)
+		{
+			Log.Warn("读取系统透明效果设置失败", ex);
+		}
+		if (GlassSuppressed)
+		{
+			Glass.Stop();
+		}
+		if (_windows.Any(w => (w.Model.Effect ?? Settings.DefaultEffect) == BackgroundEffect.LiquidGlass))
+		{
+			RefreshAllAppearance();
+		}
+	}
+	public GlassQuality? PreviewQuality { get; set; }
+	public GlassStyle? PreviewStyle { get; set; }
+	public FenceSettings? PreviewZone { get; set; }
+
+	public GlassStyle GlassFor(FenceSettings model)
+	{
+		if (PreviewStyle != null && (model == PreviewZone || PreviewZone == null && model.GlassMaterial == null))
+		{
+			return PreviewStyle;
+		}
+		return model.GlassMaterial ?? Settings.GlassMaterial;
+	}
+
 	public IReadOnlyList<FenceWindow> Windows => _windows;
 
 	public bool FencesHidden => _fencesHidden;
@@ -178,6 +220,10 @@ internal sealed class FenceManager
 			}
 		};
 		_tray.TaskbarCreated += OnExplorerRestarted;
+		CheckGlassEnvironment();
+		_tray.GlassEnvironmentChanged += () => _dispatcher.InvokeAsync(CheckGlassEnvironment, DispatcherPriority.Background);
+		_tray.SessionInterrupted += Glass.Stop;
+		_tray.DisplayChanged += Glass.Stop;
 		_tray.DisplayChanged += () => _dispatcher.InvokeAsync(() =>
 		{
 			ApplyDisplayLayout();
@@ -472,7 +518,8 @@ internal sealed class FenceManager
 		_shutdown = true;
 		_watchdogTimer.Stop();
 		Updater.Stop();
-		Wallpaper.Enabled = false;
+		Glass.Stop();
+		Wallpaper.SetUsage(false, false);
 		Wallpaper.Changed -= RefreshAllAppearance;
 		_zOrderTimer.Stop();
 		_unliftTimer.Stop();
@@ -555,6 +602,7 @@ internal sealed class FenceManager
 		model.Height = rect.Height;
 		Settings.Fences.Add(model);
 		var window = OpenWindow(model);
+		window.BeginGlassBirth();
 		SaveSoon();
 		_takeover?.RelayoutSoon();
 		if (editTitle)
@@ -806,7 +854,9 @@ internal sealed class FenceManager
 		{
 			SetForegroundWindow(DesktopHost.FindDesktopWindow());
 		}
+		window.GlassDelete();
 		window.CloseForReal();
+		UpdateWallpaperUsage();
 		SaveSoon();
 		if (homing.Count > 0)
 		{
@@ -1264,6 +1314,7 @@ internal sealed class FenceManager
 		{
 			return;
 		}
+		var glassOrigin = window.GetLayoutBounds();
 		LeaveGroup(window);
 		var model = window.Model;
 		if (cursor is POINT point)
@@ -1290,6 +1341,7 @@ internal sealed class FenceManager
 			window.Show();
 		}
 		BringToFront(window);
+		window.GlassDetach(glassOrigin);
 		Log.Info($"分区「{model.Title}」拆出标签组");
 		SaveSoon();
 		_takeover?.RelayoutSoon();
@@ -2473,9 +2525,23 @@ internal sealed class FenceManager
 	}
 
 	/// <summary>
-	/// 有分区用毛玻璃时才让 WallpaperBlur 检查壁纸、生成模糊图；改了背景效果后调用，没有分区用了就停下、放掉模糊图。
+	/// 根据当前分区的实际渲染方式启动壁纸服务，最后一个使用者退出时释放对应图像。
 	/// </summary>
-	public void UpdateWallpaperUsage() => Wallpaper.Enabled = _windows.Any(w => w.UsesBlur);
+	public void UpdateWallpaperUsage()
+	{
+		if (!_shutdown)
+		{
+			Wallpaper.SetUsage(_windows.Any(w => w.UsesBlur), _windows.Any(w => w.UsesGlass));
+		}
+	}
+
+	public void RefreshGlass()
+	{
+		foreach (var window in _windows)
+		{
+			window.RefreshGlass();
+		}
+	}
 
 	/// <summary>
 	/// 硬件加速开关：之后创建的窗口按进程设置，已经打开的窗口逐个改，不用重启。
@@ -2533,7 +2599,8 @@ internal sealed class FenceManager
 		}
 		foreach (var other in others)
 		{
-			(other.Color, other.Opacity, other.Background, other.Border) = (model.Color, model.Opacity, model.Background, model.Border);
+			(other.Color, other.Opacity, other.Effect, other.Border) = (model.Color, model.Opacity, model.Effect, model.Border);
+			other.GlassMaterial = model.GlassMaterial;
 			(other.IconSize, other.ShowIconNames) = (model.IconSize, model.ShowIconNames);
 		}
 		Log.Info($"分区「{model.Title}」的外观应用到其他 {others.Count} 个分区");
@@ -2561,7 +2628,7 @@ internal sealed class FenceManager
 		{
 			model.Color = null;
 			model.Opacity = null;
-			model.Background = null;
+			model.Effect = null;
 			model.Border = null;
 			model.IconSize = null;
 			model.ShowIconNames = null;
@@ -2804,6 +2871,10 @@ internal sealed class FenceManager
 				sub.Add(target.DisplayName(), () => SetDoubleClickTarget(target), isChecked: Settings.DoubleClickTarget == target, radio: true);
 			}
 		}, enabled: Settings.DoubleClickToHide);
+		if (Glass.Source != null)
+		{
+			menu.Add($"{L.GlassCaptureStatus(Glass.Status)} · {L.GlassStop}", () => Glass.Select(null));
+		}
 		menu.Add(L.MenuPrivacyMode(language), () => SetPrivacyMode(!Settings.PrivacyMode), isChecked: Settings.PrivacyMode);
 		menu.Add(L.LockAllZones, () => SetAllLocked(!allLocked), isChecked: allLocked, enabled: _windows.Count > 0);
 		menu.Add(L.ResetZonePositions, ResetFencePositions, enabled: _windows.Count > 0);
@@ -3183,6 +3254,10 @@ internal sealed class FenceManager
 	/// </summary>
 	public void ApplyPrivacy()
 	{
+		if (Settings.PrivacyMode)
+		{
+			Glass.Stop();
+		}
 		var reveal = Settings.PrivacyReveal;
 		bool obscure = Settings.PrivacyMode && !(reveal == PrivacyReveal.DesktopActive && _desktopActive);
 		var areas = Settings.PrivacyAreas;
@@ -3912,6 +3987,7 @@ internal sealed class FenceManager
 			window.ExpectArrivals(model.Members);
 		}
 		window.ShowOnDesktop();
+		UpdateWallpaperUsage();
 		if (_fencesHidden)
 		{
 			window.Hide();
@@ -3982,7 +4058,8 @@ internal sealed class FenceManager
 				labels[window.Handle] = $"分区「{window.Model.Title}」";
 				if (window.BackdropHandle != IntPtr.Zero)
 				{
-					labels[window.BackdropHandle] = $"亚克力「{window.Model.Title}」";
+					string material = window.UsesGlass ? "液态玻璃" : "亚克力";
+					labels[window.BackdropHandle] = $"{material}「{window.Model.Title}」";
 				}
 				pairs.Add((window.Handle, window.BackdropHandle));
 			}

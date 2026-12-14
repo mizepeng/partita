@@ -268,7 +268,7 @@ internal static class Privacy
 	/// <summary>
 	/// 图标的主题色：按色相分组，取鲜艳部分分量最大的那组颜色的平均。
 	/// </summary>
-	static Color ThemeColor(ImageSource source)
+	internal static Color ThemeColor(ImageSource source)
 	{
 		int size = ThemeSamplePixels;
 		var visual = new DrawingVisual();

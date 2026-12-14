@@ -85,30 +85,41 @@ internal sealed class WallpaperBlur
 		return new Rect((rect.Left - _bounds.Left) * _scale, (rect.Top - _bounds.Top) * _scale, rect.Width * _scale, rect.Height * _scale);
 	}
 
+	bool _blur;
+	bool _glass;
+	string? _glassSignature;
+	public GlassImage[] GlassImages { get; private set; } = [];
+
 	/// <summary>
-	/// 有分区用毛玻璃时才检查壁纸、生成模糊图（见 FenceManager.UpdateWallpaperUsage）；都用半透明或系统亚克力时什么也不做，也不留着模糊图。
+	/// 分别管理清晰壁纸与低分辨率毛玻璃的使用者。只修改毛玻璃半径时不重建显存里的清晰图。
 	/// </summary>
-	public bool Enabled
+	public void SetUsage(bool blur, bool glass)
 	{
-		get => _checkTimer.IsEnabled;
-		set
+		if (_blur == blur && _glass == glass)
 		{
-			if (value == _checkTimer.IsEnabled)
-			{
-				return;
-			}
-			if (value)
-			{
-				_checkTimer.Start();
-				Refresh();
-				return;
-			}
-			_checkTimer.Stop();
-			// 放掉模糊图，下次再用时重新读壁纸
-			Image = null;
-			_signature = null;
-			_quickSignature = null;
+			return;
 		}
+		// 快速切换时可能回到相同的签名，但上次图像已经释放，仍需要重新读取。
+		_signature = null;
+		_blur = blur;
+		_glass = glass;
+		if (!glass)
+		{
+			GlassImages = [];
+			_glassSignature = null;
+		}
+		if (!blur)
+		{
+			Image = null;
+		}
+		if (blur || glass)
+		{
+			_checkTimer.Start();
+			Refresh();
+			return;
+		}
+		_checkTimer.Stop();
+		_quickSignature = null;
 	}
 
 	/// <summary>
@@ -129,7 +140,7 @@ internal sealed class WallpaperBlur
 	/// </summary>
 	public async void Refresh()
 	{
-		if (!Enabled)
+		if (!_checkTimer.IsEnabled)
 		{
 			return;
 		}
@@ -144,48 +155,87 @@ internal sealed class WallpaperBlur
 			do
 			{
 				_pending = false;
-				if (HasLiveWallpaper())
+				var live = LiveAreas();
+				if (live.Length != 0 && !_glass)
 				{
 					SetImage(null, LiveSignature);
 					continue;
 				}
 				var monitors = await Task.Run(ReadMonitors).WaitAsync(TimeSpan.FromSeconds(10));
+				if (_pending || !_checkTimer.IsEnabled)
+				{
+					continue;
+				}
+				bool blur = _blur, glass = _glass;
 				double radius = BlurRadius;
-				var signature = $"{radius}#" + string.Join("|", monitors.Select(m => m.Signature));
+				var source = AreaKey(live) + "|" + string.Join("|", monitors.Select(m => m.Signature));
+				var signature = $"{blur},{glass},{radius}#{source}";
 				if (signature == _signature)
 				{
 					continue;
 				}
-				var images = await Task.Run(() => LoadImages(monitors));
-				// 有显示器的壁纸读不出图片（如视频壁纸），模糊出来的和屏幕上的对不上，不如半透明
-				if (monitors.Any(m => m.Path.Length > 0 && !images.ContainsKey(m.Path)))
+				var sharp = GlassImages;
+				if (glass && _glassSignature != source)
 				{
-					SetImage(null, signature);
+					// 先撤掉过期取景，慢速文件解码期间不显示旧壁纸。
+					if (sharp.Length != 0)
+					{
+						GlassImages = [];
+						_glassSignature = null;
+						Changed?.Invoke();
+					}
+					// 只过滤实际被播放器覆盖的显示器，另一块屏幕仍可折射自己的静态壁纸。
+					var visible = monitors.Where(m => !live.Any(m.Rect.IntersectsWith)).ToList();
+					sharp = await Task.Run(() => RenderGlass(visible));
+				}
+				var images = blur && live.Length == 0 && !_pending ? await Task.Run(() => LoadImages(monitors, MaxDecodeWidth)) : null;
+				if (_pending || !_checkTimer.IsEnabled)
+				{
 					continue;
 				}
-				double scale = Math.Min(0.5, ScaledRadius / (radius * 8));
-				(var image, _bounds) = Render(monitors, images, scale);
-				_scale = scale;
+				if (!live.AsSpan().SequenceEqual(LiveAreas()))
+				{
+					_pending = true;
+					SetImage(null, LiveSignature);
+					continue;
+				}
+				GlassImages = sharp;
+				_glassSignature = glass ? source : null;
+				BitmapSource? image = null;
+				if (images != null && monitors.All(m => m.Path.Length == 0 || images.ContainsKey(m.Path)))
+				{
+					_scale = Math.Min(0.5, ScaledRadius / (radius * 8));
+					(image, _bounds) = Render(monitors, images, _scale);
+				}
 				SetImage(image, signature);
 			}
-			while (_pending);
+			while (_pending && _checkTimer.IsEnabled);
 		}
 		catch (Exception ex)
 		{
 			Log.Warn("读取桌面壁纸失败，分区背景暂时显示为半透明", ex);
+			SetImage(null, LiveSignature);
 		}
 		finally
 		{
 			_refreshing = false;
+			if (_pending && _checkTimer.IsEnabled)
+			{
+				Refresh();
+			}
 		}
 	}
 
 	void SetImage(BitmapSource? image, string signature)
 	{
-		// 读取期间已经没有分区用毛玻璃了
-		if (!Enabled || signature == _signature)
+		if (!_checkTimer.IsEnabled || signature == _signature)
 		{
 			return;
+		}
+		if (signature == LiveSignature)
+		{
+			GlassImages = [];
+			_glassSignature = null;
 		}
 		Image = image;
 		// 签名里 # 后面是壁纸本身，前面是模糊半径
@@ -194,24 +244,33 @@ internal sealed class WallpaperBlur
 		Changed?.Invoke();
 	}
 
+	static RECT[] LiveAreas() => WallpaperWindows().Select(hwnd => GetWindowRect(hwnd))
+			.Where(r => r.Width > 0 && r.Height > 0).OrderBy(r => r.Left).ThenBy(r => r.Top).ThenBy(r => r.Right).ThenBy(r => r.Bottom).ToArray();
+
+	static string AreaKey(RECT[] areas) => string.Join("|", areas.Select(r => $"{r.Left},{r.Top},{r.Right},{r.Bottom}"));
+
 	static string QuickSignature()
 	{
 		using var desktop = Registry.CurrentUser.OpenSubKey(@"Control Panel\Desktop");
 		using var colors = Registry.CurrentUser.OpenSubKey(@"Control Panel\Colors");
 		long written = File.Exists(TranscodedWallpaper) ? File.GetLastWriteTimeUtc(TranscodedWallpaper).Ticks : 0;
-		return $"{desktop?.GetValue("WallPaper")}|{desktop?.GetValue("WallpaperStyle")}|{desktop?.GetValue("TileWallpaper")}|{colors?.GetValue("Background")}|{written}|{HasLiveWallpaper()}";
+		string file = $"{desktop?.GetValue("WallPaper")}|{desktop?.GetValue("WallpaperStyle")}|{desktop?.GetValue("TileWallpaper")}";
+		return $"{file}|{colors?.GetValue("Background")}|{written}|{AreaKey(LiveAreas())}";
 	}
 
 	/// <summary>
 	/// Wallpaper Engine、Lively 等动态壁纸把自己的窗口挂在桌面最底层播放：挂在 Progman 或资源管理器的 WorkerW 下面
 	/// （新版系统 WorkerW 本身也挂在 Progman 下面）。这些地方平时只有资源管理器自己的窗口，出现别的程序的可见窗口就是动态壁纸。
 	/// </summary>
-	internal static bool HasLiveWallpaper()
+	internal static bool HasLiveWallpaper() => WallpaperWindows().Count != 0;
+
+	internal static List<nint> WallpaperWindows()
 	{
+		var found = new List<nint>();
 		var progman = FindWindowEx(IntPtr.Zero, IntPtr.Zero, "Progman", null);
 		if (progman == IntPtr.Zero || GetWindowThreadProcessId(progman, out uint explorer) == 0)
 		{
-			return false;
+			return found;
 		}
 		var hosts = new List<IntPtr> { progman };
 		for (var child = FindWindowEx(progman, IntPtr.Zero, "WorkerW", null); child != IntPtr.Zero; child = FindWindowEx(progman, child, "WorkerW", null))
@@ -232,11 +291,11 @@ internal sealed class WallpaperBlur
 			{
 				if (IsWindowVisible(child) && GetWindowThreadProcessId(child, out uint owner) != 0 && owner != explorer)
 				{
-					return true;
+					found.Add(child);
 				}
 			}
 		}
-		return false;
+		return found;
 	}
 
 	/// <summary>
@@ -291,14 +350,43 @@ internal sealed class WallpaperBlur
 		}
 	}
 
-	static Dictionary<string, WallpaperImage> LoadImages(List<MonitorWallpaper> monitors)
+	static GlassImage[] RenderGlass(List<MonitorWallpaper> monitors)
+	{
+		if (monitors.Count == 0)
+		{
+			return [];
+		}
+		// 以实际显示面积限制分配，避免超大虚拟桌面或畸形显示器数据耗尽内存。
+		if (monitors.Sum(m => (long)m.Rect.Width * m.Rect.Height) > 64L * 1024 * 1024)
+		{
+			Log.Warn("液态玻璃壁纸总面积过大，仅显示玻璃反光");
+			return [];
+		}
+		var images = LoadImages(monitors, Math.Min(16384, monitors[0].Span.Width));
+		var result = new List<GlassImage>();
+		foreach (var m in monitors)
+		{
+			if (m.Path.Length == 0 || !images.TryGetValue(m.Path, out var image))
+			{
+				continue;
+			}
+			var bitmap = RenderMonitor(m, image, 1, true);
+			int stride = checked(m.Rect.Width * 4);
+			var pixels = new byte[checked(stride * m.Rect.Height)];
+			bitmap.CopyPixels(pixels, stride, 0);
+			result.Add(new GlassImage(m.Rect.Left, m.Rect.Top, m.Rect.Width, m.Rect.Height, pixels));
+		}
+		return result.ToArray();
+	}
+
+	static Dictionary<string, WallpaperImage> LoadImages(List<MonitorWallpaper> monitors, int maxWidth)
 	{
 		var images = new Dictionary<string, WallpaperImage>(StringComparer.OrdinalIgnoreCase);
 		foreach (var path in monitors.Select(m => m.Path).Where(p => p.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase))
 		{
 			try
 			{
-				images[path] = LoadImage(path);
+				images[path] = LoadImage(path, maxWidth);
 			}
 			catch (Exception ex)
 			{
@@ -308,7 +396,7 @@ internal sealed class WallpaperBlur
 		return images;
 	}
 
-	static WallpaperImage LoadImage(string path)
+	static WallpaperImage LoadImage(string path, int maxWidth)
 	{
 		int width, height;
 		using (var stream = File.OpenRead(path))
@@ -320,8 +408,11 @@ internal sealed class WallpaperBlur
 		bitmap.BeginInit();
 		bitmap.UriSource = new Uri(path);
 		bitmap.CacheOption = BitmapCacheOption.OnLoad;
-		bitmap.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
-		bitmap.DecodePixelWidth = Math.Min(width, MaxDecodeWidth);
+		// 幻灯片或其他应用可能在同一路径覆盖壁纸，按本次文件内容解码。
+		bitmap.CreateOptions = BitmapCreateOptions.IgnoreColorProfile | BitmapCreateOptions.IgnoreImageCache;
+		// 长图还要限制解码高度，防止窄而极高的图片占满内存。
+		int limit = Math.Max(1, (int)Math.Min(maxWidth, Math.Min(16384.0 * width / height, Math.Sqrt(64.0 * 1024 * 1024 * width / height))));
+		bitmap.DecodePixelWidth = Math.Min(width, limit);
 		bitmap.EndInit();
 		bitmap.Freeze();
 		return new WallpaperImage(bitmap, width, height);
@@ -355,7 +446,7 @@ internal sealed class WallpaperBlur
 	/// <summary>
 	/// 一个显示器上的壁纸：先按契合度画出来，再模糊；四周按镜像外延一圈再模糊，免得靠近屏幕边缘的地方发暗。
 	/// </summary>
-	static BitmapSource RenderMonitor(MonitorWallpaper monitor, WallpaperImage? image, double scale)
+	static BitmapSource RenderMonitor(MonitorWallpaper monitor, WallpaperImage? image, double scale, bool unblurred = false)
 	{
 		int width = Scaled(monitor.Rect.Width, scale);
 		int height = Scaled(monitor.Rect.Height, scale);
@@ -390,6 +481,11 @@ internal sealed class WallpaperBlur
 		}
 		var sharpBitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
 		sharpBitmap.Render(sharp);
+		if (unblurred)
+		{
+			sharpBitmap.Freeze();
+			return sharpBitmap;
+		}
 		var blurred = new DrawingVisual { Effect = new BlurEffect { Radius = ScaledRadius, KernelType = KernelType.Gaussian, RenderingBias = RenderingBias.Quality } };
 		using (var dc = blurred.RenderOpen())
 		{

@@ -102,6 +102,14 @@ internal static partial class L
 
 	public static string RadiusRound => T("圆角", "Rounded");
 
+	public static string GlassRefraction => T("折射强度", "Refraction");
+	public static string GlassSoftness => T("柔化程度", "Softness");
+	public static string GlassDispersion => T("边缘色散", "Dispersion");
+	public static string GlassShine => T("反光强度", "Highlights");
+	public static string GlassPointer => T("高光跟随鼠标", "Highlights follow the pointer");
+	public static string GlassSettings => T("液态玻璃", "Liquid glass");
+	public static string GlassHint => T("折射强度设为负值可反转弯曲方向。仅影响使用液态玻璃的分区。", "Negative refraction reverses the bend. Only affects liquid glass zones.");
+
 	public static string BackgroundEffectHint(Models.BackgroundEffect effect)
 	{
 		return effect switch
@@ -110,6 +118,8 @@ internal static partial class L
 			Models.BackgroundEffect.Blur => T("分区后面的壁纸模糊后透出来，不透明度越低越通透；用动态壁纸或视频壁纸时自动改为半透明",
 					"The wallpaper behind the zone shows through blurred; lower opacity makes it clearer. Switches to translucent automatically with animated or video "
 					+ "wallpapers."),
+			Models.BackgroundEffect.LiquidGlass => T("默认折射静态壁纸。实时取景请在液态玻璃设置中单独开启。关闭硬件加速或渲染不可用时回到毛玻璃。",
+					"Uses static wallpaper by default. Enable live capture in the glass editor. Falls back to frosted glass without GPU rendering."),
 			Models.BackgroundEffect.Acrylic => T("由系统实时模糊，动态壁纸、视频壁纸也能透出来；用的是系统未公开的功能，可能有显示问题，以后的 Windows 版本也可能失效；"
 					+ "圆角只有直角、小圆角、圆角三档。系统关掉透明效果或开着节电模式时没有模糊",
 					"Windows blurs what's behind in real time, including animated and video wallpapers. It relies on an undocumented Windows feature, so it may have display "

@@ -8,7 +8,30 @@
 		<Setter Property="Template">
 			<Setter.Value>
 				<ControlTemplate TargetType="Thumb">
-					<Border CornerRadius="2" Background="{DynamicResource FenceSelectedBorder}" />
+					<Grid Background="Transparent">
+						<Border x:Name="GlassThumb" CornerRadius="2" Background="{DynamicResource FenceSelectedBorder}"
+								IsHitTestVisible="False" RenderTransformOrigin="1,0.5" />
+					</Grid>
+					<ControlTemplate.Triggers>
+						<MultiDataTrigger>
+							<MultiDataTrigger.Conditions>
+								<Condition Binding="{Binding GlassAccents, RelativeSource={RelativeSource AncestorType=Window}}" Value="True" />
+								<Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource Self}}" Value="True" />
+							</MultiDataTrigger.Conditions>
+							<Setter TargetName="GlassThumb" Property="RenderTransform">
+								<Setter.Value><ScaleTransform ScaleX="1.45" /></Setter.Value>
+							</Setter>
+						</MultiDataTrigger>
+						<MultiDataTrigger>
+							<MultiDataTrigger.Conditions>
+								<Condition Binding="{Binding GlassAccents, RelativeSource={RelativeSource AncestorType=Window}}" Value="True" />
+								<Condition Binding="{Binding IsDragging, RelativeSource={RelativeSource Self}}" Value="True" />
+							</MultiDataTrigger.Conditions>
+							<Setter TargetName="GlassThumb" Property="RenderTransform">
+								<Setter.Value><ScaleTransform ScaleX="1.8" /></Setter.Value>
+							</Setter>
+						</MultiDataTrigger>
+					</ControlTemplate.Triggers>
 				</ControlTemplate>
 			</Setter.Value>
 		</Setter>
@@ -275,6 +298,14 @@
 						<Trigger Property="IsMouseOver" Value="True">
 							<Setter TargetName="Bd" Property="Background" Value="{DynamicResource FenceHover}" />
 						</Trigger>
+						<MultiDataTrigger>
+							<MultiDataTrigger.Conditions>
+								<Condition Binding="{Binding GlassAccents, RelativeSource={RelativeSource AncestorType=Window}}" Value="True" />
+								<Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource Self}}" Value="True" />
+							</MultiDataTrigger.Conditions>
+							<Setter TargetName="Bd" Property="CornerRadius" Value="10" />
+							<Setter TargetName="Bd" Property="Background" Value="{DynamicResource FenceSelectedBorder}" />
+						</MultiDataTrigger>
 						<Trigger Property="IsPressed" Value="True">
 							<Setter TargetName="Bd" Property="Background" Value="{DynamicResource FenceSelected}" />
 						</Trigger>

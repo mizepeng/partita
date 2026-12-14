@@ -1,0 +1,145 @@
+using System.Numerics;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using MyDesktop.Models;
+
+namespace MyDesktop.Native;
+
+internal static class GlassChecks
+{
+	static void Require(bool passed, string check)
+	{
+		if (!passed)
+		{
+			throw new InvalidOperationException(check);
+		}
+		Console.WriteLine("通过 " + check);
+	}
+
+	static GlassFrame WithStyle(GlassFrame frame, GlassStyle style) => frame with
+	{
+		Style = style, Radius = style.Radius < 0 ? frame.Radius : frame.Scale * style.Radius,
+		Strength = style.Refraction * 0.01f, Softness = style.Softness, Dispersion = style.Dispersion * 0.01f, Shine = style.Shine * 0.01f,
+	};
+
+	public static void Gallery(GlassDevice gpu, string path)
+	{
+		var source = GlassDevice.SampleImage();
+		var frame = new GlassFrame(0, 0, 640, 480, 32, 2, 0.85f, 2, 0.08f, 1, 140, 80, 0, [source]) { Margin = 74 };
+		var sheet = new WriteableBitmap(1920, 1440, 96, 96, PixelFormats.Bgra32, null);
+		int slot = 0;
+		foreach (int index in new[] { 1, 2, 3, 4, 5, 6, 9, 10, 7 })
+		{
+			var sample = WithStyle(frame, GlassStyle.Presets[index]);
+			var bitmap = gpu.Preview(sample);
+			var bytes = new byte[640 * 480 * 4];
+			bitmap.CopyPixels(bytes, 640 * 4, 0);
+			sheet.WritePixels(new Int32Rect(slot % 3 * 640, slot / 3 * 480, 640, 480), bytes, 640 * 4, 0);
+			slot++;
+		}
+		var encoder = new PngBitmapEncoder();
+		encoder.Frames.Add(BitmapFrame.Create(sheet));
+		using var output = new FileStream(path, FileMode.CreateNew);
+		encoder.Save(output);
+	}
+
+	public static void Verify(GlassDevice gpu, GlassFrame frame)
+	{
+		var moving = GlassDevice.SampleImage(3);
+		var scene = frame with { Left = 0, Top = 0, Width = 640, Height = 480, Margin = 74, Screens = [moving], Style = GlassStyle.Standard };
+		var leftScene = gpu.Readback(scene);
+		var rightScene = gpu.Readback(scene with { Left = 320 });
+		Require(!leftScene.SequenceEqual(rightScene), "流动样图在物理位置改变后重新取样");
+		var styles = GlassStyle.Presets.Distinct().ToArray();
+		var signatures = new HashSet<string>();
+		foreach (var style in styles)
+		{
+			var bytes = gpu.Readback(WithStyle(frame, style));
+			signatures.Add(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)));
+			string json = JsonSerializer.Serialize(style);
+			if (JsonSerializer.Deserialize<GlassStyle>(json) != style || json.Contains("Source") || json.Contains("Handle"))
+			{
+				throw new InvalidDataException("预设数据往返错误");
+			}
+		}
+		Require(signatures.Count == styles.Length && styles.Length == 10, "十种内置材质的像素互异，预设参数往返");
+		foreach (string input in new[] { "{}", """{"Version":99}""", """{"Version":1,"Shine":400}""", """{"Version":1,"Ice":"bad"}""",
+				"""{"Version":1,"Tint":0,"External":"bad"}""", """{"Version":1,"Tint":0,"Tint":9}""" })
+		{
+			using var doc = JsonDocument.Parse(input);
+			try
+			{
+				GlassStyleConverter.Parse(doc.RootElement, true);
+				throw new Exception("非法参数未拒绝");
+			}
+			catch (InvalidDataException)
+			{
+			}
+		}
+		Require(true, "无版本、未知版本、越界、错误类型、未知字段和重复字段的导入均被拒绝");
+		frame = WithStyle(frame, GlassStyle.Standard) with { Margin = 12 };
+		var still = gpu.Readback(frame);
+		foreach (var variant in new[]
+		{
+			GlassStyle.Standard with { FillAngle = 130 }, GlassStyle.Standard with { FillColor = 100, FillHue = 50 },
+			GlassStyle.Standard with { CenterZoom = -60 }, GlassStyle.Standard with { CenterZoom = 100 },
+			GlassStyle.Standard with { Refraction = -85 }, GlassStyle.Standard with { Magnify = 60 },
+		})
+		{
+			if (still.SequenceEqual(gpu.Readback(WithStyle(frame, variant))))
+			{
+				throw new InvalidDataException("光学参数未改变实际像素");
+			}
+		}
+		Require(true, "补光方向与颜色、中心缩放、凹透镜和边缘放大可独立调整");
+		var start = new GlassStyle { Angle = 350, Tint = 10, Refraction = 120 };
+		var target = new GlassStyle { Angle = 10, Tint = 80, Refraction = -120 };
+		var half = target.BlendFrom(start, 0.5f);
+		Require(half.Angle == 0 && half.Tint == 45 && half.Refraction == 0 && target.BlendFrom(start, 1) == target, "不同材质的标签过渡与色相短弧");
+		var states = new Dictionary<string, GlassMotionFrame>
+		{
+			["光源扫过"] = new() { Travel = new(0, 0, 0.5f, 0), Elastic = new(0, 0, 0, 1) },
+			["点击涟漪"] = new() { Ripple = new(70, 70, 0.12f, 1) },
+			["图标落点"] = new() { Landing = new(50, 50, 0.08f, 0.8f) },
+			["拖动惯性"] = new() { Travel = new(-10, 5, 0, 0) },
+			["收缩形变"] = new() { Travel = new(0, 0, 0, 0.46f) },
+			["悬浮投影"] = new() { Elastic = new(0, 1, 0.5f, 0) },
+			["邻区遮蔽"] = new() { Near = new(0, -1, 1, 0) },
+			["液桥"] = new() { Link = new(1, 0, 46, 14) },
+			["标签过渡"] = new() { Capsule = new(32, 16, 120, 38), State = new(0, 1, 0, 0) },
+			["滚动边缘"] = new() { Scroll = new(38, 104, 1, 1) },
+			["图标光晕"] = new() { Icon = new(55, 55, 20, 1), Glow = new(1, 0, 0, 1) },
+			["拖入高光"] = new() { State = new(1, 0, 0, 0) },
+			["文字衬底"] = new() { Title = new(12, 12, 148, 44) },
+		};
+		foreach (var (name, motion) in states)
+		{
+			byte[] pixels = gpu.Readback(frame with { Motion = motion });
+			Require(!pixels.SequenceEqual(still), name + "改变画面");
+			for (int i = 0; i < pixels.Length; i += 4)
+			{
+				if (Math.Max(pixels[i], Math.Max(pixels[i + 1], pixels[i + 2])) > pixels[i + 3])
+				{
+					throw new InvalidDataException("透明通道错误");
+				}
+			}
+		}
+		Require(still.SequenceEqual(gpu.Readback(frame)), "撤销动效后恢复静止像素");
+	}
+
+	public static void Surfaces(GlassDevice gpu, nint hwnd, GlassFrame frame)
+	{
+		using var surface = new GlassDevice.Surface(gpu, hwnd, frame);
+		foreach (int percent in GlassQuality.Sizes)
+		{
+			for (int aa = 0; aa <= 3; aa++)
+			{
+				var q = new GlassQuality { Percent = percent, Antialias = aa, Samples = aa % 3 };
+				surface.Present(frame with { Quality = q, Height = 46 + aa, Style = GlassStyle.Standard });
+			}
+		}
+		Require(true, "6 档渲染比例、4 档抗锯齿与交换链变换");
+	}
+}

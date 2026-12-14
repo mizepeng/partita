@@ -40,6 +40,8 @@ internal partial class SettingsWindow : Window
 	/// </summary>
 	static HelpSection[] Help => _help ??= L.HelpSections().Select(s => new HelpSection(s.Title, s.Items)).ToArray();
 
+	static readonly BackgroundEffect[] BackgroundChoices = Enum.GetValues<BackgroundEffect>();
+
 	readonly FenceManager _manager;
 	readonly ObservableCollection<OrganizeRule> _rules;
 	bool _loading = true;
@@ -64,8 +66,16 @@ internal partial class SettingsWindow : Window
 		_rules.CollectionChanged += (_, _) => UpdateAddFallbackButton();
 		UpdateAddFallbackButton();
 		// 在记事本里改完分类表切回来时，按新的表重新判断各条规则的类别提示
-		Activated += (_, _) => RefreshCategoryHints();
+		Activated += (_, _) =>
+		{
+			RefreshCategoryHints();
+			// 打开设置后仍能通过分区菜单单独启用液态玻璃。
+			UpdateBlurControls();
+		};
 		OverlaySettings.Bind(manager);
+		manager.Glass.StatusChanged += UpdateGlassStatus;
+		Closed += (_, _) => manager.Glass.StatusChanged -= UpdateGlassStatus;
+		UpdateGlassStatus();
 		LoadValues();
 		BlockComboBoxWheel();
 		_restartReasons = manager.RestartReasons();
@@ -184,8 +194,8 @@ internal partial class SettingsWindow : Window
 		StaffInTitleBarBox.IsChecked = Settings.StaffInTitleBar;
 		BarLinesBetweenTabsBox.IsChecked = Settings.BarLinesBetweenTabs;
 		StaffBehindIconsBox.IsChecked = Settings.StaffBehindIcons;
-		BackgroundBox.ItemsSource = Enum.GetValues<BackgroundEffect>().Select(b => b.DisplayName()).ToList();
-		BackgroundBox.SelectedIndex = (int)Settings.DefaultBackground;
+		BackgroundBox.ItemsSource = BackgroundChoices.Select(b => b.DisplayName()).ToList();
+		BackgroundBox.SelectedIndex = Array.IndexOf(BackgroundChoices, Settings.DefaultEffect);
 		BorderBox.IsChecked = Settings.DefaultBorder;
 		LoadFonts();
 		FenceFontSizeSlider.Value = Settings.FenceFontSize;
@@ -200,6 +210,11 @@ internal partial class SettingsWindow : Window
 		OpacitySlider.Value = Math.Round(Settings.DefaultOpacity * 100);
 		RadiusSlider.Value = Settings.CornerRadius;
 		RadiusChoiceBox.ItemsSource = RadiusChoices.Select(c => c.Name).ToList();
+		GlassRefractionSlider.Value = Settings.GlassMaterial.Refraction;
+		GlassSoftnessSlider.Value = Settings.GlassMaterial.Softness;
+		GlassDispersionSlider.Value = Settings.GlassMaterial.Dispersion;
+		GlassShineSlider.Value = Settings.GlassMaterial.Shine;
+		GlassPointerBox.IsChecked = Settings.GlassMaterial.Pointer > 0;
 		BlurRadiusSlider.Value = Settings.BlurRadius;
 		UpdateBlurControls();
 		SnapGapSlider.Value = Settings.SnapGap;
@@ -807,6 +822,8 @@ internal partial class SettingsWindow : Window
 		if (hardwareChanged)
 		{
 			FenceManager.ApplyRenderMode(hardware);
+			_manager.RefreshAllAppearance();
+			UpdateBlurControls();
 		}
 		_manager.SaveSoon();
 	}
@@ -1166,13 +1183,56 @@ internal partial class SettingsWindow : Window
 		_manager.SaveSoon();
 	}
 
+	void UpdateGlassStatus()
+	{
+		var status = _manager.Glass.Status;
+		GlassStatusCard.Visibility = status == GlassFeedStatus.Off ? Visibility.Collapsed : Visibility.Visible;
+		GlassStopButton.Visibility = _manager.Glass.Source == null ? Visibility.Collapsed : Visibility.Visible;
+		GlassFeedText.Text = L.GlassCaptureStatus(status);
+	}
+
+	void StopGlass(object sender, RoutedEventArgs e) => _manager.Glass.Select(null);
+
+	void EditGlass(object sender, RoutedEventArgs e)
+	{
+		GlassStudio.Open(_manager, null, this);
+		_loading = true;
+		GlassRefractionSlider.Value = Settings.GlassMaterial.Refraction;
+		GlassSoftnessSlider.Value = Settings.GlassMaterial.Softness;
+		GlassDispersionSlider.Value = Settings.GlassMaterial.Dispersion;
+		GlassShineSlider.Value = Settings.GlassMaterial.Shine;
+		GlassPointerBox.IsChecked = Settings.GlassMaterial.Pointer > 0;
+		_loading = false;
+	}
+
+	void GlassChanged(object sender, RoutedEventArgs e)
+	{
+		if (_loading || GlassPointerBox == null)
+		{
+			return;
+		}
+		var material = Settings.GlassMaterial;
+		// 快捷项只更新本次操作的字段，避免滑块吸附改变预设中其他参数的精确值。
+		Settings.GlassMaterial = sender switch
+		{
+			Slider slider when slider == GlassRefractionSlider => material with { Refraction = (int)slider.Value },
+			Slider slider when slider == GlassSoftnessSlider => material with { Softness = (int)slider.Value },
+			Slider slider when slider == GlassDispersionSlider => material with { Dispersion = (int)slider.Value },
+			Slider slider when slider == GlassShineSlider => material with { Shine = (int)slider.Value },
+			CheckBox => material with { Pointer = GlassPointerBox.IsChecked == true ? 80 : 0 },
+			_ => material,
+		};
+		_manager.RefreshGlass();
+		_manager.SaveSoon();
+	}
+
 	void BackgroundBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
 	{
 		if (_loading || BackgroundBox.SelectedIndex < 0)
 		{
 			return;
 		}
-		Settings.DefaultBackground = (BackgroundEffect)BackgroundBox.SelectedIndex;
+		Settings.DefaultEffect = BackgroundChoices[BackgroundBox.SelectedIndex];
 		UpdateBlurControls();
 		_manager.RefreshAllAppearance();
 		_manager.SaveSoon();
@@ -1183,15 +1243,18 @@ internal partial class SettingsWindow : Window
 	/// </summary>
 	void UpdateBlurControls()
 	{
-		BackgroundHint.Text = L.BackgroundEffectHint(Settings.DefaultBackground);
-		bool acrylic = Settings.DefaultBackground == BackgroundEffect.Acrylic;
+		GlassCard.Visibility = Settings.DefaultEffect == BackgroundEffect.LiquidGlass || Settings.Fences.Any(f => f.Effect == BackgroundEffect.LiquidGlass)
+				? Visibility.Visible : Visibility.Collapsed;
+		GlassCard.IsEnabled = Settings.HardwareAcceleration;
+		BackgroundHint.Text = L.BackgroundEffectHint(Settings.DefaultEffect);
+		bool acrylic = Settings.DefaultEffect == BackgroundEffect.Acrylic;
 		RadiusSliderPanel.Visibility = acrylic ? Visibility.Collapsed : Visibility.Visible;
 		RadiusChoicePanel.Visibility = acrylic ? Visibility.Visible : Visibility.Collapsed;
 		bool loading = _loading;
 		_loading = true;
 		RadiusChoiceBox.SelectedIndex = Settings.CornerRadius <= 0 ? 0 : Settings.CornerRadius <= 4 ? 1 : 2;
 		_loading = loading;
-		BlurRadiusCard.IsEnabled = Settings.DefaultBackground == BackgroundEffect.Blur;
+		BlurRadiusCard.IsEnabled = Settings.DefaultEffect == BackgroundEffect.Blur;
 		BlurRadiusHint.Visibility = acrylic ? Visibility.Visible : Visibility.Collapsed;
 	}
 
@@ -1357,6 +1420,7 @@ internal partial class SettingsWindow : Window
 				{
 					Settings.HardwareAcceleration = defaults.HardwareAcceleration;
 					FenceManager.ApplyRenderMode(defaults.HardwareAcceleration);
+					_manager.RefreshAllAppearance();
 				}
 				break;
 			case SettingsPage.Privacy:
@@ -1417,7 +1481,10 @@ internal partial class SettingsWindow : Window
 				Settings.StaffInTitleBar = defaults.StaffInTitleBar;
 				Settings.BarLinesBetweenTabs = defaults.BarLinesBetweenTabs;
 				Settings.StaffBehindIcons = defaults.StaffBehindIcons;
-				Settings.DefaultBackground = defaults.DefaultBackground;
+				Settings.DefaultEffect = defaults.DefaultEffect;
+				Settings.GlassMaterial = defaults.GlassMaterial;
+				Settings.GlassQuality = defaults.GlassQuality;
+				_manager.Glass.Select(null);
 				Settings.BlurRadius = defaults.BlurRadius;
 				_manager.Wallpaper.BlurRadius = defaults.BlurRadius;
 				_manager.Wallpaper.Refresh();
