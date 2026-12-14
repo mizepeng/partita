@@ -5,7 +5,15 @@ namespace MyDesktop.Native;
 /// <summary>
 /// 只存在于本次用户选取期间，不能序列化进样式或备份。屏幕和壁纸窗口有各自的授权范围。
 /// </summary>
-internal sealed record GlassSource(nint Handle, bool Monitor, int Left, int Top, int Width, int Height, uint Process, bool Hdr);
+internal sealed record GlassSource(nint Handle, bool Monitor, int Left, int Top, int Width, int Height, uint Process, bool Hdr)
+{
+	public bool Embedded { get; init; }
+}
+
+internal enum GlassCaptureStage
+{
+	Source, Platform, Item, Size, Device, Pool, Session, Cursor, Exclusion, Texture, Start, FirstFrame, Frame,
+}
 
 internal sealed unsafe partial class GlassDevice
 {
@@ -108,6 +116,7 @@ internal sealed unsafe partial class GlassDevice
 			Image = new GlassImage(source.Left, source.Top, source.Width, source.Height, []);
 			_format = source.Hdr ? 10 : Bgra8;
 			_size = (long)source.Height << 32 | (uint)source.Width;
+			var stage = GlassCaptureStage.Platform;
 			nint interop = 0, poolFactory = 0, dxgi = 0, cursor = 0;
 			try
 			{
@@ -125,10 +134,13 @@ internal sealed unsafe partial class GlassDevice
 					interop = Factory("Windows.Graphics.Capture.GraphicsCaptureItem", new("3628e81b-3cac-4c60-b7f4-23ce0e0c3356"));
 					Guid itemId = new("79c3f95b-31f7-4ec2-a464-632ef5d30760");
 					var createItem = (delegate* unmanaged[Stdcall]<nint, nint, Guid*, nint*, int>)Slot(interop, source.Monitor ? 4 : 3);
+					stage = GlassCaptureStage.Item;
 					Check(createItem(interop, source.Handle, &itemId, &item));
 				}
 				_item = item;
+				stage = GlassCaptureStage.Size;
 				CheckSize(item, 7);
+				stage = GlassCaptureStage.Device;
 				dxgi = Query(owner._device, new("54ec77fa-1377-44e6-8c32-88fd5f44c84c"));
 				Check(CreateDirect3D11DeviceFromDXGIDevice(dxgi, out var inspectable));
 				try
@@ -139,31 +151,38 @@ internal sealed unsafe partial class GlassDevice
 				{
 					Release(ref inspectable);
 				}
+				stage = GlassCaptureStage.Pool;
 				poolFactory = Factory("Windows.Graphics.Capture.Direct3D11CaptureFramePool", new("589b103f-6bbc-5df5-a991-02e28b3b66d5"));
 				var createPool = (delegate* unmanaged[Stdcall]<nint, nint, int, int, long, nint*, int>)Slot(poolFactory, 6);
 				nint pool;
 				Check(createPool(poolFactory, _device, _format, 2, _size, &pool));
 				_pool = pool;
+				stage = GlassCaptureStage.Session;
 				nint session;
 				Check(((delegate* unmanaged[Stdcall]<nint, nint, nint*, int>)Slot(pool, 10))(pool, item, &session));
 				_session = session;
+				stage = GlassCaptureStage.Cursor;
 				cursor = Query(session, new("2c39ae40-7d2e-5044-804e-8b6799d4cf9e"));
 				Check(((delegate* unmanaged[Stdcall]<nint, byte, int>)Slot(cursor, 7))(cursor, 0));
 				if (source.Monitor)
 				{
 					// 不能隔离本会话时不启动屏幕捕获，也不修改窗口的全局录屏属性。
+					stage = GlassCaptureStage.Exclusion;
 					_display = Query(session, new("bb91f61b-218a-587d-8580-2701a74c0525"));
 					SetExclusions(excluded);
 				}
+				stage = GlassCaptureStage.Texture;
 				var desc = new TextureDesc { Width = source.Width, Height = source.Height, Format = _format, Mips = 1, Layers = 1, Samples = 1, Bind = BindShaderResource };
 				nint texture;
 				Check(((delegate* unmanaged[Stdcall]<nint, TextureDesc*, void*, nint*, int>)Slot(owner._device, 5))(owner._device, &desc, null, &texture));
 				_texture = texture;
 				_view = owner.CreateView(texture, 7);
+				stage = GlassCaptureStage.Start;
 				Check(((delegate* unmanaged[Stdcall]<nint, int>)Slot(session, 6))(session));
 			}
-			catch
+			catch (Exception ex)
 			{
+				ex.Data[nameof(GlassCaptureStage)] = stage;
 				Release(ref cursor);
 				Release(ref dxgi);
 				Release(ref poolFactory);

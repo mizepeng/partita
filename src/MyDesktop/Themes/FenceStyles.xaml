@@ -164,6 +164,8 @@
 					<Grid>
 						<!-- 用户标的高亮底色（FenceItem.Highlight），铺在悬停、选中底色下面 -->
 						<Border x:Name="HighlightBd" CornerRadius="5" Background="{Binding Highlight}" />
+						<local:GlassSelectionLight x:Name="SelectionLight" IsHitTestVisible="False" Visibility="Collapsed"
+								Icon="{Binding Icon}" Strength="{DynamicResource GlassSelectionStrength}" />
 						<Border x:Name="Bd"
 								CornerRadius="5"
 								Background="Transparent"
@@ -174,7 +176,7 @@
 						</Border>
 						<!-- 选中时和系统桌面一样展开完整名称：整个格子连同选中底色往下延伸，盖在下面的图标上，不改变格子大小 -->
 						<Canvas x:Name="Expanded" Visibility="Collapsed">
-							<Border Width="{Binding ActualWidth, ElementName=Bd}"
+							<Border x:Name="ExpandedBd" Width="{Binding ActualWidth, ElementName=Bd}"
 									CornerRadius="5"
 									BorderThickness="1"
 									Padding="{TemplateBinding Padding}"
@@ -223,10 +225,20 @@
 						<Trigger Property="IsMouseOver" Value="True">
 							<Setter TargetName="Bd" Property="Background" Value="{DynamicResource FenceHover}" />
 						</Trigger>
-						<!-- 选中和悬停一样不带边框，底色略亮一点 -->
 						<Trigger Property="IsSelected" Value="True">
 							<Setter TargetName="Bd" Property="Background" Value="{DynamicResource FenceSelected}" />
+							<Setter TargetName="SelectionLight" Property="Visibility" Value="Visible" />
 						</Trigger>
+						<MultiDataTrigger>
+							<MultiDataTrigger.Conditions>
+								<Condition Binding="{Binding IsSelected, RelativeSource={RelativeSource Self}}" Value="True" />
+								<Condition Binding="{Binding GlassAccents, RelativeSource={RelativeSource AncestorType=Window}}" Value="True" />
+							</MultiDataTrigger.Conditions>
+							<Setter TargetName="Bd" Property="CornerRadius" Value="10" />
+							<Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource FenceSelectedBorder}" />
+							<Setter TargetName="ExpandedBd" Property="CornerRadius" Value="10" />
+							<Setter TargetName="ExpandedBd" Property="BorderBrush" Value="{DynamicResource FenceSelectedBorder}" />
+						</MultiDataTrigger>
 						<!-- 拖动的内容悬停在这个图标上，松手会交给它处理 -->
 						<DataTrigger Binding="{Binding IsDropTarget}" Value="True">
 							<Setter TargetName="Bd" Property="Background" Value="{DynamicResource FenceSelected}" />
@@ -255,6 +267,7 @@
 						</DataTrigger>
 						<DataTrigger Binding="{Binding IsInFlight}" Value="True">
 							<Setter TargetName="Expanded" Property="Opacity" Value="0" />
+							<Setter TargetName="SelectionLight" Property="Visibility" Value="Collapsed" />
 						</DataTrigger>
 						<!-- 飞过的图标的高亮底色等这一轮图标全部落定才一起淡入，不一下子冒出来，见 FenceItem.IsHighlightPending -->
 						<DataTrigger Binding="{Binding IsHighlightPending}" Value="True">

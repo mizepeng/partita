@@ -1218,9 +1218,9 @@ internal partial class SettingsWindow : Window
 		GlassStatusCard.Visibility = status != GlassFeedStatus.Off || available ? Visibility.Visible : Visibility.Collapsed;
 		GlassStopButton.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
 		GlassConnectButton.Visibility = connected ? Visibility.Collapsed : Visibility.Visible;
-		GlassConnectButton.Content = available && !_manager.Glass.WindowCaptureFailed ? L.GlassConnect : L.GlassChooseSource;
+		GlassConnectButton.Content = available && _manager.Glass.CaptureFailure == null ? L.GlassConnect : L.GlassChooseSource;
 		GlassFeedText.Text = _manager.GlassSuppressed ? L.GlassSystemOff
-				: _manager.Glass.WindowCaptureFailed ? L.GlassWindowFailed
+				: _manager.Glass.CaptureFailure is { } failure ? L.GlassProblem(failure)
 				: available && status == GlassFeedStatus.Off ? L.GlassWallpaperHint : L.GlassCaptureStatus(status);
 	}
 

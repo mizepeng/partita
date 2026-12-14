@@ -128,7 +128,7 @@ public enum BackgroundEffect
 	/// </summary>
 	Blur,
 	/// <summary>
-	/// 系统亚克力（实验性，Views/AcrylicBackdrop）：能透出动态壁纸，用的是系统未公开的接口。
+	/// 系统亚克力（Views/AcrylicBackdrop）：能透出动态壁纸，用的是系统未公开的接口。
 	/// </summary>
 	Acrylic,
 	/// <summary>
@@ -531,6 +531,8 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 	/// </summary>
 	void IJsonOnDeserializing.OnDeserializing()
 	{
+		// 旧配置可能省略原默认毛玻璃。只有全新配置和主动重置使用新的亚克力默认值。
+		DefaultBackground = BackgroundEffect.Blur;
 		PrivacyAreas = null!;
 		Language = LanguagePreference.Chinese;
 	}
@@ -717,7 +719,7 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 
 	public IconSizeMode DefaultIconSize { get; set; } = IconSizeMode.Medium;
 
-	public BackgroundEffect DefaultBackground { get; set; } = BackgroundEffect.Blur;
+	public BackgroundEffect DefaultBackground { get; set; } = BackgroundEffect.Acrylic;
 
 	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
 	[JsonConverter(typeof(GlassFieldConverter<bool>))]

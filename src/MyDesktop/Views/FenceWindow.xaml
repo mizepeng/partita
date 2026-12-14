@@ -414,6 +414,8 @@
 										<Grid.ToolTip>
 											<ToolTip Content="{Binding ToolTipText}" />
 										</Grid.ToolTip>
+									<Border x:Name="TabGleam" IsHitTestVisible="False" Visibility="Collapsed" CornerRadius="12"
+											Margin="{Binding Margin, ElementName=Tab}" BorderThickness="1" Opacity="0.32" BorderBrush="{DynamicResource FenceSelectedBorder}" />
 									<Border x:Name="Tab" Margin="0,6,4,6" Padding="8,0" CornerRadius="5" Background="Transparent">
 										<DockPanel x:Name="TabContent">
 											<!-- 映射分区的标签带上映射图标；整组共用的标题栏不再放映射角标，切换标签时标签不会左右跳 -->
@@ -500,8 +502,16 @@
 											<Setter TargetName="Tab" Property="CornerRadius" Value="12" />
 										</DataTrigger>
 										<Trigger SourceName="TabHit" Property="IsMouseOver" Value="True">
-											<Setter TargetName="Tab" Property="Background" Value="{DynamicResource FenceHover}" />
+											<Setter TargetName="Tab" Property="Background" Value="{DynamicResource FenceTabHover}" />
 										</Trigger>
+										<MultiDataTrigger>
+											<MultiDataTrigger.Conditions>
+												<Condition Binding="{Binding GlassAccents, RelativeSource={RelativeSource AncestorType=Window}}" Value="True" />
+												<Condition Binding="{Binding IsMouseOver, ElementName=TabHit}" Value="True" />
+												<Condition Binding="{Binding IsActive}" Value="False" />
+											</MultiDataTrigger.Conditions>
+											<Setter TargetName="TabGleam" Property="Visibility" Value="Visible" />
+										</MultiDataTrigger>
 										<!-- 隐私模式：标签按所属分区的区域打码，要排在下面鼠标指着时露出的触发器之前，后者才能盖过它 -->
 										<DataTrigger Binding="{Binding TitleObscured}" Value="True">
 											<Setter TargetName="TabHit" Property="local:Privacy.TitlesHidden" Value="True" />

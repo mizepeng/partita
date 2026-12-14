@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using MyDesktop.Core;
@@ -31,6 +32,7 @@ internal partial class GlassStudio : Window
 	GlassDevice? _gpu;
 	readonly GlassImage?[] _scenes = new GlassImage?[4];
 	bool _madeThumbnails;
+	readonly List<(int Index, Border Outline, Border Tick)> _markers = [];
 	List<GlassSource> _sources = [];
 	bool _loading = true;
 	bool _busy, _closed, _pending, _previewing;
@@ -60,6 +62,10 @@ internal partial class GlassStudio : Window
 		_style = _original = _restore = zone?.Model.GlassMaterial ?? manager.Settings.GlassMaterial;
 		_quality = manager.Settings.GlassQuality;
 		_library = new(manager.Settings.GlassLibrary, StringComparer.OrdinalIgnoreCase);
+		if (GlassStyle.Match(_style) == 8)
+		{
+			_selected = _library.FirstOrDefault(p => p.Value == _style).Key;
+		}
 		InitializeComponent();
 		Scope.Text = zone == null ? L.GlassGlobal : L.GlassLocal;
 		Scenes.ItemsSource = L.GlassScenes;
@@ -173,8 +179,10 @@ internal partial class GlassStudio : Window
 		_loading = true;
 		var names = L.GlassPresets.Concat(_library.Keys).ToList();
 		Profiles.ItemsSource = names;
+		ProfileName.Text = _selected ?? string.Empty;
 		Profiles.SelectedIndex = _selected == null ? GlassStyle.Match(_style) : L.GlassPresets.Length + _library.Keys.ToList().IndexOf(_selected);
 		RenameButton.IsEnabled = DeleteButton.IsEnabled = _selected != null;
+		UpdateMarkers();
 		_loading = false;
 	}
 
@@ -182,6 +190,7 @@ internal partial class GlassStudio : Window
 	{
 		_loading = true;
 		Profiles.SelectedIndex = 8;
+		UpdateMarkers();
 		_selected = null;
 		RenameButton.IsEnabled = DeleteButton.IsEnabled = false;
 		_loading = false;
@@ -207,6 +216,7 @@ internal partial class GlassStudio : Window
 		_selected = i < GlassStyle.Presets.Length ? null : (string)Profiles.SelectedItem;
 		ProfileName.Text = _selected ?? string.Empty;
 		RenameButton.IsEnabled = DeleteButton.IsEnabled = _selected != null;
+		UpdateMarkers();
 		if (i == 8)
 		{
 			return;
@@ -333,7 +343,7 @@ internal partial class GlassStudio : Window
 			}
 			detail += $" · PID {source.Process}";
 		}
-		return L.GlassSourceName(source.Monitor, index, detail);
+		return (source.Embedded ? L.GlassEmbeddedName + " · " : "") + L.GlassSourceName(source.Monitor, index, detail);
 	}
 
 	// 只有用户在外观中主动选择玻璃时才询问，加载配置、预览和恢复窗口都不能启动取景。
@@ -344,7 +354,7 @@ internal partial class GlassStudio : Window
 		{
 			return;
 		}
-		if (manual && (renderer.Source != null || renderer.WindowCaptureFailed))
+		if (manual && (renderer.Source != null || renderer.CaptureFailure != null))
 		{
 			Open(manager, zone, owner, true);
 			return;
@@ -360,6 +370,14 @@ internal partial class GlassStudio : Window
 			return;
 		}
 		renderer.WallpaperOffered = true;
+		if (source.Embedded)
+		{
+			if (ConfirmDisplay(manager, source, choices))
+			{
+				Open(manager, zone, owner, true);
+			}
+			return;
+		}
 		int index = choices.Where(s => !s.Monitor).ToList().IndexOf(source) + 1;
 		string message = string.Join(Environment.NewLine, L.GlassWallpaperHint, L.GlassWarnWindow, SourceName(source, index), L.GlassSessionOnly, L.GlassConfirm);
 		int result = MessageDialog.Show(L.GlassSourceTitle, message, L.GlassConnect, L.GlassChooseSource, L.Cancel);
@@ -373,9 +391,32 @@ internal partial class GlassStudio : Window
 		}
 	}
 
+	// 只有明确确认显示器后才允许扩大到屏幕。关闭、取消或要求改选都保持当前取景状态。
+	static bool ConfirmDisplay(FenceManager manager, GlassSource wallpaper, List<GlassSource> choices)
+	{
+		var display = GlassLive.DisplayFor(wallpaper, choices);
+		if (display == null)
+		{
+			return MessageDialog.Show(L.GlassSourceTitle, L.GlassEmbedded + Environment.NewLine + L.GlassChooseDisplay, L.GlassChooseSource, L.Cancel) == 0;
+		}
+		int index = choices.Where(s => s.Monitor).ToList().IndexOf(display) + 1;
+		string message = string.Join(Environment.NewLine, L.GlassEmbedded, SourceName(display, index), L.GlassWarnDisplay, L.GlassSessionOnly, L.GlassConfirm);
+		int result = MessageDialog.Show(L.GlassSourceTitle, message, L.GlassAllowDisplay, L.GlassChooseSource, L.Cancel);
+		if (result == 0)
+		{
+			if (!GlassLive.Choices().Contains(wallpaper with { Hdr = false }))
+			{
+				MessageDialog.Show(L.GlassSourceTitle, L.GlassSourceChanged, L.GlassClose);
+				return false;
+			}
+			Connect(manager, display with { Hdr = wallpaper.Hdr });
+		}
+		return result == 1;
+	}
+
 	static void Connect(FenceManager manager, GlassSource source)
 	{
-		if (!CanConnect(manager) || !GlassLive.Choices().Contains(source with { Hdr = false }))
+		if (source.Embedded || !CanConnect(manager) || !GlassLive.Choices().Contains(source with { Hdr = false }))
 		{
 			MessageDialog.Show(L.GlassSourceTitle, L.GlassUnavailable, L.GlassClose);
 			return;
@@ -389,7 +430,7 @@ internal partial class GlassStudio : Window
 		int screens = 0, windows = 0;
 		Sources.ItemsSource = _sources.Select(s => SourceName(s, s.Monitor ? ++screens : ++windows)).ToArray();
 		var suggested = _manager.Glass.Source ?? Suggested(_manager, _zone, _sources);
-		Sources.SelectedIndex = suggested == null || _manager.Glass.WindowCaptureFailed ? -1 : _sources.IndexOf(suggested with { Hdr = false });
+		Sources.SelectedIndex = suggested == null || _manager.Glass.CaptureFailure != null ? -1 : _sources.IndexOf(suggested with { Hdr = false });
 		StatusChanged();
 	}
 
@@ -397,7 +438,8 @@ internal partial class GlassStudio : Window
 	{
 		var source = _manager.Glass.Source;
 		LiveStatus.Text = _manager.GlassSuppressed ? L.GlassSystemOff
-				: _manager.Glass.WindowCaptureFailed ? L.GlassWindowFailed
+				: _manager.Glass.CaptureFailure is { } failure ? L.GlassProblem(failure)
+				: source == null && _sources.Any(s => s.Embedded) && _manager.Glass.Status == GlassFeedStatus.Off ? L.GlassEmbedded
 				: _manager.Glass.Status == GlassFeedStatus.Off && _sources.Any(s => !s.Monitor) ? L.GlassWallpaperHint : L.GlassCaptureStatus(_manager.Glass.Status);
 		if (source != null)
 		{
@@ -417,8 +459,17 @@ internal partial class GlassStudio : Window
 			return;
 		}
 		var source = _sources[Sources.SelectedIndex] with { Hdr = HdrBox.IsChecked == true };
+		if (source.Embedded)
+		{
+			if (ConfirmDisplay(_manager, source, _sources))
+			{
+				Sources.SelectedIndex = -1;
+				Sources.IsDropDownOpen = true;
+			}
+			return;
+		}
 		string message = (source.Monitor ? L.GlassWarnDisplay : L.GlassWarnWindow) + Environment.NewLine + Sources.SelectedItem + Environment.NewLine + L.GlassConfirm;
-		if (MessageDialog.Show(L.GlassSourceTitle, message, L.GlassStart, L.Cancel) != 0)
+		if (MessageDialog.Show(L.GlassSourceTitle, message, source.Monitor ? L.GlassAllowDisplay : L.GlassStart, L.Cancel) != 0)
 		{
 			return;
 		}
@@ -466,6 +517,16 @@ internal partial class GlassStudio : Window
 		};
 	}
 
+	void UpdateMarkers()
+	{
+		foreach (var (index, outline, tick) in _markers)
+		{
+			bool selected = index == Profiles.SelectedIndex;
+			outline.BorderBrush = selected ? SystemColors.HighlightBrush : Brushes.Transparent;
+			tick.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
+		}
+	}
+
 	async Task MakeThumbnails()
 	{
 		var thumbs = await Task.Run(() =>
@@ -497,9 +558,27 @@ internal partial class GlassStudio : Window
 			};
 			System.Windows.Automation.AutomationProperties.SetName(button, name);
 			button.Click += (_, _) => Profiles.SelectedIndex = index;
-			Thumbnails.Children.Add(button);
+			// 选中框与对勾覆盖在缩略图上方，悬停、键盘焦点和按钮主题均不会抹掉标记。
+			var tile = new Grid();
+			var outline = new Border { BorderThickness = new Thickness(2), CornerRadius = new CornerRadius(5), IsHitTestVisible = false };
+			var tick = new Border
+			{
+				Width = 16, Height = 16, CornerRadius = new CornerRadius(8), Margin = new Thickness(3),
+				VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Right,
+				IsHitTestVisible = false, Background = SystemColors.HighlightBrush,
+				Child = new System.Windows.Shapes.Path
+				{
+					Data = Geometry.Parse("M 3,8 L 7,12 L 13,4"), Stroke = SystemColors.HighlightTextBrush, StrokeThickness = 2,
+				},
+			};
+			tile.Children.Add(button);
+			tile.Children.Add(outline);
+			tile.Children.Add(tick);
+			_markers.Add((index, outline, tick));
+			Thumbnails.Children.Add(tile);
 		}
 		_madeThumbnails = true;
+		UpdateMarkers();
 	}
 
 	void QueuePreview(bool zones = true)

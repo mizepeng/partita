@@ -1,3 +1,4 @@
+using MyDesktop.Native;
 using MyDesktop.Services;
 
 namespace MyDesktop.Core;
@@ -50,8 +51,31 @@ internal static partial class L
 	public static string GlassChooseSource => T("选择取景来源…", "Choose source…");
 	public static string GlassWallpaperHint => T("检测到动态壁纸。目前只有透明和光影，启用取景后玻璃才能折射动态画面。",
 			"Live wallpaper detected. Enable capture to refract the moving image as well as show highlights.");
-	public static string GlassWindowFailed => T("无法读取这个壁纸窗口。可选择对应显示器取景，需要单独确认。",
-			"This wallpaper window could not be captured. You can select its display with separate confirmation.");
+	public static string GlassEmbedded => T("壁纸嵌在桌面中，无法作为独立窗口取景。可单独授权对应的显示器。",
+			"The wallpaper is embedded in the desktop. To refract it, authorize capture of its display separately.");
+	public static string GlassChooseDisplay => T("请选择要取景的一台显示器。", "Select one display to capture.");
+	public static string GlassAllowDisplay => T("允许此显示器取景", "Allow display capture");
+	public static string GlassEmbeddedName => T("嵌入式壁纸", "Embedded wallpaper");
+	public static string GlassSourceChanged => T("来源或桌面会话已变化，请刷新来源。", "The source or session changed. Refresh sources.");
+	public static string GlassProblem(GlassRenderer.Failure failure)
+	{
+		string reason = failure.Stage switch
+		{
+			GlassCaptureStage.Source => GlassSourceChanged,
+			GlassCaptureStage.Platform => T("系统取景接口不可用。", "Windows capture is unavailable."),
+			GlassCaptureStage.Item when failure.Window => T("系统无法单独捕获此窗口。可另选显示器并确认。", "Windows cannot capture this window. Select and authorize a display."),
+			GlassCaptureStage.Item => T("系统无法创建显示器取景项。", "Windows could not capture this display."),
+			GlassCaptureStage.Size => T("来源尺寸不匹配，请刷新来源。", "Source size mismatch. Refresh sources."),
+			GlassCaptureStage.Device or GlassCaptureStage.Texture => T("图形设备或取景纹理不可用。", "Capture device or texture unavailable."),
+			GlassCaptureStage.Pool => T("无法创建帧池，请检查 HDR 选项。", "Could not create the frame pool. Check the HDR option."),
+			GlassCaptureStage.Cursor => T("此系统无法排除鼠标指针。", "Windows cannot exclude the pointer."),
+			GlassCaptureStage.Exclusion => T("无法确认排除格律窗口，已停止显示器取景。", "Display capture stopped. Could not verify window exclusions."),
+			GlassCaptureStage.Session or GlassCaptureStage.Start => T("无法启动取景会话，请检查系统支持和权限。", "Could not start capture. Check support and permissions."),
+			GlassCaptureStage.FirstFrame => T("未收到有效首帧，请检查来源或 HDR 设置。", "No valid first frame. Check the source and HDR setting."),
+			GlassCaptureStage.Frame => T("取景画面中断，请重新选择来源。", "Capture interrupted. Select the source again."),
+		};
+		return reason + $" (0x{failure.Code:X8})";
+	}
 	public static string GlassSessionOnly => T("仅本次运行生效，可从托盘菜单停止。", "For this session only. Stop from the tray menu.");
 	public static string GlassStart => T("开始取景…", "Start capture…");
 	public static string GlassStop => T("停止取景", "Stop capture");

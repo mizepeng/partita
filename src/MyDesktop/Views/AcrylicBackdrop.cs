@@ -26,8 +26,13 @@ internal sealed class AcrylicBackdrop : NativeBackdrop
 			var attribute = new WINDOWCOMPOSITIONATTRIBDATA { Attribute = WCA_ACCENT_POLICY, Data = data, SizeOfData = size };
 			if (SetWindowCompositionAttribute(Handle, ref attribute) == 0)
 			{
-				Log.Warn("设置系统亚克力失败");
+				throw new InvalidOperationException("系统未能启用亚克力");
 			}
+		}
+		catch
+		{
+			Dispose();
+			throw;
 		}
 		finally
 		{
