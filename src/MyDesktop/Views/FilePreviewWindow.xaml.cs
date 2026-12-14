@@ -184,6 +184,12 @@ internal partial class FilePreviewWindow : Window
 		}
 		if (_media is { NaturalDuration.HasTimeSpan: true } media)
 		{
+			// 部分 MP3 在暂停加载时已经有音轨和时长，但没有及时触发 MediaOpened。
+			if (!Play.IsEnabled && (media.HasAudio || media.HasVideo))
+			{
+				MediaReady(media);
+			}
+			Seek.IsEnabled = Play.IsEnabled && media.NaturalDuration.TimeSpan > TimeSpan.Zero;
 			_updatingTime = true;
 			Seek.Maximum = media.NaturalDuration.TimeSpan.TotalSeconds;
 			if (!Seek.IsMouseCaptureWithin)
@@ -350,7 +356,7 @@ internal partial class FilePreviewWindow : Window
 		// 仅在工作进程验证本地媒体文件头后创建播放器，不加载播放列表或链接。
 		var media = new MediaElement
 		{
-			LoadedBehavior = MediaState.Manual, UnloadedBehavior = MediaState.Close, ScrubbingEnabled = true, Stretch = Stretch.Uniform,
+			LoadedBehavior = MediaState.Manual, UnloadedBehavior = MediaState.Close, ScrubbingEnabled = !audio, Stretch = Stretch.Uniform,
 		};
 		_media = media;
 		media.MediaFailed += (_, _) =>
@@ -369,25 +375,32 @@ internal partial class FilePreviewWindow : Window
 				media.Position = TimeSpan.Zero;
 			}
 		};
-		media.MediaOpened += (_, _) =>
-		{
-			if (_media == media)
-			{
-				Play.IsEnabled = true;
-				Seek.IsEnabled = media.NaturalDuration.HasTimeSpan;
-				if (audio || !media.HasVideo)
-				{
-					ShowNotice(item.DisplayName, item.SizeText, "\uE8D6");
-				}
-			}
-		};
-		PlayerHost.Children.Add(media);
+		media.MediaOpened += (_, _) => MediaReady(media);
 		Play.IsEnabled = Seek.IsEnabled = false;
+		PlayerHost.Children.Add(media);
 		Play.ToolTip = L.FilePreviewPlay;
 		Play.Content = "\uE768";
 		Playback.Visibility = Tools.Visibility = Visibility.Visible;
+		if (audio)
+		{
+			ShowNotice(item.DisplayName, item.SizeText, "\uE8D6");
+		}
 		media.Source = new Uri(item.FullPath, UriKind.Absolute);
 		media.Pause();
+	}
+
+	void MediaReady(MediaElement media)
+	{
+		if (_media != media || _item == null)
+		{
+			return;
+		}
+		Play.IsEnabled = true;
+		Seek.IsEnabled = media.NaturalDuration.HasTimeSpan && media.NaturalDuration.TimeSpan > TimeSpan.Zero;
+		if (_kind == PreviewKind.Video && !media.HasVideo)
+		{
+			ShowNotice(_item.DisplayName, _item.SizeText, "\uE8D6");
+		}
 	}
 
 	void SetPlaying(bool value)
