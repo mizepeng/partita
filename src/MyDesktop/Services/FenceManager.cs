@@ -15,7 +15,7 @@ namespace MyDesktop.Services;
 /// <summary>
 /// 管理全部分区窗口与全局功能：托盘菜单、显示/隐藏、桌面双击、布局保存、Explorer 重启恢复，以及桌面分区的成员归属。
 /// </summary>
-internal sealed class FenceManager
+internal sealed partial class FenceManager
 {
 	const double DefaultWidthDip = 340;
 	const double DefaultHeightDip = 240;
@@ -98,6 +98,7 @@ internal sealed class FenceManager
 		ShellIconLoader.ThumbnailExtensions = OrganizeRule.ParseExtensions(settings.ThumbnailExtensions);
 		ConfigureOverlays();
 		_dispatcher = Dispatcher.CurrentDispatcher;
+		_clickRaiseTimer.Tick += CheckClickRaise;
 		_saveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
 		_saveTimer.Tick += (_, _) => SaveNow();
 		_watchdogTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
@@ -264,6 +265,7 @@ internal sealed class FenceManager
 		_tray.SessionInterrupted += Glass.Stop;
 		_tray.DisplayChanged += Glass.Stop;
 		_tray.SessionInterrupted += Preview.StopCapture;
+		_tray.SessionInterrupted += ReleaseClickRaise;
 		_tray.DisplayChanged += Preview.StopCapture;
 		_tray.DisplayChanged += () => _dispatcher.InvokeAsync(() =>
 		{
@@ -285,7 +287,7 @@ internal sealed class FenceManager
 		}
 		_tray.HotkeyPressed += OnHotkeyPressed;
 		_tray.DataReceived = OnDataReceived;
-		ItemOps.Opening += () => EndPeek(false);
+		ItemOps.Opening += OnItemOpening;
 		DesktopDrag.CurrentChanged += OnDragChanged;
 		if (!ApplyPeekHotkey())
 		{
@@ -557,6 +559,8 @@ internal sealed class FenceManager
 			return;
 		}
 		_shutdown = true;
+		ItemOps.Opening -= OnItemOpening;
+		ReleaseClickRaise();
 		_watchdogTimer.Stop();
 		Updater.Stop();
 		Glass.Stop();
@@ -1313,9 +1317,17 @@ internal sealed class FenceManager
 			_selectedFences.Add(target);
 			target.SetFenceSelected(true);
 		}
+		bool wasClickRaised = _clickRaised == current;
 		await target.ShowInPlaceOf(current);
+		// 等待排版时可能已点到别处。只在换手的这一刻交接，旧标签和背景仍登记到 Hide，便于交换玻璃。
+		if (_clickRaised == current && target.IsVisible)
+		{
+			_clickRaised = target;
+			target.SyncExpandedZOrder();
+		}
 		target.TakeOverFrom(current);
-		if (activate || current.IsActive)
+		// 点击浮起后切标签的几帧里，用户可能已点了别的应用。此时不能再让新标签夺回前台。
+		if (current.IsActive || (activate && (!wasClickRaised || _clickRaised == target)))
 		{
 			target.Activate();
 		}
@@ -2081,6 +2093,10 @@ internal sealed class FenceManager
 		if (_fencesHidden != fencesHidden)
 		{
 			_fencesHidden = fencesHidden;
+			if (fencesHidden)
+			{
+				ReleaseClickRaise();
+			}
 			foreach (var window in _windows)
 			{
 				if (fencesHidden)
@@ -2163,6 +2179,10 @@ internal sealed class FenceManager
 	/// </summary>
 	public void ApplyMouseHookSettings()
 	{
+		if (!Settings.RaiseFenceOnClick)
+		{
+			ReleaseClickRaise();
+		}
 		// 双击是唯一的显示/隐藏入口，关掉它时先恢复显示，免得图标或分区一直藏着
 		if (!Settings.DoubleClickToHide && _hidden)
 		{
@@ -3386,6 +3406,7 @@ internal sealed class FenceManager
 			return;
 		}
 		Preview.Close();
+		ReleaseClickRaise();
 		_peeking = true;
 		RefreshPreviewSelection();
 		foreach (var window in _windows)
@@ -4068,6 +4089,11 @@ internal sealed class FenceManager
 		try
 		{
 			DesktopHost.TraceZOrder("前台换成 {0}", hwnd);
+			// 此钩子跳过本进程。只认仍在前台的外部窗口，忽略排队期间已经失效的通知和瞬时空前台。
+			if (_clickRaised != null && hwnd != IntPtr.Zero && hwnd == GetForegroundWindow())
+			{
+				OnClickRaiseInterrupted();
+			}
 			KeepFencesAboveDesktop();
 			if (DesktopHost.IsWindows10)
 			{
