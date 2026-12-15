@@ -74,11 +74,9 @@ internal partial class SettingsWindow : Window
 		};
 		OverlaySettings.Bind(manager);
 		manager.Glass.StatusChanged += UpdateGlassStatus;
-		manager.Wallpaper.Changed += UpdateGlassStatus;
 		Closed += (_, _) =>
 		{
 			manager.Glass.StatusChanged -= UpdateGlassStatus;
-			manager.Wallpaper.Changed -= UpdateGlassStatus;
 		};
 		UpdateGlassStatus();
 		LoadValues();
@@ -1190,23 +1188,27 @@ internal partial class SettingsWindow : Window
 
 	void UpdateGlassStatus()
 	{
-		var status = _manager.Glass.Status;
-		bool available = GlassCard.Visibility == Visibility.Visible && WallpaperBlur.HasLiveWallpaper();
-		bool pending = _manager.Glass.Pending;
-		bool connected = pending || _manager.Glass.Source != null;
-		GlassStatusCard.Visibility = pending || status != GlassFeedStatus.Off || available ? Visibility.Visible : Visibility.Collapsed;
-		GlassStopButton.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
-		GlassConnectButton.Visibility = connected ? Visibility.Collapsed : Visibility.Visible;
-		GlassConnectButton.Content = available && _manager.Glass.CaptureFailure == null ? L.GlassConnect : L.GlassChooseSource;
+		var renderer = _manager.Glass;
+		bool enabled = Settings.GlassAutoCapture || renderer.Pending || renderer.Source != null;
+		GlassStatusCard.Visibility = Visibility.Visible;
+		GlassStopButton.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+		GlassConnectButton.Visibility = !enabled || renderer.CaptureFailure != null ? Visibility.Visible : Visibility.Collapsed;
+		GlassConnectButton.Content = L.GlassConnect;
 		GlassFeedText.Text = _manager.GlassSuppressed ? L.GlassSystemOff
-				: pending ? L.GlassConsentPending
-				: _manager.Glass.CaptureFailure is { } failure ? L.GlassProblem(failure)
-				: available && status == GlassFeedStatus.Off ? L.GlassWallpaperHint : L.GlassCaptureStatus(_manager.Glass);
+				: renderer.CaptureFailure is { } failure ? L.GlassProblem(failure) : L.GlassCaptureStatus(renderer, Settings.GlassAutoCapture);
 	}
 
-	void ConnectGlass(object sender, RoutedEventArgs e) => GlassStudio.OfferWallpaper(_manager, null, this, true);
+	void ConnectGlass(object sender, RoutedEventArgs e)
+	{
+		_manager.GlassCapture.SetAutomatic(true);
+		UpdateGlassStatus();
+	}
 
-	void StopGlass(object sender, RoutedEventArgs e) => _manager.Glass.Select(null);
+	void StopGlass(object sender, RoutedEventArgs e)
+	{
+		_manager.GlassCapture.SetAutomatic(false);
+		UpdateGlassStatus();
+	}
 
 	void EditGlass(object sender, RoutedEventArgs e)
 	{
@@ -1251,16 +1253,6 @@ internal partial class SettingsWindow : Window
 		UpdateBlurControls();
 		_manager.RefreshAllAppearance();
 		_manager.SaveSoon();
-		if (Settings.DefaultEffect == BackgroundEffect.LiquidGlass && IsVisible)
-		{
-			Dispatcher.InvokeAsync(() =>
-			{
-				if (IsVisible && Settings.DefaultEffect == BackgroundEffect.LiquidGlass)
-				{
-					GlassStudio.OfferWallpaper(_manager, null, this, false);
-				}
-			});
-		}
 	}
 
 	/// <summary>
@@ -1510,7 +1502,7 @@ internal partial class SettingsWindow : Window
 				Settings.DefaultEffect = defaults.DefaultEffect;
 				Settings.GlassMaterial = defaults.GlassMaterial;
 				Settings.GlassQuality = defaults.GlassQuality;
-				_manager.Glass.Select(null);
+				_manager.GlassCapture.SetAutomatic(defaults.GlassAutoCapture);
 				Settings.BlurRadius = defaults.BlurRadius;
 				_manager.Wallpaper.BlurRadius = defaults.BlurRadius;
 				_manager.Wallpaper.Refresh();

@@ -44,9 +44,11 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 	sealed class Zone
 	{
 		public RECT Area;
+		public RECT Bounds;
 		public nint Backdrop;
 		public GlassTiles Tiles = new();
 		public bool Seen;
+		public int Order;
 		public bool Unknown;
 		public bool Overlay;
 		public bool Blocked;
@@ -61,13 +63,23 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 	readonly HashSet<nint> _tabs = [];
 	readonly List<nint> _own = [];
 	readonly List<nint> _visible = [];
+	// 排除名单按句柄排序以保持稳定。分区叠放关系另外保留原始 Z 序。
+	readonly List<nint> _fronts = [];
+	readonly Dictionary<nint, int> _positions = [];
 	readonly List<nint> _overlays = [];
 	readonly List<RECT> _copies = [];
+	readonly List<GlassSlice> _slices = [];
 	RECT _screen;
 	bool _complete;
 	long _lastLog;
 	GlassCoverage _logged;
 	uint _lastBlocker;
+
+	public nint[] ContentWindows { get; set; } = [];
+
+	// 显示器取景时，设置页和普通分区的前景与其他应用遵循相同层级。壁纸窗口模式始终只取壁纸。
+	internal bool IsContent(GlassSource source, nint hwnd) =>
+			source.Monitor && !_zones.ContainsKey(hwnd) && !_tabs.Contains(hwnd) && ContentWindows.Contains(hwnd);
 
 	public List<nint> Own => _own;
 	public List<nint> Visible => _visible;
@@ -117,6 +129,8 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 		_screen = new RECT(source.Left, source.Top, source.Left + source.Width, source.Top + source.Height);
 		_tabs.Clear();
 		_visible.Clear();
+		_fronts.Clear();
+		_positions.Clear();
 		_own.Clear();
 		_overlays.Clear();
 		_visited.Clear();
@@ -162,6 +176,7 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 			}
 			zone.Backdrop = f.Backdrop;
 			zone.Area = area;
+			zone.Bounds = rect.Inflate(-(int)f.Margin);
 			zone.Tiles.Begin(area);
 			zone.Seen = zone.Unknown = zone.Overlay = zone.Blocked = false;
 			zone.Blocker = 0;
@@ -183,8 +198,11 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 	{
 		_own.Add(hwnd);
 		_visible.Add(hwnd);
+		_positions[hwnd] = _visible.Count;
 		if (_zones.TryGetValue(hwnd, out var zone))
 		{
+			_fronts.Add(hwnd);
+			zone.Order = _fronts.Count;
 			zone.Seen = true;
 			zone.Unknown |= !visible;
 		}
@@ -272,7 +290,7 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 					continue;
 				}
 				bool known = GetWindowThreadProcessId(hwnd, out uint pid) != 0;
-				if (known && pid == Environment.ProcessId)
+				if (known && pid == Environment.ProcessId && !IsContent(source, hwnd))
 				{
 					bool anchor = _zones.ContainsKey(hwnd);
 					if (anchor)
@@ -401,6 +419,56 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 			_lastBlocker = blocker;
 		}
 		return result;
+	}
+
+	// 自下而上叠加。两边都必须已通过当前帧的可见性检查，中间夹有应用时由下层自己的可见块裁掉它。
+	public GlassLayers? Layers(GlassSource source, nint fence, long frameTime, GlassLayers? previous)
+	{
+		if (!source.Monitor || _zones.Count < 2 || !Allows(fence, frameTime))
+		{
+			return null;
+		}
+		var front = _zones[fence];
+		// 调整层级途中前景可能已经换位，背板还没跟上。只有真正位于背板下面的前景才需要再合成。
+		int lens = _positions[fence];
+		if (front.Backdrop != 0 && (!_positions.TryGetValue(front.Backdrop, out lens) || lens <= _positions[fence]))
+		{
+			return null;
+		}
+		_slices.Clear();
+		for (int i = _fronts.Count - 1; i >= front.Order; i--)
+		{
+			nint handle = _fronts[i];
+			if (_positions[handle] <= lens || !_zones.TryGetValue(handle, out var lower) || !front.Area.IntersectsWith(lower.Area)
+					|| !Allows(handle, frameTime) || handle == fence || front.Backdrop != 0 && front.Backdrop == lower.Backdrop)
+			{
+				continue;
+			}
+			foreach (var upperArea in front.Tiles.Visible)
+			{
+				foreach (var lowerArea in lower.Tiles.Visible)
+				{
+					if (upperArea.IntersectsWith(lowerArea))
+					{
+						if (_slices.Count >= 32)
+						{
+							return null;
+						}
+						_slices.Add(new(handle, Intersect(upperArea, lowerArea), lower.Bounds));
+					}
+				}
+			}
+		}
+		if (_slices.Count == 0)
+		{
+			return null;
+		}
+		if (previous != null && ReferenceEquals(previous.Source, source) && previous.Fence == fence
+				&& CollectionsMarshal.AsSpan(_slices).SequenceEqual(previous.Slices))
+		{
+			return previous;
+		}
+		return new GlassLayers(source, fence, _slices.ToArray());
 	}
 
 	public bool Allows(nint fence, long frameTime) =>

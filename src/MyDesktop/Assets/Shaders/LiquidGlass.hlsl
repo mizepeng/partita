@@ -6,6 +6,7 @@ float4 Vertex(uint id : SV_VertexID) : SV_Position
 }
 
 Texture2D wallpaper : register(t0);
+Texture2D foreground : register(t1);
 SamplerState linearMirror : register(s0);
 
 cbuffer Glass : register(b0)
@@ -85,6 +86,7 @@ cbuffer Glass : register(b0)
 	float rippleCount;
 	float reserved;
 	float4 liveClip;
+	float4 layerUV;
 	float4 mRipples[12];
 };
 
@@ -110,6 +112,17 @@ float3 readColor(float2 uv)
 		c = max(c, 0);
 		c = c / (1 + 0.33 * c);
 		c = lerp(12.92 * c, 1.055 * pow(max(c, 0.00001), 1.0 / 2.4) - 0.055, step(0.0031308, c));
+	}
+	// 前景由 WPF 以预乘透明度绘制，不含另一块玻璃的实时背景。折射、柔化和色散共用已经裁好的采样点。
+	[branch]
+	if (layerUV.x > 0)
+	{
+		float2 layerPoint = uv * layerUV.xy + layerUV.zw;
+		if (all(layerPoint >= 0) && all(layerPoint <= 1))
+		{
+			float4 layer = foreground.SampleLevel(linearMirror, layerPoint, 0);
+			c = layer.rgb + (1 - layer.a) * saturate(c);
+		}
 	}
 	return saturate(c);
 }
@@ -172,8 +185,15 @@ float2 wave(float2 p, float4 ripple)
 	return d / max(1, r) * sin(front) * exp2(-0.09 * front * front) * ripple.w;
 }
 
-// 点击激起的水面斜率。波前先快后慢，向外传播时渐宽，波峰后跟着较弱、速度略慢的回波。
-float2 clickWave(float2 p, float4 ripple)
+// 有限宽度的波包。x 是有符号高度，y 是归一化的外向法线分量，边界处高度和斜率同时归零。
+float2 packet(float u)
+{
+	float a = saturate(1 - u * u);
+	return a * a * float2(a, 3.5 * u);
+}
+
+// xy 累积水面偏转，z 累积高低。所有落点共用一张水面，最后只计算一次光照。
+float3 clickWave(float2 p, float4 ripple)
 {
 	[branch]
 	if (ripple.w <= 0)
@@ -183,28 +203,32 @@ float2 clickWave(float2 p, float4 ripple)
 	float t = ripple.z;
 	float2 v = (p - ripple.xy) / scale;
 	float r2 = dot(v, v);
-	float travel = 302 * t / (1 + 1.14 * t);
-	float width = 5.4 + travel * 0.06;
-	float extent = travel + 4 * width + 18;
+	// 先压入中心，再释放外行波。接触斑和传播半径都从零开始，避免首帧在外围凭空亮起。
+	float release = max(0, t - 0.022);
+	float travel = 334 * release * release / ((release + 0.028) * (1 + 1.16 * t));
+	float contact = 12 * t / (t + 0.024);
+	float width = min(2 * travel, 8 + travel * 0.104);
+	float extent = max(contact, 1.06 * travel + width);
 	[branch]
 	if (r2 > extent * extent)
 	{
 		return 0;
 	}
-	float2 radial = v * rsqrt(r2 + 18);
-	// 三个方向的微弱曲率差随传播逐渐展开，保持落点稳定，不逐帧抖动。
+	float r = sqrt(r2);
+	float2 radial = v / max(0.5, r);
+	float2 surface = packet(r / max(0.01, contact)) * (1.1 * smoothstep(0.034, 0.105, t) - 1);
+	surface *= 1 - smoothstep(0.105, 0.165, t);
+	// 波峰、波谷和次波依次离开落点。沿圆周的细小曲率差随传播展开，不逐帧引入噪声。
 	float bend = radial.x * (radial.x * radial.x - 3 * radial.y * radial.y);
 	float skew = radial.y * (radial.y * radial.y - 3 * radial.x * radial.x);
 	float drift = lerp(bend, skew, saturate(travel * 0.008));
-	float r = sqrt(r2) - travel * (0.03 * drift + 0.042 * radial.x * radial.y);
-	float crest = (r - travel) / width;
-	float wake = (r - 0.68 * travel + 8) / (width * 0.86);
-	float slope = 1.94 * crest * exp2(-0.95 * crest * crest);
-	slope += 0.84 * wake * exp2(-0.90 * wake * wake) * smoothstep(0.062, 0.195, t);
-	slope *= 1 + 0.21 * drift;
-	// 接触点先凹陷，回弹后交给向外扩散的波峰。中心法线连续，避免针孔。
-	float dent = exp2(-r2 * 0.009) * (1 - smoothstep(0.025, 0.145, t));
-	return (radial * slope * smoothstep(0.008, 0.085, t) - v * (0.17 * dent)) * ripple.w;
+	float front = travel * (1 + 0.024 * drift + 0.029 * radial.x * radial.y);
+	float invWidth = rcp(max(width, 0.01));
+	float2 train = packet((r - front) * invWidth);
+	train -= 0.55 * packet((r - 0.86 * front + 4) * invWidth) * smoothstep(0.07, 0.145, t);
+	train += 0.38 * packet((r - 0.69 * front + 8) * invWidth * 1.13) * smoothstep(0.105, 0.215, t);
+	surface += train * ((1 + 0.13 * drift) * smoothstep(0.035, 0.085, t));
+	return float3(radial * surface.y, surface.x) * ripple.w;
 }
 
 float insideShape(float2 p, float2 halfSize, float corner)
@@ -241,9 +265,16 @@ float4 Pixel(float4 position : SV_Position) : SV_Target
 	float2 pull = mTravel.xy * scale;
 	float2 bent = local - pull * (1 - saturate(dot(normPos, normPos) * 0.45));
 	float lift = mElastic.y * sLift * 0.01;
-	halfSize = max(halfSize * (1 - mTravel.w) + (lift + mElastic.z) * scale, 0.5);
+	// 仅移动玻璃轮廓。原始采样坐标、前景控件和命中区域保持不动。
+	// 弹簧越过平衡点时短暂拉高轮廓，回落后保持抬起。保留最外侧的抗锯齿余量。
+	float swell = smoothstep(1, 1.22, mElastic.y) * sLift * 0.024;
+	float rise = 0.95 * lift;
+	float2 expand = 4.6 * lift + swell * float2(0.52, 1);
+	expand = min(expand, max(0, (margin - 1) / scale - rise));
+	bent.y += rise * scale;
+	halfSize = max(halfSize * (1 - mTravel.w) + (expand + mElastic.z) * scale, 0.5);
 	float shortSide = min(halfSize.x, halfSize.y);
-	float corner = min(radius, shortSide);
+	float corner = min(radius + min(radius, 2 * scale) * lift, shortSide);
 	float d = insideShape(bent, halfSize, corner);
 	float2 q = abs(bent) - halfSize + corner;
 	float band = min(sWidth * scale, shortSide * 0.72);
@@ -288,14 +319,15 @@ float4 Pixel(float4 position : SV_Position) : SV_Target
 	}
 
 	float2 landing = wave(p, mLanding);
-	float2 click = 0;
+	float3 water = 0;
 	[loop]
 	for (int i = 0; i < (int)rippleCount; i++)
 	{
-		click += clickWave(p, mRipples[i]);
+		water += clickWave(p, mRipples[i]);
 	}
 	// 只限制合成后的偏转，远处波纹不受点击频率影响。
-	click *= rsqrt(1 + 0.58 * dot(click, click));
+	float2 click = water.xy * rsqrt(1 + 0.58 * dot(water.xy, water.xy));
+	float height = water.z * rsqrt(1 + water.z * water.z);
 	float2 surface = direction * slope;
 	if (sIce > 0)
 	{
@@ -358,8 +390,10 @@ float4 Pixel(float4 position : SV_Position) : SV_Target
 		// 朝向光源的坡面接光，背光面变暗；给平滑背景留一段柔和的反光，而非整圈描白。
 		float glint = dot(click, lightDir);
 		float bounce = dot(click, fillDir) * sFill * 0.01;
-		light += saturate(glint) * (0.19 + 0.35 * saturate(glint)) + saturate(bounce) * 0.08;
-		shadow += saturate(-glint) * 0.11;
+		// 折射看合成坡度，聚光看合成高度。相向的波峰即使坡度抵消，交点仍能接光。
+		light += saturate(glint) * (0.22 + 0.39 * saturate(glint)) + saturate(bounce) * 0.11;
+		light += height * height * (0.22 + 0.16 * saturate(glint));
+		shadow += saturate(-glint) * 0.17 + saturate(-height) * 0.10;
 		float leading = rcp(1 + dot(cursor, cursor) / 6300);
 		light += mState.x * (rim + slope) * (0.12 + 0.64 * leading);
 		if (mTravel.z > 0)

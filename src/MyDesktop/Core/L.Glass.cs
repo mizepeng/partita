@@ -47,14 +47,11 @@ internal static partial class L
 	public static string GlassSourceTitle => T("实时取景", "Live background");
 	public static string GlassCurrent => T("静态壁纸或透明反光", "Wallpaper or clear highlights");
 	public static string GlassOff => T("未启动实时取景", "Live background off");
-	public static string GlassConnect => T("启用动态壁纸折射", "Refract live wallpaper");
-	public static string GlassChooseSource => T("选择取景来源…", "Choose source…");
-	public static string GlassWallpaperHint => T("检测到动态壁纸。目前只有透明和光影，启用取景后玻璃才能折射动态画面。",
-			"Live wallpaper detected. Enable capture to refract the moving image as well as show highlights.");
-	public static string GlassEmbedded => T("壁纸嵌在桌面中，无法作为独立窗口取景。可单独授权对应的显示器。",
-			"The wallpaper is embedded in the desktop. To refract it, authorize capture of its display separately.");
-	public static string GlassChooseDisplay => T("请选择要取景的一台显示器。", "Select one display to capture.");
-	public static string GlassAllowDisplay => T("允许此显示器取景", "Allow display capture");
+	public static string GlassAuto => T("自动开启屏幕实时取景", "Automatically capture the display");
+	public static string GlassConnect => T("开启自动取景", "Enable auto capture");
+	public static string GlassWaiting => T("已开启自动取景，等待可用的玻璃分区和桌面。", "Auto capture is on. Waiting for an available glass zone and desktop.");
+	public static string GlassEmbedded => T("嵌入式壁纸无法单独取景。请选择对应显示器，或开启自动取景。",
+			"Embedded wallpaper cannot be captured separately. Select its display or enable auto capture.");
 	public static string GlassEmbeddedName => T("嵌入式壁纸", "Embedded wallpaper");
 	public static string GlassSourceChanged => T("来源或桌面会话已变化，请刷新来源。", "The source or session changed. Refresh sources.");
 	public static string GlassProblem(GlassRenderer.Failure failure)
@@ -63,21 +60,20 @@ internal static partial class L
 		{
 			GlassCaptureStage.Source => GlassSourceChanged,
 			GlassCaptureStage.Platform => T("系统取景接口不可用。", "Windows capture is unavailable."),
-			GlassCaptureStage.Item when failure.Window => T("系统无法单独捕获此窗口。可另选显示器并确认。", "Windows cannot capture this window. Select and authorize a display."),
+			GlassCaptureStage.Item when failure.Window => T("系统无法单独捕获此窗口。可改选显示器。", "Windows cannot capture this window. Select a display instead."),
 			GlassCaptureStage.Item => T("系统无法创建显示器取景项。", "Windows could not capture this display."),
 			GlassCaptureStage.Size => T("来源尺寸不匹配，请刷新来源。", "Source size mismatch. Refresh sources."),
 			GlassCaptureStage.Device or GlassCaptureStage.Texture => T("图形设备或取景纹理不可用。", "Capture device or texture unavailable."),
 			GlassCaptureStage.Pool => T("无法创建帧池，请检查 HDR 选项。", "Could not create the frame pool. Check the HDR option."),
 			GlassCaptureStage.Cursor => T("此系统无法排除鼠标指针。", "Windows cannot exclude the pointer."),
-			GlassCaptureStage.Exclusion => T("无法确认排除格律窗口，已停止显示器取景。", "Display capture stopped. Could not verify window exclusions."),
+			GlassCaptureStage.Exclusion => T("无法核实防止重复取景的窗口排除名单，已停止显示器取景。", "Display capture stopped. Could not verify window exclusions."),
 			GlassCaptureStage.Session or GlassCaptureStage.Start => T("无法启动取景会话，请检查系统支持和权限。", "Could not start capture. Check support and permissions."),
 			GlassCaptureStage.FirstFrame => T("未收到有效首帧，请检查来源或 HDR 设置。", "No valid first frame. Check the source and HDR setting."),
 			GlassCaptureStage.Frame => T("取景画面中断，请重新选择来源。", "Capture interrupted. Select the source again."),
 		};
 		return reason + $" (0x{failure.Code:X8})";
 	}
-	public static string GlassSessionOnly => T("仅本次运行生效，可从托盘菜单停止。", "For this session only. Stop from the tray menu.");
-	public static string GlassStart => T("开始取景…", "Start capture…");
+	public static string GlassStart => T("使用所选来源", "Use selected source");
 	public static string GlassStop => T("停止取景", "Stop capture");
 	public static string GlassRescan => T("刷新来源", "Refresh sources");
 	public static string GlassRunning => T("正在取景", "Capturing");
@@ -88,16 +84,14 @@ internal static partial class L
 	public static string GlassFailure => T("取景不可用，已恢复壁纸或反光。检查系统支持、授权或重新选择来源。",
 			"Capture unavailable. Using wallpaper or highlights. Check support and permissions or select the source again.");
 	public static string GlassStopped => T("取景已停止，需手动重新开启", "Capture stopped. Start again manually.");
-	public static string GlassConfirm => T("仅在本机处理，不保存、不上传。Windows 可能询问是否允许隐藏取景边框。拒绝后仍会带边框取景。是否开始？",
-			"Frames stay on this PC and are never saved or uploaded. Windows may ask to hide the capture border. If denied, capture continues with a border. Start capture?");
 	public static string GlassConsentPending => T("正在等待 Windows 确认是否隐藏取景边框…", "Waiting for Windows to confirm borderless capture…");
 	public static string GlassBorderRequired => T(" · 系统保留取景边框", " · System border enabled");
-	public static string GlassWarnDisplay => T("将持续读取所选显示器上的画面，可能包含其他应用的内容。", "The selected display will be captured continuously, including any visible apps.");
-	public static string GlassWarnWindow => T("将持续读取下方指定的动态壁纸窗口。", "The selected wallpaper window will be captured continuously.");
 	public static string GlassUnavailable => T("请先启用硬件加速并显示液态玻璃分区。隐私模式、锁定或会话断开时无法取景。",
 			"Enable hardware acceleration and show a liquid glass zone. Capture is unavailable during privacy mode or while locked or disconnected.");
-	public static string GlassSourceHelp => T("仅在本次运行期间启用。点击开始或停止会立即生效，取消材质编辑不会恢复取景。也可从托盘菜单停止。",
-			"Session only. Start and stop take effect immediately, independently of material edits. Stop from the tray at any time.");
+	public static string GlassSourceHelp => T("自动取景会持续读取一台显示器，可能包含其他应用。画面仅在本机处理，不保存、不上传。可从托盘停止，停止后保持关闭。",
+			"Auto capture reads one display and may include other apps. Frames stay on this PC and are never saved or uploaded. Stopping from the tray keeps capture off.");
+	public static string GlassManualHint => T("手动使用下方来源会关闭自动取景。所选来源仅本次运行有效，取消材质编辑不会撤销取景更改。",
+			"Using a source below turns off auto capture. The source is for this session only. Canceling material edits does not undo capture changes.");
 	public static string GlassHdr => T("HDR 来源（以浮点格式取景）", "HDR source (floating point)");
 	public static string GlassFailedPreview => T("预览不可用，请检查硬件加速和显卡支持。", "Preview unavailable. Check GPU support and hardware acceleration.");
 	public static string GlassDefaultMaterial => T("使用全局材质", "Use global material");
@@ -113,13 +107,17 @@ internal static partial class L
 			? T($"显示器 {index} · {detail}", $"Display {index} · {detail}")
 			: T($"壁纸窗口 {index} · {detail}", $"Wallpaper window {index} · {detail}");
 
-	public static string GlassCaptureStatus(GlassRenderer renderer)
+	public static string GlassCaptureStatus(GlassRenderer renderer, bool automatic = false)
 	{
 		if (renderer.Pending)
 		{
 			return GlassConsentPending;
 		}
 		var (status, coverage, borderRequired) = renderer.Progress;
+		if (automatic && status is GlassFeedStatus.Off or GlassFeedStatus.Stopped)
+		{
+			return GlassWaiting;
+		}
 		string border = borderRequired ? GlassBorderRequired : "";
 		if (status == GlassFeedStatus.Partial)
 		{

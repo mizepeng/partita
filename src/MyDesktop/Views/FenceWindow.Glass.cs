@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using MyDesktop.Core;
 using MyDesktop.Models;
@@ -152,7 +153,6 @@ internal partial class FenceWindow
 		visible.ExchangeFallback(hidden);
 		(_backdrop, current._backdrop) = (visible, hidden);
 		_hover = current._hover;
-		_hoverSpeed = current._hoverSpeed;
 		_approach = current._approach;
 		_neighbor = current._neighbor;
 		_fullScreen = current._fullScreen;
@@ -164,7 +164,8 @@ internal partial class FenceWindow
 		current.StopGlassClock();
 		UpdateBackdrop();
 	}
-	float _hover, _hoverSpeed, _approach;
+	GlassHover _hover;
+	float _approach;
 	long _lastTick, _nextEnvironment;
 	POINT _pointer;
 	RECT _lastGlass;
@@ -176,6 +177,17 @@ internal partial class FenceWindow
 	Vector4 _iconColor;
 	bool _glassDrag;
 	int _glassPadding;
+	// 交集稳定时重复利用 WPF 画布和对照缓冲区。发给渲染线程的像素始终只读。
+	sealed class OverlayCache(GlassLayers layers, int width, int height)
+	{
+		public readonly GlassLayers Layers = layers;
+		public readonly RenderTargetBitmap Canvas = new(width, height, 96, 96, PixelFormats.Pbgra32);
+		public readonly byte[] Pixels = new byte[width * height * 4];
+		public long Next;
+		public GlassOverlay? Image;
+	}
+
+	OverlayCache? _overlay;
 
 	GlassStyle Material => _manager.GlassFor(Model);
 	GlassQuality Quality => _manager.PreviewQuality ?? Settings.GlassQuality;
@@ -216,7 +228,9 @@ internal partial class FenceWindow
 		_bridge = null;
 		_lastGlass = default;
 		_iconColor = default;
-		_hover = _hoverSpeed = _approach = 0;
+		_overlay = null;
+		_hover = default;
+		_approach = 0;
 		_velocity = _pull = default;
 		_clicks = default;
 		_landAt = _sweepAt = _rollAt = _birthAt = _tabAt = 0;
@@ -303,22 +317,13 @@ internal partial class FenceWindow
 			_pointer = pointer;
 		}
 		float t = dt * m.Speed / 100;
-		float target = animate && IsMouseOver ? 1 : 0;
-		float previous = _hover;
 		// 使用按时间衰减的弹簧，限制积分步长，在界面忙时依然稳定。
 		while (t > 0)
 		{
 			float step = Math.Min(t, 1f / 120);
-			_hoverSpeed += ((target - _hover) * (240 + m.Elasticity * 4) - _hoverSpeed * (12 + m.Damping * 0.35f)) * step;
-			_hover += _hoverSpeed * step;
 			_velocity += (-_pull * (190 + m.Elasticity * 3) - _velocity * (9 + m.Damping * 0.28f)) * step;
 			_pull += _velocity * step;
 			t -= step;
-		}
-		if (Math.Abs(_hover - target) < 0.002 && Math.Abs(_hoverSpeed) < 0.02)
-		{
-			_hover = target;
-			_hoverSpeed = 0;
 		}
 		if (animate && q.Motion == 2 && _lastGlass.Width != 0)
 		{
@@ -338,7 +343,7 @@ internal partial class FenceWindow
 			_pull = _velocity = default;
 		}
 		float speed = m.Speed / 100f;
-		bool active = _hover != target || previous != target || _pull != default || _inSizeMove || _bridge != null
+		bool active = _pull != default || _inSizeMove || _bridge != null
 				|| Age(_landAt, speed) < 1.65f || Age(_rollAt, speed) < 0.61f
 				|| Age(_birthAt, speed) < 0.37f;
 		int fps = q.Fps == 0 ? 240 : q.Fps;
@@ -513,7 +518,7 @@ internal partial class FenceWindow
 			Icon = IconSpot(r),
 			Glow = _iconColor with { W = _darkGlassText ? -1 : 1 },
 			Near = _neighbor,
-			Elastic = new(_approach, _hover, roll < 0.6f ? MathF.Sin(roll * 28) * MathF.Exp(-roll * 6) * m.Elasticity * 0.025f : 0, m.HoverSweep * 0.01f),
+			Elastic = new(_approach, 0, roll < 0.6f ? MathF.Sin(roll * 28) * MathF.Exp(-roll * 6) * m.Elasticity * 0.025f : 0, m.HoverSweep * 0.01f),
 		};
 		if (!AnimateGlass || Settings.PrivacyMode || IsLockedAway)
 		{
@@ -528,6 +533,8 @@ internal partial class FenceWindow
 		{
 			_previousGlass = null;
 		}
+		_hover = !AnimateGlass || Settings.PrivacyMode || IsLockedAway || _fullScreen && Quality.Fullscreen == 2
+				? default : _hover.Move(IsMouseOver, Now, m);
 		var from = _oldTab == default ? default : _oldTab - origin;
 		bool slide = _tabAt != 0 && (tab != default && from != default && m.Tab > 0 || _previousGlass != null);
 		glass.Submit(GlassFrameFor(r, motion) with
@@ -537,8 +544,97 @@ internal partial class FenceWindow
 			Fence = _preparingTab ? 0 : _hwnd,
 			Backdrop = glass.Handle,
 			TabWindows = CaptureTabWindows(),
-			Transition = new GlassTransition(slide ? _tabAt : 0, from, IsVerticalRoll, _previousGlass, _sweepAt) { Clicks = _clicks },
+			Overlay = ForegroundBelow(glass.Layers),
+			Transition = new GlassTransition(slide ? _tabAt : 0, from, IsVerticalRoll, _previousGlass, _sweepAt) { Clicks = _clicks, Hover = _hover },
 		});
+	}
+
+	// WGC 仍排除所有玻璃窗口。只按已确认的层级重绘下层 WPF 前景，不读取合成窗口或桌面像素。
+	GlassOverlay? ForegroundBelow(GlassLayers? layers)
+	{
+		if (layers == null || layers.Fence != _hwnd || !ReferenceEquals(layers.Source, _manager.Glass.Source)
+				|| _preparingTab || Settings.PrivacyMode || IsLockedAway)
+		{
+			_overlay = null;
+			return null;
+		}
+		return PaintForeground(layers);
+	}
+
+	GlassOverlay? PaintForeground(GlassLayers layers)
+	{
+		if (_overlay is { } previous && ReferenceEquals(previous.Layers, layers) && Now < previous.Next)
+		{
+			return previous.Image;
+		}
+		try
+		{
+			var area = layers.Slices[0].Area;
+			foreach (var slice in layers.Slices)
+			{
+				var r = slice.Area;
+				area = new RECT(Math.Min(area.Left, r.Left), Math.Min(area.Top, r.Top), Math.Max(area.Right, r.Right), Math.Max(area.Bottom, r.Bottom));
+			}
+			// 大块交叠限制到约一兆字节的预乘纹理，不随屏幕分辨率无界增长。
+			double ratio = Math.Min(1, Math.Min(2048.0 / Math.Max(area.Width, area.Height), 512 / Math.Sqrt((double)area.Width * area.Height)));
+			int width = Math.Max(1, (int)(area.Width * ratio));
+			int height = Math.Max(1, (int)(area.Height * ratio));
+			if (_overlay == null || !ReferenceEquals(_overlay.Layers, layers))
+			{
+				_overlay = new OverlayCache(layers, width, height);
+			}
+			var cache = _overlay;
+			cache.Next = Now + Stopwatch.Frequency / 6;
+			var visual = new DrawingVisual();
+			using (var dc = visual.RenderOpen())
+			{
+				dc.PushTransform(new ScaleTransform((double)width / area.Width, (double)height / area.Height));
+				foreach (var slice in layers.Slices)
+				{
+					var other = _manager.Windows.FirstOrDefault(w => w.Handle == slice.Window);
+					if (other == null || other == this || !other.IsVisible || !other.UsesGlass || other.IsLockedAway || other._autoHidden
+							|| other._preparingTab || other._deferTabGlass || other.Opacity <= 0 || _glassTabs?.Contains(other) == true)
+					{
+						return cache.Image = null;
+					}
+					var bounds = other.GetBounds();
+					var visible = other._glassRect.Inflate(-other._glassPadding);
+					var r = slice.Area;
+					if (!visible.Equals(slice.Bounds) || r.Left < visible.Left || r.Right > visible.Right || r.Top < visible.Top || r.Bottom > visible.Bottom)
+					{
+						return cache.Image = null;
+					}
+					double scale = other.ScaleFactor;
+					var brush = new VisualBrush((Visual)other.Content)
+					{
+						ViewboxUnits = BrushMappingMode.Absolute,
+						Viewbox = new Rect((r.Left - bounds.Left) / scale, (r.Top - bounds.Top) / scale, r.Width / scale, r.Height / scale),
+						Stretch = Stretch.Fill,
+						Opacity = other.Opacity,
+					};
+					dc.DrawRectangle(brush, null, new Rect(r.Left - area.Left, r.Top - area.Top, r.Width, r.Height));
+				}
+				dc.Pop();
+			}
+			cache.Canvas.Clear();
+			cache.Canvas.Render(visual);
+			cache.Canvas.CopyPixels(cache.Pixels, width * 4, 0);
+			if (cache.Image != null && cache.Pixels.AsSpan().SequenceEqual(cache.Image.Image.Pixels))
+			{
+				return cache.Image;
+			}
+			var image = new GlassImage(area.Left, area.Top, width, height, (byte[])cache.Pixels.Clone());
+			return cache.Image = new GlassOverlay(layers, area, image);
+		}
+		catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or System.Runtime.InteropServices.COMException)
+		{
+			Log.Warn("下层分区暂时无法合成，保留原取景", ex);
+			if (_overlay != null)
+			{
+				_overlay.Image = null;
+			}
+			return null;
+		}
 	}
 
 	// 液桥只在同屏、相距较近的合法目标间出现，窗口只占两端附近，不干预拖放命中。
@@ -681,7 +777,7 @@ internal partial class FenceWindow
 		var m = Material;
 		float scale = (float)ScaleFactor;
 		return new GlassFrame(r.Left, r.Top, r.Width, r.Height, (float)Radius * scale, scale, m.Refraction * 0.01f, m.Softness, m.Dispersion * 0.01f,
-				m.Shine * 0.01f, _pointer.X - r.Left, _pointer.Y - r.Top, _hover, _manager.Wallpaper.GlassImages)
+				m.Shine * 0.01f, _pointer.X - r.Left, _pointer.Y - r.Top, 0, _manager.Wallpaper.GlassImages)
 		{
 			Style = m, Motion = motion, Quality = Quality,
 		};

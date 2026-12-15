@@ -6,7 +6,7 @@ using static MyDesktop.Native.NativeMethods;
 namespace MyDesktop.Services;
 
 /// <summary>
-/// 由用户显式启动的单一取景范围。未获准或来源失效时撤掉纹理，绝不从窗口取景自动扩大到整屏。
+/// 单一取景来源。来源失效时撤掉纹理，手动指定的壁纸窗口不能自动扩大到整屏。
 /// </summary>
 internal sealed class GlassLive : IDisposable
 {
@@ -40,6 +40,13 @@ internal sealed class GlassLive : IDisposable
 				}
 			}
 		}
+		result.AddRange(Displays());
+		return result;
+	}
+
+	public static List<GlassSource> Displays()
+	{
+		var result = new List<GlassSource>();
 		EnumDisplayMonitors(0, 0, (nint monitor, nint _, ref RECT r, nint _) =>
 		{
 			result.Add(new(monitor, true, r.Left, r.Top, r.Width, r.Height, 0, false));
@@ -48,35 +55,14 @@ internal sealed class GlassLive : IDisposable
 		return result;
 	}
 
-	// 仅推荐与可见玻璃相交的壁纸窗口。显示器永远交给用户单独选择。
-	internal static GlassSource? WallpaperFor(IEnumerable<GlassSource> choices, IEnumerable<RECT> zones)
-	{
-		GlassSource? best = null;
-		long largest = 0;
-		var bounds = zones.ToArray();
-		foreach (var source in choices)
-		{
-			if (source.Monitor)
-			{
-				continue;
-			}
-			long area = 0;
-			foreach (var r in bounds)
-			{
-				int width = Math.Min(source.Left + source.Width, r.Right) - Math.Max(source.Left, r.Left);
-				int height = Math.Min(source.Top + source.Height, r.Bottom) - Math.Max(source.Top, r.Top);
-				area += (long)Math.Max(0, width) * Math.Max(0, height);
-			}
-			if (area > largest)
-			{
-				best = source;
-				largest = area;
-			}
-		}
-		return best;
-	}
+	internal static GlassSource? WallpaperFor(IEnumerable<GlassSource> choices, IEnumerable<RECT> zones) =>
+			GlassSource.BestSource(choices, zones, false);
 
-	// 只有唯一相交的显示器可以作为确认对话框中的建议。跨屏来源由用户自己选定。
+	// 单路实时纹理优先覆盖最多的分区面积。只看目标类别，找不到交集时保留静态材质。
+	internal static GlassSource? ScreenFor(IEnumerable<GlassSource> choices, IEnumerable<RECT> zones) =>
+			GlassSource.BestSource(choices, zones, true);
+
+	// 手动选择了嵌入式壁纸时，只有唯一相交的显示器可以作为建议。
 	internal static GlassSource? DisplayFor(GlassSource wallpaper, IEnumerable<GlassSource> choices)
 	{
 		if (wallpaper.Monitor)
@@ -150,6 +136,11 @@ internal sealed class GlassLive : IDisposable
 			return false;
 		}
 	}
+
+	public nint[] ContentWindows { set => _visibility.ContentWindows = value; }
+
+	public GlassLayers? Layers(GlassSource source, nint fence, GlassLayers? previous) =>
+			_capture is { Ready: true } capture ? _visibility.Layers(source, fence, capture.FrameTime, previous) : null;
 
 	public RECT[]? Regions(nint fence) => _visibility.Regions(fence);
 
@@ -241,7 +232,7 @@ internal sealed class GlassLive : IDisposable
 
 	void CheckSource(GlassSource source, long now)
 	{
-		if (!SessionState.Query().IsActiveAndUnlocked || source.Embedded || !Choices().Contains(source.ForLookup()))
+		if (!SessionState.Query().IsActiveAndUnlocked || source.Embedded || !(source.Monitor ? Displays() : Choices()).Contains(source.ForLookup()))
 		{
 			throw new InvalidOperationException("取景来源或桌面会话已变化");
 		}

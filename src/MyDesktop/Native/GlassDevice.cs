@@ -10,6 +10,11 @@ namespace MyDesktop.Native;
 /// </summary>
 internal sealed record GlassImage(int Left, int Top, int Width, int Height, byte[] Pixels);
 
+// 只传递下层分区前景的可见交集。每次层级或可见区改变都更换计划，旧图不能用于新计划。
+internal readonly record struct GlassSlice(nint Window, RECT Area, RECT Bounds);
+internal sealed record GlassLayers(GlassSource Source, nint Fence, GlassSlice[] Slices);
+internal sealed record GlassOverlay(GlassLayers Layers, RECT Area, GlassImage Image);
+
 internal readonly record struct GlassFrame(int Left, int Top, int Width, int Height, float Radius, float Scale, float Strength, float Softness,
 		float Dispersion, float Shine, float PointerX, float PointerY, float Hover, GlassImage[] Screens)
 {
@@ -24,6 +29,7 @@ internal readonly record struct GlassFrame(int Left, int Top, int Width, int Hei
 	public nint[]? TabWindows { get; init; }
 	public bool SuppressLive { get; init; }
 	public RECT[]? LiveAreas { get; init; }
+	public GlassOverlay? Overlay { get; init; }
 	public float Ratio => (Quality?.Percent ?? 100) * 0.01f;
 	public GlassTransition Transition { get; init; }
 
@@ -36,6 +42,7 @@ internal readonly record struct GlassFrame(int Left, int Top, int Width, int Hei
 			return this;
 		}
 		var motion = Motion;
+		float hover = Hover;
 		float speed = m.Speed * 0.01f;
 		if (Transition.TabStart != 0)
 		{
@@ -57,6 +64,10 @@ internal readonly record struct GlassFrame(int Left, int Top, int Width, int Hei
 				}
 			}
 		}
+		if (Transition.Hover != default)
+		{
+			running |= Transition.Hover.Apply(now, m, Quality?.Motion ?? 2, ref motion, out hover);
+		}
 		running |= Transition.Clicks.Apply(now, m, Quality?.Motion ?? 2, ref motion);
 		if (Transition.SweepStart != 0 && m.HoverSweep > 0)
 		{
@@ -69,7 +80,7 @@ internal readonly record struct GlassFrame(int Left, int Top, int Width, int Hei
 		}
 		return this with
 		{
-			Transition = default, Motion = motion, Style = m, Strength = m.Refraction * 0.01f,
+			Transition = default, Motion = motion, Hover = hover, Style = m, Strength = m.Refraction * 0.01f,
 			Softness = m.Softness, Dispersion = m.Dispersion * 0.01f, Shine = m.Shine * 0.01f,
 		};
 	}
@@ -78,6 +89,60 @@ internal readonly record struct GlassFrame(int Left, int Top, int Width, int Hei
 internal readonly record struct GlassTransition(long TabStart, Vector4 From, bool Vertical, GlassStyle? Previous, long SweepStart)
 {
 	public GlassRipples Clicks { get; init; }
+	public GlassHover Hover { get; init; }
+}
+
+/// <summary>
+/// 移入按欠阻尼弹簧抬起，移出按临界阻尼落稳。只记录目标切换时的位置和速度，按实际出帧时间求解。
+/// </summary>
+internal readonly record struct GlassHover(bool Over, long Start, float From, float Velocity)
+{
+	public GlassHover Move(bool over, long now, GlassStyle style)
+	{
+		if (over == Over)
+		{
+			return this;
+		}
+		Sample(now, style, out float position, out float speed);
+		return new(over, now, position, speed);
+	}
+
+	bool Sample(long now, GlassStyle style, out float position, out float speed)
+	{
+		float target = Over ? 1 : 0;
+		float t = Math.Max(0, (float)Stopwatch.GetElapsedTime(Start, now).TotalSeconds * (style.Speed * 0.01f));
+		float frequency = 14 + style.Elasticity * 0.08f;
+		float decay = Over ? 7 + style.Damping * 0.05f : frequency;
+		if (Start == 0 || t * decay > 7)
+		{
+			position = target;
+			speed = 0;
+			return false;
+		}
+		float offset = From - target;
+		float v = Velocity + decay * offset;
+		float envelope = MathF.Exp(-decay * t);
+		float w = Over ? MathF.Sqrt(frequency * frequency - decay * decay) : 0;
+		var (sin, cos) = MathF.SinCos(w * t);
+		float travel = offset * cos + v * (w > 0 ? sin / w : t);
+		position = Math.Clamp(target + envelope * travel, 0, 1.4f);
+		speed = envelope * (v * cos - offset * w * sin - decay * travel);
+		return true;
+	}
+
+	public bool Apply(long now, GlassStyle style, int motion, ref GlassMotionFrame frame, out float hover)
+	{
+		hover = 0;
+		if (motion == 0)
+		{
+			return false;
+		}
+		bool active = Sample(now, style, out float position, out _);
+		hover = Math.Min(1, position);
+		float lift = motion == 1 ? hover * 0.4f : position;
+		frame = frame with { Elastic = frame.Elastic with { Y = lift } };
+		return active;
+	}
 }
 
 /// <summary>
@@ -182,7 +247,7 @@ internal readonly record struct GlassRipples
 				break;
 			}
 			// 每道波只受自身年龄和材质影响，不因下一次按下而提前衰减。
-			float envelope = Smooth(t / 0.036f) * Smooth((duration - t) / (duration * 0.48f));
+			float envelope = Smooth(t / 0.022f) * Smooth((duration - t) / (duration * 0.48f));
 			destination[count++] = new Vector4(hit.Point, t, gain * envelope * MathF.Exp(-decay * t));
 		}
 		return count;
@@ -213,7 +278,7 @@ internal readonly record struct GlassMotionFrame
 internal sealed unsafe partial class GlassDevice : IDisposable
 {
 	const int Bgra8 = 87;
-	const int BaseConstantCount = 116;
+	const int BaseConstantCount = 120;
 	const int ConstantCount = BaseConstantCount + 4 * GlassRipples.Capacity;
 	const int TriangleList = 4;
 	const int BindConstantBuffer = 4;
@@ -386,9 +451,9 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 		}
 	}
 
-	void Bind(int slot, nint obj)
+	void Bind(int slot, nint obj, int index = 0)
 	{
-		((delegate* unmanaged[Stdcall]<nint, int, int, nint*, void>)Slot(_context, slot))(_context, 0, 1, &obj);
+		((delegate* unmanaged[Stdcall]<nint, int, int, nint*, void>)Slot(_context, slot))(_context, index, 1, &obj);
 	}
 
 	void SetTarget(nint target)
@@ -463,6 +528,7 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 		finally
 		{
 			Bind(8, 0);
+			Bind(8, 0, 1);
 			SetTarget(0);
 		}
 	}
@@ -537,6 +603,14 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 		var waves = new Span<Vector4>(values + BaseConstantCount, GlassRipples.Capacity);
 		waves.Clear();
 		int waveCount = f.Clicks.Sample(f.ClickTime, m, q.Motion, waves);
+		Vector4 layer = default;
+		if (frame.Overlay is { } overlay && _monitorSource && ReferenceEquals(image, _live) && image != null && clip.Width > 0)
+		{
+			var r = overlay.Area;
+			layer = new Vector4((float)image.Width / r.Width, (float)image.Height / r.Height,
+					(float)(image.Left - r.Left) / r.Width, (float)(image.Top - r.Top) / r.Height);
+			Bind(8, Texture(overlay.Image), 1);
+		}
 		ReadOnlySpan<float> settings = stackalloc float[BaseConstantCount]
 		{
 			frame.Width, frame.Height, frame.Left - (image?.Left ?? 0), frame.Top - (image?.Top ?? 0),
@@ -568,6 +642,7 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 			m.Readability, (_monitorSource || clip.Width > 0) && image == _live && image != null ? 1 : 0, m.CenterZoom, m.FillAngle,
 			m.FillHue, m.FillColor, waveCount, 0,
 			clip.Left, clip.Top, clip.Right, clip.Bottom,
+			layer.X, layer.Y, layer.Z, layer.W,
 		};
 		settings.CopyTo(new Span<float>(values, BaseConstantCount));
 		var update = (delegate* unmanaged[Stdcall]<nint, nint, int, void*, float*, int, int, void>)Slot(_context, 48);

@@ -730,6 +730,8 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 	public int GlassPresetRevision { get; set; } = 1;
 	[JsonConverter(typeof(GlassFieldConverter<GlassQuality>))]
 	public GlassQuality GlassQuality { get; set; } = GlassQuality.Standard;
+	[JsonConverter(typeof(GlassFieldConverter<bool>))]
+	public bool GlassAutoCapture { get; set; } = true;
 	[JsonConverter(typeof(GlassFieldConverter<Dictionary<string, GlassStyle>>))]
 	public Dictionary<string, GlassStyle> GlassLibrary { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 

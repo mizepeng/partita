@@ -19,6 +19,16 @@ internal sealed unsafe partial class GlassDevice
 		var screen = new GlassSource(90, true, -320, -30, 320, 120, 0, false);
 		Require((screen with { Hdr = true, Borderless = true }).ForLookup() == screen && (screen with { Handle = 91 }).ForLookup() != screen,
 				"取景范围复核忽略会话选项，仍识别来源变化");
+		var adjacent = screen with { Left = 0, Handle = 92 };
+		var animated = screen with { Monitor = false, Process = 100, Handle = 93 };
+		GlassSource[] choices = [animated, adjacent, screen];
+		RECT[] zones = [new(-130, -10, 30, 80), new(120, 0, 160, 60)];
+		Require(GlassSource.BestSource(choices, zones, true) == screen && GlassSource.BestSource([adjacent, screen], zones, true) == screen,
+				"静态或动态壁纸均自动选择覆盖玻璃面积最大的显示器，支持副屏负坐标");
+		Require(GlassSource.BestSource(choices, [], true) == null && GlassSource.BestSource(choices, [new RECT(320, 0, 410, 60)], true) == null
+				&& GlassSource.BestSource([animated], zones, true) == null, "没有可见分区或相交显示器时不启动取景，不能误选壁纸窗口");
+		Require(GlassSource.BestSource(choices, zones, false) == animated && GlassSource.BestSource([screen], zones, false) == null,
+				"手动壁纸来源不扩大到显示器");
 		var a = new GlassFrame(-320, -30, 160, 120, 14, 1, 1, 2, 0.05f, 1, 0, 0, 0, []) { Fence = 1, Margin = 12 };
 		var b = a with { Left = -160, Fence = 2 };
 		var view = new GlassOcclusion();
@@ -218,5 +228,60 @@ internal sealed unsafe partial class GlassDevice
 		view.Reset();
 		Switch(tab, 50, 50);
 		Require(Switch(next with { Backdrop = 21 }, 51, 50).Waiting == 1 && !view.Allows(2, 50), "更换背景窗口时不可沿用其他表面的取景授权状态");
+
+		view.Reset();
+		view.ContentWindows = [1, 2, 3, 4];
+		view.Begin(screen, [tab]);
+		var wallpaper = screen with { Monitor = false };
+		Require(view.IsContent(screen, 3) && !view.IsContent(screen, 1) && !view.IsContent(screen, 2)
+				&& !view.IsContent(screen, 5) && !view.IsContent(wallpaper, 3), "显示器只放行登记的独立前景，排除玻璃、同组标签和未登记的自有窗口");
+		var lower = b with { Left = a.Left + 44 };
+		void Stack(int time, bool reverse = false, bool covered = false)
+		{
+			view.Begin(screen, [a, lower]);
+			view.OwnWindow(reverse ? 2 : 1, true);
+			if (covered)
+			{
+				view.Obstacle(24, 8, new RECT(-245, -30, -232, 90), false, false);
+			}
+			view.OwnWindow(reverse ? 1 : 2, true);
+			view.Complete(true);
+			view.Finish(true, time, time);
+		}
+		Stack(60);
+		var plan = view.Layers(screen, 1, 60, null)!;
+		Require(plan.Slices is [{ Window: 2, Area: { Left: -264, Right: -172 } }] && view.Layers(screen, 2, 60, null) == null
+				&& ReferenceEquals(plan, view.Layers(screen, 1, 60, plan)), "只将下层分区的交集提交给上层，稳定时复用同一计划");
+		Require(view.Layers(wallpaper, 1, 60, plan) == null && !ReferenceEquals(plan, view.Layers(screen with { }, 1, 60, plan)),
+				"取景换源不能沿用旧前景，单独取壁纸时不合成分区");
+
+		var area = plan.Slices[0].Area;
+		var layer = new GlassImage(area.Left, area.Top, 1, 1, [0, 0, 150, 150]);
+		var decorated = a with { Overlay = new(plan, area, layer) };
+		var plain = TabPixels(a, 60, 60);
+		var result = TabPixels(decorated, 60, 60);
+		int outside = 4 * (160 * 60 + 36);
+		Require(result[center + 2] > plain[center + 2] + 100 && result[center] < plain[center]
+				&& result.AsSpan(outside, 4).SequenceEqual(plain.AsSpan(outside, 4)), "预乘前景仅在交集内进入真实着色器，保留下方透射色");
+		Stack(61, covered: true);
+		var cut = view.Layers(screen, 1, 61, plan)!;
+		Require(!ReferenceEquals(cut, plan) && cut.Slices.Length == 2 && cut.Slices.All(x => x.Area.Right <= -245 || x.Area.Left >= -232),
+				"上下分区之间插入窗口时切掉被挡部分并作废旧图");
+		Stack(62, reverse: true);
+		Require(view.Layers(screen, 1, 62, plan) == null && view.Layers(screen, 2, 62, null) is { Slices: [{ Window: 1 }] },
+				"交换层级后立即清除旧方向，不产生双向递归");
+
+		GlassLayers? CheckLens(bool behind)
+		{
+			view.Begin(screen, [a with { Backdrop = 17 }, lower]);
+			view.OwnWindow(1, true);
+			view.OwnWindow(behind ? 17 : 2, true);
+			view.OwnWindow(behind ? 2 : 17, true);
+			view.Complete(true);
+			view.Finish(true, 70, 70);
+			return view.Layers(screen, 1, 70, plan);
+		}
+		Require(CheckLens(true) != null && CheckLens(false) == null,
+				"实际前景位于上层玻璃背板之前时不重复折射，位于背板之后才允许合成");
 	}
 }
