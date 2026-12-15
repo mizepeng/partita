@@ -120,6 +120,13 @@ internal static partial class PreviewTests
 			await Until(() => player.NaturalDuration.HasTimeSpan, "MP3 duration");
 			await Until(() => play.IsEnabled && seek.IsEnabled, "MP3 ready");
 			File.AppendAllText(report, $"MP3 ready={play.IsEnabled}, seek={seek.IsEnabled}, duration={player.NaturalDuration}, audio={player.HasAudio}\n");
+			var volume = Get<Slider>("Volume");
+			volume.Value = 68;
+			Check(Math.Abs(player.Volume - .68) < .01, "mp3 volume");
+			Click("Mute");
+			Check(player.Volume == 0, "mp3 mute");
+			Click("Mute");
+			Check(Math.Abs(player.Volume - .68) < .01 && player.IsMuted, "mp3 restore, keep test inaudible");
 			Snapshot("sample-mp3");
 			Check(play.IsEnabled && seek.IsEnabled && Get<TextBlock>("Message").Text.Length != 0, "MP3 controls and title");
 			var playback = (IInvokeProvider)new ButtonAutomationPeer(play).GetPattern(PatternInterface.Invoke)!;
@@ -136,6 +143,10 @@ internal static partial class PreviewTests
 			await Until(() => seek.Value > 4.3, "MP3 resume");
 			File.AppendAllText(report, $"MP3 resumed {seek.Value}\n");
 			Snapshot("sample-mp3-playing");
+			window.Width = 390;
+			await Task.Delay(120);
+			Check(Get<Slider>("Seek").ActualWidth > 45 && volume.ActualWidth >= 50, "narrow playback toolbar");
+			Snapshot("narrow-audio");
 		}
 		await Open(Local("guide.md"));
 		var sections = Get<ListBox>("Sections");
@@ -181,6 +192,8 @@ internal static partial class PreviewTests
 			Check(!IsWindow(acrylic.Handle), "release previous acrylic");
 			await Until(() => window.GlassPresents > 0, "liquid glass presentation");
 			Check(window.Backdrop is GlassBackdrop, "liquid glass native layer");
+			Check(window.Underlay is AcrylicBackdrop live && GetWindow(window.Backdrop!.Handle, GW_HWNDNEXT) == live.Handle, "live underlay behind glass");
+			Check(GetWindowRect(window.Underlay!.Handle).Equals(GetWindowRect(window.Backdrop!.Handle)), "aligned underlay");
 			CheckBackdrop(window.Backdrop!);
 			var count = window.GlassPresents;
 			window.Left += 15;
@@ -189,6 +202,7 @@ internal static partial class PreviewTests
 			CheckBackdrop(window.Backdrop!);
 		}
 		var liquid = window.Backdrop;
+		var underlay = window.Underlay;
 		File.AppendAllText(report, $"glass {window.Backdrop?.GetType().Name} presents={window.GlassPresents}\n");
 		Snapshot("glass");
 		settings.DefaultEffect = BackgroundEffect.Acrylic;
@@ -205,6 +219,13 @@ internal static partial class PreviewTests
 		}
 		Check(Get<Border>("Frame").CornerRadius.TopLeft == 0 && Get<TextBlock>("Body").FontSize >= 18, "appearance");
 		Check(SystemParameters.HighContrast || window.Resources["Ink"] is SolidColorBrush ink && ink.Color.R < 100, "dark text");
+		Check(underlay == null || !IsWindow(underlay.Handle), "live layer released");
+		settings.PreviewFollowsAppearance = false;
+		controller.RefreshAppearance();
+		Check(window.Backdrop == null && window.Underlay == null && window.Resources["Surface"] is SolidColorBrush fill && fill.Color.A == 255, "independent preview");
+		settings.PreviewFollowsAppearance = true;
+		controller.RefreshAppearance();
+		Check(acrylic == null || window.Backdrop is AcrylicBackdrop, "resume appearance");
 		const string py = "# comment\ndef add(value):\n    return value + 42\n";
 		File.WriteAllText(Local("colors.py"), py);
 		var last = window.Backdrop;

@@ -10,8 +10,6 @@ internal static partial class L
 	public static string VersionLabel(string version) => T($"版本 {version}", $"Version {version}");
 
 	// 文件预览
-	public static string PreviewAutoCurrent(string name, string status) => T($"当前：{name}（{status}）", $"Current: {name} ({status})");
-
 	public static string BuiltInPreview => T("格律内置预览", "Partita Preview");
 
 	public static string PreviewIncluded => T("无需安装", "Built in");
@@ -34,6 +32,22 @@ internal static partial class L
 
 	public static string PreviewPulseSetup => T("在 Pulse 的「扩展商店」中选择「从文件安装」，导入 Partita.PulsePreview.pulse-ext，启用后重启 Pulse，再点「重新检测」。预览时保持 Pulse 运行。",
 			"In the Pulse extension store, install Partita.PulsePreview.pulse-ext from file. Enable it, restart Pulse and click Detect again. Keep Pulse running.");
+
+	public static string PulseInstall => T("安装并启用插件", "Install and enable");
+	public static string PulseExport => T("导出插件…", "Export extension…");
+	public static string PulseInstallHint => T("格律已附带预览插件。安装并启用后，请启动或重启 Pulse。", "The extension is included. Start or restart Pulse after installation.");
+	public static string PulseConsent => T("安装并启用格律自带的本地原生扩展？该扩展将在 Pulse 进程内以你的权限运行，接收选中文件的路径。安装后需要重启 Pulse。",
+			"Install and enable the bundled native extension? It runs with your privileges in Pulse and receives selected file paths. Restart Pulse after installation.");
+	public static string PulseInstalled => T("插件已安装，等待连接", "Installed, waiting for Pulse");
+	public static string PulseOff => T("插件已停用", "Extension disabled");
+	public static string PulseDisabled => T("请在 Pulse 扩展商店启用「格律预览」，然后重启 Pulse。", "Enable Partita Preview in Pulse’s extension store and restart Pulse.");
+	public static string PulseRestart => T("请重启 Pulse 后重新检测。", "Restart Pulse, then click Detect again.");
+	public static string PulseStart => T("请启动 Pulse 后重新检测。", "Start Pulse, then click Detect again.");
+	public static string PulseManual => T("无法安全地自动安装。请在 Pulse 中检查现有插件，或导出插件并在扩展商店选择「从文件安装」。",
+			"Check the extension in Pulse or export it and choose Install from file in the Pulse extension store.");
+	public static string PulseFailed => T("操作未完成。请检查扩展目录、文件是否已存在及 Pulse 的签名策略，再重新检测。",
+			"Check the extension folder, existing files and Pulse signature policy, then click Detect again.");
+	public static string PulseExported => T("插件已导出。请在 Pulse 扩展商店选择「从文件安装」。", "Exported. Choose Install from file in the Pulse extension store.");
 
 	public static string PickPreviewProgram => T("选择预览程序", "Choose a preview program");
 
@@ -120,6 +134,8 @@ internal static partial class L
 	public static string GlassPointer => T("高光跟随鼠标", "Highlights follow the pointer");
 	public static string GlassSettings => T("液态玻璃", "Liquid glass");
 	public static string GlassHint => T("折射强度设为负值可反转弯曲方向。仅影响使用液态玻璃的分区。", "Negative refraction reverses the bend. Only affects liquid glass zones.");
+
+	public static string BlurUnavailable => T("检测到动态壁纸，毛玻璃暂不可用。切回静态壁纸后恢复。", "Frosted glass is unavailable while live wallpaper is active.");
 
 	public static string BackgroundEffectHint(Models.BackgroundEffect effect)
 	{

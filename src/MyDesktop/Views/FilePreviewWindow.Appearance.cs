@@ -17,7 +17,6 @@ internal partial class FilePreviewWindow
 	readonly AppSettings _settings;
 	readonly FenceSettings? _zone;
 	readonly FenceManager? _manager;
-	ImageBrush? _wallpaper;
 	bool _highContrast;
 	bool _compact;
 	double _paperRadius;
@@ -41,14 +40,16 @@ internal partial class FilePreviewWindow
 			return;
 		}
 		_highContrast = SystemParameters.HighContrast;
-		var tint = Appearance.ParseColor(_zone?.Color ?? _settings.DefaultColor, SystemTheme.IsDark() ? Colors.Black : Colors.White);
-		double opacity = Math.Clamp(_zone?.Opacity ?? _settings.DefaultOpacity, 0, 1);
-		double radius = Math.Clamp(_settings.CornerRadius, 0, 32);
-		bool border = _zone?.Border ?? _settings.DefaultBorder;
+		bool follow = _settings.PreviewFollowsAppearance;
+		var neutral = SystemTheme.IsDark() ? Color.FromRgb(30, 32, 38) : Color.FromRgb(245, 246, 249);
+		var tint = follow ? Appearance.ParseColor(_zone?.Color ?? _settings.DefaultColor, neutral) : neutral;
+		double opacity = follow ? Math.Clamp(_zone?.Opacity ?? _settings.DefaultOpacity, 0, 1) : 1;
+		double radius = follow ? Math.Clamp(_settings.CornerRadius, 0, 32) : 8;
+		bool border = !follow || (_zone?.Border ?? _settings.DefaultBorder);
 		bool light = Appearance.Luminance(tint) > 0.6 && opacity >= 0.35;
-		var effect = _zone?.Effect ?? _settings.DefaultEffect;
+		var effect = follow ? _zone?.Effect ?? _settings.DefaultEffect : BackgroundEffect.Translucent;
 		bool glass = effect == BackgroundEffect.LiquidGlass;
-		bool transparency = !_highContrast && (glass
+		bool transparency = follow && !_highContrast && (glass
 				? !(_manager?.GlassSuppressed ?? (_settings.GlassQuality.FollowTransparency && !TransparencyEnabled()))
 				: TransparencyEnabled());
 		if (glass && Material.Radius >= 0)
@@ -56,9 +57,6 @@ internal partial class FilePreviewWindow
 			radius = Math.Min(32, Material.Radius);
 		}
 		ConfigureBackdrop(new WindowInteropHelper(this).Handle, effect, transparency, radius);
-		var image = UsesBlur ? _manager?.Wallpaper.Image : null;
-		_wallpaper = image == null ? null : new ImageBrush(image) { ViewboxUnits = BrushMappingMode.Absolute, Stretch = Stretch.Fill };
-		WallpaperLayer.Background = _wallpaper;
 		PositionBackdrop();
 		var baseColor = light ? Color.FromRgb(248, 249, 252) : Color.FromRgb(32, 34, 40);
 		var surface = Mix(baseColor, tint, 0.2 + opacity * 0.52);
@@ -69,21 +67,21 @@ internal partial class FilePreviewWindow
 			surface = Mix(surface, baseColor, ((light ? 0.78 : 0.30) - luminance) / (Appearance.Luminance(baseColor) - luminance));
 		}
 		// 保留可见的材质层，透明度最低时仍给文件名和快捷键提示留出对比度。
-		if (transparency)
+		if (transparency && (_backdrop != null || effect == BackgroundEffect.Translucent))
 		{
 			surface.A = Byte(255 * Math.Max(UsesGlass ? 0.24 : 0.38, opacity));
 		}
 		Background = Brushes.Transparent;
 		SetPalette(tint, surface, light, border);
 		double outer = _backdrop is AcrylicBackdrop ? radius <= 0 ? 0 : radius <= 4 ? 4 : 8 : radius;
-		WallpaperLayer.CornerRadius = SurfaceLayer.CornerRadius = Frame.CornerRadius = new CornerRadius(outer);
+		SurfaceLayer.CornerRadius = Frame.CornerRadius = new CornerRadius(outer);
 		_paperRadius = Math.Min(radius, 16);
 		Resources["GroupRadius"] = new CornerRadius(_paperRadius);
 		Resources["ButtonRadius"] = new CornerRadius(Math.Min(7, _paperRadius));
-		StaffDecoration.SetTitle(Staff, _settings.StaffInTitleBar && !_highContrast);
+		StaffDecoration.SetTitle(Staff, follow && _settings.StaffInTitleBar && !_highContrast);
 		bool desktop = _zone == null;
-		var (_, size) = TextFont.Apply(this, desktop ? _settings.DesktopFontFamily : _settings.FenceFontFamily,
-				desktop ? _settings.DesktopFontSize : _settings.FenceFontSize);
+		var (_, size) = TextFont.Apply(this, !follow ? null : desktop ? _settings.DesktopFontFamily : _settings.FenceFontFamily,
+				!follow ? 13 : desktop ? _settings.DesktopFontSize : _settings.FenceFontSize);
 		FontSize = Math.Clamp(size + 1, 13, 21);
 		FileTitle.FontSize = Message.FontSize = FontSize + 3;
 		Status.FontSize = KeyTip.FontSize = Time.FontSize = FontSize - 1;
@@ -162,7 +160,8 @@ internal partial class FilePreviewWindow
 	}
 
 	// 预览有独立的合成目标，渲染分区使用的同一套液态玻璃着色器。
-	// 只读已有的壁纸图，不订阅分区的屏幕取景，也不让预览参与取景遮挡统计。
+	// 下层实时背景交给系统合成。上层只绘制透明高光、边缘和指针，绝不采样静态壁纸或捕获其他应用。
+	AcrylicBackdrop? _underlay;
 	readonly GlassRenderer _previewGlass = new();
 	NativeBackdrop? _backdrop;
 	bool _glassFailed;
@@ -170,7 +169,8 @@ internal partial class FilePreviewWindow
 	Point? _pointer;
 	double _radius;
 	public bool UsesGlass => _backdrop is GlassBackdrop;
-	public bool UsesBlur { get; private set; }
+	internal NativeBackdrop? Underlay => _underlay;
+	bool _frosted;
 	internal NativeBackdrop? Backdrop => _backdrop;
 	internal long GlassPresents => _previewGlass.Presents;
 
@@ -184,12 +184,12 @@ internal partial class FilePreviewWindow
 			_glassFailed = false;
 		}
 		bool useGlass = glass && enabled && !_glassFailed && _settings.HardwareAcceleration;
-		bool acrylic = effect == BackgroundEffect.Acrylic && enabled;
+		_frosted = effect == BackgroundEffect.Blur;
+		bool acrylic = enabled && (effect == BackgroundEffect.Acrylic || _frosted || glass && !useGlass);
 		_radius = radius;
 		if (_backdrop is GlassBackdrop && !useGlass || _backdrop is AcrylicBackdrop && !acrylic)
 		{
-			_backdrop.Dispose();
-			_backdrop = null;
+			ReleaseBackdrop();
 		}
 		if (hwnd != 0)
 		{
@@ -198,6 +198,8 @@ internal partial class FilePreviewWindow
 				if (useGlass)
 				{
 					_backdrop ??= new GlassBackdrop(_previewGlass, GlassFailed, hwnd);
+					_underlay ??= new AcrylicBackdrop(_backdrop.Handle);
+					_underlay.SetCorner(radius <= 0 ? DWMWCP_DONOTROUND : radius <= 4 ? DWMWCP_ROUNDSMALL : DWMWCP_ROUND);
 				}
 				else if (acrylic)
 				{
@@ -207,16 +209,10 @@ internal partial class FilePreviewWindow
 			}
 			catch (Exception ex)
 			{
-				Log.Warn("无法创建文件预览背景，改用毛玻璃", ex);
-				_backdrop?.Dispose();
-				_backdrop = null;
+				Log.Warn("无法创建文件预览背景，改用纯色", ex);
+				ReleaseBackdrop();
 				_glassFailed = glass;
 			}
-		}
-		UsesBlur = enabled && (effect == BackgroundEffect.Blur || (glass || acrylic) && _backdrop == null && hwnd != 0);
-		if (hwnd != 0)
-		{
-			_manager?.UpdateWallpaperUsage();
 		}
 	}
 
@@ -231,13 +227,14 @@ internal partial class FilePreviewWindow
 
 	void PositionBackdrop()
 	{
-		if (_closed || _placing || _backdrop == null && _wallpaper == null)
+		if (_closed || _placing || _backdrop == null)
 		{
 			return;
 		}
 		if (!IsVisible || WindowState == WindowState.Minimized)
 		{
-			_backdrop?.Hide();
+			_underlay?.Hide();
+			_backdrop.Hide();
 			return;
 		}
 		var hwnd = new WindowInteropHelper(this).Handle;
@@ -253,15 +250,12 @@ internal partial class FilePreviewWindow
 			{
 				return;
 			}
-			if (_wallpaper != null && _manager != null)
-			{
-				_wallpaper.Viewbox = _manager.Wallpaper.ViewboxFor(rect);
-			}
 			if (_backdrop is GlassBackdrop glass)
 			{
 				SubmitGlass(glass, rect);
 			}
-			_backdrop?.Show(rect, 255);
+			_backdrop.Show(rect, _frosted ? Byte(Math.Clamp(_settings.BlurRadius / 10.0, 0.2, 1) * 255) : (byte)255);
+			_underlay?.Show(rect, Byte(120 + Material.Softness * 8));
 		}
 		finally
 		{
@@ -285,7 +279,7 @@ internal partial class FilePreviewWindow
 		var point = _pointer ?? new Point(ActualWidth / 2, ActualHeight / 2);
 		glass.Submit(new GlassFrame(rect.Left, rect.Top, rect.Width, rect.Height, (float)_radius * scale, scale,
 				style.Refraction * 0.01f, style.Softness, style.Dispersion * 0.01f, style.Shine * 0.01f,
-				(float)point.X * scale, (float)point.Y * scale, _pointer.HasValue ? 1 : 0, _manager?.Wallpaper.GlassImages ?? [])
+				(float)point.X * scale, (float)point.Y * scale, _pointer.HasValue ? 1 : 0, [])
 		{
 			Style = style, Quality = _manager?.PreviewQuality ?? _settings.GlassQuality,
 		});
@@ -293,10 +287,10 @@ internal partial class FilePreviewWindow
 
 	void ReleaseBackdrop()
 	{
+		_underlay?.Dispose();
+		_underlay = null;
 		_backdrop?.Dispose();
 		_backdrop = null;
-		UsesBlur = false;
-		_manager?.UpdateWallpaperUsage();
 	}
 
 	void UpdateClip()
@@ -313,9 +307,10 @@ internal partial class FilePreviewWindow
 	{
 		UpdateSidebar();
 		double width = ActualWidth > 0 ? ActualWidth : Width;
-		double needed = Pages.Visibility == Visibility.Visible ? 654 : Playback.Visibility == Visibility.Visible ? 545 : 500;
+		double needed = Pages.Visibility == Visibility.Visible ? 654 : Playback.Visibility == Visibility.Visible ? 640 : 500;
 		needed *= Math.Max(1, FontSize / 14);
 		_compact = width < needed && Tools.Visibility == Visibility.Visible;
+		Volume.Width = width < 450 ? 54 : 76;
 		KeyTip.Visibility = width > needed + 175 || Tools.Visibility != Visibility.Visible && width >= 480 ? Visibility.Visible : Visibility.Collapsed;
 		OpenLabel.Visibility = width < 490 ? Visibility.Collapsed : Visibility.Visible;
 		Grid.SetRow(Tools, _compact ? 1 : 0);

@@ -32,6 +32,7 @@ internal partial class FilePreviewWindow : Window
 	MediaElement? _media;
 	bool _playing;
 	bool _updatingTime;
+	double _lastVolume = 50;
 
 	public event Action<int>? Navigate;
 	public event Action? OpenCurrent;
@@ -75,6 +76,8 @@ internal partial class FilePreviewWindow : Window
 		CanvasArea.PreviewMouseLeftButtonUp += (_, _) => EndPan();
 		CanvasArea.LostMouseCapture += (_, _) => _drag = null;
 		CanvasArea.MouseMove += Pan;
+		Mute.Click += (_, _) => Volume.Value = Volume.Value > 0 ? 0 : _lastVolume;
+		Volume.ValueChanged += (_, _) => UpdateVolume();
 		Play.Click += (_, _) => SetPlaying(!_playing);
 		Seek.ValueChanged += (_, _) =>
 		{
@@ -202,7 +205,9 @@ internal partial class FilePreviewWindow : Window
 			{
 				Seek.Value = media.Position.TotalSeconds;
 			}
-			Time.Text = $"{media.Position:hh\\:mm\\:ss} / {media.NaturalDuration.TimeSpan:hh\\:mm\\:ss}";
+			Time.Text = media.NaturalDuration.TimeSpan.TotalHours >= 1
+					? $"{media.Position:hh\\:mm\\:ss} / {media.NaturalDuration.TimeSpan:hh\\:mm\\:ss}"
+					: $"{media.Position:mm\\:ss} / {media.NaturalDuration.TimeSpan:mm\\:ss}";
 			_updatingTime = false;
 		}
 	}
@@ -352,6 +357,23 @@ internal partial class FilePreviewWindow : Window
 		Notice.Visibility = Visibility.Visible;
 	}
 
+	// 音频和视频共用当前预览窗口的音量，绝不改系统音量。
+	void UpdateVolume()
+	{
+		double value = Volume.Value;
+		if (value > 0)
+		{
+			_lastVolume = value;
+		}
+		Mute.Content = value switch { 0 => "\uE74F", < 34 => "\uE993", < 67 => "\uE994", _ => "\uE995" };
+		Mute.ToolTip = value == 0 ? L.FilePreviewUnmute : L.FilePreviewMute;
+		Volume.ToolTip = $"{L.FilePreviewVolume} {value:0}%";
+		if (_media != null)
+		{
+			_media.Volume = value / 100;
+		}
+	}
+
 	void ShowMedia(FenceItem item, bool audio)
 	{
 		if (Environment.IsPrivilegedProcess)
@@ -365,6 +387,7 @@ internal partial class FilePreviewWindow : Window
 			LoadedBehavior = MediaState.Manual, UnloadedBehavior = MediaState.Close, ScrubbingEnabled = !audio, Stretch = Stretch.Uniform,
 		};
 		_media = media;
+		UpdateVolume();
 		media.MediaFailed += (_, _) =>
 		{
 			if (_media == media)
@@ -637,8 +660,6 @@ internal partial class FilePreviewWindow : Window
 		_worker.Dispose();
 		ClearContent();
 		FileTitle.Text = Counter.Text = Status.Text = KindGlyph.Text = "";
-		WallpaperLayer.Background = null;
-		_wallpaper = null;
 		_item = null;
 		_valid = null;
 		base.OnClosed(e);

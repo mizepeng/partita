@@ -74,11 +74,13 @@ internal partial class SettingsWindow : Window
 		};
 		OverlaySettings.Bind(manager);
 		manager.Glass.StatusChanged += UpdateGlassStatus;
-		manager.Wallpaper.Changed += UpdateGlassStatus;
+		manager.Wallpaper.Changed += UpdateBlurControls;
+		BackgroundBox.DropDownOpened += (_, _) => UpdateBlurControls();
+		BackgroundBox.IsVisibleChanged += (_, _) => { if (BackgroundBox.IsVisible) UpdateBlurControls(); };
 		Closed += (_, _) =>
 		{
 			manager.Glass.StatusChanged -= UpdateGlassStatus;
-			manager.Wallpaper.Changed -= UpdateGlassStatus;
+			manager.Wallpaper.Changed -= UpdateBlurControls;
 		};
 		UpdateGlassStatus();
 		LoadValues();
@@ -199,7 +201,7 @@ internal partial class SettingsWindow : Window
 		StaffInTitleBarBox.IsChecked = Settings.StaffInTitleBar;
 		BarLinesBetweenTabsBox.IsChecked = Settings.BarLinesBetweenTabs;
 		StaffBehindIconsBox.IsChecked = Settings.StaffBehindIcons;
-		BackgroundBox.ItemsSource = BackgroundChoices.Select(b => b.DisplayName()).ToList();
+		BackgroundBox.ItemsSource = BackgroundChoices.Select(b => new ComboBoxItem { Content = b.DisplayName() }).ToList();
 		BackgroundBox.SelectedIndex = Array.IndexOf(BackgroundChoices, Settings.DefaultEffect);
 		BorderBox.IsChecked = Settings.DefaultBorder;
 		LoadFonts();
@@ -273,7 +275,8 @@ internal partial class SettingsWindow : Window
 		bool prevLoading = _loading;
 		_loading = true;
 		PreviewNoneRadio.IsChecked = Settings.PreviewTool == PreviewProvider.None;
-		PreviewAutoRadio.IsChecked = Settings.PreviewTool == PreviewProvider.Auto;
+		PreviewFollowBox.IsChecked = Settings.PreviewFollowsAppearance;
+		PreviewFollowBox.Visibility = Settings.PreviewTool == PreviewProvider.BuiltIn ? Visibility.Visible : Visibility.Collapsed;
 		PreviewBuiltInRadio.IsChecked = Settings.PreviewTool == PreviewProvider.BuiltIn;
 		PreviewQuickLookRadio.IsChecked = Settings.PreviewTool == PreviewProvider.QuickLook;
 		PreviewPeekRadio.IsChecked = Settings.PreviewTool == PreviewProvider.PowerToysPeek;
@@ -289,20 +292,73 @@ internal partial class SettingsWindow : Window
 
 	void ApplyPreviewToolStates(IReadOnlyList<DetectedPreviewTool> detected)
 	{
-		var auto = FilePreview.ResolveAuto(detected);
-		PreviewAutoStatus.Text = auto != null ? L.PreviewAutoCurrent(auto.Name, auto.StatusText) : L.PreviewAutoCurrent(L.BuiltInPreview, L.PreviewIncluded);
 		ApplyToolRadioState(PreviewQuickLookRadio, PreviewQuickLookStatus, detected.First(t => t.Provider == PreviewProvider.QuickLook), PreviewProvider.QuickLook);
 		ApplyToolRadioState(PreviewPeekRadio, PreviewPeekStatus, detected.First(t => t.Provider == PreviewProvider.PowerToysPeek), PreviewProvider.PowerToysPeek);
 		ApplyToolRadioState(PreviewSeerRadio, PreviewSeerStatus, detected.First(t => t.Provider == PreviewProvider.Seer), PreviewProvider.Seer);
 		var pulse = detected.First(t => t.Provider == PreviewProvider.Pulse);
 		ApplyToolRadioState(PreviewPulseRadio, PreviewPulseStatus, pulse, PreviewProvider.Pulse);
+		_pulseTool = pulse;
 		PreviewPulseHint.Text = pulse.SetupHint ?? string.Empty;
 		UpdatePulseHint();
 	}
 
+	DetectedPreviewTool? _pulseTool;
+
 	void UpdatePulseHint()
 	{
-		PreviewPulseHint.Visibility = Settings.PreviewTool == PreviewProvider.Pulse && PreviewPulseHint.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+		bool show = Settings.PreviewTool == PreviewProvider.Pulse && PreviewPulseHint.Text.Length > 0;
+		PreviewPulsePanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+		InstallPulse.Visibility = _pulseTool?.Extension == PulseExtensionState.Installable ? Visibility.Visible : Visibility.Collapsed;
+		ExportPulse.Visibility = PulseExtension.Available && _pulseTool?.Extension is PulseExtensionState.Installable or PulseExtensionState.Manual
+				? Visibility.Visible : Visibility.Collapsed;
+	}
+
+	async void InstallPulse_Click(object sender, RoutedEventArgs e)
+	{
+		if (Settings.PreviewTool != PreviewProvider.Pulse || _pulseTool is not { Extension: PulseExtensionState.Installable, ExePath: string exe }
+				|| MessageDialog.Show(L.PreviewPulse, L.PulseConsent, L.PulseInstall, L.Cancel) != 0)
+		{
+			return;
+		}
+		InstallPulse.IsEnabled = false;
+		try
+		{
+			await Task.Run(() => PulseExtension.Install(exe));
+		}
+		catch (Exception ex)
+		{
+			Log.Warn("Pulse 插件安装失败", ex);
+			if (IsLoaded)
+			{
+				MessageDialog.Show(L.PreviewPulse, L.PulseFailed, L.Ok);
+			}
+		}
+		finally
+		{
+			if (IsLoaded)
+			{
+				InstallPulse.IsEnabled = true;
+				await RefreshPreviewToolsAsync();
+			}
+		}
+	}
+
+	void ExportPulse_Click(object sender, RoutedEventArgs e)
+	{
+		var dialog = new SaveFileDialog { FileName = PulseExtension.FileName, DefaultExt = ".pulse-ext", Title = L.PulseExport };
+		if (dialog.ShowDialog(this) == true)
+		{
+			try
+			{
+				PulseExtension.Export(dialog.FileName);
+				MessageDialog.Show(L.PreviewPulse, L.PulseExported, L.Ok);
+			}
+			catch (Exception ex)
+			{
+				Log.Warn("Pulse 插件导出失败", ex);
+				MessageDialog.Show(L.PreviewPulse, L.PulseFailed, L.Ok);
+			}
+		}
 	}
 
 	void ApplyToolRadioState(RadioButton radio, TextBlock status, DetectedPreviewTool tool, PreviewProvider provider)
@@ -311,6 +367,13 @@ internal partial class SettingsWindow : Window
 		bool enabled = tool.Installed || Settings.PreviewTool == provider;
 		radio.IsEnabled = enabled;
 		radio.Opacity = enabled ? 1 : 0.5;
+	}
+
+	void PreviewFollow_Click(object sender, RoutedEventArgs e)
+	{
+		Settings.PreviewFollowsAppearance = PreviewFollowBox.IsChecked == true;
+		_manager.Preview.RefreshAppearance();
+		_manager.SaveSoon();
 	}
 
 	void PreviewTool_Click(object sender, RoutedEventArgs e)
@@ -322,7 +385,6 @@ internal partial class SettingsWindow : Window
 		Settings.PreviewTool = sender switch
 		{
 			_ when ReferenceEquals(sender, PreviewNoneRadio) => PreviewProvider.None,
-			_ when ReferenceEquals(sender, PreviewAutoRadio) => PreviewProvider.Auto,
 			_ when ReferenceEquals(sender, PreviewBuiltInRadio) => PreviewProvider.BuiltIn,
 			_ when ReferenceEquals(sender, PreviewQuickLookRadio) => PreviewProvider.QuickLook,
 			_ when ReferenceEquals(sender, PreviewPeekRadio) => PreviewProvider.PowerToysPeek,
@@ -332,6 +394,7 @@ internal partial class SettingsWindow : Window
 			_ => Settings.PreviewTool,
 		};
 		PreviewCustomPanel.Visibility = Settings.PreviewTool == PreviewProvider.Custom ? Visibility.Visible : Visibility.Collapsed;
+		PreviewFollowBox.Visibility = Settings.PreviewTool == PreviewProvider.BuiltIn ? Visibility.Visible : Visibility.Collapsed;
 		UpdatePulseHint();
 		_manager.ApplyMouseHookSettings();
 		_manager.SaveSoon();
@@ -1280,7 +1343,16 @@ internal partial class SettingsWindow : Window
 		{
 			return;
 		}
-		Settings.DefaultEffect = BackgroundChoices[BackgroundBox.SelectedIndex];
+		var effect = BackgroundChoices[BackgroundBox.SelectedIndex];
+		if (effect == BackgroundEffect.Blur && WallpaperBlur.HasLiveWallpaper())
+		{
+			_loading = true;
+			BackgroundBox.SelectedIndex = Array.IndexOf(BackgroundChoices, Settings.DefaultEffect);
+			_loading = false;
+			UpdateBlurControls();
+			return;
+		}
+		Settings.DefaultEffect = effect;
 		UpdateBlurControls();
 		_manager.RefreshAllAppearance();
 		_manager.SaveSoon();
@@ -1305,7 +1377,16 @@ internal partial class SettingsWindow : Window
 				? Visibility.Visible : Visibility.Collapsed;
 		GlassCard.IsEnabled = Settings.HardwareAcceleration;
 		UpdateGlassStatus();
-		BackgroundHint.Text = L.BackgroundEffectHint(Settings.DefaultEffect);
+		bool live = WallpaperBlur.HasLiveWallpaper();
+		int blur = Array.IndexOf(BackgroundChoices, BackgroundEffect.Blur);
+		if (BackgroundBox.Items.Count > blur && BackgroundBox.Items[blur] is ComboBoxItem choice)
+		{
+			choice.IsEnabled = WallpaperBlur.CanSelect(BackgroundEffect.Blur, live);
+			choice.ToolTip = live ? L.BlurUnavailable : null;
+			ToolTipService.SetShowOnDisabled(choice, true);
+		}
+		string hint = L.BackgroundEffectHint(Settings.DefaultEffect);
+		BackgroundHint.Text = !live ? hint : Settings.DefaultEffect == BackgroundEffect.Blur ? L.BlurUnavailable : hint + "\n" + L.BlurUnavailable;
 		bool acrylic = Settings.DefaultEffect == BackgroundEffect.Acrylic;
 		RadiusSliderPanel.Visibility = acrylic ? Visibility.Collapsed : Visibility.Visible;
 		RadiusChoicePanel.Visibility = acrylic ? Visibility.Visible : Visibility.Collapsed;
@@ -1313,7 +1394,7 @@ internal partial class SettingsWindow : Window
 		_loading = true;
 		RadiusChoiceBox.SelectedIndex = Settings.CornerRadius <= 0 ? 0 : Settings.CornerRadius <= 4 ? 1 : 2;
 		_loading = loading;
-		BlurRadiusCard.IsEnabled = Settings.DefaultEffect == BackgroundEffect.Blur;
+		BlurRadiusCard.IsEnabled = !live && Settings.DefaultEffect == BackgroundEffect.Blur;
 		BlurRadiusHint.Visibility = acrylic ? Visibility.Visible : Visibility.Collapsed;
 	}
 
@@ -1472,6 +1553,7 @@ internal partial class SettingsWindow : Window
 				Settings.PeekHotkey = defaults.PeekHotkey;
 				Settings.PeekShowSearch = defaults.PeekShowSearch;
 				Settings.PreviewTool = defaults.PreviewTool;
+				Settings.PreviewFollowsAppearance = defaults.PreviewFollowsAppearance;
 				Settings.CustomPreviewPath = defaults.CustomPreviewPath;
 				Settings.CustomPreviewArgs = defaults.CustomPreviewArgs;
 				_manager.ApplyMouseHookSettings();

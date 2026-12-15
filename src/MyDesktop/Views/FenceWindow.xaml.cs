@@ -4627,8 +4627,10 @@ internal partial class FenceWindow : Window
 			}, Checked: Model.Opacity == null, Radio: true),
 		]));
 
+		bool hasLiveWallpaper = WallpaperBlur.HasLiveWallpaper();
 		var effects = Enum.GetValues<BackgroundEffect>()
-				.Select(effect => new ExtraMenuItem(effect.DisplayName(), () => SetBackground(effect), Checked: Model.Effect == effect, Radio: true))
+				.Select(effect => new ExtraMenuItem(effect.DisplayName(), () => SetBackground(effect), Checked: Model.Effect == effect,
+						Radio: true, Enabled: WallpaperBlur.CanSelect(effect, hasLiveWallpaper)))
 				.ToList();
 		effects.Add(separator);
 		effects.Add(new(L.MenuFollowGlobal, () => SetBackground(null), Checked: Model.Effect == null, Radio: true));
@@ -4640,7 +4642,7 @@ internal partial class FenceWindow : Window
 			{
 				appearance.Add(new(L.GlassStop, () => _manager.Glass.Select(null)));
 			}
-			else if (UsesGlass && WallpaperBlur.HasLiveWallpaper())
+			else if (UsesGlass && hasLiveWallpaper)
 			{
 				appearance.Add(new(_manager.Glass.CaptureFailure != null ? L.GlassChooseSource : L.GlassConnect,
 						() => GlassStudio.OfferWallpaper(_manager, this, null, true)));
@@ -4960,6 +4962,10 @@ internal partial class FenceWindow : Window
 
 	void SetBackground(BackgroundEffect? background)
 	{
+		if (background == BackgroundEffect.Blur && WallpaperBlur.HasLiveWallpaper())
+		{
+			return;
+		}
 		Model.Effect = background;
 		ApplyAppearance();
 		_manager.UpdateWallpaperUsage();

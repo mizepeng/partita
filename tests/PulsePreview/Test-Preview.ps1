@@ -71,7 +71,7 @@ try {
 	if ((Read-PreviewHostLine) -ne 'ready') { throw "模拟宿主启动或输入校验失败 $($mock.ExitCode)" }
 	$detected = $preview::DetectAll($true)
 	$pulse = $detected | Where-Object { $_.Provider -eq 'Pulse' }
-	if (!$pulse.Installed -or !$pulse.Running -or $pulse.SetupHint -or $preview::ResolveAuto($detected).Provider -eq 'Pulse') { throw '插件检测或自动选择错误' }
+	if (!$pulse.Installed -or !$pulse.Running -or $pulse.SetupHint) { throw '插件检测错误' }
 	$preview::ConfigureHook($settings.PreviewTool, $null)
 	if (!$preview::ResolveForPreview($settings.PreviewTool)) { throw '已连接插件未就绪' }
 	Start-Sleep -Milliseconds 2200
@@ -93,7 +93,7 @@ try {
 	$preview::ConfigureHook('None', $null)
 	$after = $preview::DetectAll($false) | Where-Object { $_.Provider -eq 'Pulse' }
 	if ($after.Installed -ne $before.Installed -or $after.SetupHint -ne $before.SetupHint) { throw '插件退出后未恢复原来的安装状态' }
-	Write-Output '通过：扩展包、SDK 版本、输入校验、宿主拒绝、插件启停、自动选择、选区过滤、中文及空格路径、连续切换、文件夹和自定义程序。'
+	Write-Output '通过：扩展包、SDK 版本、输入校验、宿主拒绝、插件启停、选区过滤、中文及空格路径、连续切换、文件夹和自定义程序。'
 } finally {
 	$mock.Dispose()
 }

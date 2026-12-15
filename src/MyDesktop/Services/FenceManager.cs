@@ -2584,7 +2584,7 @@ internal sealed class FenceManager
 	{
 		if (!_shutdown)
 		{
-			Wallpaper.SetUsage(Preview.UsesBlur || _windows.Any(w => w.UsesBlur), Preview.UsesGlass || _windows.Any(w => w.UsesGlass));
+			Wallpaper.SetUsage(_windows.Any(w => w.UsesBlur), _windows.Any(w => w.UsesGlass));
 		}
 	}
 

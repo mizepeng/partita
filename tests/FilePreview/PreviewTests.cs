@@ -82,6 +82,7 @@ internal static partial class PreviewTests
 			try
 			{
 				Settings();
+				PulseInstallTest(report);
 				File.AppendAllText(report, "settings OK\n");
 				await Files(report);
 				await WindowTest(report);
@@ -117,13 +118,78 @@ internal static partial class PreviewTests
 
 	static string Local(string file) => Path.Combine(_root, file);
 
+	static void PulseInstallTest(string report)
+	{
+		// 仅操作隔离验证目录。真实 Pulse 配置不作为测试输入或输出。
+		if (!PulseExtension.Available)
+		{
+			Check(Environment.GetEnvironmentVariable("BundlePulsePreview") != "true", "requested embedded Pulse extension");
+			return;
+		}
+		string root = Local("extensions");
+		Check(PulseExtension.InspectStore(root) == PulseExtensionState.Installable && !Directory.Exists(root), "read-only missing store");
+		PulseExtension.Export(Local(PulseExtension.FileName));
+		using var zip = ZipFile.OpenRead(Local(PulseExtension.FileName));
+		Check(zip.Entries.Count == 3 && zip.GetEntry("Partita.PulsePreview.dll") != null, "embedded extension export");
+		PulseExtension.InstallFresh(root);
+		Check(PulseExtension.InspectStore(root) == PulseExtensionState.Enabled, "install and enable bundled extension");
+		string registry = Path.Combine(root, "registry.json");
+		string initial = File.ReadAllText(registry);
+		bool blocked = false;
+		try
+		{
+			PulseExtension.InstallFresh(root);
+		}
+		catch (InvalidOperationException)
+		{
+			blocked = true;
+		}
+		Check(blocked && File.ReadAllText(registry) == initial, "never overwrite a registered extension");
+
+		string policy = Local("signed-only");
+		Directory.CreateDirectory(policy);
+		File.WriteAllText(Path.Combine(policy, "signature-policy.json"), "{}");
+		Check(PulseExtension.InspectStore(policy) == PulseExtensionState.Manual, "respect signature policy");
+		string busy = Local("busy");
+		Directory.CreateDirectory(busy);
+		using (var gate = File.Open(Path.Combine(busy, ".registry.lock"), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.ReadWrite))
+		{
+			gate.Lock(0, 1);
+			blocked = false;
+			try
+			{
+				PulseExtension.InstallFresh(busy);
+			}
+			catch (IOException)
+			{
+				blocked = true;
+			}
+			Check(blocked && !File.Exists(Path.Combine(busy, "registry.json")), "honor Pulse store lock");
+		}
+		string other = Local("another-store");
+		Directory.CreateDirectory(other);
+		string path = Path.Combine(other, "registry.json");
+		string existing = "{\"id\":\"other.tool\",\"name\":\"Other\",\"enabled\":false,\"activeRevision\":\"" + new string('a', 64) + "\"}";
+		File.WriteAllText(path, "{\"formatVersion\":1,\"packages\":[" + existing + "]}");
+		PulseExtension.InstallFresh(other);
+		using var json = JsonDocument.Parse(File.ReadAllBytes(path));
+		var packages = json.RootElement.GetProperty("packages");
+		Check(packages.GetArrayLength() == 2 && packages[0].GetRawText() == existing, "preserve other extensions");
+		File.WriteAllText(path, File.ReadAllText(path).Replace("\"enabled\":true", "\"enabled\":false"));
+		Check(PulseExtension.InspectStore(other) == PulseExtensionState.Disabled, "distinguish disabled extension");
+		File.WriteAllText(path, File.ReadAllText(path).Replace(packages[1].GetProperty("activeRevision").GetString()!, new string('b', 64)));
+		Check(PulseExtension.InspectStore(other) == PulseExtensionState.Manual, "do not replace another revision");
+		File.AppendAllText(report, $"Pulse bundled install OK {root}\n");
+	}
+
 	static void Settings()
 	{
 		string config = Local("sample.json");
 		var options = new (string, PreviewProvider)[]
 		{
 			("6", PreviewProvider.Pulse), ("\"Pulse\"", PreviewProvider.Pulse), ("\"pulse\"", PreviewProvider.Pulse),
-			("7", PreviewProvider.BuiltIn), ("0", PreviewProvider.None), ("1", PreviewProvider.Auto), ("2", PreviewProvider.QuickLook), ("3", PreviewProvider.PowerToysPeek),
+			("\"Auto\"", PreviewProvider.BuiltIn), ("7", PreviewProvider.BuiltIn),
+			("0", PreviewProvider.None), ("1", PreviewProvider.BuiltIn), ("2", PreviewProvider.QuickLook), ("3", PreviewProvider.PowerToysPeek),
 			("4", PreviewProvider.Seer), ("5", PreviewProvider.Custom), ("99", PreviewProvider.None), ("\"Later\"", PreviewProvider.None),
 			("\"None\",\"UseBuiltInPreview\":true", PreviewProvider.BuiltIn), ("\"None\",\"UsePulsePreview\":true", PreviewProvider.Pulse),
 		};
@@ -140,11 +206,12 @@ internal static partial class PreviewTests
 		}
 		Check(FilePreview.BuildCustomArgs("--test \"{path}\"", @"C:\a b\文件.txt") == "--test \"C:\\a b\\文件.txt\"", "custom quote");
 		Check(FilePreview.BuildCustomArgs("--test", @"C:\目录\") == "--test \"C:\\目录\\\\\"", "custom trailing slash");
-		var peek = new DetectedPreviewTool(PreviewProvider.PowerToysPeek, "Peek", true, false, "", "");
-		var seer = new DetectedPreviewTool(PreviewProvider.Seer, "Seer", true, true, "", "");
-		var quick = new DetectedPreviewTool(PreviewProvider.QuickLook, "QuickLook", true, true, "", "");
-		Check(FilePreview.ResolveAuto([peek, seer, quick]) == quick && FilePreview.ResolveAuto([peek, seer]) == seer, "auto order");
-		Check(FilePreview.ResolveAuto([peek, quick with { Running = false }]) == peek && FilePreview.ResolveAuto([]) == null, "auto fallback");
+		Check(!WallpaperBlur.CanSelect(BackgroundEffect.Blur, true) && WallpaperBlur.CanSelect(BackgroundEffect.Blur, false), "live wallpaper disables blur");
+		Check(WallpaperBlur.CanSelect(BackgroundEffect.LiquidGlass, true) && WallpaperBlur.CanSelect(BackgroundEffect.Acrylic, true), "live wallpaper retains effects");
+		Check(new AppSettings().PreviewTool == PreviewProvider.BuiltIn, "built-in default");
+		var plain = new AppSettings { PreviewFollowsAppearance = false };
+		SettingsStore.SaveTo(plain, config);
+		Check(!SettingsStore.ReadFrom(config).PreviewFollowsAppearance, "appearance preference");
 		FilePreview.ConfigureHook(PreviewProvider.BuiltIn);
 		Check(FilePreview.CanPreviewFromHook(), "first key");
 		FilePreview.ConfigureHook(PreviewProvider.None);
@@ -453,7 +520,7 @@ internal static partial class PreviewTests
 		}
 		File.AppendAllText(report, $"zone {watch.ElapsedMilliseconds}ms {body.Text.Length}\n");
 		Check(body.Text.Contains("格律") && list.SelectedItem == test, "zone content");
-		Check(preview.Backdrop == null && !preview.UsesBlur, "zone overrides global material");
+		Check(preview.Backdrop == null && preview.Underlay == null, "zone overrides global material");
 		Check(SystemParameters.HighContrast || preview.Resources["Ink"] is SolidColorBrush ink && ink.Color.R < 90, "use zone appearance");
 		model.PasswordLocked = true;
 		await Task.Delay(350);
@@ -554,6 +621,13 @@ internal static partial class PreviewTests
 			window = Application.Current.Windows.OfType<FilePreviewWindow>().Single();
 			await WaitFor(() => Find<Button>("Play").IsEnabled && Find<Button>("Play").IsVisible, name);
 			Check(Find<Button>("Play").IsEnabled && Find<Button>("Play").IsVisible, "media loaded " + name);
+			var media = Find<Grid>("PlayerHost").Children.OfType<MediaElement>().Single();
+			Find<Slider>("Volume").Value = 24;
+			Check(Math.Abs(media.Volume - 0.24) < 0.01, "volume " + name);
+			Find<Button>("Mute").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+			Check(media.Volume == 0, "mute " + name);
+			Find<Button>("Mute").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+			Check(Math.Abs(media.Volume - 0.24) < 0.01, "unmute " + name);
 			Find<Button>("Play").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 			await Task.Delay(500);
 			File.AppendAllText(report, $"playback {name} {Find<Slider>("Seek").Value}\n");

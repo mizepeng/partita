@@ -37,7 +37,7 @@ public enum OverlayMode
 public enum PreviewProvider
 {
 	None = 0,
-	Auto = 1,
+	// 旧版自动选择的编号 1 只用于迁移。
 	QuickLook = 2,
 	PowerToysPeek = 3,
 	Seer = 4,
@@ -592,7 +592,7 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 	public double FenceRelockSeconds { get; set; } = 3;
 
 	/// <summary>
-	/// 空格预览文件时只使用一种工具。自动模式优先第三方，其次使用内置预览。
+	/// 空格预览默认用格律内置预览，第三方工具需要手动选择。
 	/// </summary>
 	[JsonIgnore]
 	public PreviewProvider PreviewTool
@@ -607,7 +607,9 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 		}
 	}
 
-	PreviewProvider _previewTool = PreviewProvider.Auto;
+	public bool PreviewFollowsAppearance { get; set; } = true;
+
+	PreviewProvider _previewTool = PreviewProvider.BuiltIn;
 	bool _useBuiltInPreview;
 	bool _usePulsePreview;
 

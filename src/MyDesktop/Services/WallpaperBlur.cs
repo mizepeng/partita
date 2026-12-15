@@ -264,6 +264,9 @@ internal sealed class WallpaperBlur
 	/// </summary>
 	internal static bool HasLiveWallpaper() => WallpaperWindows().Count != 0;
 
+	// 动态壁纸没有可用于毛玻璃的静态底图。只限制新的选择，不改写用户已有设置。
+	internal static bool CanSelect(Models.BackgroundEffect effect, bool live) => effect != Models.BackgroundEffect.Blur || !live;
+
 	internal static List<nint> WallpaperWindows()
 	{
 		var found = new List<nint>();
