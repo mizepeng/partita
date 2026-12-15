@@ -338,6 +338,15 @@
 				<StackPanel x:Name="FencesPage" Visibility="Collapsed">
 					<TextBlock Style="{StaticResource PageTitle}" Text="{x:Static core:L.PageZones}" />
 
+					<Border Style="{StaticResource Card}">
+						<CheckBox x:Name="RaiseFenceOnClickBox" Click="Setting_Changed">
+							<StackPanel>
+								<TextBlock Text="{x:Static core:L.RaiseFenceOnClickLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.RaiseFenceOnClickHint}" />
+							</StackPanel>
+						</CheckBox>
+					</Border>
+
 					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionIcons}" />
 					<Border Style="{StaticResource Card}">
 						<CheckBox x:Name="FenceSingleClickOpenBox" Click="Setting_Changed">

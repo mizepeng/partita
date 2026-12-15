@@ -14,6 +14,8 @@ internal sealed class ClickToRename
 	TextBlock? _name;
 	FenceItem? _pending;
 
+	public bool IsPending => _pending != null;
+
 	/// <param name="beginRename">开始改名。</param>
 	/// <param name="canStart">计时结束时还能不能开始改名：所在窗口仍在前台、这个图标仍是唯一选中的。</param>
 	public ClickToRename(Action<FenceItem> beginRename, Func<FenceItem, bool> canStart)
