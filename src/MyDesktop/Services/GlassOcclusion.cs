@@ -144,12 +144,13 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 			if (zone == null)
 			{
 				zone = new Zone { Held = true };
-				// 只在同组、同一原生背景和同一采样区交接时继承等待状态。新前景仍要重新检查层级。
+				// 同组、同一背景交接时允许展开区域继续增长。只保留原范围内的有效像素，
+				// 新增部分由 GlassTiles 等待新帧，移动到别处或更换背景仍按新分区处理。
 				if (f.Backdrop != 0 && f.TabWindows != null)
 				{
 					foreach (var handle in f.TabWindows)
 					{
-						if (_reuse.TryGetValue(handle, out var old) && old.Backdrop == f.Backdrop && old.Area.Equals(area))
+						if (_reuse.TryGetValue(handle, out var old) && old.Backdrop == f.Backdrop && Intersect(old.Area, area).Equals(old.Area))
 						{
 							zone.Tiles = old.Tiles;
 							zone.Held = old.Held;

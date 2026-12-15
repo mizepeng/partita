@@ -541,7 +541,8 @@ internal partial class GlassStudio : Window
 	void ClickPreview(object sender, MouseButtonEventArgs e)
 	{
 		PointPreview(sender, e);
-		_clicks = _clicks.Press(_point, Stopwatch.GetTimestamp());
+		var style = Compare.IsChecked == true ? _original : _style;
+		_clicks = _clicks.Press(_point, Stopwatch.GetTimestamp(), style, _quality.Motion, 2);
 	}
 
 	void ChangeScene(object sender, SelectionChangedEventArgs e)

@@ -266,6 +266,22 @@ internal static class DesktopHost
 		RestackExpanded(added ? fence : IntPtr.Zero);
 	}
 
+	/// <summary>
+	/// 同组悬停展开的两个标签换手时，背景窗口本身留在原位。先交换置顶登记，
+	/// 旧标签隐藏时就只会把空闲背景带回桌面层，正在显示的玻璃不会被降层。
+	/// </summary>
+	public static bool TryExchangeExpandedBackdrops(IntPtr from, IntPtr to, IntPtr visible, IntPtr spare)
+	{
+		if (visible == IntPtr.Zero || spare == IntPtr.Zero || visible == spare || !_expanded.Contains(from) || !_expanded.Contains(to)
+				|| _expandedBackdrop.GetValueOrDefault(from) != visible || _expandedBackdrop.GetValueOrDefault(to) != spare)
+		{
+			return false;
+		}
+		_expandedBackdrop[from] = spare;
+		_expandedBackdrop[to] = visible;
+		return true;
+	}
+
 	static bool IsTopmost(IntPtr hwnd) => hwnd != IntPtr.Zero && IsWindow(hwnd)
 			&& (GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0;
 

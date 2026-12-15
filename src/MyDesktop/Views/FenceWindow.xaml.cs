@@ -99,6 +99,12 @@ internal partial class FenceWindow : Window
 	const double DetailsSizeWidth = 80;
 	// 卷起、展开动画的裁剪区域，没在播时为 null
 	RectangleGeometry? _rollClip;
+	// 展开过程中切换标签时，裁剪动画和完成通知一起交给新窗口。收起动画仍由原窗口收尾。
+	sealed class Expansion(FenceWindow window)
+	{
+		public FenceWindow Window = window;
+	}
+	Expansion? _expansion;
 	// 卷起、展开要挪窗口左上角时顶替显示的截图（见 MoveBehindStandIn）
 	StandInWindow? _standIn;
 	static readonly Duration RollDuration = TimeSpan.FromMilliseconds(180);
@@ -1476,11 +1482,13 @@ internal partial class FenceWindow : Window
 		{
 			EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
 		};
+		var expansion = _expansion = completed == null ? new Expansion(this) : null;
 		// 结束事件在渲染过程中触发，收尾（可能要缩小窗口）挪到之后再做；在那之前裁剪停在终点，画面不变
 		animation.Completed += (_, _) => Dispatcher.BeginInvoke(() =>
 		{
 			// 已被新的动画或直接摆放接替
-			if (_rollClip != clip)
+			var owner = expansion?.Window ?? this;
+			if (owner._rollClip != clip)
 			{
 				return;
 			}
@@ -1490,7 +1498,7 @@ internal partial class FenceWindow : Window
 			}
 			else
 			{
-				ClearRollClip();
+				owner.ClearRollClip();
 			}
 		});
 		clip.BeginAnimation(RectangleGeometry.RectProperty, animation);
@@ -1509,6 +1517,7 @@ internal partial class FenceWindow : Window
 
 	void ClearRollClip()
 	{
+		_expansion = null;
 		_rollClip = null;
 		((UIElement)Content).Clip = null;
 		CompositionTarget.Rendering -= OnRollFrame;
@@ -2153,11 +2162,34 @@ internal partial class FenceWindow : Window
 	public void TakeOverFrom(FenceWindow current)
 	{
 		bool reuse = _deferTabGlass && IsVisible && CanShareTabGlass(current);
+		if (reuse && _tempExpanded)
+		{
+			reuse = DesktopHost.TryExchangeExpandedBackdrops(current.Handle, Handle, current.BackdropHandle, BackdropHandle);
+		}
+		if (!reuse && _deferTabGlass)
+		{
+			// 等待排版期间若展开状态或置顶登记已变化，在解除遮蔽前补齐原先延迟的背景。
+			_deferTabGlass = false;
+			UpdateBackdrop();
+		}
 		if (!reuse)
 		{
 			DwmFlush();
 		}
 		BeginTabTransition(current);
+		var opening = reuse ? current._expansion : null;
+		if (opening != null)
+		{
+			// 继续使用原来的动画时钟和裁剪位置，避免展开途中跳到全高再重新取景。
+			_expansion = opening;
+			opening.Window = this;
+			current._expansion = null;
+			_rollClip = current._rollClip;
+			current._rollClip = null;
+			((UIElement)Content).Clip = _rollClip;
+			CompositionTarget.Rendering -= current.OnRollFrame;
+			CompositionTarget.Rendering += OnRollFrame;
+		}
 		// 先让新前景可见再提交新句柄，避免渲染线程读到仍被 DWM 隐藏的取景目标。
 		SetCloaked(false);
 		_deferTabGlass = false;
@@ -2171,6 +2203,10 @@ internal partial class FenceWindow : Window
 			RefreshGlass();
 		}
 		current.SetCloaked(true);
+		if (opening != null)
+		{
+			((UIElement)current.Content).Clip = null;
+		}
 	}
 
 	/// <summary>

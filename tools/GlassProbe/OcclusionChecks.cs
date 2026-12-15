@@ -177,5 +177,46 @@ internal sealed unsafe partial class GlassDevice
 				"标签交接仍检查遮挡并保留旧帧隔离");
 		Require(Switch(next, 25, 25).Active == 1 && Switch(tab with { Left = tab.Left + 2 }, 26, 25).Waiting == 1,
 				"换到不同位置的标签不继承先前取景区的画面");
+
+		view.Reset();
+		// 用与真实取景相同的采样和绘制路径对照交接前后的像素，不读取任何外部画面。
+		byte[] TabPixels(GlassFrame active, byte level, long timestamp)
+		{
+			var source = frame with { Pixels = new byte[frame.Pixels.Length] };
+			for (int i = 0; i < source.Pixels.Length; i += 4)
+			{
+				source.Pixels[i] = level;
+				source.Pixels[i + 3] = 255;
+			}
+			gpu.UseLive(source, gpu.Texture(source), false, true);
+			try
+			{
+				return gpu.SyntheticPixels(active with { SuppressLive = !view.Allows(active.Fence, timestamp), LiveAreas = view.Regions(active.Fence) });
+			}
+			finally
+			{
+				gpu.UseLive(null, 0, false);
+			}
+		}
+		Switch(tab, 36, 36);
+		var oldPixels = TabPixels(tab, 80, 36);
+		Switch(next, 37, 36);
+		Require(oldPixels.SequenceEqual(TabPixels(next, 80, 36)) && oldPixels[center + 3] == 255, "同一取景帧交接时玻璃背景逐像素一致且没有透明空帧");
+		view.Reset();
+		var opening = tab with { Height = 58 };
+		Require(Switch(opening, 40, 40).Active == 1 && Switch(next, 41, 40) is { Active: 1, Partial: 1, Waiting: 0 }
+				&& view.Regions(2) is [{ Height: 34 }] && !view.Allows(1, 40), "展开途中标签换手不清空原取景区，新露出部分暂不读取");
+		var transitioning = TabPixels(next, 80, 40);
+		int strip = (160 * 27 + 80) * 4;
+		Require(transitioning[strip + 3] == 255 && transitioning[strip] == oldPixels[strip] && transitioning[center + 3] == 0,
+				"展开途中原有区域持续显示，未核验的新区域不绘制旧帧");
+		Require(Switch(next, 42, 41) is { Active: 1, Partial: 0 } && view.Regions(2) is [{ Height: 96 }], "首个安全新帧补齐展开区域");
+		var resumed = TabPixels(next, 220, 41);
+		Require(resumed[center + 3] == 255 && resumed[center] > oldPixels[center] && resumed[strip] > transitioning[strip],
+				"收到新帧后已展开和刚露出的区域同时更新");
+		Require(Switch(tab, 43, 42, blocked: true).Covered == 1 && !view.Allows(1, 42), "展开换手后真实遮挡仍立即撤下旧画面");
+		view.Reset();
+		Switch(tab, 50, 50);
+		Require(Switch(next with { Backdrop = 21 }, 51, 50).Waiting == 1 && !view.Allows(2, 50), "更换背景窗口时不可沿用其他表面的取景授权状态");
 	}
 }

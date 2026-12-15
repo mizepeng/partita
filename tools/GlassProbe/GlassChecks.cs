@@ -139,7 +139,11 @@ internal static class GlassChecks
 		var states = new Dictionary<string, GlassMotionFrame>
 		{
 			["光源扫过"] = new() { Travel = new(0, 0, 0.5f, 0), Elastic = new(0, 0, 0, 1) },
-			["点击涟漪"] = new() { Ripple = new(70, 70, 0.12f, 1) },
+			["点击涟漪"] = new()
+			{
+				Clicks = new GlassRipples().Press(new(70, 70), startTick, GlassStyle.Standard, 2, 1),
+				ClickTime = startTick + startTick * 12 / 100,
+			},
 			["图标落点"] = new() { Landing = new(50, 50, 0.08f, 0.8f) },
 			["拖动惯性"] = new() { Travel = new(-10, 5, 0, 0) },
 			["收缩形变"] = new() { Travel = new(0, 0, 0, 0.46f) },
@@ -174,7 +178,13 @@ internal static class GlassChecks
 		long At(int ms) => tick + tick * ms / 1000;
 		var center = new Vector2(160, 140);
 		var style = GlassStyle.Standard;
-		var clicks = new GlassRipples().Press(center, tick);
+		var clicks = new GlassRipples().Press(center, tick, style, 2, 1);
+		static Vector4[] Samples(GlassFrame sample)
+		{
+			Span<Vector4> waves = stackalloc Vector4[GlassRipples.Capacity];
+			int count = sample.Motion.Clicks.Sample(sample.Motion.ClickTime, sample.Style!, sample.Quality?.Motion ?? 2, waves);
+			return waves[..count].ToArray();
+		}
 		var flat = new GlassFrame(0, 0, 320, 280, 18, 1, 0.85f, 2, 0.08f, 1, 0, 0, 0, []) { Style = style };
 		var wave = flat with { Transition = new GlassTransition { Clicks = clicks } };
 		var quiet = gpu.Readback(flat);
@@ -207,23 +217,80 @@ internal static class GlassChecks
 		var c = Profile(410);
 		Require(a.Radius > 5 && b.Radius > a.Radius && c.Radius > b.Radius && b.Radius - a.Radius > c.Radius - b.Radius
 				&& a.Peak > b.Peak && b.Peak > c.Peak && c.Peak > 0, "无取景时点击水波仍可见，向外减速并逐渐衰减");
-		var second = wave with { Transition = new GlassTransition { Clicks = clicks.Press(center + new Vector2(56, 0), At(130)) } };
+		var other = center + new Vector2(56, 0);
+		var second = wave with { Transition = new GlassTransition { Clicks = clicks.Press(other, At(130), style, 2, 1) } };
+		var onlySecond = wave with { Transition = new GlassTransition { Clicks = new GlassRipples().Press(other, At(130), style, 2, 1) } };
 		var old = wave.Resolve(At(130), out _);
 		var overlap = second.Resolve(At(220), out _);
-		Require(gpu.Readback(old).SequenceEqual(gpu.Readback(second.Resolve(At(130), out _))) && overlap.Motion.PreviousRipple.W > 0
-				&& !gpu.Readback(overlap).SequenceEqual(gpu.Readback(overlap with { Motion = overlap.Motion with { PreviousRipple = default } })),
+		Require(gpu.Readback(old).SequenceEqual(gpu.Readback(second.Resolve(At(130), out _))) && Samples(overlap) is [_, { W: > 0 }]
+				&& !gpu.Readback(overlap).SequenceEqual(gpu.Readback(onlySecond.Resolve(At(220), out _))),
 				"再次按下时旧波连续，随后两处波面共同影响实际像素");
 		var reduced = second with { Quality = GlassQuality.Standard with { Motion = 1 } };
 		var light = reduced.Resolve(At(220), out _);
 		var disabled = second with { Quality = GlassQuality.Standard with { Motion = 0 } };
 		var zero = wave with { Style = style with { Ripple = 0 } };
-		Require(light.Motion.PreviousRipple == default && light.Motion.Ripple.W > 0 && light.Motion.Ripple.W < overlap.Motion.Ripple.W
+		Require(Samples(light)[0].W > 0 && Samples(light)[0].W < Samples(overlap)[0].W
 				&& disabled.Resolve(At(220), out var disabledActive).Motion == default && !disabledActive
-				&& zero.Resolve(At(90), out var zeroActive).Motion == default && !zeroActive, "轻微动效只保留弱主波，关闭动效或强度为零时不调度");
+				&& zero.Resolve(At(90), out var zeroActive).Motion == default && !zeroActive, "轻微动效降低波纹强度，关闭动效或强度为零时不调度");
 		var fast = wave with { Style = style with { Speed = 200 } };
 		var slowFade = wave with { Style = style with { Decay = 10 } };
-		Require(fast.Resolve(At(125), out _).Motion.Ripple == wave.Resolve(At(250), out _).Motion.Ripple
-				&& slowFade.Resolve(At(410), out _).Motion.Ripple.W > wave.Resolve(At(410), out _).Motion.Ripple.W, "动画速度和波纹衰减分别控制传播与余波");
+		Require(Samples(fast.Resolve(At(125), out _))[0] == Samples(wave.Resolve(At(250), out _))[0]
+				&& Samples(slowFade.Resolve(At(410), out _))[0].W > Samples(wave.Resolve(At(410), out _))[0].W, "动画速度和波纹衰减分别控制传播与余波");
+
+		var train = new GlassRipples();
+		int outerFrames = 0, peakOuter = 0;
+		for (int n = 0; n < 32; n++)
+		{
+			train = train.Press(center, At(50 * n), style, 2, 1);
+			var snapshot = flat with { Transition = new GlassTransition { Clicks = train } };
+			var pixels = gpu.Readback(snapshot.Resolve(At(50 * n + 23), out _));
+			int outer = 0;
+			for (int y = 16; y < flat.Height - 16; y++)
+			{
+				for (int x = 16; x < flat.Width - 16; x++)
+				{
+					if (Vector2.DistanceSquared(center, new Vector2(x + 0.5f, y + 0.5f)) < 75 * 75)
+					{
+						continue;
+					}
+					int offset = (y * flat.Width + x) * 4 + 3;
+					if (Math.Abs(pixels[offset] - quiet[offset]) > 3)
+					{
+						outer++;
+					}
+				}
+			}
+			peakOuter = Math.Max(outer, peakOuter);
+			if (n >= 10 && outer > 100)
+			{
+				outerFrames++;
+			}
+		}
+		Console.WriteLine($"每 50 毫秒点击，75 像素外有效波纹 {outerFrames}/22 帧，单帧最多 {peakOuter} 像素");
+
+		Require(outerFrames == 22, "持续快速连点期间外圈水波连续可见");
+		var finished = flat with { Transition = new GlassTransition { Clicks = train } };
+		Require(quiet.SequenceEqual(gpu.Readback(finished.Resolve(At(3100), out bool live))) && !live, "连点结束后所有波纹自然消散并停止绘制");
+
+		foreach (int detail in new[] { 1, 2 })
+		{
+			var slow = style with { Speed = 30, Decay = 10 };
+			var pulses = new GlassRipples();
+			for (int n = 0; n < 90; n++)
+			{
+				var tap = new Vector2(30 + 50 * (n % 5), 35 + 40 * (n / 5 % 4));
+				pulses = pulses.Press(tap, At(n * 20), slow, detail, 2);
+			}
+			var burst = flat with
+			{
+				Style = slow, Quality = GlassQuality.Standard with { Motion = detail },
+				Transition = new GlassTransition { Clicks = pulses },
+			};
+			var sampled = Samples(burst.Resolve(At(1800), out _));
+			Require(sampled.Length == (detail == 1 ? 4 : GlassRipples.Capacity) && sampled[^1].Z > 0.53f
+					&& sampled[0].Z < 0.01f && sampled.All(v => v.W is > 0 and <= 1),
+					$"慢速多点高频连击保留首道波和最新落点，动效档 {detail} 最多 {sampled.Length} 道");
+		}
 
 		var lines = flat with { Screens = [GlassDevice.SampleImage(1)], Shine = 0, Quality = GlassQuality.Standard with { Lighting = 0 } };
 		var refracted = lines with { Transition = wave.Transition };

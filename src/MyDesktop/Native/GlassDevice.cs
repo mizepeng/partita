@@ -81,16 +81,72 @@ internal readonly record struct GlassTransition(long TabStart, Vector4 From, boo
 }
 
 /// <summary>
-/// 记录最近两次点击的落点与时间。预览和桌面共用同一条衰减曲线，按实际绘制时刻采样。
+/// 只在按下时生成新的落点快照。渲染线程和编辑器按各自的显示时刻采样，不改写在途波纹的起点或时间。
 /// </summary>
-internal readonly record struct GlassRipples(Vector2 Point, long Start, Vector2 PreviousPoint, long PreviousStart)
+internal readonly record struct GlassRipples
 {
-	public GlassRipples Press(Vector2 point, long now) => new(point, now, Point, Start);
+	// 与 LiquidGlass.hlsl 中的 mRipples 长度一致。
+	public const int Capacity = 12;
+	const int BasicCapacity = 4;
+	readonly record struct Hit(Vector2 Point, long Start);
+	readonly Hit[]? _hits;
+
+	GlassRipples(Hit[] hits) => _hits = hits;
 
 	static float Duration(GlassStyle style) => 1.38f - style.Decay * 0.005f;
+	static float Age(long start, long now, GlassStyle style) =>
+			Math.Max(0, (float)Stopwatch.GetElapsedTime(start, now).TotalSeconds * (style.Speed * 0.01f));
 
-	public bool Active(long now, GlassStyle style) => Start != 0 && style.Ripple > 0
-			&& Stopwatch.GetElapsedTime(Start, now).TotalSeconds * (style.Speed * 0.01f) < Duration(style);
+	public GlassRipples Press(Vector2 point, long now, GlassStyle style, int motion, float scale)
+	{
+		if (motion == 0 || style.Ripple == 0)
+		{
+			return default;
+		}
+		int limit = motion == 1 ? BasicCapacity : Capacity;
+		float duration = Duration(style);
+		var old = _hits.AsSpan();
+		// 同一点过密的脉冲合并到正在起势的波峰。时间从第一次按下算，持续连点也不会把波峰锁在原地。
+		float near = 9 * scale;
+		int count = 0;
+		while (count < old.Length && count < limit)
+		{
+			float t = Age(old[count].Start, now, style);
+			if (t >= duration)
+			{
+				break;
+			}
+			if (t < duration / limit && Vector2.DistanceSquared(old[count].Point, point) < near * near)
+			{
+				return this;
+			}
+			count++;
+		}
+		var hits = new Hit[Math.Min(count + 1, limit)];
+		hits[0] = new Hit(point, now);
+		if (count < limit)
+		{
+			old[..count].CopyTo(hits.AsSpan(1));
+		}
+		else
+		{
+			// 多个位置交替连点时，保留最外层波峰，从时间最密的相邻波峰中腾出一个位置。
+			int skip = count - 2;
+			for (int i = skip - 1; i > 0; i--)
+			{
+				if (old[i - 1].Start - old[i + 1].Start < old[skip - 1].Start - old[skip + 1].Start)
+				{
+					skip = i;
+				}
+			}
+			old[..skip].CopyTo(hits.AsSpan(1));
+			old[(skip + 1)..count].CopyTo(hits.AsSpan(skip + 1));
+		}
+		return new GlassRipples(hits);
+	}
+
+	public bool Active(long now, GlassStyle style) =>
+			_hits is { Length: > 0 } && style.Ripple > 0 && Age(_hits[0].Start, now, style) < Duration(style);
 
 	static float Smooth(float x)
 	{
@@ -104,40 +160,40 @@ internal readonly record struct GlassRipples(Vector2 Point, long Start, Vector2 
 		{
 			return false;
 		}
-		float speed = style.Speed * 0.01f;
+		frame = frame with { Clicks = this, ClickTime = now };
+		return true;
+	}
+
+	public int Sample(long now, GlassStyle style, int motion, Span<Vector4> destination)
+	{
+		if (_hits == null || motion == 0 || style.Ripple == 0)
+		{
+			return 0;
+		}
 		float duration = Duration(style);
 		float gain = style.Ripple * (motion == 1 ? 0.007f : 0.0135f);
 		float decay = 1.1f + style.Decay * 0.026f;
-
-		Vector4 Sample(Vector2 point, long start)
+		int count = 0;
+		foreach (var hit in _hits)
 		{
-			float t = Math.Max(0, (float)Stopwatch.GetElapsedTime(start, now).TotalSeconds * speed);
-			if (t >= duration)
+			float t = Age(hit.Start, now, style);
+			if (t >= duration || (motion == 1 && count >= BasicCapacity))
 			{
-				return default;
+				break;
 			}
-			// 落指时从静止起势，尾段平滑收至零，低衰减下也不截断余波。
+			// 每道波只受自身年龄和材质影响，不因下一次按下而提前衰减。
 			float envelope = Smooth(t / 0.036f) * Smooth((duration - t) / (duration * 0.48f));
-			return new Vector4(point, t, gain * envelope * MathF.Exp(-decay * t));
+			destination[count++] = new Vector4(hit.Point, t, gain * envelope * MathF.Exp(-decay * t));
 		}
-
-		var current = Sample(Point, Start);
-		var previous = motion == 2 && PreviousStart != 0 ? Sample(PreviousPoint, PreviousStart) : default;
-		// 再次落指时延续旧波，再逐渐让出主光，避免快速连点叠成白斑。
-		if (previous.W > 0)
-		{
-			previous.W *= 1 - Smooth(current.Z / 0.38f);
-		}
-		frame = frame with { Ripple = current, PreviousRipple = previous };
-		return true;
+		return count;
 	}
 }
 
 internal readonly record struct GlassMotionFrame
 {
 	public Vector4 Travel { get; init; }
-	public Vector4 Ripple { get; init; }
-	public Vector4 PreviousRipple { get; init; }
+	public GlassRipples Clicks { get; init; }
+	public long ClickTime { get; init; }
 	public Vector4 Landing { get; init; }
 	public Vector4 State { get; init; }
 	public Vector4 Title { get; init; }
@@ -157,7 +213,8 @@ internal readonly record struct GlassMotionFrame
 internal sealed unsafe partial class GlassDevice : IDisposable
 {
 	const int Bgra8 = 87;
-	const int ConstantCount = 124;
+	const int BaseConstantCount = 116;
+	const int ConstantCount = BaseConstantCount + 4 * GlassRipples.Capacity;
 	const int TriangleList = 4;
 	const int BindConstantBuffer = 4;
 	const int BindShaderResource = 8;
@@ -476,7 +533,11 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 		var m = frame.Style ?? GlassStyle.Standard;
 		var f = frame.Motion;
 		var q = frame.Quality ?? GlassQuality.Standard;
-		float* values = stackalloc float[ConstantCount]
+		float* values = stackalloc float[ConstantCount];
+		var waves = new Span<Vector4>(values + BaseConstantCount, GlassRipples.Capacity);
+		waves.Clear();
+		int waveCount = f.Clicks.Sample(f.ClickTime, m, q.Motion, waves);
+		ReadOnlySpan<float> settings = stackalloc float[BaseConstantCount]
 		{
 			frame.Width, frame.Height, frame.Left - (image?.Left ?? 0), frame.Top - (image?.Top ?? 0),
 			1f / (image?.Width ?? 1), 1f / (image?.Height ?? 1), frame.Radius, frame.Scale,
@@ -485,8 +546,6 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 			1 / sx, 1 / sy, frame.Margin, frame.Style == null ? 0 : 1,
 			q.Samples, q.Antialias, q.Lighting, _liveHdr && image == _live ? 1 : 0,
 			f.Travel.X, f.Travel.Y, f.Travel.Z, f.Travel.W,
-			f.Ripple.X, f.Ripple.Y, f.Ripple.Z, f.Ripple.W,
-			f.PreviousRipple.X, f.PreviousRipple.Y, f.PreviousRipple.Z, f.PreviousRipple.W,
 			f.Landing.X, f.Landing.Y, f.Landing.Z, f.Landing.W,
 			f.State.X, f.State.Y, f.State.Z, f.State.W,
 			f.Title.X, f.Title.Y, f.Title.Z, f.Title.W,
@@ -507,9 +566,10 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 			m.Bloom, m.InnerShadow, m.Shadow, m.Elevation,
 			m.ShadowSoftness, m.Occlusion, m.Pointer, m.Lift,
 			m.Readability, (_monitorSource || clip.Width > 0) && image == _live && image != null ? 1 : 0, m.CenterZoom, m.FillAngle,
-			m.FillHue, m.FillColor, 0, 0,
+			m.FillHue, m.FillColor, waveCount, 0,
 			clip.Left, clip.Top, clip.Right, clip.Bottom,
 		};
+		settings.CopyTo(new Span<float>(values, BaseConstantCount));
 		var update = (delegate* unmanaged[Stdcall]<nint, nint, int, void*, float*, int, int, void>)Slot(_context, 48);
 		update(_context, _constants, 0, null, values, 0, 0);
 		Bind(8, image == null ? 0 : Texture(image));
