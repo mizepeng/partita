@@ -207,6 +207,12 @@ internal static partial class PreviewTests
 		Check(FilePreview.BuildCustomArgs("--test \"{path}\"", @"C:\a b\文件.txt") == "--test \"C:\\a b\\文件.txt\"", "custom quote");
 		Check(FilePreview.BuildCustomArgs("--test", @"C:\目录\") == "--test \"C:\\目录\\\\\"", "custom trailing slash");
 		Check(!WallpaperBlur.CanSelect(BackgroundEffect.Blur, true) && WallpaperBlur.CanSelect(BackgroundEffect.Blur, false), "live wallpaper disables blur");
+		var disabledBlur = L.BackgroundEffectName(BackgroundEffect.Blur, true);
+		Check(disabledBlur.StartsWith(BackgroundEffect.Blur.DisplayName(), StringComparison.Ordinal)
+				&& (L.Current == UiLanguage.Chinese ? disabledBlur.Contains('（') && disabledBlur.EndsWith('）') : disabledBlur.Contains('(') && disabledBlur.EndsWith(')')),
+				"disabled blur shows the reason in parentheses");
+		Check(Enum.GetValues<BackgroundEffect>().All(effect => L.BackgroundEffectName(effect, false) == effect.DisplayName()
+				&& (effect == BackgroundEffect.Blur || L.BackgroundEffectName(effect, true) == effect.DisplayName())), "restore normal effect labels");
 		Check(WallpaperBlur.CanSelect(BackgroundEffect.LiquidGlass, true) && WallpaperBlur.CanSelect(BackgroundEffect.Acrylic, true), "live wallpaper retains effects");
 		Check(new AppSettings().PreviewTool == PreviewProvider.BuiltIn, "built-in default");
 		var plain = new AppSettings { PreviewFollowsAppearance = false };

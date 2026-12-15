@@ -52,7 +52,7 @@
 			<Setter Property="FontSize" Value="14" />
 		</Style>
 		<Style x:Key="ToolGroup" TargetType="Border">
-			<Setter Property="Background" Value="{DynamicResource Group}" />
+			<Setter Property="Background" Value="{DynamicResource ToolFill}" />
 			<Setter Property="CornerRadius" Value="{DynamicResource GroupRadius}" />
 			<Setter Property="Padding" Value="1,3" />
 			<Setter Property="VerticalAlignment" Value="Center" />
@@ -158,18 +158,19 @@
 		</Style>
 	</Window.Resources>
 	<Grid x:Name="Shell">
-		<Border x:Name="SurfaceLayer" Background="{DynamicResource Surface}" IsHitTestVisible="False" />
-		<Border x:Name="Frame" BorderThickness="1" BorderBrush="{DynamicResource Rim}">
+		<Border x:Name="Frame" Background="{DynamicResource Surface}" BorderThickness="1" BorderBrush="{DynamicResource Rim}">
 			<Grid Margin="13,0">
 				<Grid.RowDefinitions>
 					<RowDefinition Height="Auto" />
 					<RowDefinition Height="*" />
 					<RowDefinition Height="Auto" />
 				</Grid.RowDefinitions>
+				<Border x:Name="TitleShade" Margin="-13,0" IsHitTestVisible="False" />
 				<Grid x:Name="Header" Margin="5,0,0,0" MinHeight="72">
 					<Grid.ColumnDefinitions>
 						<ColumnDefinition Width="Auto" />
 						<ColumnDefinition Width="*" />
+						<ColumnDefinition Width="Auto" />
 						<ColumnDefinition Width="Auto" />
 						<ColumnDefinition Width="Auto" />
 					</Grid.ColumnDefinitions>
@@ -184,17 +185,24 @@
 						</StackPanel>
 						<local:StaffLines x:Name="Staff" Margin="12,0,0,0" local:StaffDecoration.Brush="{DynamicResource Ink}" />
 					</DockPanel>
-					<Button Grid.Column="2" x:Name="Launch" WindowChrome.IsHitTestVisibleInChrome="True" ToolTip="{x:Static core:L.FilePreviewOpen}"
+					<Button Grid.Column="2" x:Name="CaptureButton" Visibility="Collapsed" WindowChrome.IsHitTestVisibleInChrome="True"
+							Background="{DynamicResource ToolFill}" Margin="0,0,8,0">
+						<StackPanel Orientation="Horizontal">
+							<TextBlock x:Name="CaptureGlyph" FontFamily="Segoe MDL2 Assets" FontSize="15" VerticalAlignment="Center" />
+							<TextBlock x:Name="CaptureLabel" Margin="6,0,0,0" />
+						</StackPanel>
+					</Button>
+					<Button Grid.Column="3" x:Name="Launch" WindowChrome.IsHitTestVisibleInChrome="True" ToolTip="{x:Static core:L.FilePreviewOpen}"
 							Background="{DynamicResource Accent}" Foreground="{DynamicResource OnAccent}" FontWeight="SemiBold" Padding="14,5">
 						<StackPanel Orientation="Horizontal">
 							<TextBlock Text="&#xE8A7;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" />
 							<TextBlock x:Name="OpenLabel" Text="{x:Static core:L.FilePreviewOpen}" Margin="7,0,0,0" />
 						</StackPanel>
 					</Button>
-					<Button Grid.Column="3" x:Name="ClosePreview" Style="{StaticResource Glyph}" Content="&#xE8BB;" Margin="10,0,0,0"
+					<Button Grid.Column="4" x:Name="ClosePreview" Style="{StaticResource Glyph}" Content="&#xE8BB;" Margin="10,0,0,0"
 							ToolTip="{x:Static core:L.FilePreviewClose}" WindowChrome.IsHitTestVisibleInChrome="True" />
 				</Grid>
-				<Border x:Name="Paper" Grid.Row="1" Background="{DynamicResource Stage}" CornerRadius="{DynamicResource GroupRadius}"
+				<Border x:Name="Paper" Grid.Row="1" CornerRadius="{DynamicResource GroupRadius}"
 						BorderBrush="{DynamicResource Stroke}" BorderThickness="1">
 					<Grid x:Name="ContentArea" Focusable="True" FocusVisualStyle="{x:Null}">
 						<Grid.ColumnDefinitions>
@@ -202,7 +210,7 @@
 							<ColumnDefinition Width="*" />
 						</Grid.ColumnDefinitions>
 						<Border x:Name="Sidebar" Visibility="Collapsed" Width="176" BorderThickness="0,0,1,0" BorderBrush="{DynamicResource Stroke}"
-								Background="{DynamicResource SideFill}">
+								Background="{DynamicResource ToolFill}">
 							<DockPanel>
 								<TextBlock x:Name="SideTitle" DockPanel.Dock="Top" Foreground="{DynamicResource Quiet}" Margin="16,13,8,8" FontWeight="SemiBold" />
 								<ListBox x:Name="Sections" BorderThickness="0" Background="Transparent" Padding="6,0,4,8"
@@ -250,7 +258,7 @@
 								</ListBox>
 							</DockPanel>
 						</Border>
-						<Grid x:Name="Viewport" Grid.Column="1" ClipToBounds="True">
+						<Grid x:Name="Viewport" Grid.Column="1" Background="{DynamicResource Stage}" ClipToBounds="True">
 							<DataGrid x:Name="Table" Visibility="Collapsed" IsReadOnly="True" AutoGenerateColumns="False" CanUserAddRows="False"
 									CanUserDeleteRows="False" CanUserSortColumns="False" CanUserReorderColumns="False" HeadersVisibility="Column"
 									SelectionMode="Extended" SelectionUnit="Cell" EnableColumnVirtualization="True" EnableRowVirtualization="True"
@@ -413,6 +421,26 @@
 							Foreground="{DynamicResource Quiet}" VerticalAlignment="Center" />
 				</Grid>
 			</Grid>
+		</Border>
+		<Border x:Name="ConsentPanel" Visibility="Collapsed" Background="#66000000" WindowChrome.IsHitTestVisibleInChrome="True"
+				CornerRadius="{Binding CornerRadius, ElementName=Frame}" KeyboardNavigation.TabNavigation="Cycle">
+			<Border MaxWidth="475" Margin="12" VerticalAlignment="Center" Padding="20,16" Background="{DynamicResource PageDesk}"
+					CornerRadius="{DynamicResource GroupRadius}" BorderBrush="{DynamicResource Stroke}" BorderThickness="1">
+				<DockPanel>
+					<WrapPanel DockPanel.Dock="Bottom" Margin="0,14,0,0" HorizontalAlignment="Right">
+						<Button x:Name="CancelCapture" Content="{x:Static core:L.Cancel}" ToolTip="{x:Static core:L.Cancel}" Margin="0,0,10,0" />
+						<Button x:Name="AllowCapture" Content="{x:Static core:L.GlassAllowDisplay}" ToolTip="{x:Static core:L.GlassAllowDisplay}"
+								Background="{DynamicResource Accent}" Foreground="{DynamicResource OnAccent}" Padding="12,5" />
+					</WrapPanel>
+					<ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+						<StackPanel>
+							<TextBlock x:Name="CaptureDisplay" TextWrapping="Wrap" FontWeight="SemiBold" FontSize="16" />
+							<TextBlock Text="{x:Static core:L.PreviewCaptureConsent}" Margin="0,10,0,0" TextWrapping="Wrap" />
+							<TextBlock Text="{x:Static core:L.PreviewCaptureDuration}" Foreground="{DynamicResource Quiet}" Margin="0,8,0,0" TextWrapping="Wrap" />
+						</StackPanel>
+					</ScrollViewer>
+				</DockPanel>
+			</Border>
 		</Border>
 	</Grid>
 </Window>

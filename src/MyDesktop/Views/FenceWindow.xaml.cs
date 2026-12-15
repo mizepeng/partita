@@ -2289,20 +2289,15 @@ internal partial class FenceWindow : Window
 		// 浅色且足够不透明的背景上改用深色文字
 		bool light = Appearance.Luminance(baseColor) > 0.6 && opacity >= 0.35;
 		// 设成 0% 时也至少留 1/255：分层窗口完全透明的像素不接收鼠标，分区空白处会点穿到桌面，1/255 看上去和全透明一样
-		byte alpha = (byte)Math.Max(1, Math.Round(opacity * 255));
-		Frame.Background = Frozen(Color.FromArgb(alpha, baseColor.R, baseColor.G, baseColor.B));
+		Frame.Background = Frozen(Appearance.Surface(baseColor, opacity));
 		// 不显示边框时边框涂成和背景一样的颜色（背景只填边框里面，同色时那一圈和里面一模一样，实测），粗细不变：
 		// 设成透明的话相邻分区之间会露出一道缝；卷起后那一条的厚度等按边框计算的尺寸也都不用改。拖放时的高亮边框照常显示
 		_frameBorder = !(Model.Border ?? Settings.DefaultBorder) ? Frame.Background
-				: Frozen(light ? Color.FromArgb(0x30, 0, 0, 0) : Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF));
+				: Frozen(Appearance.Rim(light));
 		SetDropHighlight(false);
 		Frame.CornerRadius = new CornerRadius(Radius);
 		UpdateBlur();
-		// 标题栏的灰底随背景不透明度一起变淡：45% 及以上和原来一样，低于 45% 按比例减，调到 0% 时几乎看不见，
-		// 背景调成全透明、只留图标时不会剩一条灰底；至少留 1/255，标题栏照样能拖（见上面背景色的说明）
-		double titleScale = Math.Min(1, opacity / 0.45);
-		byte titleAlpha = (byte)Math.Max(1, Math.Round((light ? 0x12 : 0x30) * titleScale));
-		_titleBackground = Frozen(Color.FromArgb(UsesGlass ? (byte)Math.Max(1, titleAlpha / 4) : titleAlpha, 0, 0, 0));
+		_titleBackground = Frozen(Appearance.TitleShade(light, opacity, UsesGlass));
 		TitleBar.Background = _titleBackground;
 		Resources["FenceForeground"] = Frozen(accessible ? SystemColors.WindowTextColor : light ? Color.FromRgb(0x1F, 0x1F, 0x1F) : Colors.White);
 		Resources["FenceHover"] = Frozen(light ? Color.FromArgb(0x14, 0, 0, 0) : Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF));
@@ -2363,8 +2358,7 @@ internal partial class FenceWindow : Window
 	/// <summary>
 	/// 分区的圆角。用系统亚克力时只能取 DWM 窗口圆角的三档：直角、小圆角 4、圆角 8，分区的背景、边框跟着取同样的值，和亚克力对齐。
 	/// </summary>
-	double Radius => UsesGlass && Material.Radius >= 0 ? Material.Radius
-			: !UsesAcrylic ? Settings.CornerRadius : Settings.CornerRadius <= 0 ? 0 : Settings.CornerRadius <= 4 ? 4 : 8;
+	double Radius => Appearance.Radius(Settings.CornerRadius, UsesAcrylic, UsesGlass ? Material.Radius : -1);
 
 	void UpdateNativeBackdrop()
 	{
@@ -4678,8 +4672,8 @@ internal partial class FenceWindow : Window
 
 		bool hasLiveWallpaper = WallpaperBlur.HasLiveWallpaper();
 		var effects = Enum.GetValues<BackgroundEffect>()
-				.Select(effect => new ExtraMenuItem(effect.DisplayName(), () => SetBackground(effect), Checked: Model.Effect == effect,
-						Radio: true, Enabled: WallpaperBlur.CanSelect(effect, hasLiveWallpaper)))
+				.Select(effect => new ExtraMenuItem(L.BackgroundEffectName(effect, hasLiveWallpaper), () => SetBackground(effect),
+						Checked: Model.Effect == effect, Radio: true, Enabled: WallpaperBlur.CanSelect(effect, hasLiveWallpaper)))
 				.ToList();
 		effects.Add(separator);
 		effects.Add(new(L.MenuFollowGlobal, () => SetBackground(null), Checked: Model.Effect == null, Radio: true));

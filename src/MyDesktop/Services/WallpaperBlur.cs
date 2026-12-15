@@ -30,6 +30,9 @@ internal sealed class WallpaperBlur
 	/// </summary>
 	const double ScaledRadius = 6;
 
+	// 分区壁纸和预览实时画面共用同一档位换算。低分辨率纹理上的高斯半径固定为六个像素。
+	internal static double ScaleFor(double radius) => Math.Min(0.5, ScaledRadius / (radius * 8));
+
 	/// <summary>
 	/// 解码壁纸文件时的最大宽度，模糊后看不出细节，没必要按原尺寸解码。
 	/// </summary>
@@ -204,7 +207,7 @@ internal sealed class WallpaperBlur
 				BitmapSource? image = null;
 				if (images != null && monitors.All(m => m.Path.Length == 0 || images.ContainsKey(m.Path)))
 				{
-					_scale = Math.Min(0.5, ScaledRadius / (radius * 8));
+					_scale = ScaleFor(radius);
 					(image, _bounds) = Render(monitors, images, _scale);
 				}
 				SetImage(image, signature);

@@ -204,6 +204,7 @@ internal sealed class FenceManager
 		if (GlassSuppressed)
 		{
 			Glass.Stop();
+			Preview.StopCapture();
 		}
 		if (_windows.Any(w => (w.Model.Effect ?? Settings.DefaultEffect) == BackgroundEffect.LiquidGlass))
 		{
@@ -261,6 +262,8 @@ internal sealed class FenceManager
 		_tray.GlassEnvironmentChanged += () => _dispatcher.InvokeAsync(CheckGlassEnvironment, DispatcherPriority.Background);
 		_tray.SessionInterrupted += Glass.Stop;
 		_tray.DisplayChanged += Glass.Stop;
+		_tray.SessionInterrupted += Preview.StopCapture;
+		_tray.DisplayChanged += Preview.StopCapture;
 		_tray.DisplayChanged += () => _dispatcher.InvokeAsync(() =>
 		{
 			ApplyDisplayLayout();
@@ -2929,6 +2932,10 @@ internal sealed class FenceManager
 		{
 			menu.Add($"{L.GlassCaptureStatus(Glass)} · {L.GlassStop}", () => Glass.Select(null));
 		}
+		if (Preview.PreviewDisplay != null)
+		{
+			menu.Add(L.StopPreviewCapture, Preview.StopCapture);
+		}
 		menu.Add(L.MenuPrivacyMode(language), () => SetPrivacyMode(!Settings.PrivacyMode), isChecked: Settings.PrivacyMode);
 		menu.Add(L.LockAllZones, () => SetAllLocked(!allLocked), isChecked: allLocked, enabled: _windows.Count > 0);
 		menu.Add(L.ResetZonePositions, ResetFencePositions, enabled: _windows.Count > 0);
@@ -3311,6 +3318,7 @@ internal sealed class FenceManager
 		if (Settings.PrivacyMode)
 		{
 			Glass.Stop();
+			Preview.StopCapture();
 		}
 		var reveal = Settings.PrivacyReveal;
 		bool obscure = Settings.PrivacyMode && !(reveal == PrivacyReveal.DesktopActive && _desktopActive);

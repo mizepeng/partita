@@ -57,9 +57,9 @@ foreach ($source in Get-ChildItem -Path $PSScriptRoot -Filter *.fx)
 }
 
 $glass = Join-Path $PSScriptRoot 'LiquidGlass.hlsl'
-foreach ($shader in @(@('Vertex', 'vs'), @('Pixel', 'ps')))
+foreach ($shader in @(@('Vertex', 'vs', 'LiquidGlass.vs'), @('Pixel', 'ps', 'LiquidGlass.ps'), @('Frosted', 'ps', 'Frosted.ps')))
 {
-	$output = [IO.Path]::ChangeExtension($glass, $shader[1])
+	$output = Join-Path $PSScriptRoot $shader[2]
 	$bytes = [ShaderCompiler]::Compile([IO.File]::ReadAllBytes($glass), 'LiquidGlass.hlsl', $shader[0], ($shader[1] + '_4_0'))
 	[IO.File]::WriteAllBytes($output, $bytes)
 	Write-Host "已生成 $output（$($bytes.Length) 字节）"

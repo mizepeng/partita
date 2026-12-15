@@ -8,6 +8,22 @@ namespace MyDesktop.Models;
 /// </summary>
 public static class Appearance
 {
+	// 预览和分区使用同一叠色，至少保留 1/255，避免分层窗口的空白区域点穿。
+	internal static Color Surface(Color tint, double opacity) =>
+			Color.FromArgb((byte)Math.Clamp(Math.Round(opacity * 255), 1, 255), tint.R, tint.G, tint.B);
+
+	internal static Color Rim(bool light) => light ? Color.FromArgb(0x30, 0, 0, 0) : Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF);
+
+	// 标题栏在背景不透明度低于 45% 后同步淡出，液态玻璃下减弱暗色叠层。
+	internal static Color TitleShade(bool light, double opacity, bool glass)
+	{
+		var alpha = (byte)Math.Max(1, Math.Round((light ? 0x12 : 0x30) * Math.Min(1, opacity / 0.45)));
+		return Color.FromArgb(glass ? (byte)Math.Max(1, alpha / 4) : alpha, 0, 0, 0);
+	}
+
+	internal static double Radius(double radius, bool acrylic, double materialRadius) =>
+			materialRadius >= 0 ? materialRadius : !acrylic ? radius : radius <= 0 ? 0 : radius <= 4 ? 4 : 8;
+
 	static (string Name, string Hex)[]? _colorPresets;
 
 	/// <summary>
