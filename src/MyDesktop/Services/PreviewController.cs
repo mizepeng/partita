@@ -4,6 +4,7 @@ using System.Windows.Threading;
 using Microsoft.Win32;
 using MyDesktop.Core;
 using MyDesktop.Models;
+using MyDesktop.Native;
 using MyDesktop.Views;
 using static MyDesktop.Native.NativeMethods;
 
@@ -40,6 +41,15 @@ internal sealed class PreviewController(FenceManager? manager = null)
 {
 	public void RefreshAppearance() => _window?.ApplyAppearance();
 
+	// 仅在当前交互会话记住用户在预览中确认的那台显示器，不复用分区取景权限。
+	internal GlassSource? PreviewDisplay { get; set; }
+
+	public void StopCapture()
+	{
+		PreviewDisplay = null;
+		_window?.StopCapture();
+	}
+
 	PreviewSource? _source;
 	FilePreviewWindow? _window;
 	CancellationTokenSource? _pending;
@@ -68,6 +78,10 @@ internal sealed class PreviewController(FenceManager? manager = null)
 
 	public void SettingsChanged(AppSettings settings)
 	{
+		if (!settings.PreviewFollowsAppearance || settings.PreviewTool != PreviewProvider.BuiltIn || !settings.HardwareAcceleration || settings.PrivacyMode)
+		{
+			StopCapture();
+		}
 		if (_source != null && _provider != settings.PreviewTool)
 		{
 			Close();
@@ -129,7 +143,7 @@ internal sealed class PreviewController(FenceManager? manager = null)
 				}
 				return;
 			}
-			var window = new FilePreviewWindow(settings, source.Owner, manager);
+			var window = new FilePreviewWindow(settings, source.Owner, manager, this);
 			_window = window;
 			window.Navigate += Navigate;
 			window.OpenCurrent += OpenCurrent;
@@ -198,7 +212,11 @@ internal sealed class PreviewController(FenceManager? manager = null)
 	{
 		if (e.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.RemoteDisconnect or SessionSwitchReason.ConsoleDisconnect)
 		{
-			_source?.Owner.Dispatcher.BeginInvoke(DispatcherPriority.Send, () => Close());
+			_source?.Owner.Dispatcher.BeginInvoke(DispatcherPriority.Send, () =>
+			{
+				StopCapture();
+				Close();
+			});
 		}
 	}
 

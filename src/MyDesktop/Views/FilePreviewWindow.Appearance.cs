@@ -18,6 +18,7 @@ internal partial class FilePreviewWindow
 	readonly FenceSettings? _zone;
 	readonly FenceManager? _manager;
 	bool _highContrast;
+	bool _light;
 	bool _compact;
 	double _paperRadius;
 
@@ -42,39 +43,31 @@ internal partial class FilePreviewWindow
 		_highContrast = SystemParameters.HighContrast;
 		bool follow = _settings.PreviewFollowsAppearance;
 		var neutral = SystemTheme.IsDark() ? Color.FromRgb(30, 32, 38) : Color.FromRgb(245, 246, 249);
-		var tint = follow ? Appearance.ParseColor(_zone?.Color ?? _settings.DefaultColor, neutral) : neutral;
+		var tint = follow ? Appearance.ParseColor(_zone?.Color ?? _settings.DefaultColor, Color.FromRgb(30, 30, 30)) : neutral;
 		double opacity = follow ? Math.Clamp(_zone?.Opacity ?? _settings.DefaultOpacity, 0, 1) : 1;
-		double radius = follow ? Math.Clamp(_settings.CornerRadius, 0, 32) : 8;
 		bool border = !follow || (_zone?.Border ?? _settings.DefaultBorder);
-		bool light = Appearance.Luminance(tint) > 0.6 && opacity >= 0.35;
 		var effect = follow ? _zone?.Effect ?? _settings.DefaultEffect : BackgroundEffect.Translucent;
 		bool glass = effect == BackgroundEffect.LiquidGlass;
-		bool transparency = follow && !_highContrast && (glass
-				? !(_manager?.GlassSuppressed ?? (_settings.GlassQuality.FollowTransparency && !TransparencyEnabled()))
-				: TransparencyEnabled());
-		if (glass && Material.Radius >= 0)
+		bool suppressed = glass && (_manager?.GlassSuppressed ?? (_settings.GlassQuality.FollowTransparency && !TransparencyEnabled()));
+		if (suppressed)
 		{
-			radius = Math.Min(32, Material.Radius);
+			tint = SystemColors.WindowColor;
+			opacity = 1;
 		}
-		ConfigureBackdrop(new WindowInteropHelper(this).Handle, effect, transparency, radius);
-		PositionBackdrop();
-		var baseColor = light ? Color.FromRgb(248, 249, 252) : Color.FromRgb(32, 34, 40);
-		var surface = Mix(baseColor, tint, 0.2 + opacity * 0.52);
-		// 遇到明度居中的自选颜色时，给标题和次要文字留出对比度。
-		double luminance = Appearance.Luminance(surface);
-		if (light && luminance < 0.78 || !light && luminance > 0.30)
+		if (!follow || suppressed || _highContrast || _settings.PrivacyMode || !_settings.HardwareAcceleration)
 		{
-			surface = Mix(surface, baseColor, ((light ? 0.78 : 0.30) - luminance) / (Appearance.Luminance(baseColor) - luminance));
+			_controller.PreviewDisplay = null;
 		}
-		// 保留可见的材质层，透明度最低时仍给文件名和快捷键提示留出对比度。
-		if (transparency && (_backdrop != null || effect == BackgroundEffect.Translucent))
-		{
-			surface.A = Byte(255 * Math.Max(UsesGlass ? 0.24 : 0.38, opacity));
-		}
+		bool light = Appearance.Luminance(tint) > 0.6 && opacity >= 0.35;
+		_light = light;
+		ConfigureBackdrop(new WindowInteropHelper(this).Handle, effect, follow && !_highContrast && !suppressed, follow ? _settings.CornerRadius : 8);
+		var surface = Appearance.Surface(tint, opacity);
 		Background = Brushes.Transparent;
 		SetPalette(tint, surface, light, border);
-		double outer = _backdrop is AcrylicBackdrop ? radius <= 0 ? 0 : radius <= 4 ? 4 : 8 : radius;
-		SurfaceLayer.CornerRadius = Frame.CornerRadius = new CornerRadius(outer);
+		double radius = _radius;
+		Frame.CornerRadius = new CornerRadius(radius);
+		TitleShade.CornerRadius = new CornerRadius(radius, radius, 0, 0);
+		TitleShade.Background = follow && !_highContrast ? BrushOf(Appearance.TitleShade(light, opacity, UsesGlass)) : Brushes.Transparent;
 		_paperRadius = Math.Min(radius, 16);
 		Resources["GroupRadius"] = new CornerRadius(_paperRadius);
 		Resources["ButtonRadius"] = new CornerRadius(Math.Min(7, _paperRadius));
@@ -91,6 +84,8 @@ internal partial class FilePreviewWindow
 		Entries.FontSize = Math.Min(26, Body.FontSize);
 		Header.MinHeight = Math.Ceiling(Math.Max(72, FontSize * 3.8));
 		WindowChrome.GetWindowChrome(this).CaptionHeight = Header.MinHeight;
+		PositionBackdrop();
+		UpdateCaptureButton();
 		if (_reading is { } reading && _item != null && Article.IsVisible)
 		{
 			double position = Reader.VerticalOffset;
@@ -107,6 +102,7 @@ internal partial class FilePreviewWindow
 		if (_highContrast)
 		{
 			Background = SystemColors.WindowBrush;
+			Resources["ToolFill"] = SystemColors.WindowBrush;
 			Resources["PageDesk"] = Resources["Surface"] = Resources["Stage"] = Resources["SideFill"] = Resources["Group"] = Resources["BadgeFill"] = SystemColors.WindowBrush;
 			Resources["Ink"] = Resources["BodyInk"] = Resources["Quiet"] = Resources["Stroke"] = Resources["Rim"] = SystemColors.WindowTextBrush;
 			Resources["CommentInk"] = Resources["StringInk"] = Resources["KeywordInk"] = Resources["NumberInk"] = Resources["Quiet"];
@@ -117,7 +113,7 @@ internal partial class FilePreviewWindow
 		}
 		var body = light ? Color.FromRgb(29, 35, 44) : Color.FromRgb(241, 244, 248);
 		var stage = Mix(light ? Colors.White : Color.FromRgb(20, 22, 27), tint, light ? 0.045 : 0.07);
-		var ink = light ? Color.FromRgb(18, 24, 31) : Colors.White;
+		var ink = light ? Color.FromRgb(31, 31, 31) : Colors.White;
 		bool neutral = Math.Max(tint.R, Math.Max(tint.B, tint.G)) - Math.Min(tint.R, Math.Min(tint.B, tint.G)) < 28;
 		var accent = neutral ? Color.FromRgb(62, 142, 193) : tint;
 		accent = light ? Mix(accent, Color.FromRgb(0, 43, 81), 0.65) : Mix(accent, Color.FromRgb(200, 237, 255), 0.7);
@@ -136,9 +132,16 @@ internal partial class FilePreviewWindow
 		Resources["StringInk"] = BrushOf(light ? Color.FromRgb(14, 107, 83) : Color.FromRgb(142, 218, 182));
 		Resources["NumberInk"] = BrushOf(light ? Color.FromRgb(162, 69, 24) : Color.FromRgb(248, 186, 114));
 		Resources["Quiet"] = BrushOf(Mix(ink, surface, 0.19));
-		Resources["Rim"] = border ? BrushOf(Mix(surface, ink, 0.38)) : Brushes.Transparent;
+		Resources["Rim"] = BrushOf(border ? Appearance.Rim(light) : surface);
 		Resources["Stroke"] = BrushOf(Mix(stage, body, light ? 0.16 : 0.19));
 		Resources["Group"] = BrushOf(Mix(surface, ink, light ? 0.06 : 0.09));
+		// 工具条、侧栏和标题下方保留材质，正文、表格及 PDF 的阅读底色单独绘制。
+		var tool = Mix(stage, tint, 0.22);
+		if (_settings.PreviewFollowsAppearance)
+		{
+			tool.A = light ? (byte)154 : (byte)125;
+		}
+		Resources["ToolFill"] = BrushOf(tool);
 		Resources["BadgeFill"] = BrushOf(Mix(surface, accent, light ? 0.1 : 0.18));
 		Resources["Hover"] = BrushOf(Mix(surface, ink, light ? 0.13 : 0.16));
 		Resources["Selection"] = BrushOf(Mix(stage, accent, light ? 0.2 : 0.25));
@@ -159,8 +162,7 @@ internal partial class FilePreviewWindow
 		}
 	}
 
-	// 预览有独立的合成目标，渲染分区使用的同一套液态玻璃着色器。
-	// 下层实时背景交给系统合成。上层只绘制透明高光、边缘和指针，绝不采样静态壁纸或捕获其他应用。
+	// 取景与分区共用渲染实现，分别持有授权和设备，不把预览画面提供给分区。
 	AcrylicBackdrop? _underlay;
 	readonly GlassRenderer _previewGlass = new();
 	NativeBackdrop? _backdrop;
@@ -168,54 +170,62 @@ internal partial class FilePreviewWindow
 	bool _placing;
 	Point? _pointer;
 	double _radius;
-	public bool UsesGlass => _backdrop is GlassBackdrop;
+	public bool UsesGlass => !_frosted && _backdrop is GlassBackdrop;
 	internal NativeBackdrop? Underlay => _underlay;
 	bool _frosted;
 	internal NativeBackdrop? Backdrop => _backdrop;
 	internal long GlassPresents => _previewGlass.Presents;
 
-	GlassStyle Material => _zone != null ? _manager?.GlassFor(_zone) ?? _zone.GlassMaterial ?? _settings.GlassMaterial : _settings.GlassMaterial;
+	GlassStyle Material => _zone != null ? _manager?.GlassFor(_zone) ?? _zone.GlassMaterial ?? _settings.GlassMaterial
+			: _manager is { PreviewZone: null, PreviewStyle: { } preview } ? preview : _settings.GlassMaterial;
+	GlassQuality Quality => _manager?.PreviewQuality ?? _settings.GlassQuality;
 
 	void ConfigureBackdrop(nint hwnd, BackgroundEffect effect, bool enabled, double radius)
 	{
 		bool glass = effect == BackgroundEffect.LiquidGlass;
-		if (!glass)
-		{
-			_glassFailed = false;
-		}
-		bool useGlass = glass && enabled && !_glassFailed && _settings.HardwareAcceleration;
-		_frosted = effect == BackgroundEffect.Blur;
-		bool acrylic = enabled && (effect == BackgroundEffect.Acrylic || _frosted || glass && !useGlass);
-		_radius = radius;
-		if (_backdrop is GlassBackdrop && !useGlass || _backdrop is AcrylicBackdrop && !acrylic)
+		bool frosted = effect == BackgroundEffect.Blur;
+		bool sampled = enabled && (glass || frosted) && !_glassFailed && _settings.HardwareAcceleration && !_settings.PrivacyMode;
+		bool acrylic = enabled && (effect == BackgroundEffect.Acrylic || (glass || frosted) && !sampled);
+		if (_backdrop is GlassBackdrop && !sampled || _backdrop is AcrylicBackdrop && !acrylic)
 		{
 			ReleaseBackdrop();
 		}
-		if (hwnd != 0)
+		if (_frosted != frosted)
 		{
-			try
+			_clicks = default;
+		}
+		_frosted = frosted;
+		_radius = Appearance.Radius(radius, acrylic, glass && sampled ? Material.Radius : -1);
+		if (hwnd == 0)
+		{
+			return;
+		}
+		try
+		{
+			int corner = _radius <= 0 ? DWMWCP_DONOTROUND : _radius <= 4 ? DWMWCP_ROUNDSMALL : DWMWCP_ROUND;
+			if (sampled)
 			{
-				if (useGlass)
-				{
-					_backdrop ??= new GlassBackdrop(_previewGlass, GlassFailed, hwnd);
-					_underlay ??= new AcrylicBackdrop(_backdrop.Handle);
-					_underlay.SetCorner(radius <= 0 ? DWMWCP_DONOTROUND : radius <= 4 ? DWMWCP_ROUNDSMALL : DWMWCP_ROUND);
-				}
-				else if (acrylic)
-				{
-					_backdrop ??= new AcrylicBackdrop(hwnd);
-					((AcrylicBackdrop)_backdrop).SetCorner(radius <= 0 ? DWMWCP_DONOTROUND : radius <= 4 ? DWMWCP_ROUNDSMALL : DWMWCP_ROUND);
-				}
+				_backdrop ??= new GlassBackdrop(_previewGlass, GlassFailed, hwnd);
+				_underlay ??= new AcrylicBackdrop(_backdrop.Handle);
+				_underlay.SetCorner(corner);
 			}
-			catch (Exception ex)
+			else if (acrylic)
 			{
-				Log.Warn("无法创建文件预览背景，改用纯色", ex);
-				ReleaseBackdrop();
-				_glassFailed = glass;
+				_backdrop ??= new AcrylicBackdrop(hwnd);
+				((AcrylicBackdrop)_backdrop).SetCorner(corner);
+			}
+		}
+		catch (Exception ex)
+		{
+			Log.Warn("无法创建文件预览背景，回退到半透明", ex);
+			ReleaseBackdrop();
+			_glassFailed = sampled;
+			if (sampled)
+			{
+				ConfigureBackdrop(hwnd, effect, enabled, radius);
 			}
 		}
 	}
-
 	void GlassFailed()
 	{
 		if (!_closed)
@@ -233,6 +243,7 @@ internal partial class FilePreviewWindow
 		}
 		if (!IsVisible || WindowState == WindowState.Minimized)
 		{
+			_previewGlass.Stop();
 			_underlay?.Hide();
 			_backdrop.Hide();
 			return;
@@ -250,12 +261,13 @@ internal partial class FilePreviewWindow
 			{
 				return;
 			}
+			_backdrop.Show(rect, 255);
+			_underlay?.Show(rect, 255);
 			if (_backdrop is GlassBackdrop glass)
 			{
 				SubmitGlass(glass, rect);
+				SyncCapture();
 			}
-			_backdrop.Show(rect, _frosted ? Byte(Math.Clamp(_settings.BlurRadius / 10.0, 0.2, 1) * 255) : (byte)255);
-			_underlay?.Show(rect, Byte(120 + Material.Softness * 8));
 		}
 		finally
 		{
@@ -265,7 +277,7 @@ internal partial class FilePreviewWindow
 
 	void UpdateGlassPointer(Point? pointer)
 	{
-		if (!_closed && _backdrop is GlassBackdrop glass && IsVisible && _pointer != pointer)
+		if (!_closed && !_frosted && _backdrop is GlassBackdrop glass && IsVisible && _pointer != pointer)
 		{
 			_pointer = pointer;
 			SubmitGlass(glass, GetWindowRect(new WindowInteropHelper(this).Handle));
@@ -274,19 +286,42 @@ internal partial class FilePreviewWindow
 
 	void SubmitGlass(GlassBackdrop glass, RECT rect)
 	{
-		var style = Material;
+		if (_underlay == null)
+		{
+			return;
+		}
 		float scale = (float)VisualTreeHelper.GetDpi(this).DpiScaleX;
 		var point = _pointer ?? new Point(ActualWidth / 2, ActualHeight / 2);
-		glass.Submit(new GlassFrame(rect.Left, rect.Top, rect.Width, rect.Height, (float)_radius * scale, scale,
-				style.Refraction * 0.01f, style.Softness, style.Dispersion * 0.01f, style.Shine * 0.01f,
-				(float)point.X * scale, (float)point.Y * scale, _pointer.HasValue ? 1 : 0, [])
+		var frame = PreviewFrame(rect, scale, (float)_radius, Material, Quality, _frosted ? _settings.BlurRadius : null,
+				point, _pointer.HasValue, _clicks, new WindowInteropHelper(this).Handle, glass.Handle, _underlay.Handle);
+		glass.Submit(frame with
 		{
-			Style = style, Quality = _manager?.PreviewQuality ?? _settings.GlassQuality,
+			Motion = new GlassMotionFrame
+			{
+				Title = new(0, 0, rect.Width, (float)Header.MinHeight * scale),
+				State = new(0, 0, 0, Material.Readability * 0.01f),
+				Glow = new(0, 0, 0, _light ? -1 : 1),
+			},
 		});
 	}
 
+	internal static GlassFrame PreviewFrame(RECT rect, float scale, float radius, GlassStyle style, GlassQuality quality, double? blur,
+			Point pointer, bool hover, GlassRipples clicks, nint window, nint layer, nint underlay)
+	{
+		return new GlassFrame(rect.Left, rect.Top, rect.Width, rect.Height, radius * scale, scale,
+				style.Refraction * 0.01f, style.Softness, style.Dispersion * 0.01f, style.Shine * 0.01f,
+				(float)pointer.X * scale, (float)pointer.Y * scale, hover ? 1 : 0, [])
+		{
+			Style = style, Quality = quality, Fence = window, Backdrop = layer, PreviewBase = underlay,
+			FrostScale = blur.HasValue ? (float)WallpaperBlur.ScaleFor(Math.Clamp(blur.Value, 1, 12)) : 0,
+			Transition = new GlassTransition { Clicks = clicks },
+		};
+	}
 	void ReleaseBackdrop()
 	{
+		_previewGlass.Stop();
+		CancelConsent();
+		_clicks = default;
 		_underlay?.Dispose();
 		_underlay = null;
 		_backdrop?.Dispose();
@@ -312,6 +347,7 @@ internal partial class FilePreviewWindow
 		_compact = width < needed && Tools.Visibility == Visibility.Visible;
 		Volume.Width = width < 450 ? 54 : 76;
 		KeyTip.Visibility = width > needed + 175 || Tools.Visibility != Visibility.Visible && width >= 480 ? Visibility.Visible : Visibility.Collapsed;
+		CaptureLabel.Visibility = width < 690 ? Visibility.Collapsed : Visibility.Visible;
 		OpenLabel.Visibility = width < 490 ? Visibility.Collapsed : Visibility.Visible;
 		Grid.SetRow(Tools, _compact ? 1 : 0);
 		Grid.SetColumn(Tools, _compact ? 0 : 1);

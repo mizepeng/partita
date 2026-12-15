@@ -59,6 +59,7 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 	Dictionary<nint, Zone> _reuse = [];
 	readonly HashSet<nint> _visited = [];
 	readonly HashSet<nint> _tabs = [];
+	readonly HashSet<nint> _previewLayers = [];
 	readonly List<nint> _own = [];
 	readonly List<nint> _visible = [];
 	readonly List<nint> _overlays = [];
@@ -116,6 +117,7 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 	{
 		_screen = new RECT(source.Left, source.Top, source.Left + source.Width, source.Top + source.Height);
 		_tabs.Clear();
+		_previewLayers.Clear();
 		_visible.Clear();
 		_own.Clear();
 		_overlays.Clear();
@@ -139,6 +141,12 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 			if (f.TabWindows != null)
 			{
 				_tabs.UnionWith(f.TabWindows);
+			}
+			if (f.PreviewBase != 0)
+			{
+				_previewLayers.Add(f.Fence);
+				_previewLayers.Add(f.Backdrop);
+				_previewLayers.Add(f.PreviewBase);
 			}
 			var zone = _reuse.GetValueOrDefault(f.Fence);
 			if (zone == null)
@@ -181,6 +189,11 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 
 	internal void OwnWindow(nint hwnd, bool visible)
 	{
+		// 预览独立取景。位于它下方的格律分区和图标也是实际背景，不能连同预览一起排除。
+		if (_previewLayers.Count != 0 && (!visible || !_previewLayers.Contains(hwnd)))
+		{
+			return;
+		}
 		_own.Add(hwnd);
 		_visible.Add(hwnd);
 		if (_zones.TryGetValue(hwnd, out var zone))
@@ -238,7 +251,8 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 		_visible.Sort();
 		_own.Sort();
 		_overlays.Sort();
-		_complete = valid && _visible.Count != 0;
+		// 三层必须同时可见且仍归当前进程所有。首次显示或重建期间宁可等下一帧，也不能捕获自身。
+		_complete = valid && _visible.Count != 0 && (_previewLayers.Count == 0 || _previewLayers.Count == 3 && _previewLayers.SetEquals(_visible));
 	}
 
 	static bool IsCloaked(nint hwnd) => DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out int value, sizeof(int)) == 0 && value != 0;
@@ -272,14 +286,14 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 					continue;
 				}
 				bool known = GetWindowThreadProcessId(hwnd, out uint pid) != 0;
-				if (known && pid == Environment.ProcessId)
+				if (known && pid == Environment.ProcessId && (_previewLayers.Count == 0 || _previewLayers.Contains(hwnd)))
 				{
 					bool anchor = _zones.ContainsKey(hwnd);
 					if (anchor)
 					{
 						remaining--;
 					}
-					OwnWindow(hwnd, !anchor || !IsCloaked(hwnd));
+					OwnWindow(hwnd, !anchor && _previewLayers.Count == 0 || !IsCloaked(hwnd));
 					continue;
 				}
 				if (remaining == 0 || !source.Monitor && hwnd == source.Handle || known && pid == explorer && GetClassName(hwnd) is "Progman" or "WorkerW")

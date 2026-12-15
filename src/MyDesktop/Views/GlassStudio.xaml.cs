@@ -326,7 +326,7 @@ internal partial class GlassStudio : Window
 	static GlassSource? Suggested(FenceManager manager, FenceWindow? zone, List<GlassSource> sources) =>
 			GlassLive.WallpaperFor(sources, manager.Windows.Where(w => w.IsVisible && w.UsesGlass && (zone == null || w == zone)).Select(w => w.GetBounds()));
 
-	static string SourceName(GlassSource source, int index)
+	internal static string SourceName(GlassSource source, int index)
 	{
 		string detail = $"{source.Width} × {source.Height}  ({source.Left}, {source.Top})";
 		if (!source.Monitor)

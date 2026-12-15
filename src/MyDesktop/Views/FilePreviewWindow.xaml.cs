@@ -38,18 +38,25 @@ internal partial class FilePreviewWindow : Window
 	public event Action? OpenCurrent;
 	public event Action<bool>? Dismiss;
 
-	public FilePreviewWindow(AppSettings settings, Window owner, FenceManager? manager)
+	public FilePreviewWindow(AppSettings settings, Window owner, FenceManager? manager, PreviewController controller)
 	{
+		_controller = controller;
 		_settings = settings;
 		_zone = (owner as FenceWindow)?.Model;
 		_manager = manager;
 		_showHidden = settings.ShowHiddenFiles;
 		InitializeComponent();
+		InitializeCapture();
 		ApplyAppearance();
 		LocationChanged += (_, _) => PositionBackdrop();
 		IsVisibleChanged += (_, _) => PositionBackdrop();
 		StateChanged += (_, _) => PositionBackdrop();
-		Activated += (_, _) => PositionBackdrop();
+		Activated += (_, _) =>
+		{
+			PositionBackdrop();
+			SyncCapture();
+		};
+		PreviewMouseLeftButtonDown += (_, e) => GlassClick(e.GetPosition(this));
 		MouseMove += (_, e) => UpdateGlassPointer(e.GetPosition(this));
 		MouseLeave += (_, _) => UpdateGlassPointer(null);
 		ToggleSide.Click += (_, _) =>
@@ -123,6 +130,7 @@ internal partial class FilePreviewWindow : Window
 		{
 			if (!_closed && !IsActive)
 			{
+				_previewGlass.Stop();
 				Dismiss?.Invoke(false);
 			}
 		});
@@ -183,6 +191,10 @@ internal partial class FilePreviewWindow : Window
 		{
 			Dismiss?.Invoke(false);
 			return;
+		}
+		if (_previewGlass.Source != null && !EligibleForCapture)
+		{
+			_controller.StopCapture();
 		}
 		if (_modified != _item.Modified || _size != _item.Size)
 		{
@@ -306,7 +318,7 @@ internal partial class FilePreviewWindow : Window
 	{
 		string note = L.FilePreviewMessage(result.Status);
 		KindGlyph.Text = Glyph(result.Kind);
-		Paper.SetResourceReference(BackgroundProperty, result.Kind == PreviewKind.Pdf ? "PageDesk" : "Stage");
+		Viewport.SetResourceReference(BackgroundProperty, result.Kind == PreviewKind.Pdf ? "PageDesk" : "Stage");
 		Status.Text = Join(item.IsFolder ? L.FilePreviewFolder : Path.GetExtension(item.FileName).TrimStart('.').ToUpperInvariant(), item.SizeText, note);
 		switch (result.Kind)
 		{
@@ -583,6 +595,15 @@ internal partial class FilePreviewWindow : Window
 	protected override void OnPreviewKeyDown(KeyEventArgs e)
 	{
 		base.OnPreviewKeyDown(e);
+		if (ConsentPanel.IsVisible)
+		{
+			if (e.Key is Key.Escape or Key.Space)
+			{
+				e.Handled = true;
+				CancelConsent();
+			}
+			return;
+		}
 		if (Keyboard.Modifiers != ModifierKeys.None)
 		{
 			return;
@@ -652,6 +673,7 @@ internal partial class FilePreviewWindow : Window
 	protected override void OnClosed(EventArgs e)
 	{
 		_closed = true;
+		_previewGlass.StatusChanged -= CaptureStatusChanged;
 		ReleaseBackdrop();
 		_timer.Stop();
 		_request?.Cancel();

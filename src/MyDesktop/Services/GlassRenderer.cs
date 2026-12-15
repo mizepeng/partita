@@ -154,7 +154,8 @@ internal sealed class GlassRenderer
 			{
 				return;
 			}
-			if (previous.Fence != frame.Fence || previous.TabWindows != frame.TabWindows)
+			if (previous.Fence != frame.Fence || previous.TabWindows != frame.TabWindows || previous.PreviewBase != frame.PreviewBase
+					|| frame.PreviewBase != 0 && (previous.Left != frame.Left || previous.Top != frame.Top || previous.Width != frame.Width || previous.Height != frame.Height))
 			{
 				Interlocked.Increment(ref _layoutVersion);
 			}

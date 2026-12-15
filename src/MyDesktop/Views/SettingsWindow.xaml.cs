@@ -372,6 +372,7 @@ internal partial class SettingsWindow : Window
 	void PreviewFollow_Click(object sender, RoutedEventArgs e)
 	{
 		Settings.PreviewFollowsAppearance = PreviewFollowBox.IsChecked == true;
+		_manager.Preview.SettingsChanged(Settings);
 		_manager.Preview.RefreshAppearance();
 		_manager.SaveSoon();
 	}
@@ -1383,6 +1384,7 @@ internal partial class SettingsWindow : Window
 		int blur = Array.IndexOf(BackgroundChoices, BackgroundEffect.Blur);
 		if (BackgroundBox.Items.Count > blur && BackgroundBox.Items[blur] is ComboBoxItem choice)
 		{
+			choice.Content = L.BackgroundEffectName(BackgroundEffect.Blur, live);
 			choice.IsEnabled = WallpaperBlur.CanSelect(BackgroundEffect.Blur, live);
 			choice.ToolTip = live ? L.BlurUnavailable : null;
 			ToolTipService.SetShowOnDisabled(choice, true);

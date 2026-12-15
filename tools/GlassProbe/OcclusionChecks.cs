@@ -218,5 +218,56 @@ internal sealed unsafe partial class GlassDevice
 		view.Reset();
 		Switch(tab, 50, 50);
 		Require(Switch(next with { Backdrop = 21 }, 51, 50).Waiting == 1 && !view.Allows(2, 50), "更换背景窗口时不可沿用其他表面的取景授权状态");
+
+		var preview = a with { Fence = 100, Backdrop = 101, PreviewBase = 102, Margin = 0 };
+		void Layers(GlassFrame window, bool complete)
+		{
+			view.Begin(screen, [window]);
+			view.OwnWindow(100, true);
+			view.OwnWindow(101, true);
+			view.OwnWindow(102, complete);
+			view.OwnWindow(1, true);
+			view.OwnWindow(2, true);
+			view.Obstacle(14, 450, both, false, false);
+			view.Complete(true);
+		}
+		Layers(preview, false);
+		Require(!view.CanCapture(true) && view.Copies(true).Count == 0, "预览底层窗口缺失时不允许采集");
+		Layers(preview, true);
+		Require(view.Own is [100, 101, 102] && view.Copies(true) is [var copy] && copy.Equals(wholeLeft) && view.Finish(true, 60, 60).Active == 1,
+				"预览只排除自身三层，保留下方其他应用、格律分区和图标");
+		Layers(preview with { Left = -60 }, true);
+		Require(view.Copies(true) is [{ Width: 60, Right: 0 }] && view.Finish(true, 61, 60).Waiting == 1, "预览跨屏只取获准交集，移动后等待新帧");
+		Layers(preview with { Left = 0 }, true);
+		Require(!view.CanCapture(true) && view.Copies(true).Count == 0, "离开获准显示器即停采");
+
+		// 用两张不同的合成色条模拟前后两帧，复用真实着色器和显示器纹理裁剪路径。
+		byte[] SamplePreview(byte phase, float strength, float frost, byte outside = 248)
+		{
+			var nextImage = frame with { Pixels = new byte[frame.Pixels.Length] };
+			for (int i = 0; i < nextImage.Pixels.Length; i += 4)
+			{
+				int x = i / 4 % nextImage.Width;
+				nextImage.Pixels[i] = x is < 8 or >= 150 ? outside : (byte)(((x + phase) / 6 % 2) * 220);
+				nextImage.Pixels[i + 3] = 255;
+			}
+			gpu.UseLive(nextImage, gpu.Texture(nextImage), false, true);
+			try
+			{
+				return gpu.SyntheticPixels(preview with
+				{
+					LiveAreas = [new RECT(-312, -30, -170, 90)], Strength = strength, Softness = 0, FrostScale = frost,
+				});
+			}
+			finally
+			{
+				gpu.UseLive(null, 0, false);
+			}
+		}
+		var warped = SamplePreview(0, 1, 0);
+		Require(!warped.SequenceEqual(SamplePreview(0, 0, 0)) && !warped.SequenceEqual(SamplePreview(3, 1, 0)), "预览随背景变化，折射强度改变真实输出像素");
+		var blur = SamplePreview(0, 0, 1);
+		Require(blur[(60 * 160 + 78) * 4] is > 20 and < 200 && !blur.SequenceEqual(SamplePreview(3, 0, 1)), "实时毛玻璃混合相邻颜色且响应背景变化");
+		Require(blur.SequenceEqual(SamplePreview(0, 0, 1, 0)) && warped.SequenceEqual(SamplePreview(0, 1, 0, 0)), "两种材质都不读入遮挡区域外的测试色");
 	}
 }
