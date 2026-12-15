@@ -138,6 +138,29 @@ internal static class DesktopHost
 	/// </summary>
 	public static HashSet<IntPtr> Backdrops { get; } = [];
 
+	// 仅显示器取景的玻璃需要夹在自身前景和下层分区之间。只调整 Z 序，不建立父子或所有者关系。
+	static readonly Dictionary<IntPtr, IntPtr> GlassFronts = [];
+
+	public static void SetGlassFront(IntPtr backdrop, IntPtr fence, bool hiding)
+	{
+		if (GlassFronts.GetValueOrDefault(backdrop) == fence)
+		{
+			return;
+		}
+		if (fence == IntPtr.Zero)
+		{
+			GlassFronts.Remove(backdrop);
+		}
+		else
+		{
+			GlassFronts[backdrop] = fence;
+		}
+		if (!hiding && !_lifting && IsWindowVisible(backdrop) && GetBackdropInsertAfter(backdrop) is IntPtr after && after != backdrop)
+		{
+			SetZOrder([backdrop], after);
+		}
+	}
+
 	/// <summary>
 	/// 该点是否落在散放图标层的某个图标上；图标之外的透明处点击会穿透到桌面。
 	/// </summary>
@@ -358,7 +381,8 @@ internal static class DesktopHost
 	/// 紧贴图标层的那一串亚克力。展开置顶的不在这串里（它们在置顶层）。没有展开中的分区时直接用 <see cref="Backdrops"/>，避免每次校正都分配。
 	/// </summary>
 	static IReadOnlySet<IntPtr> BackdropBand()
-			=> _expandedBackdrop.Count == 0 ? Backdrops : Backdrops.Where(h => !IsExpandedBackdrop(h)).ToHashSet();
+			=> _expandedBackdrop.Count == 0 && GlassFronts.Count == 0 ? Backdrops
+					: Backdrops.Where(h => !IsExpandedBackdrop(h) && !GlassFronts.ContainsKey(h)).ToHashSet();
 
 	static bool IsExpandedBackdrop(IntPtr hwnd)
 	{
@@ -622,6 +646,25 @@ internal static class DesktopHost
 		if (list.Count == 0)
 		{
 			return;
+		}
+		// 同批重排分区与它的玻璃，避免把下层图标同时画在玻璃前面和折射纹理里。亚克力继续留在底座。
+		foreach (var (backdrop, fence) in GlassFronts)
+		{
+			int index = list.FindIndex(item => item.Hwnd == fence);
+			if (index < 0 || list[index].InsertAfter == backdrop)
+			{
+				continue;
+			}
+			int prior = list.FindIndex(item => item.Hwnd == backdrop);
+			if (prior >= 0)
+			{
+				list.RemoveAt(prior);
+				if (prior < index)
+				{
+					index--;
+				}
+			}
+			list.Insert(index, (backdrop, list[index].InsertAfter));
 		}
 		const uint flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
 		var moving = list.Select(item => item.Hwnd).ToList();
@@ -1072,6 +1115,10 @@ internal static class DesktopHost
 	{
 		// 临时置顶、撤销置顶和调整分区上下的过程中（_lifting）分区每挪一下都会来摆亚克力窗口，这时不动它：
 		// 置顶时 _lifted 要等全部挪完才设上，之前按平时的规则摆，会把刚置顶的亚克力窗口摆回桌面上方、被提上来的桌面盖住（用户反馈）
+		if (!_lifting && GlassFronts.TryGetValue(hwnd, out var front) && IsWindowVisible(front))
+		{
+			return GetWindow(front, GW_HWNDNEXT) == hwnd ? null : front;
+		}
 		if (_lifted || _lifting || IsExpandedBackdrop(hwnd))
 		{
 			return null;

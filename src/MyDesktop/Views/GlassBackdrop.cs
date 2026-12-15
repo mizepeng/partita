@@ -1,5 +1,6 @@
 using System.Numerics;
 using System.Windows.Threading;
+using MyDesktop.Core;
 using MyDesktop.Models;
 using MyDesktop.Native;
 using MyDesktop.Services;
@@ -33,6 +34,9 @@ internal sealed class GlassBackdrop : NativeBackdrop
 
 	public bool Closed => _closed;
 
+	// 渲染线程公布可见交集，界面线程按需绘制前景。此处不保留像素。
+	public volatile GlassLayers? Layers;
+
 	readonly Lock _presentation = new();
 	(Vector4 Capsule, GlassStyle? Style) _last;
 
@@ -58,6 +62,8 @@ internal sealed class GlassBackdrop : NativeBackdrop
 	{
 		if (!_closed && frame.Width > 0 && frame.Height > 0)
 		{
+			// 文件预览自行管理前景、合成和系统背景三层，分区配对不能改写预览的层级。
+			DesktopHost.SetGlassFront(Handle, frame.PreviewBase == 0 && _renderer.Source is { Monitor: true } ? frame.Fence : 0, hiding: false);
 			_renderer.Submit(this, frame);
 		}
 	}
@@ -78,6 +84,8 @@ internal sealed class GlassBackdrop : NativeBackdrop
 
 	public override void Hide()
 	{
+		Layers = null;
+		DesktopHost.SetGlassFront(Handle, 0, hiding: true);
 		_renderer.Remove(this);
 		base.Hide();
 	}
@@ -85,6 +93,8 @@ internal sealed class GlassBackdrop : NativeBackdrop
 	public override void Dispose()
 	{
 		_closed = true;
+		Layers = null;
+		DesktopHost.SetGlassFront(Handle, 0, hiding: true);
 		_renderer.Remove(this);
 		base.Dispose();
 	}

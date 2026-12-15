@@ -543,6 +543,7 @@ internal partial class FenceWindow : Window
 	{
 		base.OnClosed(e);
 		_manager.ReleaseClickRaise(this);
+		_manager.Glass.SetContentWindow(_hwnd, false);
 		StopGlassClock();
 		_backdrop?.Dispose();
 		_backdrop = null;
@@ -2430,6 +2431,7 @@ internal partial class FenceWindow : Window
 				_glassFailed = true;
 			}
 		}
+		_manager.Glass.SetContentWindow(_hwnd, !UsesGlass && !IsLockedAway);
 		SyncExpandedZOrder();
 		UpdateBackdrop();
 	}
@@ -3063,6 +3065,8 @@ internal partial class FenceWindow : Window
 			{
 				_sweepAt = Now;
 			}
+			_pointer = NativeMethods.GetCursorPos();
+			RefreshGlass();
 			WakeGlass();
 		}
 		// 悬停时立即出现，移开后延迟消失
@@ -3140,7 +3144,8 @@ internal partial class FenceWindow : Window
 		_manager.RaiseOnClick(this);
 		if (e.ChangedButton == MouseButton.Left && AnimateGlass)
 		{
-			GlassPulse(NativeMethods.GetCursorPos(), false);
+			var point = PointToScreen(e.GetPosition(this));
+			GlassPulse(new POINT((int)Math.Round(point.X), (int)Math.Round(point.Y)), false);
 		}
 		_manager.BringToFront(this);
 	}
@@ -4713,13 +4718,13 @@ internal partial class FenceWindow : Window
 		if (BackgroundKind == BackgroundEffect.LiquidGlass)
 		{
 			appearance.Add(new(L.GlassEdit, () => GlassStudio.Open(_manager, this, null)));
-			if (_manager.Glass.Source != null)
+			if (_manager.Glass.Source != null || _manager.Glass.Pending || Settings.GlassAutoCapture)
 			{
-				appearance.Add(new(L.GlassStop, () => _manager.Glass.Select(null)));
+				appearance.Add(new(L.GlassStop, () => _manager.GlassCapture.SetAutomatic(false)));
 			}
 			else if (UsesGlass)
 			{
-				appearance.Add(new(L.GlassChooseSource, () => GlassStudio.OfferDisplay(_manager, this, null, true)));
+				appearance.Add(new(L.GlassConnect, () => _manager.GlassCapture.SetAutomatic(true)));
 			}
 			if (Model.GlassMaterial != null)
 			{
@@ -5048,10 +5053,6 @@ internal partial class FenceWindow : Window
 		ApplyAppearance();
 		_manager.UpdateWallpaperUsage();
 		_manager.SaveSoon();
-		if (background == BackgroundEffect.LiquidGlass && UsesGlass)
-		{
-			GlassStudio.OfferDisplay(_manager, this, null, false);
-		}
 	}
 
 	void SetBorder(bool? border)
@@ -5079,6 +5080,7 @@ internal partial class FenceWindow : Window
 	void ApplyPasswordLock()
 	{
 		bool locked = IsLockedAway;
+		_manager.Glass.SetContentWindow(_hwnd, !UsesGlass && !locked);
 		ApplyTabBackground();
 		if (locked && UsesGlass)
 		{

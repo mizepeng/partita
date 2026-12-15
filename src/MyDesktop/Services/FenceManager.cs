@@ -93,6 +93,7 @@ internal sealed partial class FenceManager
 		Settings = settings;
 		Preview = new PreviewController(this);
 		Glass.StatusChanged += Preview.SyncCapture;
+		GlassCapture = new GlassCaptureController(this);
 		_startedWithHardware = settings.HardwareAcceleration;
 		ShellIconLoader.ShowShortcutArrows = settings.ShowShortcutArrows;
 		ShellIconLoader.ThumbnailExtensions = OrganizeRule.ParseExtensions(settings.ThumbnailExtensions);
@@ -184,6 +185,7 @@ internal sealed partial class FenceManager
 	public WallpaperBlur Wallpaper { get; } = new();
 
 	public GlassRenderer Glass { get; } = new();
+	public GlassCaptureController GlassCapture { get; }
 	bool _transparency = true;
 
 	public bool GlassSuppressed => SystemParameters.HighContrast || (PreviewQuality ?? Settings.GlassQuality).FollowTransparency && !_transparency;
@@ -408,6 +410,7 @@ internal sealed partial class FenceManager
 		WatchTextScale();
 		WatchShellChanges();
 		DesktopMenu.Apply(Settings.DesktopContextMenu);
+		GlassCapture.Start();
 		_watchdogTimer.Start();
 		// 启动这一阵子别的程序（比如刚装完点「完成」的安装程序）还在关闭、切换前台，稍后再校正一次层级
 		_zOrderTimer.Stop();
@@ -563,7 +566,7 @@ internal sealed partial class FenceManager
 		ReleaseClickRaise();
 		_watchdogTimer.Stop();
 		Updater.Stop();
-		Glass.Stop();
+		GlassCapture.Shutdown();
 		Wallpaper.SetUsage(false, false);
 		Wallpaper.Changed -= RefreshAllAppearance;
 		_zOrderTimer.Stop();
@@ -2886,6 +2889,7 @@ internal sealed partial class FenceManager
 		if (_settingsWindow == null)
 		{
 			_settingsWindow = new SettingsWindow(this);
+			Glass.TrackSettings(_settingsWindow);
 			_settingsWindow.Closed += (_, _) => _settingsWindow = null;
 			_settingsWindow.Show();
 		}
@@ -2951,7 +2955,7 @@ internal sealed partial class FenceManager
 		}, enabled: Settings.DoubleClickToHide);
 		if (Glass.Source != null || Glass.Pending)
 		{
-			menu.Add($"{L.GlassCaptureStatus(Glass)} · {L.GlassStop}", () => Glass.Select(null));
+			menu.Add($"{L.GlassCaptureStatus(Glass)} · {L.GlassStop}", () => GlassCapture.SetAutomatic(false));
 		}
 		menu.Add(L.MenuPrivacyMode(language), () => SetPrivacyMode(!Settings.PrivacyMode), isChecked: Settings.PrivacyMode);
 		menu.Add(L.LockAllZones, () => SetAllLocked(!allLocked), isChecked: allLocked, enabled: _windows.Count > 0);
@@ -4305,6 +4309,7 @@ internal sealed partial class FenceManager
 
 	void Watchdog()
 	{
+		GlassCapture.Refresh();
 		if (DesktopHost.FindDesktopWindow() == IntPtr.Zero)
 		{
 			return;

@@ -170,6 +170,38 @@ internal static class GlassChecks
 		}
 		Require(still.SequenceEqual(gpu.Readback(frame)), "撤销动效后恢复静止像素");
 		VerifyClickWaves(gpu);
+		VerifyHover(gpu, frame with { Margin = 12, Style = GlassStyle.Standard });
+	}
+
+	static void VerifyHover(GlassDevice gpu, GlassFrame frame)
+	{
+		var style = frame.Style!;
+		long tick = System.Diagnostics.Stopwatch.Frequency;
+		long At(int ms) => tick + tick * ms / 1000;
+		var entry = new GlassHover().Move(true, tick, style);
+		var hover = frame with { Transition = new GlassTransition { Hover = entry } };
+		var rise = hover.Resolve(At(80), out bool rising);
+		var peak = hover.Resolve(At(200), out _);
+		var held = hover.Resolve(At(900), out bool settled);
+		Require(rising && !settled && rise.Motion.Elastic.Y is > 0 and < 1 && peak.Motion.Elastic.Y > 1.1f && held.Motion.Elastic.Y == 1,
+				"悬停先抬起，经过峰值后保持，静止时停止调度");
+		int Edge(GlassFrame sample)
+		{
+			var pixels = gpu.Readback(sample);
+			return Enumerable.Range(0, frame.Height).First(y => pixels[4 * (y * frame.Width + frame.Width / 2) + 3] >= 240);
+		}
+		int home = Edge(frame), high = Edge(peak), steady = Edge(held);
+		Console.WriteLine($"悬停顶部轮廓，静止 {home}，峰值 {high}，停留 {steady}，缩放 {frame.Scale}");
+		Require(high < steady && steady <= home - 2 && Edge(peak with { Style = style with { Lift = 0 } }) == home,
+				"真实轮廓从峰值回落后仍有抬升，悬浮高度归零不移动边缘");
+		var reverse = frame with { Transition = new GlassTransition { Hover = entry.Move(false, At(80), style) } };
+		var rest = reverse.Resolve(At(900), out bool returning);
+		Require(gpu.Readback(rise).SequenceEqual(gpu.Readback(reverse.Resolve(At(80), out _))) && !returning
+				&& gpu.Readback(frame).SequenceEqual(gpu.Readback(rest)), "回弹途中移开无跳变，收尾逐像素归位");
+		var basic = hover with { Quality = GlassQuality.Standard with { Motion = 1 } };
+		var disabled = hover with { Quality = GlassQuality.Standard with { Motion = 0 } };
+		Require(basic.Resolve(At(200), out _).Motion.Elastic.Y < 0.5f && disabled.Resolve(At(80), out bool active).Motion.Elastic.Y == 0 && !active,
+				"轻微动效缩小抬升，关闭动效后无弹跳");
 	}
 
 	static void VerifyClickWaves(GlassDevice gpu)
@@ -212,6 +244,27 @@ internal static class GlassChecks
 			return (moment / Math.Max(sum, 1), peak);
 		}
 
+		var contact = gpu.Readback(wave.Resolve(At(17), out _));
+		int startedHere = 0, outside = 0;
+		for (int y = 0; y < flat.Height; y++)
+		{
+			for (int x = 0; x < flat.Width; x++)
+			{
+				int i = 4 * (y * flat.Width + x);
+				float r = Vector2.Distance(new(x + 0.5f, y + 0.5f), center);
+				if (r < 1 && contact[i + 3] > quiet[i + 3] + 8)
+				{
+					startedHere++;
+				}
+				if (r > 6 && !contact.AsSpan(i, 4).SequenceEqual(quiet.AsSpan(i, 4)))
+				{
+					outside++;
+				}
+			}
+		}
+		Require(startedHere == 4 && outside == 0 && Profile(17).Radius < Profile(45).Radius && Profile(45).Radius < Profile(90).Radius,
+				"首帧落点中心四个像素可见，六像素之外保持静止，随后由内而外展开");
+
 		var a = Profile(90);
 		var b = Profile(250);
 		var c = Profile(410);
@@ -225,6 +278,27 @@ internal static class GlassChecks
 		Require(gpu.Readback(old).SequenceEqual(gpu.Readback(second.Resolve(At(130), out _))) && Samples(overlap) is [_, { W: > 0 }]
 				&& !gpu.Readback(overlap).SequenceEqual(gpu.Readback(onlySecond.Resolve(At(220), out _))),
 				"再次按下时旧波连续，随后两处波面共同影响实际像素");
+		var one = gpu.Readback(wave.Resolve(At(220), out _));
+		var two = gpu.Readback(onlySecond.Resolve(At(220), out _));
+		var both = gpu.Readback(overlap);
+		int stronger = 0, weaker = 0;
+		for (int i = 3; i < both.Length; i += 4)
+		{
+			if (one[i] < quiet[i] + 5 || two[i] < quiet[i] + 5)
+			{
+				continue;
+			}
+			if (both[i] > Math.Max(one[i], two[i]) + 8)
+			{
+				stronger++;
+			}
+			if (both[i] + 4 < Math.Min(one[i], two[i]))
+			{
+				weaker++;
+			}
+		}
+		Console.WriteLine($"相交区域比任一单波强的像素 {stronger}，比任一单波弱的像素 {weaker}");
+		Require(stronger > 20 && weaker > 20, "相交区域同时出现增强与相消");
 		var reduced = second with { Quality = GlassQuality.Standard with { Motion = 1 } };
 		var light = reduced.Resolve(At(220), out _);
 		var disabled = second with { Quality = GlassQuality.Standard with { Motion = 0 } };

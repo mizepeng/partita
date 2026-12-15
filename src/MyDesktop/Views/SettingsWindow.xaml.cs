@@ -1344,26 +1344,42 @@ internal partial class SettingsWindow : Window
 		bool preview = Settings.UsesPreviewCapture();
 		bool pending = _manager.Glass.Pending;
 		bool connected = pending || _manager.Glass.Source != null;
+		bool previewOnly = preview && _manager.Glass.VisibleAreas().Length == 0;
+		bool enabled = connected || Settings.GlassAutoCapture && !previewOnly;
 		GlassStatusCard.Visibility = connected || preview || available
 				? Visibility.Visible : Visibility.Collapsed;
-		GlassStopButton.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
-		GlassConnectButton.Visibility = connected ? Visibility.Collapsed : Visibility.Visible;
+		GlassStopButton.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+		GlassConnectButton.Visibility = enabled && _manager.Glass.CaptureFailure == null ? Visibility.Collapsed : Visibility.Visible;
 		GlassConnectButton.IsEnabled = Settings.HardwareAcceleration && !_manager.GlassSuppressed;
-		GlassConnectButton.Content = L.GlassChooseSource;
+		GlassConnectButton.Content = previewOnly ? L.GlassChooseSource : L.GlassConnect;
 		GlassFeedText.Text = _manager.GlassSuppressed ? L.GlassSystemOff
 				: pending ? L.GlassConsentPending
 				: _manager.Glass.CaptureFailure is { } failure ? L.GlassProblem(failure)
 				: preview && !connected && status == GlassFeedStatus.Unavailable ? L.GlassPreviewUnavailable
-				: preview && !connected ? L.GlassPreviewSource
-				: L.GlassCaptureStatus(_manager.Glass);
+				: previewOnly && !connected ? L.GlassPreviewSource
+				: L.GlassCaptureStatus(_manager.Glass, Settings.GlassAutoCapture);
 		if (preview && !pending && _manager.Glass.Source is { } source && (!source.Monitor || !source.Borderless))
 		{
 			GlassFeedText.Text += Environment.NewLine + L.GlassPreviewUnavailable;
 		}
 	}
 
-	void ConnectGlass(object sender, RoutedEventArgs e) => GlassStudio.OfferDisplay(_manager, null, this, true);
-	void StopGlass(object sender, RoutedEventArgs e) => _manager.Glass.Select(null);
+	void ConnectGlass(object sender, RoutedEventArgs e)
+	{
+		if (Settings.UsesPreviewCapture() && _manager.Glass.VisibleAreas().Length == 0)
+		{
+			GlassStudio.Open(_manager, null, this, true);
+			return;
+		}
+		_manager.GlassCapture.SetAutomatic(true);
+		UpdateGlassStatus();
+	}
+
+	void StopGlass(object sender, RoutedEventArgs e)
+	{
+		_manager.GlassCapture.SetAutomatic(false);
+		UpdateGlassStatus();
+	}
 
 	void EditGlass(object sender, RoutedEventArgs e)
 	{
@@ -1417,16 +1433,6 @@ internal partial class SettingsWindow : Window
 		UpdateBlurControls();
 		_manager.RefreshAllAppearance();
 		_manager.SaveSoon();
-		if (Settings.DefaultEffect == BackgroundEffect.LiquidGlass && IsVisible)
-		{
-			Dispatcher.InvokeAsync(() =>
-			{
-				if (IsVisible && Settings.DefaultEffect == BackgroundEffect.LiquidGlass)
-				{
-					GlassStudio.OfferDisplay(_manager, null, this, false);
-				}
-			});
-		}
 	}
 
 	/// <summary>
@@ -1696,7 +1702,7 @@ internal partial class SettingsWindow : Window
 				Settings.DefaultEffect = defaults.DefaultEffect;
 				Settings.GlassMaterial = defaults.GlassMaterial;
 				Settings.GlassQuality = defaults.GlassQuality;
-				_manager.Glass.Select(null);
+				_manager.GlassCapture.SetAutomatic(defaults.GlassAutoCapture);
 				Settings.BlurRadius = defaults.BlurRadius;
 				_manager.Wallpaper.BlurRadius = defaults.BlurRadius;
 				_manager.Wallpaper.Refresh();

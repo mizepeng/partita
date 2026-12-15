@@ -6,7 +6,7 @@ using static MyDesktop.Native.NativeMethods;
 namespace MyDesktop.Services;
 
 /// <summary>
-/// 只接受用户确认的单台显示器。未获准或显示器失效时撤掉纹理。
+/// 只接受当前所选的单台显示器。未获准或显示器失效时撤掉纹理。
 /// </summary>
 internal sealed class GlassLive : IDisposable
 {
@@ -36,6 +36,10 @@ internal sealed class GlassLive : IDisposable
 		}, 0);
 		return result;
 	}
+
+	// 自动取景只从显示器中按可见分区覆盖面积选择。
+	internal static GlassSource? ScreenFor(IEnumerable<GlassSource> choices, IEnumerable<RECT> zones) =>
+			GlassSource.BestSource(choices, zones, true);
 
 	bool PrepareDisplay(GlassSource source)
 	{
@@ -87,6 +91,11 @@ internal sealed class GlassLive : IDisposable
 			return false;
 		}
 	}
+
+	public nint[] ContentWindows { set => _visibility.ContentWindows = value; }
+
+	public GlassLayers? Layers(GlassSource source, nint fence, GlassLayers? previous) =>
+			_capture is { Ready: true } capture ? _visibility.Layers(source, fence, capture.FrameTime, previous) : null;
 
 	public RECT[]? Regions(nint fence) => _visibility.Regions(fence);
 

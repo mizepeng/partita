@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 namespace MyDesktop.Native;
 
 /// <summary>
-/// 用户确认的显示器只在本次运行有效，不能序列化进样式或备份。非显示器项仅供进程内合成测试。
+/// 选定的显示器只在本次运行有效，不能序列化进样式或备份。非显示器项仅供进程内合成测试。
 /// </summary>
 internal sealed record GlassSource(nint Handle, bool Monitor, int Left, int Top, int Width, int Height, uint Process, bool Hdr)
 {
@@ -11,6 +11,33 @@ internal sealed record GlassSource(nint Handle, bool Monitor, int Left, int Top,
 	public bool RequireBorderless { get; init; }
 	public bool AllowsSession(bool applied) => !RequireBorderless || Borderless && applied;
 	public GlassSource ForLookup() => this with { Hdr = false, Borderless = false, RequireBorderless = false };
+
+	public static GlassSource? BestSource(IEnumerable<GlassSource> choices, IEnumerable<RECT> zones, bool monitor)
+	{
+		GlassSource? best = null;
+		long largest = 0;
+		var bounds = zones as RECT[] ?? zones.ToArray();
+		foreach (var source in choices)
+		{
+			if (source.Monitor != monitor)
+			{
+				continue;
+			}
+			long area = 0;
+			foreach (var r in bounds)
+			{
+				int width = Math.Min(source.Left + source.Width, r.Right) - Math.Max(source.Left, r.Left);
+				int height = Math.Min(source.Top + source.Height, r.Bottom) - Math.Max(source.Top, r.Top);
+				area += (long)Math.Max(0, width) * Math.Max(0, height);
+			}
+			if (area > largest)
+			{
+				best = source;
+				largest = area;
+			}
+		}
+		return best;
+	}
 }
 
 internal enum GlassCaptureStage
@@ -114,7 +141,7 @@ internal sealed unsafe partial class GlassDevice
 			Release(ref value);
 		}
 
-		// 在用户确认取景范围后由界面线程调用。只请求 Borderless，不请求 Programmatic。
+		// 确定取景范围后由界面线程调用。只请求 Borderless，不请求 Programmatic。
 		internal static nint RequestBorderless()
 		{
 			var factory = Factory("Windows.Graphics.Capture.GraphicsCaptureAccess", new("743ed370-06ec-5040-a58a-901f0f757095"));

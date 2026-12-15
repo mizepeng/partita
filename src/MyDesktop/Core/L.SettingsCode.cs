@@ -145,8 +145,8 @@ internal static partial class L
 			Models.BackgroundEffect.Blur => T("分区后面的壁纸模糊后透出来，不透明度越低越通透；用动态壁纸或视频壁纸时自动改为半透明",
 					"The wallpaper behind the zone shows through blurred; lower opacity makes it clearer. Switches to translucent automatically with animated or video "
 					+ "wallpapers."),
-			Models.BackgroundEffect.LiquidGlass => T("开启屏幕取景后，分区和文件预览会折射所在位置下方的实时画面。关闭硬件加速时分区回到毛玻璃。",
-					"With display capture on, zones and previews refract what is behind them. Zones fall back to frosted glass without GPU rendering."),
+			Models.BackgroundEffect.LiquidGlass => T("默认自动取景，分区和内置预览可折射下方应用。画面仅在本机处理，不保存、不上传。可随时停止。",
+					"Zones and previews can refract other apps. Display capture is on by default. Frames stay on this PC and are never saved or uploaded. Stop at any time."),
 			Models.BackgroundEffect.Acrylic => T("系统实时模糊背景，支持动态壁纸。圆角有三档。系统关闭透明效果或开启节电时可能不显示模糊。",
 					"Windows blurs the background in real time, including live wallpapers. Three corner sizes are available. Energy saver or disabled transparency may remove the blur."),
 		};

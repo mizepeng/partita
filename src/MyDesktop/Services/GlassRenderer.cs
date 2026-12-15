@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Windows;
+using System.Windows.Interop;
 using System.Windows.Threading;
 using MyDesktop.Core;
 using MyDesktop.Native;
@@ -15,6 +17,8 @@ internal sealed class GlassRenderer
 	readonly Dictionary<GlassBackdrop, GlassFrame> _frames = [];
 	readonly Lock _gate = new();
 	int _layoutVersion;
+	nint[] _contentWindows = [];
+
 	AutoResetEvent? _signal;
 	readonly Dispatcher _dispatcher = Dispatcher.CurrentDispatcher;
 	GlassSource? _source;
@@ -24,7 +28,19 @@ internal sealed class GlassRenderer
 	int _consentVersion;
 	bool _pending;
 	public event Action? StatusChanged;
-	public bool DisplayOffered { get; set; }
+	public event Action? ZonesChanged;
+
+	// 只统计已经提交的实景分区。排除投影、液桥、删除动画和正在预热的隐藏标签。
+	public RECT[] VisibleAreas()
+	{
+		lock (_gate)
+		{
+			return _frames.Values.Where(f => f.Fence != 0)
+					.Select(f => new RECT(f.Left, f.Top, f.Left + f.Width, f.Top + f.Height).Inflate(-(int)f.Margin))
+					.Where(r => r.Width > 0 && r.Height > 0).ToArray();
+		}
+	}
+
 	Failure? _failure;
 	internal sealed record Failure(GlassCaptureStage Stage, int Code);
 	public Failure? CaptureFailure
@@ -60,9 +76,9 @@ internal sealed class GlassRenderer
 		get { lock (_gate) { return (_status, _coverage, _borderRequired); } }
 	}
 
-	void SetStatus(GlassFeedStatus status, GlassCoverage coverage = default, bool borderRequired = false)
+	void SetStatus(GlassFeedStatus status, GlassCoverage coverage = default, bool borderRequired = false, bool notify = false)
 	{
-		if (_status != status || _coverage != coverage || _borderRequired != borderRequired)
+		if (notify || _status != status || _coverage != coverage || _borderRequired != borderRequired)
 		{
 			_status = status;
 			_coverage = coverage;
@@ -104,6 +120,32 @@ internal sealed class GlassRenderer
 		}
 	}
 
+	public void TrackSettings(Window window)
+	{
+		nint handle = 0;
+		window.SourceInitialized += (_, _) =>
+		{
+			handle = new WindowInteropHelper(window).Handle;
+			SetContentWindow(handle, true);
+		};
+		window.Closed += (_, _) => SetContentWindow(handle, false);
+	}
+
+	// 仅登记不依赖取景的界面。渲染线程只读已发布的名单，不跨线程访问 WPF 窗口。
+	public void SetContentWindow(nint handle, bool include)
+	{
+		lock (_gate)
+		{
+			if (handle == 0 || _contentWindows.Contains(handle) == include)
+			{
+				return;
+			}
+			_contentWindows = include ? [.. _contentWindows, handle] : _contentWindows.Where(w => w != handle).ToArray();
+			Interlocked.Increment(ref _layoutVersion);
+			_signal?.Set();
+		}
+	}
+
 	public void Select(GlassSource? source, int? consent = null, bool allowPreview = false)
 	{
 		lock (_gate)
@@ -123,7 +165,8 @@ internal sealed class GlassRenderer
 				return;
 			}
 			_source = source;
-			SetStatus(source == null ? GlassFeedStatus.Off : GlassFeedStatus.Starting);
+			// 未开始取景时也可能切换了自动偏好，所有打开的设置页都要同步。
+			SetStatus(source == null ? GlassFeedStatus.Off : GlassFeedStatus.Starting, notify: true);
 			_signal?.Set();
 		}
 	}
@@ -162,6 +205,10 @@ internal sealed class GlassRenderer
 				Interlocked.Increment(ref _layoutVersion);
 			}
 			_frames[window] = frame;
+			if (previous.Fence != frame.Fence)
+			{
+				ZonesChanged?.Invoke();
+			}
 			if (_signal == null)
 			{
 				Start();
@@ -179,6 +226,7 @@ internal sealed class GlassRenderer
 		{
 			if (_frames.Remove(window) && _signal != null)
 			{
+				ZonesChanged?.Invoke();
 				Interlocked.Increment(ref _layoutVersion);
 				_signal.Set();
 			}
@@ -249,6 +297,7 @@ internal sealed class GlassRenderer
 					}
 					source = _source;
 					snapshotVersion = _layoutVersion;
+					feed.ContentWindows = _contentWindows;
 					foreach (var entry in _frames)
 					{
 						snapshot.Add(entry.Key, entry.Value);
@@ -324,9 +373,17 @@ internal sealed class GlassRenderer
 					{
 						// 使用权也是表面状态的一部分。即使取景没有新帧，被挡的分区也必须立刻撤掉旧图。
 						bool allowed = feed.Allows(requested);
+						var layers = allowed && source is { Monitor: true } ? feed.Layers(source, requested.Fence, window.Layers) : null;
+						window.Layers = layers;
+						var overlay = layers != null && ReferenceEquals(requested.Overlay?.Layers, layers) ? requested.Overlay : null;
+						if (overlay != null)
+						{
+							used.Add(overlay.Image);
+						}
 						var frame = requested.Resolve(renderTime, out bool running) with
 						{
 							SuppressLive = !allowed,
+							Overlay = overlay,
 							LiveAreas = allowed ? feed.Regions(requested.Fence) : null,
 						};
 						bool update = fresh && !frame.SuppressLive;
