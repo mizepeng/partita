@@ -184,7 +184,7 @@ internal static partial class PreviewTests
 			CheckBackdrop(acrylic);
 		}
 		File.AppendAllText(report, $"background {acrylic?.GetType().Name}\n");
-		Check(!Get<Button>("CaptureButton").IsVisible && controller.PreviewDisplay == null, "acrylic needs no capture");
+		Check(window.FindName("CaptureButton") == null && window.FindName("ConsentPanel") == null, "no second capture control");
 		settings.DefaultOpacity = 0.1;
 		settings.DefaultEffect = BackgroundEffect.Translucent;
 		controller.RefreshAppearance();
@@ -195,8 +195,26 @@ internal static partial class PreviewTests
 		Check(SystemParameters.HighContrast || Get<Border>("Frame").BorderBrush is SolidColorBrush edge && edge.Color == Appearance.Rim(false), "zone border color");
 		var area = new RECT(-120, 10, 80, 170);
 		var screen = new GlassSource(9, true, -1920, 0, 1920, 1080, 0, false);
-		Check(FilePreviewWindow.IntersectsDisplay(screen, area) && !FilePreviewWindow.IntersectsDisplay(screen with { Monitor = false }, area)
-				&& !FilePreviewWindow.IntersectsDisplay(screen, new RECT(0, 0, 500, 600)), "display scope");
+		var granted = screen with { Borderless = true, Hdr = true };
+		Check(!FilePreviewWindow.CanUseDisplay(null, area) && !FilePreviewWindow.CanUseDisplay(screen, area), "no preview without borderless access");
+		Check(FilePreviewWindow.CanUseDisplay(granted, area) && !FilePreviewWindow.CanUseDisplay(granted with { Monitor = false }, area)
+				&& !FilePreviewWindow.CanUseDisplay(granted, new RECT(0, 0, 500, 600)), "approved monitor only");
+		var strict = granted with { RequireBorderless = true };
+		Check(strict.ForLookup() == screen && strict.Hdr && strict.Handle == screen.Handle, "display validation ignores session-only flags");
+		Check(!strict.AllowsSession(false) && strict.AllowsSession(true), "preview requires verified borderless result");
+		Check(!(strict with { Borderless = false }).AllowsSession(true) && screen.AllowsSession(false), "no approval blocks preview but not zone capture");
+		// 不提交任何窗口，验证共享来源的授权和撤销不启动采集。
+		var shared = new GlassRenderer();
+		shared.Select(screen, shared.BeginConsent(), allowPreview: true);
+		Check(shared.Source == null && shared.Status == GlassFeedStatus.Unavailable, "standby rejects bordered preview");
+		shared.Select(granted with { Monitor = false }, shared.BeginConsent(), allowPreview: true);
+		Check(shared.Source == null, "wallpaper cannot substitute a display");
+		shared.Select(granted, shared.BeginConsent(), allowPreview: true);
+		Check(shared.Source == granted && shared.Status == GlassFeedStatus.PreviewReady && shared.Presents == 0, "standby without any glass zone");
+		var pending = shared.BeginConsent();
+		shared.Stop();
+		shared.Select(granted, pending, allowPreview: true);
+		Check(shared.Source == null && !shared.Pending && shared.Status == GlassFeedStatus.Stopped, "stop revokes pending and current display");
 		foreach (int radius in new[] { 1, 6, 12 })
 		{
 			var frosted = FilePreviewWindow.PreviewFrame(area, 1.5f, 16, settings.GlassMaterial, settings.GlassQuality, radius, default, false, default, 10, 11, 12);
@@ -208,12 +226,7 @@ internal static partial class PreviewTests
 		if (acrylic != null)
 		{
 			Check(SameTint() && window.Backdrop is GlassBackdrop && window.Underlay != null && !window.UsesGlass, "frost shader and fallback");
-			Check(Get<Button>("CaptureButton").IsVisible && controller.PreviewDisplay == null, "no implicit display capture");
-			Click("CaptureButton");
-			Check(Get<Border>("ConsentPanel").IsVisible && controller.PreviewDisplay == null, "consent before capture");
-			Snapshot("preview-consent");
-			Click("CancelCapture");
-			Check(!Get<Border>("ConsentPanel").IsVisible && controller.PreviewDisplay == null && window.IsActive, "cancel retains preview focus");
+			Check(window.IsActive && window.FindName("ConsentPanel") == null, "frost never asks for a second confirmation");
 			CheckBackdrop(window.Backdrop!);
 		}
 		settings.DefaultEffect = BackgroundEffect.LiquidGlass;
@@ -226,13 +239,15 @@ internal static partial class PreviewTests
 		Check(refract.Radius == 6 && refract.PointerX == 30 && refract.PointerY == 45 && refract.Left == -120 && refract.Width == 200, "physical glass coords");
 		if (acrylic != null)
 		{
-			Check(SameTint() && window.UsesGlass && controller.PreviewDisplay == null, "glass keeps exact tint until consent");
+			Check(SameTint() && window.UsesGlass, "glass keeps exact tint");
 			Check(Get<Border>("TitleShade").Background is SolidColorBrush title && title.Color == Appearance.TitleShade(false, 0.1, true), "zone title alpha");
 			Check(Get<Border>("Sidebar").Background is SolidColorBrush side && side.Color.A < 255, "translucent sidebar");
 			var handle = new WindowInteropHelper(window).Handle;
 			var bounds = GetWindowRect(handle);
 			var monitor = MonitorFromRect(ref bounds, MONITOR_DEFAULTTONULL);
-			var display = GlassLive.Choices().Single(s => s.Monitor && s.Handle == monitor);
+			var displays = GlassLive.Choices();
+			Check(displays.Count > 0 && displays.All(s => s.Monitor && s.Handle != 0 && s.Width > 0 && s.Height > 0), "display-only capture options");
+			var display = displays.Single(s => s.Handle == monitor);
 			var scene = FilePreviewWindow.PreviewFrame(bounds, 1, 4, settings.GlassMaterial, settings.GlassQuality, null, default, false, default,
 					handle, window.Backdrop!.Handle, window.Underlay!.Handle);
 			// 只在隔离桌面检查真实 HWND 层级，不创建任何显示器捕获项。
@@ -241,12 +256,6 @@ internal static partial class PreviewTests
 			Check(geometry.CanCapture(false) && geometry.Own.Count == 3 && geometry.Own.Contains(handle)
 					&& !geometry.Own.Contains(new WindowInteropHelper(owner).Handle), "exclude only the preview layers");
 			Check(geometry.Copies(false) is [var copy] && copy.Equals(bounds), "visible area matches preview");
-			Click("CaptureButton");
-			controller.StopCapture();
-			Check(!Get<Border>("ConsentPanel").IsVisible && controller.PreviewDisplay == null, "cancel pending display choice");
-			Click("AllowCapture");
-			Check(controller.PreviewDisplay == null, "cancelled request cannot be resumed");
-			Check(Get<Button>("CaptureButton").ToolTip?.ToString() == L.PreviewCaptureHint, "cancel does not report capture failure");
 			Check(!IsWindow(acrylic.Handle), "release previous acrylic");
 			await Until(() => window.GlassPresents > 0, "liquid glass presentation");
 			Check(window.Backdrop is GlassBackdrop, "liquid glass native layer");
@@ -278,15 +287,30 @@ internal static partial class PreviewTests
 		Check(Get<Border>("Frame").CornerRadius.TopLeft == 0 && Get<TextBlock>("Body").FontSize >= 18, "appearance");
 		Check(SystemParameters.HighContrast || window.Resources["Ink"] is SolidColorBrush ink && ink.Color.R < 100, "dark text");
 		Check(underlay == null || !IsWindow(underlay.Handle), "live layer released");
-		controller.PreviewDisplay = screen;
 		settings.PreviewFollowsAppearance = false;
 		controller.RefreshAppearance();
-		Check(controller.PreviewDisplay == null && !Get<Button>("CaptureButton").IsVisible, "disable follow clears consent");
-		Check(window.Backdrop == null && window.Underlay == null && window.Resources["Surface"] is SolidColorBrush fill && fill.Color.A == 255, "independent preview");
+		Check(window.Backdrop == null && window.Underlay == null && window.Resources["Surface"] is SolidColorBrush fill && fill.Color.A == 255, "independent default");
+		Snapshot("independent-default");
+		if (acrylic != null)
+		{
+			foreach (var effect in Enum.GetValues<BackgroundEffect>())
+			{
+				settings.PreviewBackground = effect;
+				controller.RefreshAppearance();
+				Check(window.Resources["Surface"] is SolidColorBrush plain && plain.Color.A < 255, "independent tint");
+				Check(effect switch
+				{
+					BackgroundEffect.Translucent => window.Backdrop == null,
+					BackgroundEffect.Blur => window.Backdrop is GlassBackdrop && !window.UsesGlass,
+					BackgroundEffect.Acrylic => window.Backdrop is AcrylicBackdrop,
+					BackgroundEffect.LiquidGlass => window.UsesGlass,
+				}, "independent " + effect);
+				Check(window.FindName("CaptureButton") == null, "no private switch " + effect);
+			}
+		}
 		settings.PreviewFollowsAppearance = true;
 		controller.RefreshAppearance();
-		Check(acrylic == null || window.Backdrop is AcrylicBackdrop, "resume appearance");
-		Check(controller.PreviewDisplay == null && !Get<Button>("CaptureButton").IsVisible, "independent mode cannot renew capture");
+		Check(acrylic == null || window.Backdrop is AcrylicBackdrop && settings.PreviewBackground == BackgroundEffect.LiquidGlass, "follow keeps choice");
 		const string py = "# comment\ndef add(value):\n    return value + 42\n";
 		File.WriteAllText(Local("colors.py"), py);
 		var last = window.Backdrop;

@@ -20,17 +20,10 @@ internal static partial class L
 	public static string FilePreviewNext => T("下一项", "Next item");
 	public static string FilePreviewClose => T("关闭预览", "Close preview");
 	public static string FilePreviewOpen => T("打开", "Open");
-	public static string StopPreviewCapture => T("停止文件预览取景", "Stop file preview capture");
-	public static string PreviewFollowHint => T("毛玻璃和液态玻璃可在预览窗口中选择「实时取景」，显示窗口下方的画面。",
-			"For frosted or liquid glass, select Live background in the preview window to show what is behind it.");
-	public static string PreviewPartial => T("仅取已授权的可见区域", "Capturing only the approved visible area");
-	public static string PreviewCaptureHint => T("在预览时实时取景下方画面。未开启时使用系统亚克力。",
-			"Use a live view of the area behind the preview. System acrylic is used while capture is off.");
-	public static string PreviewCaptureConsent => T("Windows 将提供整台显示器的画面，可能包含其他应用。格律只在本机处理预览窗口下方可见区域，不保存画面。",
-			"Windows supplies the full display, including other apps. Partita processes only the visible area behind the preview locally and saves no images.");
-	public static string PreviewCaptureDuration => T("授权仅限本次运行中的毛玻璃和液态玻璃预览。收起预览即停止采集，再次预览时恢复。可随时在预览窗口或托盘中撤销。",
-			"Applies to frosted and liquid glass previews for this session. Capture stops when the preview closes and resumes on reopen. Revoke here or in the tray.");
-	public static string PreviewCaptureFallback => T("取景不可用，已回退到系统背景。", "Capture unavailable. Using the system backdrop.");
+	public static string PreviewBackground => T("预览窗口外观", "Preview appearance");
+	public static string PreviewDefault => T("默认", "Default");
+	public static string PreviewFollowHint => T("毛玻璃和液态玻璃共用「外观」中的显示器取景设置。无法无边框取景时，预览使用系统亚克力。",
+			"Frosted and liquid glass use the display selected in Appearance. Preview falls back to system acrylic if borderless capture is unavailable.");
 	public static string FilePreviewFit => T("适应", "Fit");
 	public static string FilePreviewIn => T("放大", "Zoom in");
 	public static string FilePreviewOut => T("缩小", "Zoom out");

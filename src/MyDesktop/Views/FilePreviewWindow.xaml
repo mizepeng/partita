@@ -172,7 +172,6 @@
 						<ColumnDefinition Width="*" />
 						<ColumnDefinition Width="Auto" />
 						<ColumnDefinition Width="Auto" />
-						<ColumnDefinition Width="Auto" />
 					</Grid.ColumnDefinitions>
 					<Border x:Name="Badge" Width="42" Height="42" Background="{DynamicResource BadgeFill}" CornerRadius="{DynamicResource GroupRadius}">
 						<TextBlock x:Name="KindGlyph" FontFamily="Segoe MDL2 Assets" FontSize="21" Foreground="{DynamicResource Accent}"
@@ -185,21 +184,14 @@
 						</StackPanel>
 						<local:StaffLines x:Name="Staff" Margin="12,0,0,0" local:StaffDecoration.Brush="{DynamicResource Ink}" />
 					</DockPanel>
-					<Button Grid.Column="2" x:Name="CaptureButton" Visibility="Collapsed" WindowChrome.IsHitTestVisibleInChrome="True"
-							Background="{DynamicResource ToolFill}" Margin="0,0,8,0">
-						<StackPanel Orientation="Horizontal">
-							<TextBlock x:Name="CaptureGlyph" FontFamily="Segoe MDL2 Assets" FontSize="15" VerticalAlignment="Center" />
-							<TextBlock x:Name="CaptureLabel" Margin="6,0,0,0" />
-						</StackPanel>
-					</Button>
-					<Button Grid.Column="3" x:Name="Launch" WindowChrome.IsHitTestVisibleInChrome="True" ToolTip="{x:Static core:L.FilePreviewOpen}"
+					<Button Grid.Column="2" x:Name="Launch" WindowChrome.IsHitTestVisibleInChrome="True" ToolTip="{x:Static core:L.FilePreviewOpen}"
 							Background="{DynamicResource Accent}" Foreground="{DynamicResource OnAccent}" FontWeight="SemiBold" Padding="14,5">
 						<StackPanel Orientation="Horizontal">
 							<TextBlock Text="&#xE8A7;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" />
 							<TextBlock x:Name="OpenLabel" Text="{x:Static core:L.FilePreviewOpen}" Margin="7,0,0,0" />
 						</StackPanel>
 					</Button>
-					<Button Grid.Column="4" x:Name="ClosePreview" Style="{StaticResource Glyph}" Content="&#xE8BB;" Margin="10,0,0,0"
+					<Button Grid.Column="3" x:Name="ClosePreview" Style="{StaticResource Glyph}" Content="&#xE8BB;" Margin="10,0,0,0"
 							ToolTip="{x:Static core:L.FilePreviewClose}" WindowChrome.IsHitTestVisibleInChrome="True" />
 				</Grid>
 				<Border x:Name="Paper" Grid.Row="1" CornerRadius="{DynamicResource GroupRadius}"
@@ -421,26 +413,6 @@
 							Foreground="{DynamicResource Quiet}" VerticalAlignment="Center" />
 				</Grid>
 			</Grid>
-		</Border>
-		<Border x:Name="ConsentPanel" Visibility="Collapsed" Background="#66000000" WindowChrome.IsHitTestVisibleInChrome="True"
-				CornerRadius="{Binding CornerRadius, ElementName=Frame}" KeyboardNavigation.TabNavigation="Cycle">
-			<Border MaxWidth="475" Margin="12" VerticalAlignment="Center" Padding="20,16" Background="{DynamicResource PageDesk}"
-					CornerRadius="{DynamicResource GroupRadius}" BorderBrush="{DynamicResource Stroke}" BorderThickness="1">
-				<DockPanel>
-					<WrapPanel DockPanel.Dock="Bottom" Margin="0,14,0,0" HorizontalAlignment="Right">
-						<Button x:Name="CancelCapture" Content="{x:Static core:L.Cancel}" ToolTip="{x:Static core:L.Cancel}" Margin="0,0,10,0" />
-						<Button x:Name="AllowCapture" Content="{x:Static core:L.GlassAllowDisplay}" ToolTip="{x:Static core:L.GlassAllowDisplay}"
-								Background="{DynamicResource Accent}" Foreground="{DynamicResource OnAccent}" Padding="12,5" />
-					</WrapPanel>
-					<ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-						<StackPanel>
-							<TextBlock x:Name="CaptureDisplay" TextWrapping="Wrap" FontWeight="SemiBold" FontSize="16" />
-							<TextBlock Text="{x:Static core:L.PreviewCaptureConsent}" Margin="0,10,0,0" TextWrapping="Wrap" />
-							<TextBlock Text="{x:Static core:L.PreviewCaptureDuration}" Foreground="{DynamicResource Quiet}" Margin="0,8,0,0" TextWrapping="Wrap" />
-						</StackPanel>
-					</ScrollViewer>
-				</DockPanel>
-			</Border>
 		</Border>
 	</Grid>
 </Window>

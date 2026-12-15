@@ -24,9 +24,9 @@ internal sealed class GlassRenderer
 	int _consentVersion;
 	bool _pending;
 	public event Action? StatusChanged;
-	public bool WallpaperOffered { get; set; }
+	public bool DisplayOffered { get; set; }
 	Failure? _failure;
-	internal sealed record Failure(GlassCaptureStage Stage, int Code, bool Window);
+	internal sealed record Failure(GlassCaptureStage Stage, int Code);
 	public Failure? CaptureFailure
 	{
 		get { lock (_gate) { return _failure; } }
@@ -104,7 +104,7 @@ internal sealed class GlassRenderer
 		}
 	}
 
-	public void Select(GlassSource? source, int? consent = null)
+	public void Select(GlassSource? source, int? consent = null, bool allowPreview = false)
 	{
 		lock (_gate)
 		{
@@ -116,8 +116,10 @@ internal sealed class GlassRenderer
 			_failure = null;
 			if (source != null && _frames.Count == 0)
 			{
-				_source = null;
-				SetStatus(GlassFeedStatus.Unavailable);
+				// 没有可见玻璃分区时只保留本次明确确认的显示器，不启动后台采集。
+				bool ready = allowPreview && source.Monitor && source.Borderless;
+				_source = ready ? source : null;
+				SetStatus(ready ? GlassFeedStatus.PreviewReady : GlassFeedStatus.Unavailable);
 				return;
 			}
 			_source = source;
@@ -294,7 +296,7 @@ internal sealed class GlassRenderer
 					{
 						if (ReferenceEquals(_source, source))
 						{
-							_failure = new Failure(stage, ex.HResult, source is { Monitor: false });
+							_failure = new Failure(stage, ex.HResult);
 							_source = null;
 							SetStatus(GlassFeedStatus.Unavailable);
 						}
@@ -392,7 +394,7 @@ internal sealed class GlassRenderer
 				if (_frames.Count == 0)
 				{
 					EndConsent();
-					if (_source != null)
+					if (_source != null && _status != GlassFeedStatus.PreviewReady)
 					{
 						_source = null;
 						SetStatus(GlassFeedStatus.Stopped);

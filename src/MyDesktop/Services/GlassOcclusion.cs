@@ -7,7 +7,7 @@ namespace MyDesktop.Services;
 
 internal enum GlassFeedStatus
 {
-	Off, Starting, Running, Partial, Occluded, Checking, Unavailable, Stopped, Paused,
+	Off, Starting, Running, Partial, Occluded, Checking, Unavailable, Stopped, Paused, PreviewReady,
 }
 
 internal readonly record struct GlassCoverage(int Total, int Covered, int Unknown, int Waiting, int Partial = 0)
@@ -296,7 +296,7 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 					OwnWindow(hwnd, !anchor && _previewLayers.Count == 0 || !IsCloaked(hwnd));
 					continue;
 				}
-				if (remaining == 0 || !source.Monitor && hwnd == source.Handle || known && pid == explorer && GetClassName(hwnd) is "Progman" or "WorkerW")
+				if (remaining == 0 || known && pid == explorer && GetClassName(hwnd) is "Progman" or "WorkerW")
 				{
 					continue;
 				}
@@ -310,7 +310,7 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 				if (!gotRect && !gotFrame)
 				{
 					// 已消失或位于其他屏幕的窗口不影响本屏。仍可见但位置未知时尝试从会话排除。
-					if (IsWindow(hwnd) && IsWindowVisible(hwnd) && (!source.Monitor || MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) == source.Handle))
+					if (IsWindow(hwnd) && IsWindowVisible(hwnd) && MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) == source.Handle)
 					{
 						Obstacle(hwnd, pid, _screen, true, true);
 					}

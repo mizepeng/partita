@@ -4,7 +4,6 @@ using System.Windows.Threading;
 using Microsoft.Win32;
 using MyDesktop.Core;
 using MyDesktop.Models;
-using MyDesktop.Native;
 using MyDesktop.Views;
 using static MyDesktop.Native.NativeMethods;
 
@@ -41,15 +40,8 @@ internal sealed class PreviewController(FenceManager? manager = null)
 {
 	public void RefreshAppearance() => _window?.ApplyAppearance();
 
-	// 仅在当前交互会话记住用户在预览中确认的那台显示器，不复用分区取景权限。
-	internal GlassSource? PreviewDisplay { get; set; }
-
-	public void StopCapture()
-	{
-		PreviewDisplay = null;
-		_window?.StopCapture();
-	}
-
+	public void SyncCapture() => _window?.SyncCapture();
+	public void StopCapture() => _window?.StopCapture();
 	PreviewSource? _source;
 	FilePreviewWindow? _window;
 	CancellationTokenSource? _pending;
@@ -78,7 +70,7 @@ internal sealed class PreviewController(FenceManager? manager = null)
 
 	public void SettingsChanged(AppSettings settings)
 	{
-		if (!settings.PreviewFollowsAppearance || settings.PreviewTool != PreviewProvider.BuiltIn || !settings.HardwareAcceleration || settings.PrivacyMode)
+		if (!settings.UsesPreviewCapture() || settings.PrivacyMode)
 		{
 			StopCapture();
 		}
@@ -143,7 +135,7 @@ internal sealed class PreviewController(FenceManager? manager = null)
 				}
 				return;
 			}
-			var window = new FilePreviewWindow(settings, source.Owner, manager, this);
+			var window = new FilePreviewWindow(settings, source.Owner, manager);
 			_window = window;
 			window.Navigate += Navigate;
 			window.OpenCurrent += OpenCurrent;

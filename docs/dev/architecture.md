@@ -20,7 +20,7 @@
 - `Services/WallpaperBlur`：分区的毛玻璃背景。在后台线程经 IDesktopWallpaper 读各显示器的壁纸和契合度，按 1/8 尺寸画好并模糊，拼成覆盖整个虚拟屏幕的一张图；分区在背景颜色下面铺一层这张图，按自己的屏幕位置截取。拖动、调整大小时毛玻璃先淡出、松手再淡入：边拖边更新的话，背景要等重绘才跟上，看上去慢半拍。动态壁纸（Progman 或资源管理器的 WorkerW 下出现别的程序的可见窗口）、读不出图片的壁纸（如视频）时不画，分区退回半透明。
 - 背景效果有半透明、毛玻璃、系统亚克力、液态玻璃。通过 `AppSettings.DefaultEffect` 和 `FenceSettings.Effect` 读写有效值，兼容旧版的 `DefaultBlur`、`Blur` 及玻璃标志。
 	- 系统亚克力画在分区下面的独立原生窗口，由 DWM 实时模糊。卷起展开时逐帧跟着改大小，淡入淡出时跟着调整透明度，显示桌面时的临时置顶也一起置顶。
-	- 液态玻璃的纹理来源、授权和遮挡判断见[液态玻璃方案](requirements/20261214-liquid-glass/README.md)。分区与文件预览共用着色器，各自持有取景会话。
+	- 液态玻璃的遮挡判断见[液态玻璃方案](requirements/20261214-liquid-glass/README.md)。实时来源现已统一为[显示器取景](requirements/20261214-builtin-file-preview/README.md)。分区与文件预览共用来源、授权和着色器，各自持有取景会话。
 - 字号跟随系统文本大小（`AppSettings.FollowTextScale`，默认开，设置「外观」页）：「设置 → 辅助功能 → 文本大小」存在 `HKCU\Software\Microsoft\Accessibility` 的 `TextScaleFactor`（100～225，没设过时没有这个值），和显示缩放是两回事，WPF 不会自动跟随。启动时读一次（`TextFont.Scale`），`TextFont.Apply` 把设置里的字号乘上它；用 `RegistryWatcher` 监视这个键，改了立即重新套用字号（`FenceManager.WatchTextScale`）。分区标题仍最大 16，标题栏高度固定。
 - 图标和文字跟着变淡（`AppSettings.ContentFollowsOpacity`，默认关，设置「外观」页「背景不透明度」下）：开着时分区的内容区和标题栏文字的 `Opacity` 取分区背景的不透明度（分区单独设置的也算），最低 10%（`FenceWindow.ApplyAppearance`）；关着时不透明度只管背景。
 - 五线谱装饰（`Views/StaffDecoration`，设置「外观」页三个开关，默认都关，取值见 docs/dev/brand.md）：开关和线的颜色（`FenceForeground`）是往下继承的附加属性，`FenceWindow.ApplyAppearance` 设在窗口上。单分区标题后面的谱线是 `StaffLines`（跟着 `SingleTitleHost` 显示、隐藏，改名、筛选时一起藏起来）；按钮淡出后，`FenceWindow.UpdateTitleWidth` 让单分区横排标题和谱线一起跨到按钮列。标签、面包屑和竖排标题保持原位，谱线靠 `StaffDecoration.TitleOverhang` 伸过按钮列。按钮出现时标题和谱线一起让回位置。标签页的谱线和标签之间的小节线由 `TabStripPanel` 画。图标后面的谱线由图标视图的 `StaffWrapPanel` 和自由摆放的 `FreeGridPanel` 在 `OnRender` 里画，排列后行的位置变了才要求重画。都是静态的线，不加动画；面板没有背景时跳过自己的命中测试，谱线不接收鼠标。
@@ -48,9 +48,10 @@
 	- `PreviewSource` 按当前视图排列，排除虚拟对象，单选浏览来源列表，多选只浏览已选项。`FilePreviewWindow` 管理浮层、缩放、翻页与键盘。密码锁、隐私打码、隐藏来源或失焦时收起。只在主动收起且仍有前台时恢复原焦点。
 	- `Core/Preview` 通过同一可执行程序的 `--preview-worker` 模式解析文件，不启动桌面应用。按需启动并在会话结束时退出。命名管道传递受限的文本、清单和像素。媒体在普通权限主窗口内用 WPF 播放。系统归档工具只列目录。
 	- 预览窗口的 `Appearance`、`Navigation`、`Reading` 分别处理来源外观、目录与缩略图、阅读和表格。主图和缩略图复用解析进程，依次发送请求。Office 包内图片只在工作进程解码。压缩包清单由 `Entries` 按层级组织。
-	- `PreviewFollowsAppearance` 默认开启，关闭时使用独立的明暗底色。音视频共享当前预览窗口的音量和静音状态，不调系统音量。
+	- `PreviewFollowsAppearance` 默认开启，关闭时读 `PreviewBackground`。空值是默认的纯色明暗外观，其他值使用所选材质。再次跟随仍保留独立选择。音视频共享当前预览窗口的音量和静音状态，不调系统音量。
 	- 原生背景只跟随预览 HWND，不加入分区层级。`Models/Appearance` 共用叠色、边框、标题底色和圆角。半透明只叠色，系统亚克力共用 `AcrylicBackdrop`，正文底色单独绘制。
-	- `FilePreviewWindow.Capture` 在预览窗口内确认显示器。`PreviewController` 只记住本次运行中确认的来源，预览关闭即释放帧池。切换工具、关闭跟随、隐私模式、锁屏或更换显示器均清除授权。
+	- `GlassLive.Choices` 只枚举显示器。`GlassStudio.OfferDisplay` 统一处理取景授权。没有可见玻璃分区时，`PreviewReady` 仅保留本次运行中确认的显示器，等待预览按需创建帧池。托盘或外观中停止、进入隐私模式、锁屏或更换显示器均终止取景。
+	- `FilePreviewWindow.Capture` 在毛玻璃和液态玻璃下同步外观所选的显示器、HDR 及无边框许可。独立会话按 `RequireBorderless` 再次核实无边框设置，未生效时不启动预览取景。收起预览即释放预览帧池，不影响分区。
 	- `GlassOcclusion` 对预览只排除前景、合成层和亚克力底层，保留下方格律窗口。系统按显示器供帧，应用只复制获准的可见交集供 `LiquidGlass.ps` 折射或 `Frosted.ps` 高斯模糊。裁剪在每个采样点生效。
 	- 未授权、被遮挡或无法验证排除名单时保留系统背景。预览不传静态壁纸。实时毛玻璃沿用 `WallpaperBlur.ScaleFor` 换算模糊半径。修改着色器后用 `Assets/Shaders/Compile-Shaders.ps1` 更新内嵌资源。
 	- `WallpaperBlur.HasLiveWallpaper` 检出动态壁纸时，设置和分区菜单通过 `CanSelect` 禁选毛玻璃，保留已存的选择。分区自己的取景范围不变。
