@@ -27,6 +27,18 @@ internal static partial class PreviewTests
 	[DllImport("user32.dll")]
 	static extern bool CloseDesktop(IntPtr desktop);
 
+	[DllImport("user32.dll", SetLastError = true)]
+	static extern bool SetKeyboardState(byte[] state);
+
+	// 隔离桌面新线程可能继承启动时的修饰键状态。只清空当前测试线程的键盘状态表，不向系统发送按键。
+	static void PreparePlainKey()
+	{
+		if (Keyboard.Modifiers != ModifierKeys.None && !SetKeyboardState(new byte[256]))
+		{
+			throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+		}
+	}
+
 	static string _root = "";
 	static int _count;
 
@@ -218,6 +230,31 @@ internal static partial class PreviewTests
 		var plain = new AppSettings { PreviewFollowsAppearance = false };
 		SettingsStore.SaveTo(plain, config);
 		Check(!SettingsStore.ReadFrom(config).PreviewFollowsAppearance, "appearance preference");
+		Check(SettingsStore.ReadFrom(config).PreviewEffect(null) == null && !plain.UsesPreviewCapture(), "old independent setting stays opaque");
+		var zone = new FenceSettings { Effect = BackgroundEffect.Translucent };
+		var choices = new ComboBox();
+		SettingsWindow.LoadPreviewBackgrounds(choices, null);
+		Check(choices.Items.Count == 5 && choices.SelectedIndex == 0 && choices.SelectedItem is ComboBoxItem { Tag: null } first
+				&& Equals(first.Content, L.PreviewDefault), "independent appearance default");
+		foreach (var chosen in Enum.GetValues<BackgroundEffect>())
+		{
+			SettingsWindow.LoadPreviewBackgrounds(choices, chosen);
+			Check(choices.SelectedItem is ComboBoxItem entry && Equals(entry.Tag, chosen) && Equals(entry.Content, chosen.DisplayName()), "appearance dropdown");
+			plain.PreviewBackground = chosen;
+			SettingsStore.SaveTo(plain, config);
+			var saved = SettingsStore.ReadFrom(config);
+			Check(saved.PreviewEffect(zone) == chosen, "independent background round trip " + chosen);
+			Check(saved.UsesPreviewCapture() == (chosen is BackgroundEffect.Blur or BackgroundEffect.LiquidGlass), "appearance source visibility");
+			saved.PreviewFollowsAppearance = true;
+			Check(saved.PreviewEffect(zone) == zone.Effect && saved.PreviewBackground == chosen, "independent selection preserved");
+		}
+		plain.PreviewBackground = (BackgroundEffect)999;
+		Check(plain.PreviewEffect(null) == null, "unknown background falls back to default");
+		SettingsWindow.LoadPreviewBackgrounds(choices, BackgroundEffect.Blur);
+		SettingsWindow.UpdateBlurChoice(choices, true, true);
+		Check(choices.SelectedItem is ComboBoxItem { IsEnabled: false } disabled && Equals(disabled.Content, disabledBlur), "preview blur reason");
+		SettingsWindow.UpdateBlurChoice(choices, true, false);
+		Check(choices.SelectedItem is ComboBoxItem { IsEnabled: true } restored && Equals(restored.Content, BackgroundEffect.Blur.DisplayName()), "preview blur restored");
 		FilePreview.ConfigureHook(PreviewProvider.BuiltIn);
 		Check(FilePreview.CanPreviewFromHook(), "first key");
 		FilePreview.ConfigureHook(PreviewProvider.None);
@@ -511,6 +548,7 @@ internal static partial class PreviewTests
 		items.Add(next);
 		list.SelectedItem = test;
 		await Task.Delay(80);
+		PreparePlainKey();
 		var key = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(fence), Environment.TickCount, Key.Space)
 		{
 			RoutedEvent = Keyboard.PreviewKeyDownEvent,
@@ -573,12 +611,13 @@ internal static partial class PreviewTests
 		}
 		void KeyDown(Key key)
 		{
+			PreparePlainKey();
 			var args = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(window), Environment.TickCount, key)
 			{
 				RoutedEvent = Keyboard.PreviewKeyDownEvent,
 			};
 			window.RaiseEvent(args);
-			Check(args.Handled, "key");
+			Check(args.Handled, $"key={key} active={window.IsActive} modified={Keyboard.Modifiers != ModifierKeys.None}");
 		}
 		await WaitFor(() => Find<TextBlock>("Body").Text.Length > 0, "text");
 		File.AppendAllText(report, $"active={window.IsActive} body={Find<TextBlock>("Body").Text.Length}\n");

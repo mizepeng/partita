@@ -628,6 +628,17 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 
 	public bool PreviewFollowsAppearance { get; set; } = true;
 
+	// 未指定即沿用旧版的纯色明暗外观。重新勾选跟随时保留独立选择。
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public BackgroundEffect? PreviewBackground { get; set; }
+
+	internal BackgroundEffect? PreviewEffect(FenceSettings? zone) => PreviewFollowsAppearance ? zone?.Effect ?? DefaultEffect
+			: PreviewBackground is { } value && Enum.IsDefined(value) ? value : null;
+
+	internal bool UsesPreviewCapture() => PreviewTool == PreviewProvider.BuiltIn && HardwareAcceleration
+			&& (PreviewEffect(null) is BackgroundEffect.Blur or BackgroundEffect.LiquidGlass
+					|| PreviewFollowsAppearance && Fences.Any(f => f.Effect is BackgroundEffect.Blur or BackgroundEffect.LiquidGlass));
+
 	PreviewProvider _previewTool = PreviewProvider.BuiltIn;
 	bool _useBuiltInPreview;
 	bool _usePulsePreview;

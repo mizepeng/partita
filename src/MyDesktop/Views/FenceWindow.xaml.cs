@@ -4685,10 +4685,9 @@ internal partial class FenceWindow : Window
 			{
 				appearance.Add(new(L.GlassStop, () => _manager.Glass.Select(null)));
 			}
-			else if (UsesGlass && hasLiveWallpaper)
+			else if (UsesGlass)
 			{
-				appearance.Add(new(_manager.Glass.CaptureFailure != null ? L.GlassChooseSource : L.GlassConnect,
-						() => GlassStudio.OfferWallpaper(_manager, this, null, true)));
+				appearance.Add(new(L.GlassChooseSource, () => GlassStudio.OfferDisplay(_manager, this, null, true)));
 			}
 			if (Model.GlassMaterial != null)
 			{
@@ -5015,7 +5014,7 @@ internal partial class FenceWindow : Window
 		_manager.SaveSoon();
 		if (background == BackgroundEffect.LiquidGlass && UsesGlass)
 		{
-			GlassStudio.OfferWallpaper(_manager, this, null, false);
+			GlassStudio.OfferDisplay(_manager, this, null, false);
 		}
 	}
 

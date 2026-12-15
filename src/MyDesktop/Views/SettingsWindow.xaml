@@ -217,8 +217,13 @@
 								<RadioButton x:Name="PreviewCustomRadio" GroupName="PreviewTool" Content="{x:Static core:L.PreviewCustom}" Click="PreviewTool_Click" />
 							</StackPanel>
 							<CheckBox x:Name="PreviewFollowBox" Margin="0,10,0,0" Content="{x:Static core:L.PreviewFollow}" Click="PreviewFollow_Click" />
-							<TextBlock Style="{StaticResource Hint}" Margin="24,4,0,0" Text="{x:Static core:L.PreviewFollowHint}" TextWrapping="Wrap"
-									Visibility="{Binding Visibility, ElementName=PreviewFollowBox}" />
+							<DockPanel x:Name="PreviewBackgroundPanel" Margin="24,8,0,0" Visibility="Collapsed">
+								<ComboBox x:Name="PreviewBackgroundBox" Width="220" DockPanel.Dock="Right" SelectionChanged="PreviewBackground_SelectionChanged"
+										AutomationProperties.Name="{x:Static core:L.PreviewBackground}" />
+								<TextBlock VerticalAlignment="Center" Text="{x:Static core:L.PreviewBackground}" />
+							</DockPanel>
+							<TextBlock x:Name="PreviewBackgroundHint" Style="{StaticResource Hint}" Margin="24,4,0,0" Text="{x:Static core:L.PreviewFollowHint}"
+									TextWrapping="Wrap" Visibility="Collapsed" />
 							<StackPanel x:Name="PreviewCustomPanel" Margin="24,10,0,0" Visibility="Collapsed">
 								<DockPanel>
 									<Button Margin="8,0,0,0" Content="{x:Static core:L.Browse}" DockPanel.Dock="Right" Click="BrowseCustomPreview_Click" />
@@ -548,6 +553,11 @@
 								<TextBlock VerticalAlignment="Center" Text="{x:Static core:L.MenuBackgroundEffect}" />
 							</DockPanel>
 							<TextBlock x:Name="BackgroundHint" Margin="0,6,0,0" Style="{StaticResource Hint}" />
+							<DockPanel x:Name="GlassStatusCard" Margin="0,8,0,0" Visibility="Collapsed">
+								<Button x:Name="GlassConnectButton" Click="ConnectGlass" DockPanel.Dock="Right" Margin="10,0,0,0" />
+								<Button x:Name="GlassStopButton" Content="{x:Static core:L.GlassStop}" Click="StopGlass" DockPanel.Dock="Right" />
+								<TextBlock x:Name="GlassFeedText" TextWrapping="Wrap" VerticalAlignment="Center" />
+							</DockPanel>
 						</StackPanel>
 					</Border>
 					<Border x:Name="GlassCard" Style="{StaticResource Card}" Visibility="Collapsed">
@@ -557,11 +567,6 @@
 								<TextBlock VerticalAlignment="Center" Text="{x:Static core:L.GlassSettings}" />
 							</DockPanel>
 							<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.GlassHint}" />
-							<DockPanel x:Name="GlassStatusCard" Margin="0,8,0,0" Visibility="Collapsed">
-								<Button x:Name="GlassConnectButton" Click="ConnectGlass" DockPanel.Dock="Right" Margin="10,0,0,0" />
-								<Button x:Name="GlassStopButton" Content="{x:Static core:L.GlassStop}" Click="StopGlass" DockPanel.Dock="Right" />
-								<TextBlock x:Name="GlassFeedText" TextWrapping="Wrap" VerticalAlignment="Center" />
-							</DockPanel>
 							<DockPanel Margin="0,8,0,0">
 								<TextBlock Width="52" VerticalAlignment="Center" DockPanel.Dock="Right" TextAlignment="Right" Text="{Binding Value, ElementName=GlassRefractionSlider}" />
 								<TextBlock Width="104" VerticalAlignment="Center" DockPanel.Dock="Left" Text="{x:Static core:L.GlassRefraction}" />

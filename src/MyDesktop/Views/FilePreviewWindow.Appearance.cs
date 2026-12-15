@@ -42,11 +42,17 @@ internal partial class FilePreviewWindow
 		}
 		_highContrast = SystemParameters.HighContrast;
 		bool follow = _settings.PreviewFollowsAppearance;
+		var selected = _settings.PreviewEffect(_zone);
+		var effect = selected ?? BackgroundEffect.Translucent;
 		var neutral = SystemTheme.IsDark() ? Color.FromRgb(30, 32, 38) : Color.FromRgb(245, 246, 249);
 		var tint = follow ? Appearance.ParseColor(_zone?.Color ?? _settings.DefaultColor, Color.FromRgb(30, 30, 30)) : neutral;
-		double opacity = follow ? Math.Clamp(_zone?.Opacity ?? _settings.DefaultOpacity, 0, 1) : 1;
+		double opacity = follow ? Math.Clamp(_zone?.Opacity ?? _settings.DefaultOpacity, 0, 1) : !selected.HasValue ? 1 : effect switch
+		{
+			BackgroundEffect.Translucent => 0.72,
+			BackgroundEffect.Blur or BackgroundEffect.Acrylic => 0.42,
+			BackgroundEffect.LiquidGlass => 0.25,
+		};
 		bool border = !follow || (_zone?.Border ?? _settings.DefaultBorder);
-		var effect = follow ? _zone?.Effect ?? _settings.DefaultEffect : BackgroundEffect.Translucent;
 		bool glass = effect == BackgroundEffect.LiquidGlass;
 		bool suppressed = glass && (_manager?.GlassSuppressed ?? (_settings.GlassQuality.FollowTransparency && !TransparencyEnabled()));
 		if (suppressed)
@@ -54,20 +60,16 @@ internal partial class FilePreviewWindow
 			tint = SystemColors.WindowColor;
 			opacity = 1;
 		}
-		if (!follow || suppressed || _highContrast || _settings.PrivacyMode || !_settings.HardwareAcceleration)
-		{
-			_controller.PreviewDisplay = null;
-		}
-		bool light = Appearance.Luminance(tint) > 0.6 && opacity >= 0.35;
+		bool light = Appearance.Luminance(tint) > 0.6 && (!follow || opacity >= 0.35);
 		_light = light;
-		ConfigureBackdrop(new WindowInteropHelper(this).Handle, effect, follow && !_highContrast && !suppressed, follow ? _settings.CornerRadius : 8);
+		ConfigureBackdrop(new WindowInteropHelper(this).Handle, effect, selected.HasValue && !_highContrast && !suppressed, follow ? _settings.CornerRadius : 8);
 		var surface = Appearance.Surface(tint, opacity);
 		Background = Brushes.Transparent;
 		SetPalette(tint, surface, light, border);
 		double radius = _radius;
 		Frame.CornerRadius = new CornerRadius(radius);
 		TitleShade.CornerRadius = new CornerRadius(radius, radius, 0, 0);
-		TitleShade.Background = follow && !_highContrast ? BrushOf(Appearance.TitleShade(light, opacity, UsesGlass)) : Brushes.Transparent;
+		TitleShade.Background = selected.HasValue && !_highContrast ? BrushOf(Appearance.TitleShade(light, opacity, UsesGlass)) : Brushes.Transparent;
 		_paperRadius = Math.Min(radius, 16);
 		Resources["GroupRadius"] = new CornerRadius(_paperRadius);
 		Resources["ButtonRadius"] = new CornerRadius(Math.Min(7, _paperRadius));
@@ -85,7 +87,6 @@ internal partial class FilePreviewWindow
 		Header.MinHeight = Math.Ceiling(Math.Max(72, FontSize * 3.8));
 		WindowChrome.GetWindowChrome(this).CaptionHeight = Header.MinHeight;
 		PositionBackdrop();
-		UpdateCaptureButton();
 		if (_reading is { } reading && _item != null && Article.IsVisible)
 		{
 			double position = Reader.VerticalOffset;
@@ -137,7 +138,7 @@ internal partial class FilePreviewWindow
 		Resources["Group"] = BrushOf(Mix(surface, ink, light ? 0.06 : 0.09));
 		// 工具条、侧栏和标题下方保留材质，正文、表格及 PDF 的阅读底色单独绘制。
 		var tool = Mix(stage, tint, 0.22);
-		if (_settings.PreviewFollowsAppearance)
+		if (_settings.PreviewEffect(_zone).HasValue)
 		{
 			tool.A = light ? (byte)154 : (byte)125;
 		}
@@ -162,7 +163,7 @@ internal partial class FilePreviewWindow
 		}
 	}
 
-	// 取景与分区共用渲染实现，分别持有授权和设备，不把预览画面提供给分区。
+	// 显示器来源由外观统一授权，分区和预览按各自的窗口层级独立裁剪。
 	AcrylicBackdrop? _underlay;
 	readonly GlassRenderer _previewGlass = new();
 	NativeBackdrop? _backdrop;
@@ -176,7 +177,8 @@ internal partial class FilePreviewWindow
 	internal NativeBackdrop? Backdrop => _backdrop;
 	internal long GlassPresents => _previewGlass.Presents;
 
-	GlassStyle Material => _zone != null ? _manager?.GlassFor(_zone) ?? _zone.GlassMaterial ?? _settings.GlassMaterial
+	GlassStyle Material => !_settings.PreviewFollowsAppearance ? GlassStyle.Standard
+			: _zone != null ? _manager?.GlassFor(_zone) ?? _zone.GlassMaterial ?? _settings.GlassMaterial
 			: _manager is { PreviewZone: null, PreviewStyle: { } preview } ? preview : _settings.GlassMaterial;
 	GlassQuality Quality => _manager?.PreviewQuality ?? _settings.GlassQuality;
 
@@ -243,7 +245,7 @@ internal partial class FilePreviewWindow
 		}
 		if (!IsVisible || WindowState == WindowState.Minimized)
 		{
-			_previewGlass.Stop();
+			StopCapture();
 			_underlay?.Hide();
 			_backdrop.Hide();
 			return;
@@ -292,7 +294,8 @@ internal partial class FilePreviewWindow
 		}
 		float scale = (float)VisualTreeHelper.GetDpi(this).DpiScaleX;
 		var point = _pointer ?? new Point(ActualWidth / 2, ActualHeight / 2);
-		var frame = PreviewFrame(rect, scale, (float)_radius, Material, Quality, _frosted ? _settings.BlurRadius : null,
+		double blurRadius = _settings.PreviewFollowsAppearance ? _settings.BlurRadius : 6;
+		var frame = PreviewFrame(rect, scale, (float)_radius, Material, Quality, _frosted ? blurRadius : null,
 				point, _pointer.HasValue, _clicks, new WindowInteropHelper(this).Handle, glass.Handle, _underlay.Handle);
 		glass.Submit(frame with
 		{
@@ -319,8 +322,7 @@ internal partial class FilePreviewWindow
 	}
 	void ReleaseBackdrop()
 	{
-		_previewGlass.Stop();
-		CancelConsent();
+		StopCapture();
 		_clicks = default;
 		_underlay?.Dispose();
 		_underlay = null;
@@ -347,7 +349,6 @@ internal partial class FilePreviewWindow
 		_compact = width < needed && Tools.Visibility == Visibility.Visible;
 		Volume.Width = width < 450 ? 54 : 76;
 		KeyTip.Visibility = width > needed + 175 || Tools.Visibility != Visibility.Visible && width >= 480 ? Visibility.Visible : Visibility.Collapsed;
-		CaptureLabel.Visibility = width < 690 ? Visibility.Collapsed : Visibility.Visible;
 		OpenLabel.Visibility = width < 490 ? Visibility.Collapsed : Visibility.Visible;
 		Grid.SetRow(Tools, _compact ? 1 : 0);
 		Grid.SetColumn(Tools, _compact ? 0 : 1);

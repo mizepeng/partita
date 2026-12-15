@@ -3,13 +3,14 @@ using System.Runtime.InteropServices;
 namespace MyDesktop.Native;
 
 /// <summary>
-/// 只存在于本次用户选取期间，不能序列化进样式或备份。屏幕和壁纸窗口有各自的授权范围。
+/// 用户确认的显示器只在本次运行有效，不能序列化进样式或备份。非显示器项仅供进程内合成测试。
 /// </summary>
 internal sealed record GlassSource(nint Handle, bool Monitor, int Left, int Top, int Width, int Height, uint Process, bool Hdr)
 {
-	public bool Embedded { get; init; }
 	public bool Borderless { get; init; }
-	public GlassSource ForLookup() => this with { Hdr = false, Borderless = false };
+	public bool RequireBorderless { get; init; }
+	public bool AllowsSession(bool applied) => !RequireBorderless || Borderless && applied;
+	public GlassSource ForLookup() => this with { Hdr = false, Borderless = false, RequireBorderless = false };
 }
 
 internal enum GlassCaptureStage
@@ -199,7 +200,11 @@ internal sealed unsafe partial class GlassDevice
 				{
 					interop = Factory("Windows.Graphics.Capture.GraphicsCaptureItem", new("3628e81b-3cac-4c60-b7f4-23ce0e0c3356"));
 					Guid itemId = new("79c3f95b-31f7-4ec2-a464-632ef5d30760");
-					var createItem = (delegate* unmanaged[Stdcall]<nint, nint, Guid*, nint*, int>)Slot(interop, source.Monitor ? 4 : 3);
+					if (!source.Monitor)
+					{
+						throw new InvalidOperationException("实时取景仅允许选择显示器");
+					}
+					var createItem = (delegate* unmanaged[Stdcall]<nint, nint, Guid*, nint*, int>)Slot(interop, 4);
 					stage = GlassCaptureStage.Item;
 					Check(createItem(interop, source.Handle, &itemId, &item));
 				}
@@ -228,6 +233,11 @@ internal sealed unsafe partial class GlassDevice
 				Check(((delegate* unmanaged[Stdcall]<nint, nint, nint*, int>)Slot(pool, 10))(pool, item, &session));
 				_session = session;
 				Borderless = source.Borderless && TryRemoveBorder(session);
+				// 系统可能允许申请但忽略设置。预览只在本会话读回成功时启动，避免额外触发带边框取景。
+				if (!source.AllowsSession(Borderless))
+				{
+					throw new UnauthorizedAccessException("系统未允许本次预览无边框取景");
+				}
 				stage = GlassCaptureStage.Cursor;
 				cursor = Query(session, new("2c39ae40-7d2e-5044-804e-8b6799d4cf9e"));
 				Check(((delegate* unmanaged[Stdcall]<nint, byte, int>)Slot(cursor, 7))(cursor, 0));

@@ -92,6 +92,7 @@ internal sealed class FenceManager
 	{
 		Settings = settings;
 		Preview = new PreviewController(this);
+		Glass.StatusChanged += Preview.SyncCapture;
 		_startedWithHardware = settings.HardwareAcceleration;
 		ShellIconLoader.ShowShortcutArrows = settings.ShowShortcutArrows;
 		ShellIconLoader.ThumbnailExtensions = OrganizeRule.ParseExtensions(settings.ThumbnailExtensions);
@@ -2931,10 +2932,6 @@ internal sealed class FenceManager
 		if (Glass.Source != null || Glass.Pending)
 		{
 			menu.Add($"{L.GlassCaptureStatus(Glass)} · {L.GlassStop}", () => Glass.Select(null));
-		}
-		if (Preview.PreviewDisplay != null)
-		{
-			menu.Add(L.StopPreviewCapture, Preview.StopCapture);
 		}
 		menu.Add(L.MenuPrivacyMode(language), () => SetPrivacyMode(!Settings.PrivacyMode), isChecked: Settings.PrivacyMode);
 		menu.Add(L.LockAllZones, () => SetAllLocked(!allLocked), isChecked: allLocked, enabled: _windows.Count > 0);
