@@ -30,8 +30,6 @@ cbuffer Glass : register(b0)
 	float lighting;
 	float hdr;
 	float4 mTravel;
-	float4 mRipple;
-	float4 mPreviousRipple;
 	float4 mLanding;
 	float4 mState;
 	float4 mTitle;
@@ -84,8 +82,10 @@ cbuffer Glass : register(b0)
 	float sFillAngle;
 	float sFillHue;
 	float sFillColor;
-	float2 reserved;
+	float rippleCount;
+	float reserved;
 	float4 liveClip;
+	float4 mRipples[12];
 };
 
 float3 readColor(float2 uv)
@@ -288,8 +288,13 @@ float4 Pixel(float4 position : SV_Position) : SV_Target
 	}
 
 	float2 landing = wave(p, mLanding);
-	float2 click = clickWave(p, mRipple) + clickWave(p, mPreviousRipple);
-	// 连点时保留两个波面的干涉，柔和地限制叠加后的最大偏转。
+	float2 click = 0;
+	[loop]
+	for (int i = 0; i < (int)rippleCount; i++)
+	{
+		click += clickWave(p, mRipples[i]);
+	}
+	// 只限制合成后的偏转，远处波纹不受点击频率影响。
 	click *= rsqrt(1 + 0.58 * dot(click, click));
 	float2 surface = direction * slope;
 	if (sIce > 0)

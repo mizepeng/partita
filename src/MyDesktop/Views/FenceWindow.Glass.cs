@@ -107,8 +107,9 @@ internal partial class FenceWindow
 
 	bool CanShareTabGlass(FenceWindow current) =>
 			_backdrop is GlassBackdrop && current._backdrop is GlassBackdrop && current.IsVisible
-			&& !_tempExpanded && !current._tempExpanded && !_autoHidden && !current._autoHidden
-			&& _rollClip == null && current._rollClip == null && !IsLockedAway && !current.IsLockedAway && !Settings.PrivacyMode;
+			&& _tempExpanded == current._tempExpanded && !_autoHidden && !current._autoHidden
+			&& _rollClip == null && (current._rollClip == null || _tempExpanded && current._expansion != null)
+			&& !IsLockedAway && !current.IsLockedAway && !Settings.PrivacyMode;
 
 	void BeginTabTransition(FenceWindow current)
 	{
@@ -155,6 +156,11 @@ internal partial class FenceWindow
 		_approach = current._approach;
 		_neighbor = current._neighbor;
 		_fullScreen = current._fullScreen;
+		_rollAt = current._rollAt;
+		if (PaddingForGlass() == current._glassPadding)
+		{
+			_clicks = current._clicks;
+		}
 		current.StopGlassClock();
 		UpdateBackdrop();
 	}
@@ -252,7 +258,12 @@ internal partial class FenceWindow
 			{
 				return;
 			}
-			_clicks = _clicks.Press(local, Now);
+			var clicks = _clicks.Press(local, Now, Material, Quality.Motion, (float)ScaleFactor);
+			if (clicks == _clicks)
+			{
+				return;
+			}
+			_clicks = clicks;
 			// 按下时只提交一次。后续波纹由渲染线程按时钟推进，无需等待鼠标移动或布局刷新。
 			RefreshGlass();
 			return;
