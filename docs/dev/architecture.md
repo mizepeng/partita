@@ -41,14 +41,17 @@
 - 映射分区内筛选（参考 Fences 7）：映射分区（含智能分区）标题栏按钮里多一个放大镜，点它或按 Ctrl+F 时标题换成输入框（`FenceWindow.OpenFilter`），边输入边按名称筛选当前显示的文件夹，匹配和速览一样用 `PinyinMatcher`（全拼、首字母混输），顺序仍按分区的排序；回车打开第一个（或选中的）项目，下方向键转到图标上，Esc 清空并收起，没输入就离开输入框时收起。筛选期间自由摆放暂时按普通方式排列，进入子文件夹时清掉筛选。
 - 搜索框的候选是各桌面分区和散放图标层里的图标，不含映射分区；没输入时分「常用」和「全部」两类列出：常用按 `Services/UsageStats` 记录的打开次数（数据目录的 `usage.json`，随时间衰减）排序、没有记录时不列，全部只列前面一部分。`Core/PinyinMatcher` 支持全拼、首字母混输，拼音表 `Assets/pinyin.txt` 由 Unicode 的 Unihan 数据生成（文件开头写明取哪些字段）。
 - `Core/AutoStart`：开机自启用当前用户的登录计划任务（`MyDesktop 开机启动（用户名）`，普通权限），只启动跳板 `MyDesktop.exe --autostart-launch`：跳板不占单实例互斥体，主程序已在运行就退出；等资源管理器的桌面窗口和 `IShellWindows` 里的桌面就绪（最多 3 分钟），经 `Core/ExplorerShell.Open` 让资源管理器拉起真正的主程序 `--autostart`（其余参数照传），然后退出。主程序的父进程是资源管理器，不在计划任务的作业对象里（1.0.9 计划任务直接启动主程序时，它打开的程序继承了作业对象的限制，GitHub #9）；所以跳板等不到时绝不在本进程里运行主程序，只弹窗提示、可以重试。Run 项要等资源管理器逐个拉起，ARSO 开机解锁后还要排队 8～34 秒（2026-12 实测），计划任务跳板就是为了绕开它（Max 2026-12-05 拍板，推翻 2026-11-15「维持 Run 项」）。创建计划任务失败时退回 Run 项（`--autostart`）并记日志，两者只留一个。启动时迁移（`AutoStart.Migrate`，失败保留原方式、下次再试）：启用着的 Run 项换成计划任务，建好才删 Run 项；任务管理器里禁用了的 Run 项（`StartupApproved`）保持原样；1.0.9 直接启动主程序的旧任务换成跳板，保留启用状态和参数。安装时勾选开机自启会先删掉本用户已有的任务、只写 Run 项，由程序启动时换成任务；卸载时清理 Run、StartupApproved 和各用户的任务。主程序启动时记启动分段日志（`Core/StartupTimeline`：是否开机自启、距开机秒数、会话与锁定状态、`IsProcessInJob` 的结果（在作业里时另记作业的限制标志和进程数：作者电脑上资源管理器启动的未签名程序也会单独进一个只有它自己、限制标志 0x800 的作业，只看真假分不出是不是计划任务的作业）、等桌面视图和接管用时；启动时确认锁屏的另记随后第一次解锁到接管完成的时差），跳板也写进同一个 app.log，开机慢时和 `Winlogon/Operational` 812、`TaskScheduler/Operational` 事件对齐着看。外部项目由 `Core/ExplorerShell` 经资源管理器打开，避免继承 MyDesktop 的 Job 限制。
-- 空格预览文件（#32、#40，[实现和验证](requirements/20261214-builtin-file-preview/README.md)）。设置「常规 → 文件预览」只启用一个工具。自动依次选择运行中的 QuickLook、运行且已安装的 Seer、已安装的 PowerToys Peek、QuickLook、Seer，都不可用时用格律内置预览。
-	- `FenceWindow`、`DesktopLayerWindow` 和 `DesktopMouseWatcher` 通过 `FenceManager` 进入 `PreviewController`。钩子查选区快照。内置和自动不受外部工具两秒缓存过期影响，不注册全局空格。桌面速览、重命名、菜单和输入框优先。
+- 空格预览文件（#32、#40，[实现和验证](requirements/20261214-builtin-file-preview/README.md)）。设置「常规 → 文件预览」默认使用格律内置预览。旧的自动选择迁移到内置，保留关闭及手动指定的工具。
+	- `FenceWindow`、`DesktopLayerWindow` 和 `DesktopMouseWatcher` 通过 `FenceManager` 进入 `PreviewController`。钩子查选区快照。内置预览不受外部工具两秒缓存过期影响，不注册全局空格。桌面速览、重命名、菜单和输入框优先。
 	- `PreviewSource` 按当前视图排列，排除虚拟对象，单选浏览来源列表，多选只浏览已选项。`FilePreviewWindow` 管理浮层、缩放、翻页与键盘。密码锁、隐私打码、隐藏来源或失焦时收起。只在主动收起且仍有前台时恢复原焦点。
 	- `Core/Preview` 通过同一可执行程序的 `--preview-worker` 模式解析文件，不启动桌面应用。按需启动并在会话结束时退出。命名管道传递受限的文本、清单和像素。媒体在普通权限主窗口内用 WPF 播放。系统归档工具只列目录。
 	- 预览窗口的 `Appearance`、`Navigation`、`Reading` 分别处理来源外观、目录与缩略图、阅读和表格。主图和缩略图复用解析进程，依次发送请求。Office 包内图片只在工作进程解码。压缩包清单由 `Entries` 按层级组织。
-	- `FilePreviewWindow` 的原生背景只跟随预览 HWND，不加入桌面分区的层级序列。复用 `AcrylicBackdrop`、`GlassBackdrop`，液态玻璃通过独立合成器按材质、静态壁纸和指针渲染，不接入分区实时取景。
+	- `PreviewFollowsAppearance` 默认开启，关闭时使用独立的明暗底色。音视频共享当前预览窗口的音量和静音状态，不调系统音量。
+	- 原生背景只跟随预览 HWND，不加入分区层级。亚克力和毛玻璃用 `AcrylicBackdrop` 合成下层窗口。液态玻璃在其上叠加 `GlassBackdrop` 的边缘和指针光效，不传壁纸纹理、不采集屏幕，不对下层应用像素做折射。
+	- `WallpaperBlur.HasLiveWallpaper` 检出动态壁纸时，设置和分区菜单通过 `CanSelect` 禁选毛玻璃，保留已存的选择。分区自己的取景范围不变。
 	- `Core/FilePreview` 继续通过 QuickLook 管道、Peek 多路径命令、Seer 单路径或自定义参数传递选区。`Core/PeekPreview` 只跟踪自己启动的实例，同选区再按关闭，慢启动保留最新请求。
-	- 手动选择 Pulse 时仅向已连接的 `src/PulsePreview` 配套插件发送一个有效路径，由宿主的 Workbench 接口打开独立浮层。插件不参与自动选择，不用定位文件或模拟快捷键。
+	- 手动选择 Pulse 时仅向已连接的 `src/PulsePreview` 配套插件发送一个有效路径，由宿主的 Workbench 接口打开独立浮层，不用定位文件或模拟快捷键。
+	- `Core/PulseExtension` 从主程序集读取扩展，核对清单和 DLL。仅在用户确认后向 Pulse 1.0.62 的默认扩展目录首次安装，持锁更新注册表文件。已有其他版本、签名策略或格式不兼容时保留从文件导入途径。
 	- `AppSettings.PreviewTool` 的内置和 Pulse 选项分别以 `None` 加 `UseBuiltInPreview` 或 `UsePulsePreview` 保存，兼容旧设置。
 ## 桌面右键菜单
 签名的外部位置稀疏包 `MyDesktop.DesktopMenu`（`ShellExtension/AppxManifest.xml`）加进程外 COM：系统以包身份按需启动 `MyDesktop.exe --shell-extension`（`Core/DesktopMenuServer`，实现 IExplorerCommand）。程序启动时注册扩展包（`Core/DesktopMenuPackage`，注册记录在 `%LOCALAPPDATA%\MyDesktop\desktop-menu-package.txt`），注册失败时退回写当前用户注册表的静态菜单（`Core/DesktopMenu`）。设置里关掉菜单时后台注销扩展包要好几秒，菜单服务弹出菜单前都向主程序查询状态（`AppCommands.EncodeState`），关掉了就立即隐藏。

@@ -25,6 +25,9 @@ internal static partial class L
 	public static string FilePreviewOut => T("缩小", "Zoom out");
 	public static string FilePreviewNextPage => T("下一页", "Next page");
 	public static string FilePreviewPreviousPage => T("上一页", "Previous page");
+	public static string FilePreviewVolume => T("音量", "Volume");
+	public static string FilePreviewMute => T("静音", "Mute");
+	public static string FilePreviewUnmute => T("取消静音", "Unmute");
 	public static string FilePreviewPlay => T("播放", "Play");
 	public static string FilePreviewPause => T("暂停", "Pause");
 	public static string FilePreviewSeek => T("播放进度", "Playback position");

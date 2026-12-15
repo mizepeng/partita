@@ -38,8 +38,6 @@ internal sealed record PreviewSource(Window Owner, FenceItem[] Items, FenceItem[
 
 internal sealed class PreviewController(FenceManager? manager = null)
 {
-	public bool UsesGlass => _window?.UsesGlass == true;
-	public bool UsesBlur => _window?.UsesBlur == true;
 	public void RefreshAppearance() => _window?.ApplyAppearance();
 
 	PreviewSource? _source;
@@ -113,15 +111,8 @@ internal sealed class PreviewController(FenceManager? manager = null)
 			DetectedPreviewTool? tool = null;
 			if (provider is not (PreviewProvider.BuiltIn or PreviewProvider.Custom))
 			{
-				try
-				{
-					var detection = Task.Run(() => FilePreview.ResolveForPreview(provider), token);
-					tool = await detection.WaitAsync(TimeSpan.FromMilliseconds(provider == PreviewProvider.Auto ? 300 : 1500), token);
-				}
-				catch (TimeoutException) when (provider == PreviewProvider.Auto)
-				{
-					// 首次检测超时时只使用一次内置预览，迟到的结果不能再派发。
-				}
+				var detection = Task.Run(() => FilePreview.ResolveForPreview(provider), token);
+				tool = await detection.WaitAsync(TimeSpan.FromMilliseconds(1500), token);
 			}
 			token.ThrowIfCancellationRequested();
 			if (GetForegroundWindow() != _previous || !source.Valid(source.Items[_index]) || provider != settings.PreviewTool)
@@ -129,7 +120,7 @@ internal sealed class PreviewController(FenceManager? manager = null)
 				Close();
 				return;
 			}
-			if (tool != null || provider != PreviewProvider.BuiltIn && provider != PreviewProvider.Auto)
+			if (provider != PreviewProvider.BuiltIn)
 			{
 				Close();
 				if (provider == PreviewProvider.Custom || tool != null)

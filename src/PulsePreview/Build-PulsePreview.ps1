@@ -101,7 +101,7 @@ try {
 		$previousModules = $env:PSModulePath
 		try {
 			$env:PSModulePath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules;$previousModules"
-			& dotnet build (Join-Path $root 'src/MyDesktop/MyDesktop.csproj') -c Release --nologo -p:NuGetAudit=false -v:q
+			& dotnet build (Join-Path $root 'src/MyDesktop/MyDesktop.csproj') -c Release --nologo -p:BundlePulsePreview=true -p:NuGetAudit=false -v:q
 			if ($LASTEXITCODE) { throw '编译格律失败' }
 		} finally { $env:PSModulePath = $previousModules }
 		& cl.exe @options ../../../tests/PulsePreview/TestHost.cpp /Fe:pulse.exe user32.lib /link /Brepro

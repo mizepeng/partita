@@ -49,9 +49,12 @@ if (-not $Store) {
 	if (-not $cert) { throw '没有找到 CN=MyDesktop 代码签名证书，导入方法见 src\MyDesktop\ShellExtension\Pack-DesktopMenu.ps1' }
 }
 
+. (Join-Path $PSScriptRoot 'PreviewBundle.ps1')
+$previewBundle = New-PreviewBundle
 # 自带运行时，用户不用另装 .NET；不打成单文件，包里的文件由系统直接读取，不用解压
-dotnet publish (Join-Path $root 'src\MyDesktop\MyDesktop.csproj') -c Release -r win-x64 --self-contained true -o $staging -nologo -v q
+dotnet publish (Join-Path $root 'src\MyDesktop\MyDesktop.csproj') -c Release -r win-x64 --self-contained true -p:BundlePulsePreview=true -o $staging -nologo -v q
 if ($LASTEXITCODE -ne 0) { throw '发布失败' }
+Assert-PreviewBundle (Join-Path $staging 'MyDesktop.dll') $previewBundle
 # 免费版的右键菜单扩展包由 csproj 在生成后附带；商店版的菜单在主包清单里，不能带上它
 $menuPackage = Join-Path $staging 'MyDesktop.DesktopMenu.msix'
 if (Test-Path $menuPackage) {
