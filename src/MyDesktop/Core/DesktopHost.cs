@@ -162,8 +162,8 @@ internal static class DesktopHost
 	static bool _layersLowered;
 
 	/// <summary>
-	/// 卷起的分区在悬停展开或拖放展开期间临时置顶的分区窗口。固定展开不进这里。和 <see cref="_lifted"/> 分开：
-	/// 那边是全体图标层、亚克力和分区一起短暂置顶；这里只把正在展开的几个放到置顶层最下面（普通应用之上、任务栏之下），收起后移除。
+	/// 由分区窗口合并点击、悬停展开和拖放展开后登记的单独置顶窗口。和 <see cref="_lifted"/> 分开：
+	/// 全体置顶包含图标层和所有背景，这里只把指定分区和各自的背景放到置顶层最下面（普通应用之上、任务栏之下）。
 	/// 只在界面线程上读写。
 	/// </summary>
 	static readonly HashSet<IntPtr> _expanded = [];
@@ -236,7 +236,7 @@ internal static class DesktopHost
 	}
 
 	/// <summary>
-	/// 卷起的分区开始悬停展开或拖放展开：把它和它的亚克力放到置顶层最下面，盖住普通应用，任务栏和其他置顶窗口仍在上面。固定展开不调用。
+	/// 点击或临时展开时，把分区和背景放到置顶层最下面，盖住普通应用，任务栏和其他置顶窗口仍在上面。
 	/// 全体临时置顶（<see cref="Lift"/>）进行中时只记下，等 <see cref="Unlift"/> 再摆。
 	/// </summary>
 	/// <param name="backdrop">该分区的亚克力窗口，没有时为 0。</param>
@@ -270,7 +270,7 @@ internal static class DesktopHost
 			&& (GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0;
 
 	/// <summary>
-	/// 收起或悬停展开结束：撤掉这个分区的临时置顶，连同亚克力放回桌面层（普通应用之下）。没在展开置顶中时不做任何事。
+	/// 该分区的置顶原因全部消失后连同背景放回桌面层（普通应用之下）。没在单独置顶中时不做任何事。
 	/// </summary>
 	public static void LowerExpanded(IntPtr fence)
 	{

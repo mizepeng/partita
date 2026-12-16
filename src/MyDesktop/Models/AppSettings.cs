@@ -328,6 +328,11 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 	public bool ExpandOnHover { get; set; } = true;
 
 	/// <summary>
+	/// 点击时把当前分区暂时放到普通窗口上方。与卷起分区的悬停展开相互独立。
+	/// </summary>
+	public bool RaiseFenceOnClick { get; set; } = true;
+
+	/// <summary>
 	/// 单击分区里的图标就打开，不用双击；按住 Ctrl、Shift 单击仍是多选。开着时不再「单击已选中图标的名称开始改名」，改名用 F2 或右键菜单。
 	/// </summary>
 	public bool FenceSingleClickOpen { get; set; }

@@ -118,6 +118,9 @@ internal sealed class DesktopMouseWatcher : IDisposable
 
 	public event Action? DoubleClicked;
 
+	// 只有分区因点击浮起时才观察点在别的程序或散放图标上的按下。它们可能不改变前台窗口。
+	public volatile Action? ExternalPress;
+
 	/// <summary>
 	/// 在桌面空白处按下鼠标（参数表示是否按着 Ctrl 或 Shift 追加选择），在界面线程上触发。
 	/// </summary>
@@ -423,11 +426,32 @@ internal sealed class DesktopMouseWatcher : IDisposable
 		return CallNextHookEx(_hook, code, wParam, lParam);
 	}
 
+	// 菜单、关联预览等本进程窗口不算外部点击。钩子只投递通知，不等待界面线程，不改变按下和松开的处理。
+	void NotifyExternalPress(IntPtr hit, Action notify)
+	{
+		if (GetWindowThreadProcessId(hit, out uint process) == 0 || (process == (uint)Environment.ProcessId && !DesktopHost.IsLayer(hit)))
+		{
+			return;
+		}
+		_uiDispatcher.BeginInvoke(() =>
+		{
+			// 点击另一分区后订阅已换，旧通知不能撤销新分区的置顶。
+			if (ReferenceEquals(ExternalPress, notify))
+			{
+				notify();
+			}
+		});
+	}
+
 	/// <summary>
 	/// 返回 true 表示吞掉该事件。
 	/// </summary>
 	bool HandleMouse(int message, MSLLHOOKSTRUCT info)
 	{
+		if (message is WM_LBUTTONDOWN or WM_RBUTTONDOWN && ExternalPress is { } notify)
+		{
+			NotifyExternalPress(GetAncestor(WindowFromPoint(info.pt), GA_ROOT), notify);
+		}
 		// 菜单开着时按在菜单外面：关掉菜单，这次点击照常往下处理
 		if (_menuOpen && (message is WM_LBUTTONDOWN or WM_RBUTTONDOWN) && GetClassName(GetAncestor(WindowFromPoint(info.pt), GA_ROOT)) != "#32768")
 		{

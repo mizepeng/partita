@@ -89,6 +89,9 @@ internal partial class FenceWindow : Window
 	long _crumbClickedAt;
 	bool _allowClose;
 	bool _tempExpanded;
+	bool _tabCloaked;
+	// 只有悬停展开后的收回动画需要保持置顶。手动卷起期间仍可立即解除或交接点击置顶。
+	bool _collapsingHover;
 	// 详细信息视图里名称列至少留的宽度，后三列拖动调整时至少留的宽度，类型、大小两列在 12 号字时的自动宽度
 	const double DetailsNameMinWidth = 120;
 	const double DetailsColumnMinWidth = 40;
@@ -440,8 +443,12 @@ internal partial class FenceWindow : Window
 		SetWindowLongPtr(_hwnd, GWL_STYLE, new IntPtr(style & ~(WS_MINIMIZEBOX | WS_MAXIMIZEBOX)));
 		IsVisibleChanged += (_, _) =>
 		{
+			if (!IsVisible)
+			{
+				_manager.ReleaseClickRaise(this);
+			}
 			// 先记下展开置顶再摆亚克力，免得亚克力按平时的规则落到桌面层、再被提上来闪一下
-			if (IsVisible && _tempExpanded)
+			if (IsVisible && RaisedAboveApps)
 			{
 				SyncExpandedZOrder();
 				UpdateBackdrop();
@@ -461,7 +468,8 @@ internal partial class FenceWindow : Window
 		StopWatcher();
 		_clickRename.Cancel();
 		_tempExpanded = false;
-		// 关掉之前先退出悬停展开的置顶，别把已销毁的窗口留在置顶名单里
+		// 关掉之前清除两种置顶，别把已销毁的窗口留在置顶名单里
+		_manager.ReleaseClickRaise(this);
 		SyncExpandedZOrder(deferCollapse: false);
 		_standIn?.Dispose();
 		_backdrop?.Dispose();
@@ -490,6 +498,7 @@ internal partial class FenceWindow : Window
 	protected override void OnClosed(EventArgs e)
 	{
 		base.OnClosed(e);
+		_manager.ReleaseClickRaise(this);
 		Privacy.Changed -= ApplyPrivacy;
 		_titleRevealTimer.Stop();
 		StopWatcher();
@@ -549,6 +558,10 @@ internal partial class FenceWindow : Window
 				UpdateBackdrop();
 				break;
 			}
+			case WM_NCLBUTTONDOWN:
+				// 缩放边框是非客户区，收不到 WPF 的 PreviewMouseDown。
+				_manager.RaiseOnClick(this);
+				break;
 			case WM_ENTERSIZEMOVE:
 			{
 				_slideVersion++;
@@ -1428,6 +1441,7 @@ internal partial class FenceWindow : Window
 
 	void ClearRollClip()
 	{
+		_collapsingHover = false;
 		_rollClip = null;
 		((UIElement)Content).Clip = null;
 		CompositionTarget.Rendering -= OnRollFrame;
@@ -1541,6 +1555,7 @@ internal partial class FenceWindow : Window
 	/// </summary>
 	public void SetCloaked(bool cloaked)
 	{
+		_tabCloaked = cloaked;
 		CloakWindow(cloaked);
 		_backdrop?.SetCloaked(cloaked);
 	}
@@ -1666,7 +1681,7 @@ internal partial class FenceWindow : Window
 		Model.RolledUp = !Model.RolledUp;
 		_tempExpanded = false;
 		_collapseTimer.Stop();
-		// 固定展开后可能盖到旁边的分区，放在它们上面。固定展开不置顶，和一直展开的分区一样留在普通应用之下
+		// 固定展开后可能盖到旁边的分区，放在它们上面。固定展开本身不触发置顶
 		if (!Model.RolledUp)
 		{
 			_manager.BringToFront(this);
@@ -1743,6 +1758,10 @@ internal partial class FenceWindow : Window
 		if (_autoHidden != hidden)
 		{
 			_autoHidden = hidden;
+			if (hidden)
+			{
+				_manager.ReleaseClickRaise(this);
+			}
 			UpdateBackdrop();
 		}
 	}
@@ -2030,7 +2049,11 @@ internal partial class FenceWindow : Window
 			{
 				CarryTabReveal();
 			}
-			DesktopHost.PlaceBelow(_hwnd, current.Handle);
+			// 仅靠点击置顶的标签等换手时再一起抬高，避免等待期间点击已解除，隐藏的新标签却被留在置顶层。
+			if (_tempExpanded || !_manager.IsClickRaised(current))
+			{
+				DesktopHost.PlaceBelow(_hwnd, current.Handle);
+			}
 			// 第一帧排版，第二帧图标画出来，再等一帧送到屏幕上
 			await FlyingIcon.NextFrame();
 			await FlyingIcon.NextFrame();
@@ -2817,6 +2840,7 @@ internal partial class FenceWindow : Window
 	protected override void OnMouseEnter(MouseEventArgs e)
 	{
 		base.OnMouseEnter(e);
+		_manager.ClickPointerChanged(this, true);
 		// 悬停时立即出现，移开后延迟消失
 		_buttonsTimer.Stop();
 		_collapseTimer.Stop();
@@ -2889,12 +2913,14 @@ internal partial class FenceWindow : Window
 	protected override void OnPreviewMouseDown(MouseButtonEventArgs e)
 	{
 		base.OnPreviewMouseDown(e);
+		_manager.RaiseOnClick(this);
 		_manager.BringToFront(this);
 	}
 
 	protected override void OnMouseLeave(MouseEventArgs e)
 	{
 		base.OnMouseLeave(e);
+		_manager.ClickPointerChanged(this, false);
 		SetTitlePeek(false);
 		if (_unlocked)
 		{
@@ -2937,22 +2963,33 @@ internal partial class FenceWindow : Window
 		}
 		_tempExpanded = false;
 		ApplyRollBounds();
+		_collapsingHover = _rollClip != null;
 		// 没有收起动画时这里就放回桌面层；有动画时等播完（见 ApplyRollBounds）
 		SyncExpandedZOrder();
 	}
 
+	public bool CanRaiseOnClick => IsVisible && !_autoHidden && !_tabCloaked && !_allowClose;
+
+	public bool HoldsClickRaise => _inSizeMove || _menuOpen || _dragInside || IsMouseCaptureWithin || DesktopDrag.Current != null
+#if CLICK_RAISE_WITH_PREVIEW
+			|| _manager.Preview.IsFrom(this)
+#endif
+			|| _verifyingLock || _clickRename.IsPending || IsEditing();
+
+	bool RaisedAboveApps => _tempExpanded || _manager.IsClickRaised(this);
+
 	/// <summary>
-	/// 悬停展开或拖放展开期间临时盖住普通应用；收起动画播完、隐藏或关闭后再回到桌面层。固定展开不置顶。
+	/// 点击和临时展开共用同一层级，最后一个原因消失时才放回桌面。隐藏和关闭始终撤销置顶。
 	/// </summary>
 	/// <param name="deferCollapse">收起动画还在播时先不放回去，让收起过程仍显示在应用上面。</param>
-	void SyncExpandedZOrder(bool deferCollapse = true)
+	public void SyncExpandedZOrder(bool deferCollapse = true)
 	{
 		if (_hwnd == IntPtr.Zero)
 		{
 			return;
 		}
-		bool raise = IsVisible && _tempExpanded;
-		if (deferCollapse && !raise && IsVisible && _rollClip != null)
+		bool raise = IsVisible && RaisedAboveApps;
+		if (deferCollapse && !raise && IsVisible && _collapsingHover)
 		{
 			return;
 		}
@@ -2967,7 +3004,7 @@ internal partial class FenceWindow : Window
 	}
 
 	/// <summary>
-	/// 切换标签或拆出标签时，新显示的分区接过悬停展开的置顶。窗口还没显示时先记下，显示时再摆。固定展开不置顶，不用接。
+	/// 切换标签或拆出标签时只复制悬停展开状态。点击置顶仅在同组切换完成时交接，拆分不复制。
 	/// </summary>
 	public void CopyExpandStateFrom(FenceWindow current)
 	{
@@ -4543,6 +4580,10 @@ internal partial class FenceWindow : Window
 			}
 			ItemOps.ShowContextMenu(_hwnd, items, desktop, point, extras, verb =>
 			{
+				if (string.Equals(verb, "open", StringComparison.OrdinalIgnoreCase) || string.Equals(verb, "runas", StringComparison.OrdinalIgnoreCase))
+				{
+					_manager.ReleaseClickRaise(this);
+				}
 				// Shell 自己不会处理重命名（需要视图配合），改为在分区内联编辑
 				if (!string.Equals(verb, "rename", StringComparison.OrdinalIgnoreCase))
 				{
@@ -5106,6 +5147,7 @@ internal partial class FenceWindow : Window
 			// 经资源管理器打开，遵守用户设置的文件夹默认打开方式（如 Files），也不继承 MyDesktop 的 Job 限制；
 			// 末尾补上分隔符，明确是目录
 			var folder = CurrentFolder;
+			_manager.ReleaseClickRaise(this);
 			ExplorerShell.Open(Path.EndsInDirectorySeparator(folder) ? folder : folder + Path.DirectorySeparatorChar, folder);
 		}
 		catch (Exception ex)
@@ -5315,8 +5357,27 @@ internal partial class FenceWindow : Window
 	{
 		base.OnPreviewKeyDown(e);
 		_clickRename.Cancel();
+		if (e.Handled || e.OriginalSource is TextBox)
+		{
+			return;
+		}
+		if (e.Key == Key.Escape && _manager.IsClickRaised(this))
+		{
+			if (HoldsClickRaise)
+			{
+				return;
+			}
+			e.Handled = true;
+			// 筛选后按下方向键，焦点已经转到图标上，第一次 Esc 仍先退出筛选。
+			if (FilterHost.IsVisible)
+			{
+				CloseFilter(true);
+				return;
+			}
+			_manager.ReleaseClickRaise(this);
+		}
 		// 锁着时不响应粘贴、删除、全选等按键
-		if (e.Handled || e.OriginalSource is TextBox || IsLockedAway)
+		if (IsLockedAway)
 		{
 			return;
 		}

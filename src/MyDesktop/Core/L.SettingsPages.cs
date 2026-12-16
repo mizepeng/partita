@@ -94,6 +94,11 @@ internal static partial class L
 
 	public static string PageZones => T("分区", "Zones");
 
+	public static string RaiseFenceOnClickLabel => T("点击分区时临时置顶", "Temporarily bring a zone to the front when clicked");
+
+	public static string RaiseFenceOnClickHint => T("点击分区露出的部分，就能看到被其他窗口挡住的图标。鼠标移出 300 毫秒后恢复，按 Esc 可立即恢复",
+			"Click the visible part of a zone to reach icons behind other windows. The zone returns to the desktop 300 ms after the pointer leaves, or when you press Esc.");
+
 	public static string SectionIcons => T("图标", "Icons");
 
 	public static string SingleClickFenceLabel => T("单击打开分区里的图标", "Open icons in zones with a single click");

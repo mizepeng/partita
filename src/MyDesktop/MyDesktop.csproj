@@ -21,6 +21,12 @@
 		<NoWarn>$(NoWarn);CS8524;WPF0001</NoWarn>
 	</PropertyGroup>
 
+	<!-- 点击置顶可独立发布。仅在同一构建包含对应组件时启用联动。 -->
+	<PropertyGroup>
+		<DefineConstants Condition="Exists('Services\PreviewController.cs')">$(DefineConstants);CLICK_RAISE_WITH_PREVIEW</DefineConstants>
+		<DefineConstants Condition="Exists('Views\FenceWindow.Glass.cs')">$(DefineConstants);CLICK_RAISE_WITH_GLASS</DefineConstants>
+	</PropertyGroup>
+
 	<ItemGroup>
 		<!-- WPF 项目的隐式 using 不含 System.IO（避免与 Shapes.Path 冲突），这里手动加回 -->
 		<Using Include="System.IO" />
