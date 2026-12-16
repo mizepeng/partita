@@ -170,6 +170,7 @@ internal static class Privacy
 			return;
 		}
 		Current = state;
+		FlyingIcon.ApplyPrivacy(state);
 		if (!state.AnyIcons)
 		{
 			BlurredIcons.Clear();

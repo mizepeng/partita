@@ -31,7 +31,7 @@ internal sealed partial class FlyingIcon
 	// 先让系统看到稳定的动画层，等待资源管理器图标期间即可启动取景。空批次由 EndStartupFlight 回收。
 	internal static bool PrepareStartup(nint insertAfter)
 	{
-		if (!_failed && _scene == null && _openCount == 0)
+		if (!_failed && _scene == null && OpenIcons.Count == 0)
 		{
 			try
 			{
@@ -47,7 +47,7 @@ internal sealed partial class FlyingIcon
 
 	internal static void ReleaseIdleLayer()
 	{
-		if (_openCount != 0)
+		if (OpenIcons.Count != 0)
 		{
 			return;
 		}

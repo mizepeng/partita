@@ -1,9 +1,11 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO.Compression;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Xml;
 using System.Xml.Linq;
+using Microsoft.Win32.SafeHandles;
 
 namespace MyDesktop.Core;
 
@@ -83,8 +85,62 @@ internal sealed partial class PreviewArchive(ZipArchive archive)
 		throw new InvalidDataException();
 	}
 
-	// Windows 自带的 tar 通过标准输入读取 RAR 时可能成功返回空目录。只对已检查的本地路径执行列目录操作。
-	public static async Task<PreviewResult> SystemListAsync(string path)
+	[DllImport("kernel32.dll")]
+	static extern IntPtr GetStdHandle(int kind);
+
+	[DllImport("kernel32.dll")]
+	static extern bool SetStdHandle(int kind, IntPtr handle);
+
+	[DllImport("kernel32.dll")]
+	static extern bool DuplicateHandle(IntPtr source, SafeFileHandle file, IntPtr target, out SafeFileHandle copy, uint access, bool inherit, uint options);
+
+	// 路径参数可能在 tar 转换到本地代码页时丢字。7z 和 RAR 又需要可定位的磁盘输入，不能用普通管道。
+	// 解码进程一次只处理一个请求。仅在同步创建子进程时提供已校验的只读句柄，不跨 await，不改主程序的标准输入。
+	static Process StartTar(ProcessStartInfo start, FileStream file)
+	{
+		if (!PreviewWorker.IsServing || !file.CanSeek || file.CanWrite)
+		{
+			throw new InvalidOperationException("只有独立预览解码进程可以向系统归档工具传递只读文件");
+		}
+		const int input = -10;
+		const uint sameAccess = 2;
+		var self = new IntPtr(-1);
+		file.Position = 0;
+		var previous = GetStdHandle(input);
+		if (previous == new IntPtr(-1) || !DuplicateHandle(self, file.SafeFileHandle, self, out var copy, 0, true, sameAccess))
+		{
+			throw new IOException();
+		}
+		using (copy)
+		{
+			if (!SetStdHandle(input, copy.DangerousGetHandle()))
+			{
+				throw new IOException();
+			}
+			Process? child = null;
+			try
+			{
+				child = Process.Start(start) ?? throw new IOException();
+				return child;
+			}
+			finally
+			{
+				if (!SetStdHandle(input, previous))
+				{
+					using (child)
+					{
+						if (child is { HasExited: false })
+						{
+							child.Kill();
+						}
+					}
+					throw new IOException("无法恢复解码进程的标准输入");
+				}
+			}
+		}
+	}
+
+	public static async Task<PreviewResult> SystemListAsync(FileStream file)
 	{
 		string exe = Path.Combine(Environment.SystemDirectory, "tar.exe");
 		if (!File.Exists(exe))
@@ -94,39 +150,51 @@ internal sealed partial class PreviewArchive(ZipArchive archive)
 		var start = new ProcessStartInfo(exe)
 		{
 			UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.SystemDirectory,
-			RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+			RedirectStandardOutput = true, RedirectStandardError = true,
 		};
 		start.ArgumentList.Add("-tf");
-		start.ArgumentList.Add(path);
+		start.ArgumentList.Add("-");
 		start.Environment.Remove("TAR_OPTIONS");
-		using var process = Process.Start(start) ?? throw new IOException();
+		using var process = StartTar(start, file);
 		using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
 		try
 		{
-			process.StandardInput.Close();
 			var errors = process.StandardError.BaseStream.CopyToAsync(Stream.Null, timeout.Token);
 			var names = new char[28000];
 			int length = await process.StandardOutput.ReadBlockAsync(names, timeout.Token);
-			bool partial = length == names.Length;
-			if (!partial)
+			bool truncated = length == names.Length;
+			bool failed = false;
+			if (!truncated)
 			{
 				await process.WaitForExitAsync(timeout.Token);
 				await errors;
-				if (process.ExitCode != 0)
-				{
-					return PreviewResult.Info(PreviewStatus.Invalid);
-				}
+				failed = process.ExitCode != 0;
+			}
+			// 系统工具可能跳过无法表示的成员后继续输出。保留所有完整行，包括末尾带换行的最后一项。
+			bool partial = failed || truncated;
+			if (partial)
+			{
+				length = names.AsSpan(0, length).LastIndexOf('\n') + 1;
 			}
 			var entries = new List<PreviewEntry>();
 			using var lines = new StringReader(new string(names, 0, length));
 			while (lines.ReadLine() is { } name)
 			{
-				if (entries.Count == PreviewProtocol.MaxRows || name.Length > 512 || partial && lines.Peek() < 0)
+				if (entries.Count == PreviewProtocol.MaxRows)
 				{
 					partial = true;
 					break;
 				}
+				if (name.Length is 0 or > 512)
+				{
+					partial = true;
+					continue;
+				}
 				entries.Add(new(name, name.EndsWith('/'), null));
+			}
+			if (failed && entries.Count == 0)
+			{
+				return PreviewResult.Info(PreviewStatus.Invalid);
 			}
 			return new PreviewResult(PreviewKind.Archive, partial ? PreviewStatus.Partial : PreviewStatus.Complete) { Entries = entries.ToArray() };
 		}

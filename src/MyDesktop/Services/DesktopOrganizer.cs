@@ -203,8 +203,7 @@ internal sealed class DesktopOrganizer : IDisposable
 					{
 						continue;
 					}
-					bool hideIcon = Privacy.Current.IconsBetween(PrivacyArea.DesktopIcons, Privacy.AreaOf(window.Model));
-					var flying = new FlyingIcon(icon, insertAfter, hideIcon, _manager.Settings.HardwareAcceleration);
+					var flying = new FlyingIcon(icon, insertAfter, Privacy.AreaOf(window.Model), _manager.Settings.HardwareAcceleration);
 					preparing.Add(flying);
 					flying.Place(source, 1);
 					flying.Show();
@@ -227,7 +226,7 @@ internal sealed class DesktopOrganizer : IDisposable
 			var settlers = new List<(string Key, FlyingIcon Icon, RECT From)>();
 			foreach (var (key, (rect, icon)) in settling)
 			{
-				var flying = new FlyingIcon(icon, insertAfter, Privacy.Current.DesktopIcons.Icons, _manager.Settings.HardwareAcceleration);
+				var flying = new FlyingIcon(icon, insertAfter, PrivacyArea.DesktopIcons, _manager.Settings.HardwareAcceleration);
 				preparing.Add(flying);
 				flying.Place(rect, 1);
 				flying.Show();
@@ -308,7 +307,10 @@ internal sealed class DesktopOrganizer : IDisposable
 	{
 		try
 		{
-			await Task.Delay(delay);
+			if (!await flying.WaitForTakeoffAsync(delay))
+			{
+				return;
+			}
 			var target = window.GetIconRect(key);
 			var to = target ?? FlyingIcon.CenteredIn(window.FlightFallbackRect(), source.Width / 2, source.Height / 2);
 			await flying.FlyAsync(source, to, fadeIn: false, fadeOut: target == null, destination: window);
@@ -329,8 +331,10 @@ internal sealed class DesktopOrganizer : IDisposable
 		try
 		{
 			var delay = departures.Where(d => d.Rect.IntersectsWith(to)).Select(d => d.Delay).DefaultIfEmpty(TimeSpan.Zero).Max();
-			await Task.Delay(delay);
-			await flying.FlyAsync(from, to, fadeIn: false, fadeOut: false);
+			if (await flying.WaitForTakeoffAsync(delay))
+			{
+				await flying.FlyAsync(from, to, fadeIn: false, fadeOut: false);
+			}
 		}
 		finally
 		{
@@ -352,8 +356,7 @@ internal sealed class DesktopOrganizer : IDisposable
 			await Dispatcher.Yield(DispatcherPriority.Loaded);
 			var target = window.GetIconRect(key);
 			var to = target ?? FlyingIcon.CenteredIn(window.FlightFallbackRect(), source.Rect.Width / 2, source.Rect.Height / 2);
-			bool hideIcon = Privacy.Current.IconsBetween(PrivacyArea.DesktopIcons, Privacy.AreaOf(window.Model));
-			flying = new FlyingIcon(source.Icon, _manager.FlightInsertAfter(), hideIcon, _manager.Settings.HardwareAcceleration);
+			flying = new FlyingIcon(source.Icon, _manager.FlightInsertAfter(), Privacy.AreaOf(window.Model), _manager.Settings.HardwareAcceleration);
 			flying.Place(source.Rect, 1);
 			// 桌面原处的图标与飞行的图标同时换手
 			_manager.TakeOff(key);

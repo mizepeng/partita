@@ -12,6 +12,7 @@ namespace MyDesktop.Core;
 internal static class PreviewWorker
 {
 	public const string Argument = "--preview-worker";
+	internal static bool IsServing { get; private set; }
 	public static string PipeName(Guid id) => $"MyDesktop.Preview.{id:N}";
 
 	[DllImport("kernel32.dll")]
@@ -43,6 +44,10 @@ internal static class PreviewWorker
 		{
 			// 父进程退出、超时或协议无效时静默结束。工作进程不初始化日志和用户目录。
 		}
+		finally
+		{
+			IsServing = false;
+		}
 	}
 
 	static async Task ServeAsync(Guid id, uint parent)
@@ -59,6 +64,7 @@ internal static class PreviewWorker
 		{
 			return;
 		}
+		IsServing = true;
 		using var budget = new PreviewBudget();
 		long previous = 0;
 		while (pipe.IsConnected)
