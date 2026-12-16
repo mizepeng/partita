@@ -5,9 +5,10 @@
 ## 项目概况
 MyDesktop：Windows 10 / 11 桌面分区整理工具（对标 Fences），.NET 10 + WPF，单个项目 `src/MyDesktop`，没有第三方依赖。产品显示名中文「格律」、英文 Partita，GitHub 仓库 `mizepeng/partita`；代码、exe、数据目录等内部标识仍叫 MyDesktop。界面中英双语，跟随系统语言，可在设置里切换。没有测试项目和 lint 配置，验证靠编译加实机运行。README 面向最终用户，开发说明写在脚本开头：`installer/MyDesktop.iss`、`src/MyDesktop/ShellExtension/Pack-DesktopMenu.ps1`。
 ## 需求开发与集成
-- 动手前用 `git branch --show-current` 和 `git status` 核对目标分支和工作区。每个需求在独立工作树的功能分支上开发。
+- `main` 和 `dev` 共用项目主目录，按需切换，禁止为这两个分支另建工作树。只有需求分支使用独立工作树，每个需求单独开发。
+- 动手前用 `git branch --show-current` 和 `git status` 核对分支与工作区。切换主目录分支前，先与正在使用该目录的会话协调。若有未提交改动，说明改动及归属，请用户决定如何处理，不得擅自暂存、搁置、覆盖或切换分支。
 - 较大需求先读[大型需求索引](docs/dev/requirements/README.md)，在 `docs/dev/requirements/YYYYMMDD-需求名/` 写好 `README.md` 开发方案并登记索引，再开始开发。
-- 每项需求完成并验证通过后，用 `git merge --no-ff` 逐项合入 `dev` 并做集成验证。用户明确要求发版且确认范围后，才将 `dev` 用 `--no-ff` 合入 `main`，从 `main` 打正式包。
+- 每项需求完成并验证通过后，在主目录切到 `dev`，用 `git merge --no-ff` 逐项合入并做集成验证。用户明确要求发版且确认范围后，才在主目录切到 `main`，用 `git merge --no-ff dev` 合入，从 `main` 打正式包。
 - 流程说明不授予提交、推送、发布或代用户发送消息的权限，仍按用户的明确授权执行。
 ## 按需阅读的文档
 | 文档 | 什么时候读 |
