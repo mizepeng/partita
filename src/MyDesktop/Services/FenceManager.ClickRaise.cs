@@ -21,18 +21,34 @@ internal sealed partial class FenceManager
 		{
 			return;
 		}
-		if (_clickRaised != window)
-		{
-			ReleaseClickRaise();
-			_clickRaised = window;
-			window.SyncExpandedZOrder();
-		}
+		// 原生窗口排序期间会同步收到窗口消息。先完成交接和订阅，避免回调已解除后又装回观察器。
+		var previous = _clickRaised;
+		_clickRaised = window;
 		_releaseAfterInteraction = false;
 		ClickPointerChanged(window, true);
 		if (_mouse != null)
 		{
 			_mouse.PressObserved = OnClickRaisePress;
 		}
+		if (previous != window)
+		{
+			if (previous != null)
+			{
+				SyncClickRaise(previous);
+			}
+			SyncClickRaise(window);
+		}
+	}
+
+	static void SyncClickRaise(FenceWindow window)
+	{
+		// DesktopHost 在批量排序中不能再次排序。等当前消息返回，再按当时的点击、悬停和显隐状态同步。
+		if (Core.DesktopHost.IsAdjustingZOrder)
+		{
+			window.Dispatcher.InvokeAsync(() => window.SyncExpandedZOrder());
+			return;
+		}
+		window.SyncExpandedZOrder();
 	}
 
 	// 以按下时实际命中的窗口为准，设置和普通对话框也算分区外。命中失败时再用当时的屏幕坐标。
@@ -143,6 +159,6 @@ internal sealed partial class FenceManager
 		{
 			_mouse.PressObserved = null;
 		}
-		window.SyncExpandedZOrder();
+		SyncClickRaise(window);
 	}
 }
