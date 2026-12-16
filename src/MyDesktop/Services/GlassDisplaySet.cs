@@ -50,12 +50,12 @@ internal sealed class GlassDisplaySet(Func<GlassSource, IGlassDisplayFeed> creat
 		}
 		foreach (var existing in _channels)
 		{
-			if (!sources.Contains(existing.Source) || existing.Failure != null)
+			if (!sources.Contains(existing.Source, ReferenceEqualityComparer.Instance) || existing.Failure != null)
 			{
 				existing.Feed.Dispose();
 			}
 		}
-		_channels = sources.Select(source => _channels.FirstOrDefault(c => c.Source == source && c.Failure == null)
+		_channels = sources.Select(source => _channels.FirstOrDefault(c => ReferenceEquals(c.Source, source) && c.Failure == null)
 				?? new Channel(source, create(source))).ToArray();
 		_selection = sources;
 	}
@@ -282,7 +282,7 @@ internal sealed class GlassDisplaySet(Func<GlassSource, IGlassDisplayFeed> creat
 		{
 			return null;
 		}
-		return previous != null && previous.Fence == fence && previous.Source == first
+		return previous != null && previous.Fence == fence && ReferenceEquals(previous.Source, first)
 				&& CollectionsMarshal.AsSpan(_slices).SequenceEqual(previous.Slices) ? previous : new(first, fence, _slices.ToArray());
 	}
 

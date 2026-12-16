@@ -66,7 +66,7 @@ internal sealed class GlassDisplayPlan
 				// 提前约 100 毫秒，慢拖最少留 128 DIP，快速甩动最多 480 DIP。
 				float scale = Math.Max(0.5f, frame.Scale);
 				float lead = Math.Clamp(100f * closing / Math.Max(8, now - last.Changed), 128 * scale, 480 * scale);
-				if (gap <= lead || _moving == id && source == _warm)
+				if (gap <= lead || (_moving == id && ReferenceEquals(source, _warm)))
 				{
 					next = source;
 					nearest = gap;
@@ -80,7 +80,7 @@ internal sealed class GlassDisplayPlan
 			_moving = moving;
 			_until = now + HoldMs;
 		}
-		else if (_warm == null || now >= _until || !_positions.ContainsKey(_moving) || !sources.Contains(_warm))
+		else if (_warm == null || now >= _until || !_positions.ContainsKey(_moving) || !sources.Contains(_warm, ReferenceEqualityComparer.Instance))
 		{
 			_warm = null;
 		}
@@ -125,6 +125,6 @@ internal sealed class GlassDisplayPlan
 		{
 			return reduced ? GlassDemand.Reduced : GlassDemand.Pause;
 		}
-		return !pause && source == _warm ? GlassDemand.Prepare : GlassDemand.Idle;
+		return !pause && ReferenceEquals(source, _warm) ? GlassDemand.Prepare : GlassDemand.Idle;
 	}
 }

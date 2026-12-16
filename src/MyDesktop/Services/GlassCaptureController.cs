@@ -159,6 +159,7 @@ internal sealed class GlassCaptureController
 			_manager.SaveSoon();
 		}
 		_renderer.Select(null);
+		_manager.Preview.StopCapture();
 		if (enabled)
 		{
 			Refresh();
