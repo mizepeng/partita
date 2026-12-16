@@ -263,8 +263,8 @@ internal static class DesktopHost
 	static bool _layersLowered;
 
 	/// <summary>
-	/// 卷起的分区在悬停展开或拖放展开期间临时置顶的分区窗口。固定展开不进这里。和 <see cref="_lifted"/> 分开：
-	/// 那边是全体图标层、亚克力和分区一起短暂置顶；这里只把正在展开的几个放到置顶层最下面（普通应用之上、任务栏之下），收起后移除。
+	/// 由分区窗口合并点击、悬停展开和拖放展开后登记的单独置顶窗口。和 <see cref="_lifted"/> 分开：
+	/// 全体置顶包含图标层和所有背景，这里只把指定分区和各自的背景放到置顶层最下面（普通应用之上、任务栏之下）。
 	/// 只在界面线程上读写。
 	/// </summary>
 	static readonly HashSet<IntPtr> _expanded = [];
@@ -342,7 +342,7 @@ internal static class DesktopHost
 	}
 
 	/// <summary>
-	/// 卷起的分区开始悬停展开或拖放展开：把它和它的亚克力放到置顶层最下面，盖住普通应用，任务栏和其他置顶窗口仍在上面。固定展开不调用。
+	/// 点击或临时展开时，把分区和背景放到置顶层最下面，盖住普通应用，任务栏和其他置顶窗口仍在上面。
 	/// 全体临时置顶（<see cref="Lift"/>）进行中时只记下，等 <see cref="Unlift"/> 再摆。
 	/// </summary>
 	/// <param name="backdrop">该分区的亚克力窗口，没有时为 0。</param>
@@ -373,7 +373,7 @@ internal static class DesktopHost
 	}
 
 	/// <summary>
-	/// 同组悬停展开的两个标签换手时，背景窗口本身留在原位。先交换置顶登记，
+	/// 同组置顶的两个标签换手时，背景窗口本身留在原位。先交换置顶登记，
 	/// 旧标签隐藏时就只会把空闲背景带回桌面层，正在显示的玻璃不会被降层。
 	/// </summary>
 	public static bool TryExchangeExpandedBackdrops(IntPtr from, IntPtr to, IntPtr visible, IntPtr spare)
@@ -392,7 +392,7 @@ internal static class DesktopHost
 			&& (GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0;
 
 	/// <summary>
-	/// 收起或悬停展开结束：撤掉这个分区的临时置顶，连同亚克力放回桌面层（普通应用之下）。没在展开置顶中时不做任何事。
+	/// 该分区的置顶原因全部消失后连同背景放回桌面层（普通应用之下）。没在单独置顶中时不做任何事。
 	/// </summary>
 	public static void LowerExpanded(IntPtr fence)
 	{
@@ -1039,13 +1039,16 @@ internal static class DesktopHost
 	}
 
 	/// <summary>
-	/// 分区不能越过内置预览底层，也不能越过其他程序可见且不穿透鼠标的窗口。
+	/// 回到桌面层时，设置和普通对话框也应挡住分区。分区、图标层和辅助窗口都使用 WS_EX_TOOLWINDOW。
 	/// </summary>
 	static bool IsBlocking(IntPtr hwnd)
 	{
 		GetWindowThreadProcessId(hwnd, out uint process);
-		return (hwnd == PreviewFloor || process != (uint)Environment.ProcessId) && !IsIgnorable(hwnd);
+		return (hwnd == PreviewFloor || !IsDesktopTool(hwnd, process)) && !IsIgnorable(hwnd);
 	}
+
+	static bool IsDesktopTool(IntPtr hwnd, uint process) => process == (uint)Environment.ProcessId
+			&& (GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64() & WS_EX_TOOLWINDOW) != 0;
 
 	/// <summary>
 	/// 要插到 hwnd 正上方时用作 hWndInsertAfter 的窗口：hwnd 上面第一个不该越过的窗口（越过 IsIgnorable 的窗口和 skip 里的窗口）；
@@ -1103,7 +1106,7 @@ internal static class DesktopHost
 	}
 
 	/// <summary>
-	/// 桌面窗口是否在其他程序的所有普通窗口之上（「显示桌面」之后，或者没有打开的窗口）。这时激活桌面会把它提到最前。
+	/// 桌面窗口是否在所有普通窗口之上（「显示桌面」之后，或者没有打开的窗口）。这时激活桌面会把它提到最前。
 	/// 只读窗口属性、不发消息，可以在钩子回调里调用。
 	/// </summary>
 	public static bool IsDesktopOnTop()
@@ -1113,7 +1116,6 @@ internal static class DesktopHost
 		{
 			return false;
 		}
-		uint ownProcess = (uint)Environment.ProcessId;
 		for (var above = GetWindow(desktop, GW_HWNDPREV); above != IntPtr.Zero; above = GetWindow(above, GW_HWNDPREV))
 		{
 			// 再往上都是任务栏这类置顶窗口，本来就在桌面之上
@@ -1122,7 +1124,7 @@ internal static class DesktopHost
 				return true;
 			}
 			GetWindowThreadProcessId(above, out uint process);
-			if (process == ownProcess || !IsWindowVisible(above) || IsIconic(above))
+			if (IsDesktopTool(above, process) || !IsWindowVisible(above) || IsIconic(above))
 			{
 				continue;
 			}

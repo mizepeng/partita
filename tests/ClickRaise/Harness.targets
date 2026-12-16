@@ -1,0 +1,7 @@
+<Project>
+	<!-- 只编入隔离回归入口，不生成右键菜单扩展包。 -->
+	<Target Name="PackDesktopMenu" />
+	<ItemGroup>
+		<Compile Include="$(MSBuildThisFileDirectory)ClickRaiseChecks.cs" />
+	</ItemGroup>
+</Project>

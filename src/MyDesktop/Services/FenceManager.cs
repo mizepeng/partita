@@ -15,7 +15,7 @@ namespace MyDesktop.Services;
 /// <summary>
 /// 管理全部分区窗口与全局功能：托盘菜单、显示/隐藏、桌面双击、布局保存、Explorer 重启恢复，以及桌面分区的成员归属。
 /// </summary>
-internal sealed class FenceManager
+internal sealed partial class FenceManager
 {
 	const double DefaultWidthDip = 340;
 	const double DefaultHeightDip = 240;
@@ -49,12 +49,12 @@ internal sealed class FenceManager
 	ShellChangeWatcher? _shellChanges;
 	readonly WinEventProc _foregroundCallback;
 	readonly WinEventProc _reorderCallback;
-	readonly WinEventProc _privacyForegroundCallback;
+	readonly WinEventProc _anyForegroundCallback;
 	readonly IntPtr _rootWindow = GetDesktopWindow();
 	IntPtr _foregroundHook;
 	IntPtr _reorderHook;
-	// 隐私模式「桌面在前台时露出」：本程序自己的窗口成为前台也要知道，单独一个不跳过本进程的钩子
-	IntPtr _privacyForegroundHook;
+	// 隐私模式和点击置顶都需要知道本程序自己的窗口何时成为前台。
+	IntPtr _anyForegroundHook;
 	bool _desktopActive;
 	TrayIcon? _tray;
 	// 框选后弹出新建分区菜单时留在原处的选框
@@ -99,6 +99,7 @@ internal sealed class FenceManager
 		ShellIconLoader.ThumbnailExtensions = OrganizeRule.ParseExtensions(settings.ThumbnailExtensions);
 		ConfigureOverlays();
 		_dispatcher = Dispatcher.CurrentDispatcher;
+		_clickRaiseTimer.Tick += CheckClickRaise;
 		_saveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
 		_saveTimer.Tick += (_, _) => SaveNow();
 		_watchdogTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
@@ -131,7 +132,7 @@ internal sealed class FenceManager
 		// 委托必须由字段持有，防止被 GC 回收
 		_foregroundCallback = OnForegroundChanged;
 		_reorderCallback = OnZOrderChanged;
-		_privacyForegroundCallback = OnPrivacyForegroundChanged;
+		_anyForegroundCallback = OnAnyForegroundChanged;
 		Organizer = new DesktopOrganizer(this);
 		Updater = new Updater(this);
 	}
@@ -267,6 +268,7 @@ internal sealed class FenceManager
 		_tray.DisplayChanged += GlassCapture.DisplaysChanged;
 		_tray.SessionInterrupted += Preview.StopCapture;
 		_tray.SessionInterrupted += PreviewMediaClose.Interrupt;
+		_tray.SessionInterrupted += ReleaseClickRaise;
 		_tray.DisplayChanged += () => _dispatcher.InvokeAsync(() =>
 		{
 			ApplyDisplayLayout();
@@ -287,7 +289,7 @@ internal sealed class FenceManager
 		}
 		_tray.HotkeyPressed += OnHotkeyPressed;
 		_tray.DataReceived = OnDataReceived;
-		ItemOps.Opening += () => EndPeek(false);
+		ItemOps.Opening += OnItemOpening;
 		DesktopDrag.CurrentChanged += OnDragChanged;
 		if (!ApplyPeekHotkey())
 		{
@@ -345,7 +347,7 @@ internal sealed class FenceManager
 				WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
 		_reorderHook = SetWinEventHook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER, IntPtr.Zero, _reorderCallback, 0, 0,
 				WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-		_privacyForegroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, _privacyForegroundCallback, 0, 0,
+		_anyForegroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, _anyForegroundCallback, 0, 0,
 				WINEVENT_OUTOFCONTEXT);
 		// 用密码解锁、上了密码锁的分区却没有密码（配置被手动改过）：没法验证，取消这些分区的密码锁，记进日志
 		if (Settings.FenceLockMethod == FenceLockMethod.Password && Settings.FenceLockPassword == null && Settings.Fences.Any(f => f.PasswordLocked))
@@ -565,6 +567,8 @@ internal sealed class FenceManager
 			return;
 		}
 		_shutdown = true;
+		ItemOps.Opening -= OnItemOpening;
+		ReleaseClickRaise();
 		_watchdogTimer.Stop();
 		Updater.Stop();
 		GlassCapture.Shutdown();
@@ -576,7 +580,7 @@ internal sealed class FenceManager
 		_iconReloadTimer.Stop();
 		_registryWatchers.ForEach(w => w.Dispose());
 		_shellChanges?.Dispose();
-		foreach (var hook in new[] { _foregroundHook, _reorderHook, _privacyForegroundHook })
+		foreach (var hook in new[] { _foregroundHook, _reorderHook, _anyForegroundHook })
 		{
 			if (hook != IntPtr.Zero)
 			{
@@ -585,7 +589,7 @@ internal sealed class FenceManager
 		}
 		_foregroundHook = IntPtr.Zero;
 		_reorderHook = IntPtr.Zero;
-		_privacyForegroundHook = IntPtr.Zero;
+		_anyForegroundHook = IntPtr.Zero;
 		// 先关设置窗口，它关闭时会写回未保存的规则修改
 		Preview.Close();
 		Preview.Devices.Clear();
@@ -1335,9 +1339,17 @@ internal sealed class FenceManager
 			_selectedFences.Add(target);
 			target.SetFenceSelected(true);
 		}
+		bool wasClickRaised = _clickRaised == current;
 		await target.ShowInPlaceOf(current);
+		// 等待排版时可能已点到别处。只在换手的这一刻交接，旧标签和背景仍登记到 Hide，便于交换玻璃。
+		if (_clickRaised == current && target.IsVisible)
+		{
+			_clickRaised = target;
+			target.SyncExpandedZOrder();
+		}
 		target.TakeOverFrom(current);
-		if (activate || current.IsActive)
+		// 点击浮起后切标签的几帧里，用户可能已点了别的应用。此时不能再让新标签夺回前台。
+		if (current.IsActive || (activate && (!wasClickRaised || _clickRaised == target)))
 		{
 			target.Activate();
 		}
@@ -2114,6 +2126,10 @@ internal sealed class FenceManager
 		if (_fencesHidden != fencesHidden)
 		{
 			_fencesHidden = fencesHidden;
+			if (fencesHidden)
+			{
+				ReleaseClickRaise();
+			}
 			foreach (var window in _windows)
 			{
 				if (fencesHidden)
@@ -2192,10 +2208,14 @@ internal sealed class FenceManager
 	}
 
 	/// <summary>
-	/// 「双击桌面隐藏」「框选后新建分区」和接管桌面图标后的框选、键盘保护共用一套钩子，都用不上时卸载。
+	/// 点击置顶、双击桌面隐藏、框选后新建分区和接管桌面图标后的框选、键盘保护共用一套钩子，都用不上时卸载。
 	/// </summary>
 	public void ApplyMouseHookSettings()
 	{
+		if (!Settings.RaiseFenceOnClick)
+		{
+			ReleaseClickRaise();
+		}
 		// 双击是唯一的显示/隐藏入口，关掉它时先恢复显示，免得图标或分区一直藏着
 		if (!Settings.DoubleClickToHide && _hidden)
 		{
@@ -2205,7 +2225,7 @@ internal sealed class FenceManager
 		RefreshPreviewSelection();
 		Preview.SettingsChanged(Settings);
 		FilePreview.ConfigureHook(takeover ? Settings.PreviewTool : PreviewProvider.None, Settings.CustomPreviewPath);
-		if (!Settings.DoubleClickToHide && !Settings.DrawToCreate && !takeover)
+		if (!Settings.RaiseFenceOnClick && !Settings.DoubleClickToHide && !Settings.DrawToCreate && !takeover)
 		{
 			_mouse?.Stop();
 			return;
@@ -3378,7 +3398,7 @@ internal sealed class FenceManager
 		return settings == IntPtr.Zero || (hwnd != settings && GetWindow(hwnd, GW_OWNER) != settings);
 	}
 
-	void OnPrivacyForegroundChanged(IntPtr hook, uint eventType, IntPtr hwnd, int objectId, int childId, uint threadId, uint time)
+	void OnAnyForegroundChanged(IntPtr hook, uint eventType, IntPtr hwnd, int objectId, int childId, uint threadId, uint time)
 	{
 		// 由系统直接回调，异常不会进入 WPF 的未处理异常流程，必须就地捕获，否则进程会被终止
 		try
@@ -3389,6 +3409,11 @@ internal sealed class FenceManager
 				return;
 			}
 			PreviewMediaClose.ForegroundChanged(hwnd);
+			// 切到本程序的设置窗口也要解除。忽略排队期间失效的前台通知，保留当前分区及其预览。
+			if (_clickRaised is { } window && hwnd == GetForegroundWindow() && !IsClickRaiseSurface(window, hwnd))
+			{
+				OnClickRaiseInterrupted();
+			}
 			if (DesktopHost.IsDesktopSurface(hwnd))
 			{
 				RefreshPreviewSelection();
@@ -3403,7 +3428,7 @@ internal sealed class FenceManager
 		}
 		catch (Exception ex)
 		{
-			Log.Warn("隐私模式处理前台切换失败", ex);
+			Log.Warn("点击置顶或隐私模式处理前台切换失败", ex);
 		}
 	}
 
@@ -3421,6 +3446,7 @@ internal sealed class FenceManager
 			return;
 		}
 		Preview.Close();
+		ReleaseClickRaise();
 		_peeking = true;
 		RefreshPreviewSelection();
 		foreach (var window in _windows)

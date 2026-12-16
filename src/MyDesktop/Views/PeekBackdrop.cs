@@ -17,7 +17,6 @@ internal sealed class PeekBackdrop : IDisposable
 	const int SM_YVIRTUALSCREEN = 77;
 	const int SM_CXVIRTUALSCREEN = 78;
 	const int SM_CYVIRTUALSCREEN = 79;
-	const uint WM_MBUTTONDOWN = 0x0207;
 	const uint WM_MOUSEACTIVATE = 0x0021;
 	const int MA_NOACTIVATE = 3;
 	const int IDC_ARROW = 32512;
@@ -45,7 +44,7 @@ internal sealed class PeekBackdrop : IDisposable
 		{
 			return MA_NOACTIVATE;
 		}
-		if (msg is (uint)WM_LBUTTONDOWN or (uint)WM_RBUTTONDOWN or WM_MBUTTONDOWN)
+		if (msg is (uint)WM_LBUTTONDOWN or (uint)WM_RBUTTONDOWN or (uint)WM_MBUTTONDOWN)
 		{
 			_current?.Clicked?.Invoke();
 			return IntPtr.Zero;
