@@ -26,7 +26,41 @@
 
 ## 安装包与发版
 
+`main`、`dev` 和 `test` 共用项目主目录，只有需求分支从 `main` 建独立工作树。切换前按[需求分支流程](requirements/README.md)核对目录、分支占用和工作区，保留其他会话的改动。
+
+- `dev` 用于日常集成、回归和开发测试包。它可以含有不发布的需求。
+- `test` 只验收这次要发布的内容。发布前签名测试包只能在 `test` 上生成。不能将 `dev` 合入 `test`。
+- `main` 负责正式构建和发布。禁止把 `dev` 或 `test` 合入 `main` 或需求分支。测试包不能用于正式发布。
+
+### 准备发布前验收
+
+1. 比较本地和远端 `main`，核对差异，确定本轮使用的最新 `main` 提交。记录其完整 SHA、选定的需求分支名、各自完整提交 SHA 和指定合入顺序。可用 `git rev-parse --verify '<引用>^{commit}'` 获取完整 SHA。保留记录，不在候选树中写入验收结果。
+2. 逐项核对相对基线的提交历史和代码差异。发现未选中的功能或依赖时，先在需求分支拆分或解决。不能因需求分支名相同而忽略它实际包含的内容。
+3. 在主目录准备 `test`。新一轮开始合入之前，必须处于干净的 `test`，且 `git rev-parse HEAD` 与本轮基线精确相同。不能沿用上轮候选，也不能靠把 `main` 合进旧 `test` 清除上轮功能。
+
+| 起始状态 | 处理方式 |
+| --- | --- |
+| 本地没有 `test` | 核对远端旧记录后，执行 `git switch --no-track -c test <基线SHA>`。 |
+| 本地 `test` 已等于或落后于基线 | 执行 `git switch test`，必要时运行 `git merge --ff-only <基线SHA>`。复查 HEAD，提示已是最新仍可能有额外提交。 |
+| 本地 `test` 无法快进到基线或仍有上轮内容 | 核实旧提交和远端状态，保留验收记录。经授权在主目录切到 `main`，用 `git branch -m test <未占用的本地保留名>` 留存旧历史，再从基线新建不跟踪上游的 `test`。 |
+
+远端 `test` 若不能快进，保留其历史，说明分歧后再处理远端同步。不得擅自强推、重写已推送的历史或删除远端分支。准备本地验收不要求重写远端。
+
+按清单顺序逐项运行 `git merge --no-ff <固定需求SHA>`，合并说明写明分支名及提交。核对实际差异、合并顺序和冲突处理。分支头前移时仍用原 SHA。需要新内容时更新清单，从干净起点重新验收。
+
+在 `test` 上按下节编译、核对双语并使用 `-Test` 打签名包。核实版本、原证书签名、下载基址和包摘要，按选定范围做功能与组合验证。记录以下内容，未验证的场景单列。
+
+| 记录项 | 内容 |
+| --- | --- |
+| 起点与范围 | 本轮 `main` 完整 SHA、按顺序排列的需求分支名和固定完整 SHA |
+| 实际内容 | `test` 验收提交 `git rev-parse HEAD`、完整 Git 树 `git rev-parse 'HEAD^{tree}'`、冲突处理记录 |
+| 验证依据 | 包名、SHA-256、构建配置、测试环境和项目、结果、未测项 |
+
+发现问题回需求分支修复。基线、范围、顺序、选定提交或合并结果变化时，从新确认的起点重新准备并复验。仅要求测试时到此为止，不改变发布元数据，不上传测试制品。
+
 ### 本地构建和演练
+
+日常开发包可以在 `dev` 上打。发布前的验收与演练在 `test` 上进行。打包前按下文配置 `PARTITA_DOWNLOAD_BASE`，使公开下载基址与正式构建一致。只做验收时建议加唯一的 `-Label <场景>`。下面的无标签示例用于离线演练，执行前先保存 `dist\测试` 里的其他测试包。
 
 ```powershell
 dotnet build src/MyDesktop/MyDesktop.csproj -c Release
@@ -86,9 +120,36 @@ ossutil config credential --profile partita-release
 - 使用从未启用版本控制的发布桶。已启用或暂停版本控制时，OSS 会忽略禁止覆盖头。详见 [PutObject](https://help.aliyun.com/zh/oss/developer-reference/putobject)。
 - 按 [GetObject](https://help.aliyun.com/zh/oss/developer-reference/getobject) 探测对象。只有授权 GET 明确返回 404 和 `NoSuchKey` 才视为缺失。首次无清单时还要确认公开地址返回 404。403 要排查权限和域名。
 
+### 从验收记录重现正式版本
+
+用户明确要求「现在发布」且范围已确认时，按授权自动完成必要的验收、合并和发布。复用与本轮完全匹配且通过的验收记录。若缺少匹配记录，先在 `test` 补做验收，不能以 `dev` 验证代替。范围不明或验证失败时停止发版。已获授权的常规步骤不重复询问。
+
+在主目录切到 `main`，确认工作区干净，HEAD 等于验收记录中的起点。检查本轮所有固定提交仍可用，按原顺序逐个执行 `git merge --no-ff <固定需求SHA>`。若基线或选定需求已改变，先重新验收。切勿直接合入 `test`、`dev` 或已前移的需求分支头。
+
+**在更新版本、日志和致谢前**，用验收记录的完整 SHA 设置 `$accepted`（验收提交）和 `$acceptedTree`（验收树）。核实当前位于干净的 `main`，逐字比较两个完整树 ID。两次合并的提交号可以不同。
+
+```powershell
+if ((git branch --show-current) -ne 'main' -or $LASTEXITCODE) { throw '当前分支应为 main' }
+if ((git status --porcelain=v1 --untracked-files=all) -or $LASTEXITCODE) { throw '请核对 main 工作区' }
+if ($accepted -notmatch '^[0-9a-f]{40}$' -or $acceptedTree -notmatch '^[0-9a-f]{40}$') { throw '缺少完整验收记录' }
+$actual = git rev-parse --verify "${accepted}^{tree}"
+if ($LASTEXITCODE -ne 0 -or $actual -ne $acceptedTree) { throw '验收记录与提交不符' }
+$integrated = git rev-parse --verify HEAD
+if ($LASTEXITCODE -ne 0) { throw '无法读取 main 集成提交' }
+$mainTree = git rev-parse --verify "${integrated}^{tree}"
+if ($LASTEXITCODE -ne 0 -or $mainTree -ne $acceptedTree) { throw '主线与验收树不一致，停止发版' }
+```
+
+保留 `$integrated` 作为修改发布元数据前的提交。树一致后才更新版本、日志和致谢。按路径暂存，先查 `git diff --cached $integrated --`，提交后再查 `git diff $integrated HEAD --`。逐行核对完整差异，仅允许以下改动。
+
+- `src/MyDesktop/MyDesktop.csproj` 中本次 `<Version>` 的值。必须检查项目文件的其他行，不能排除整个 csproj。
+- `docs/CHANGELOG.md` 中的本版日志和 `docs/THANKS.md` 对应的致谢。
+
+若有非预期差异，先查明原因并修正，复验通过后再发布。中断续发先按[中断恢复和验收](#中断恢复和验收)核对已有批次，避免重复合入或升级版本。给出提交信息时，在代码块外分别标明是否已提交、是否已推送。
+
 ### 统一发布入口
 
-明确获准发布后，在干净的 `main` 上操作。核对本次范围、逐项审查改动，更新版本、`docs/CHANGELOG.md` 首节和 `docs/THANKS.md`，完成编译、双语及针对性回归。
+通过上述验收与差异核对后，在干净的 `main` 上完成编译、双语及针对性回归。正式构建、GitHub Release 和 OSS 发布均使用同一份 `main` 发布提交。
 推送后确认 `HEAD`、`origin/main` 和 GitHub main 指向同一提交。核对 [编译工作流](../../.github/workflows/build.yml) 在该 SHA 的 push 检查成功。PR 也会编译，CI 不签包。Issue 模板在 `.github/ISSUE_TEMPLATE/`。
 
 在本机已准备专用入口时，先在 PowerShell 中加载环境。该入口在仓库外，只设置当前进程的工具路径和非敏感参数。换机也可按上表自行准备环境。另开进程时需重新加载。
