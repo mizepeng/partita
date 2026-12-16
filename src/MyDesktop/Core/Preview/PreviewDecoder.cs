@@ -136,7 +136,7 @@ internal static class PreviewDecoder
 			PreviewKind.Image when ext == ".ico" => Icon(file),
 			PreviewKind.Image => file.Length > MaxFileSize ? PreviewResult.Info(PreviewStatus.TooLarge) : await ImageAsync(file, request),
 			PreviewKind.Pdf => file.Length > MaxFileSize ? PreviewResult.Info(PreviewStatus.TooLarge) : await PdfAsync(file, request),
-			PreviewKind.Archive when ext is not (".zip" or ".jar" or ".apk" or ".cbz") => await PreviewArchive.SystemListAsync(request.Path),
+			PreviewKind.Archive when ext is not (".zip" or ".jar" or ".apk" or ".cbz") => await PreviewArchive.SystemListAsync(file),
 			PreviewKind.Archive or PreviewKind.Document or PreviewKind.Spreadsheet or PreviewKind.Slides => PreviewArchive.Read(file, ext, request),
 			PreviewKind.Text => PlainText(file, ext),
 		};

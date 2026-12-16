@@ -500,6 +500,32 @@ internal static partial class PreviewTests
 		Check((await Read("photo.ico")).Kind == PreviewKind.Image, "ico");
 		Check((await Read("test.tar")).Entries?.First().Name == "inside.txt", "tar");
 		Check((await Read("names.7z")).Entries?.First().Name == "empty.txt", "7z");
+		var nested = Directory.CreateDirectory(Local("资料 🌊")).FullName;
+		foreach (var ext in new[] { "7z", "rar" })
+		{
+			var expected = ext == "7z" ? "empty.txt" : "sample.txt";
+			string longName = new string('a', 270 - nested.Length - ext.Length - 2) + "." + ext;
+			foreach (var copy in new[] { Local("海浪🌊." + ext), Path.Combine(nested, "归档." + ext), Path.Combine(nested, longName) })
+			{
+				File.Copy(Local("names." + ext), copy);
+				var contents = await Read(Path.GetRelativePath(_root, copy));
+				Check(contents.Status == PreviewStatus.Complete && contents.Entries is [var first] && first.Name == expected, "unicode archive " + copy);
+				using var probe = File.Open(copy, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+			}
+		}
+		using (var file = File.Create(Local("mixed.tar")))
+		using (var tar = new System.Formats.Tar.TarWriter(file))
+		{
+			foreach (var name in new[] { "before.txt", "wave🌊.txt", "after.txt" })
+			{
+				tar.WriteEntry(Local("empty.txt"), name);
+			}
+		}
+		var mixed = await Read("mixed.tar");
+		Check(mixed.Entries is [{ Name: "before.txt" }, .., { Name: "after.txt" }] &&
+				(mixed.Entries.Length == 3 || mixed.Status == PreviewStatus.Partial), "preserve complete members despite tar warnings");
+		File.WriteAllText(Local("broken.7z"), "not an archive");
+		Check((await Read("broken.7z")).Status == PreviewStatus.Invalid, "no usable member in a damaged archive");
 		File.Move(Local("photo.jpg"), Local("renamed.jpg"));
 		Check((await Read("renamed.jpg")).Kind == PreviewKind.Image, "file released");
 		// 只终止本次测试创建的专用解析进程，验证下一请求能重新握手。
