@@ -514,6 +514,7 @@ internal partial class DesktopLayerWindow : Window
 	/// </summary>
 	void ItemsList_SelectionChanged(object sender, SelectionChangedEventArgs e)
 	{
+		PreviewMediaClose.Interrupt();
 		_takeover.RefreshPreviewSelection();
 		var expanded = ItemOps.ExpandSelectedName(ItemsList, e, _expandedName, true);
 		if (expanded != _expandedName)
@@ -865,17 +866,22 @@ internal partial class DesktopLayerWindow : Window
 		}
 	}
 
-	void CommitRename(FenceItem item)
+	async void CommitRename(FenceItem item)
 	{
 		if (!item.IsRenaming)
 		{
 			return;
 		}
 		item.IsRenaming = false;
-		if (ItemOps.Rename(_hwnd, item, item.RenameText) is string path)
+		string input = item.RenameText;
+		await PreviewMediaClose.RunAsync(this, [item], () => _takeover.IsActive && !_takeover.Settings.PrivacyMode
+				&& !item.IsRenaming && item.RenameText == input && _items.Contains(item) && ItemsList.SelectedItems.Contains(item), () =>
 		{
-			_takeover.OnRenamed(item.FullPath, path);
-		}
+			if (ItemOps.Rename(_hwnd, item, input) is string path)
+			{
+				_takeover.OnRenamed(item.FullPath, path);
+			}
+		});
 	}
 
 	#endregion

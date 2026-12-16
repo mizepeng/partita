@@ -1800,13 +1800,16 @@ internal sealed class DesktopTakeover : IDisposable
 	/// 确认框不挂在图标层名下：从属窗口必须在所有者之上，而图标层在 WM_WINDOWPOSCHANGING 里总把自己摆回紧贴桌面（KeepAboveDesktop），
 	/// 确认框一提到前面就连带图标层上来、又被一起压回去，用户反馈「删除多个项目」确认框一直闪烁；不指定所有者时它是独立的顶层窗口。
 	/// </summary>
-	void DeleteFromKeyboard(DesktopLayerWindow owner, List<FenceItem> items, bool permanent)
+	async void DeleteFromKeyboard(DesktopLayerWindow owner, List<FenceItem> items, bool permanent)
 	{
-		if (!owner.IsActive && !NativeMethods.ForceForegroundWindow(owner.Handle))
+		await PreviewMediaClose.RunAsync(owner, items, () => !_disposed && _active && _manager.CanResumeDelete(items), () =>
 		{
-			Log.Warn("删除前没能切到前台，确认框可能被挡住");
-		}
-		ItemOps.Delete(IntPtr.Zero, items, permanent);
+			if (!owner.IsActive && !NativeMethods.ForceForegroundWindow(owner.Handle))
+			{
+				Log.Warn("删除前没能切到前台，确认框可能被挡住");
+			}
+			ItemOps.Delete(IntPtr.Zero, items, permanent);
+		});
 	}
 
 	void ShowPropertiesForSelection(DesktopLayerWindow owner)

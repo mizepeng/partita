@@ -11,5 +11,6 @@
 		<Compile Include="$(MSBuildThisFileDirectory)FlightLayerChecks.cs" />
 		<Compile Include="$(MSBuildThisFileDirectory)DisplayFeedChecks.cs" />
 		<Compile Include="$(MSBuildThisFileDirectory)PreviewDeviceChecks.cs" />
+		<Compile Include="$(MSBuildThisFileDirectory)PendingCommandChecks.cs" />
 	</ItemGroup>
 </Project>

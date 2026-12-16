@@ -3925,6 +3925,7 @@ internal partial class FenceWindow : Window
 	/// </summary>
 	void ItemsList_SelectionChanged(object sender, SelectionChangedEventArgs e)
 	{
+		PreviewMediaClose.Interrupt();
 		_manager.Preview.SelectionChanged();
 		_manager.RefreshPreviewSelection();
 		_expandedName = ItemOps.ExpandSelectedName(ItemsList, e, _expandedName, CanExpandNames);
@@ -5097,6 +5098,7 @@ internal partial class FenceWindow : Window
 		}
 		if (locked)
 		{
+			PreviewMediaClose.Interrupt();
 			_manager.Preview.CloseFor(this);
 			_relockTimer.Stop();
 			ItemsList.UnselectAll();
@@ -5473,10 +5475,13 @@ internal partial class FenceWindow : Window
 		ScheduleRefresh();
 	}
 
-	void DeleteItems(List<FenceItem> items, bool permanent)
+	async void DeleteItems(List<FenceItem> items, bool permanent)
 	{
-		ItemOps.Delete(_hwnd, items, permanent);
-		ScheduleRefresh();
+		await PreviewMediaClose.RunAsync(this, items, () => !IsLockedAway && _manager.CanResumeDelete(items), () =>
+		{
+			ItemOps.Delete(_hwnd, items, permanent);
+			ScheduleRefresh();
+		});
 	}
 
 	/// <summary>
@@ -5598,7 +5603,7 @@ internal partial class FenceWindow : Window
 		}
 	}
 
-	void CommitRename(FenceItem item)
+	async void CommitRename(FenceItem item)
 	{
 		if (!item.IsRenaming)
 		{
@@ -5606,22 +5611,27 @@ internal partial class FenceWindow : Window
 		}
 		item.IsRenaming = false;
 		var oldPath = item.FullPath;
-		if (ItemOps.Rename(_hwnd, item, item.RenameText) is not string newPath)
+		string input = item.RenameText;
+		await PreviewMediaClose.RunAsync(this, [item], () => !_manager.ShuttingDown && !IsLockedAway && !Settings.PrivacyMode
+				&& !item.IsRenaming && item.RenameText == input && _items.Contains(item) && ItemsList.SelectedItems.Contains(item), () =>
 		{
-			return;
-		}
-		if (IsDesktopFence)
-		{
-			// 成员和自定义顺序记的是完整路径，改名后同步更新，位置不变
-			_manager.OnItemRenamed(oldPath, newPath);
-		}
-		else if (_subFolder == null)
-		{
-			// 自定义顺序和自由摆放的格子按文件名记录（只记映射的文件夹本身），改名后同步更新，位置不变
-			Model.RenameKey(item.FileName, Path.GetFileName(newPath));
-			_manager.SaveSoon();
-		}
-		ScheduleRefresh();
+			if (ItemOps.Rename(_hwnd, item, input) is not string newPath)
+			{
+				return;
+			}
+			if (IsDesktopFence)
+			{
+				// 成员和自定义顺序记的是完整路径，改名后同步更新，位置不变
+				_manager.OnItemRenamed(oldPath, newPath);
+			}
+			else if (_subFolder == null)
+			{
+				// 自定义顺序和自由摆放的格子按文件名记录（只记映射的文件夹本身），改名后同步更新，位置不变
+				Model.RenameKey(item.FileName, Path.GetFileName(newPath));
+				_manager.SaveSoon();
+			}
+			ScheduleRefresh();
+		});
 	}
 
 	TextBox? FindRenameBox(FenceItem item)

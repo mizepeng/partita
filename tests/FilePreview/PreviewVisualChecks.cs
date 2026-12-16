@@ -352,6 +352,7 @@ internal static partial class PreviewTests
 	// 加载中关闭、换项及静音播放后关闭。使用独立副本，避免下一次成功掩盖前一次仍未释放的句柄。
 	static async Task MediaReleaseChecks(string report)
 	{
+		await PendingCommandChecks(report);
 		var owner = new Window { Width = 400, Height = 300, ShowInTaskbar = false };
 		owner.Show();
 		var settings = new AppSettings { PreviewTool = PreviewProvider.BuiltIn, GlassAutoCapture = false };
@@ -406,6 +407,11 @@ internal static partial class PreviewTests
 					((Button)window.FindName("Next")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 				}
 				Check(player.Children.Count == 0 && media.IsMuted, "stop silences and detaches player synchronously");
+				if (i < 2)
+				{
+					var ready = await PreviewMediaClose.RunAsync(owner, [item], () => true).WaitAsync(TimeSpan.FromSeconds(4));
+					Check(ready && media.Source == null, "原播放器释放后才允许同一文件执行 Shell 命令");
+				}
 				await Task.Delay(120);
 				controller.Close();
 			}
