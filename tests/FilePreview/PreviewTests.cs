@@ -513,17 +513,45 @@ internal static partial class PreviewTests
 				using var probe = File.Open(copy, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
 			}
 		}
-		using (var file = File.Create(Local("mixed.tar")))
-		using (var tar = new System.Formats.Tar.TarWriter(file))
+		string[] members = ["ascii.txt", "海岸.txt", "dir/one.txt", "dir/", "dir/two.txt", "海岸 🌊.txt", "after.txt"];
+		void Tar(string name, IEnumerable<string> paths, System.Formats.Tar.TarEntryFormat format)
 		{
-			foreach (var name in new[] { "before.txt", "wave🌊.txt", "after.txt" })
+			using var file = File.Create(Local(name));
+			using var tar = new System.Formats.Tar.TarWriter(file, format, leaveOpen: false);
+			foreach (string path in paths)
 			{
-				tar.WriteEntry(Local("empty.txt"), name);
+				if (path.EndsWith('/'))
+				{
+					tar.WriteEntry(new System.Formats.Tar.PaxTarEntry(System.Formats.Tar.TarEntryType.Directory, path));
+				}
+				else
+				{
+					tar.WriteEntry(Local("中文 and English.txt"), path);
+				}
 			}
 		}
-		var mixed = await Read("mixed.tar");
-		Check(mixed.Entries is [{ Name: "before.txt" }, .., { Name: "after.txt" }] &&
-				(mixed.Entries.Length == 3 || mixed.Status == PreviewStatus.Partial), "preserve complete members despite tar warnings");
+		Tar("mixed.tar", members, System.Formats.Tar.TarEntryFormat.Pax);
+		Tar("emoji.tar", ["海岸 🌊.txt"], System.Formats.Tar.TarEntryFormat.Ustar);
+		Tar("long.tar", [new string('A', 150) + "🌊.txt"], System.Formats.Tar.TarEntryFormat.Gnu);
+		Tar("many.tar", Enumerable.Range(0, 205).Select(i => $"item-{i}.txt"), System.Formats.Tar.TarEntryFormat.Ustar);
+		using (var file = File.Create(Local("mixed.tgz")))
+		using (var zipped = new GZipStream(file, CompressionLevel.Fastest))
+		using (var input = File.OpenRead(Local("mixed.tar")))
+		{
+			input.CopyTo(zipped);
+		}
+		foreach (string name in new[] { "mixed.tar", "mixed.tgz" })
+		{
+			var mixed = await Read(name);
+			Check(mixed.Status == PreviewStatus.Complete && mixed.Entries is { Length: 7 } rows && rows[3].Folder
+					&& rows.Select(row => row.Name).SequenceEqual(members), "Unicode TAR full listing " + name);
+			using var probe = File.Open(Local(name), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+		}
+		Check((await Read("emoji.tar")).Entries is [{ Name: "海岸 🌊.txt" }], "Unicode-only TAR");
+		Check((await Read("long.tar")).Entries is [var longEntry] && longEntry.Name == new string('A', 150) + "🌊.txt", "GNU long path");
+		Check((await Read("many.tar")) is { Status: PreviewStatus.Partial, Entries.Length: 200 }, "TAR entry budget");
+		File.WriteAllText(Local("broken.tar"), "not an archive");
+		Check((await Read("broken.tar")).Status == PreviewStatus.Invalid, "broken TAR");
 		File.WriteAllText(Local("broken.7z"), "not an archive");
 		Check((await Read("broken.7z")).Status == PreviewStatus.Invalid, "no usable member in a damaged archive");
 		File.Move(Local("photo.jpg"), Local("renamed.jpg"));
