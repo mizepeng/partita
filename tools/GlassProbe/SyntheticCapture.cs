@@ -184,6 +184,7 @@ internal sealed unsafe partial class GlassDevice
 			{
 				throw new InvalidDataException("预热阶段不应有取景帧");
 			}
+			long started = Stopwatch.GetElapsedTime(0).Ticks;
 			capture.Start();
 			Console.WriteLine("通过 进程内合成画面预热后在同一帧池启动");
 			var sample = new GlassFrame(0, 0, 160, 120, 16, 1, 0.85f, 0, 0, 1, 0, 0, 0, []);
@@ -191,6 +192,8 @@ internal sealed unsafe partial class GlassDevice
 			var outside = new HashSet<int>();
 			List<RECT> visible = [new RECT(55, 15, 135, 100)];
 			int frames = 0;
+			const int periodMs = 20;
+			long previous = 0, maxLead = 0;
 			var time = Stopwatch.StartNew();
 			var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
 			while (time.ElapsedMilliseconds < 3000 && frames < 6)
@@ -200,14 +203,20 @@ internal sealed unsafe partial class GlassDevice
 				var loop = new System.Windows.Threading.DispatcherFrame();
 				dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, () => loop.Continue = false);
 				System.Windows.Threading.Dispatcher.PushFrame(loop);
-				Thread.Sleep(20);
+				Thread.Sleep(periodMs);
 				// 先铺满合成画面作为对照，后续只复制中央一块。外部像素必须保持首帧颜色。
 				if (capture.Update(frames == 0 ? null : visible))
 				{
-					if (capture.FrameTime <= 0 || capture.FrameTime > System.Diagnostics.Stopwatch.GetElapsedTime(0).Ticks)
+					long stamp = capture.FrameTime;
+					long now = Stopwatch.GetElapsedTime(0).Ticks;
+					// 合成帧可能在标注的呈现时刻前到达。限定在本次采样周期内，并等待同一时钟实际追上。
+					if (stamp <= 0 || stamp < started || stamp < previous || stamp - now > TimeSpan.FromMilliseconds(periodMs).Ticks
+							|| stamp > now && !SpinWait.SpinUntil(() => Stopwatch.GetElapsedTime(0).Ticks >= stamp, periodMs))
 					{
-						throw new InvalidDataException("帧时间不在系统性能计数器的时间范围内");
+						throw new InvalidDataException($"帧时间越界，启动={started}，上一帧={previous}，本帧={stamp}，当前={now}");
 					}
+					maxLead = Math.Max(maxLead, stamp - now);
+					previous = stamp;
 					var pixels = device.SyntheticPixels(sample);
 					colors.Add(BitConverter.ToInt32(pixels, (60 * 160 + 80) * 4));
 					outside.Add(BitConverter.ToInt32(pixels, (60 * 160 + 30) * 4));
@@ -222,6 +231,7 @@ internal sealed unsafe partial class GlassDevice
 			{
 				throw new InvalidDataException("可见区域之外的显存像素被更新");
 			}
+			Console.WriteLine($"通过 合成帧时间不倒退且落在本次采样窗口内，最大超前 {TimeSpan.FromTicks(maxLead).TotalMilliseconds:F3} 毫秒");
 			Console.WriteLine("通过 局部显存复制只刷新合成画面的可见区域");
 			Console.WriteLine($"通过 进程内动态画面、WinRT 帧池和显存纹理，共 {frames} 次更新、{colors.Count} 种中心像素");
 		}

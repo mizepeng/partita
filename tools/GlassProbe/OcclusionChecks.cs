@@ -165,6 +165,25 @@ internal sealed unsafe partial class GlassDevice
 		}
 		Require(End(34, 34).Covered == 1 && !view.Allows(1, 34) && view.Allows(2, 34), "碎片过多时仅回退受影响分区");
 
+		// 模拟 100 纳秒制的帧时间领先核验时刻 3.53 毫秒，一毫秒后仍只有同一张旧帧。
+		view.Reset();
+		Begin();
+		view.Obstacle(62, 229, middle, false, false);
+		End(1000000, 1035300);
+		Begin();
+		var retained = End(1010000, 1035300);
+		bool partialHeld = retained.Partial == 1 && view.Regions(1)!.All(r => !r.IntersectsWith(middle)) && view.Allows(2, 1035300);
+		Begin();
+		view.Obstacle(62, 229, wholeLeft, false, false);
+		End(1100000, 1135300);
+		Begin();
+		var reopened = End(1110000, 1135300);
+		bool wholeHeld = reopened.Waiting == 1 && !view.Allows(1, 1135300) && view.Allows(2, 1135300);
+		Console.WriteLine($"帧时间超前 3.53 毫秒，旧帧保护局部={partialHeld}，整区={wholeHeld}");
+		Require(partialHeld && wholeHeld, "超前的旧帧不能解锁刚露出的局部和整区，未遮挡分区仍可用");
+		Begin();
+		Require(End(1150000, 1140000).Active == 2, "新帧越过解除遮挡时间和旧帧后恢复");
+
 		view.Reset();
 		nint[] group = [1, 20, 2, 21];
 		var tab = a with { Backdrop = 20, TabWindows = group };
