@@ -607,7 +607,7 @@ internal partial class FenceWindow
 	// WGC 仍排除所有玻璃窗口。只重绘与上层相交的下层可见 WPF 前景块，不读取合成窗口或桌面像素。
 	GlassOverlay? ForegroundBelow(GlassLayers? layers)
 	{
-		if (layers == null || layers.Fence != _hwnd || !_manager.Glass.Sources.Contains(layers.Source)
+		if (layers == null || layers.Fence != _hwnd || !_manager.Glass.Sources.Contains(layers.Source, ReferenceEqualityComparer.Instance)
 				|| _preparingTab || Settings.PrivacyMode || IsLockedAway)
 		{
 			_overlay = null;

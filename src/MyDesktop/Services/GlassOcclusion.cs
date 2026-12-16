@@ -73,6 +73,7 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 	RECT _screen;
 	bool _complete;
 	long _lastLog;
+	long _previousFrame;
 	GlassCoverage _logged;
 	uint _lastBlocker;
 
@@ -121,6 +122,7 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 		_reuse.Clear();
 		_logged = default;
 		_lastBlocker = 0;
+		_previousFrame = 0;
 	}
 
 	static RECT Intersect(RECT a, RECT b) => new(Math.Max(a.Left, b.Left), Math.Max(a.Top, b.Top), Math.Min(a.Right, b.Right), Math.Min(a.Bottom, b.Bottom));
@@ -386,6 +388,10 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 
 	public GlassCoverage Finish(bool overlaysExcluded, long now, long frameTime)
 	{
+		// 合成帧可能略早于其时间戳到达。新露出的像素既要通过本次核验时间，也必须来自比上次更新的帧。
+		// 不给时间检查添加容差，仍可复用未变动区域的安全像素。
+		long visibleAfter = _previousFrame >= now && _previousFrame < long.MaxValue ? _previousFrame + 1 : now;
+		_previousFrame = frameTime;
 		int covered = 0, unknown = 0, waiting = 0, partial = 0;
 		uint blocker = 0;
 		foreach (var z in _zones.Values)
@@ -404,10 +410,10 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 			{
 				if (z.Held)
 				{
-					z.ResumeAfter = now;
+					z.ResumeAfter = visibleAfter;
 					z.Held = false;
 				}
-				z.Tiles.Resolve(now, frameTime);
+				z.Tiles.Resolve(visibleAfter, frameTime);
 				if (frameTime < z.ResumeAfter || z.Tiles.Visible.Length == 0)
 				{
 					waiting++;

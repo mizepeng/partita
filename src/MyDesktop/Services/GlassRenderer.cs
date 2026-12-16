@@ -174,7 +174,24 @@ internal sealed class GlassRenderer
 	public void Select(GlassSource? source, int? consent = null, bool allowPreview = false) =>
 			SelectDisplays(source == null ? [] : [source], consent, allowPreview);
 
-	public void SelectDisplays(GlassSource[] sources, int? consent = null, bool allowPreview = false)
+	// 对象引用标识同一段连续的取景许可。渲染线程只消费最后一份快照，可能看不到中间的停止或拔屏。
+	// 即使同一显示器以完全相同的参数再次加入，也不能继续使用撤销前的帧、预热池或可见性历史。
+	internal static GlassSource[] RenewSources(GlassSource[] previous, GlassSource[] requested, GlassSource[]? previousParents = null)
+	{
+		return requested.Select(source =>
+		{
+			if (previousParents != null)
+			{
+				// 预览独立核验无边框，且上游对应显示器的许可也必须连续。
+				var strict = source with { RequireBorderless = true };
+				return previousParents.Contains(source, ReferenceEqualityComparer.Instance)
+						? previous.FirstOrDefault(old => old == strict) ?? strict : strict;
+			}
+			return previous.FirstOrDefault(old => old == source) ?? source with { };
+		}).ToArray();
+	}
+
+	public void SelectDisplays(GlassSource[] sources, int? consent = null, bool allowPreview = false, GlassSource[]? previousParents = null)
 	{
 		lock (_gate)
 		{
@@ -187,7 +204,8 @@ internal sealed class GlassRenderer
 			_displays = [];
 			_allowPreview = allowPreview;
 			bool standby = sources.Length != 0 && _frames.Count == 0;
-			_sources = standby ? sources.Where(s => allowPreview && s.Monitor && s.Borderless).ToArray() : sources;
+			var eligible = standby ? sources.Where(s => allowPreview && s.Monitor && s.Borderless).ToArray() : sources;
+			_sources = RenewSources(_sources, eligible, previousParents);
 			Interlocked.Increment(ref _layoutVersion);
 			SetStatus(standby ? _sources.Length > 0 ? GlassFeedStatus.PreviewReady : GlassFeedStatus.Unavailable
 					: sources.Length == 0 ? GlassFeedStatus.Off : GlassFeedStatus.Starting, notify: true);

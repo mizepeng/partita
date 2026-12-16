@@ -87,6 +87,7 @@ internal partial class FilePreviewWindow
 		Header.MinHeight = Math.Ceiling(Math.Max(72, FontSize * 3.8));
 		WindowChrome.GetWindowChrome(this).CaptionHeight = Header.MinHeight;
 		PositionBackdrop();
+		UpdateNoticeLayout();
 		if (_reading is { } reading && _item != null && Article.IsVisible)
 		{
 			double position = Reader.VerticalOffset;
@@ -167,7 +168,8 @@ internal partial class FilePreviewWindow
 	AcrylicBackdrop? _underlay;
 	readonly GlassRenderer _previewGlass = new();
 	NativeBackdrop? _backdrop;
-	bool _glassFailed;
+	long _retryGlassAt;
+	int _glassRetries;
 	bool _placing;
 	Point? _pointer;
 	double _radius;
@@ -186,7 +188,13 @@ internal partial class FilePreviewWindow
 	{
 		bool glass = effect == BackgroundEffect.LiquidGlass;
 		bool frosted = effect == BackgroundEffect.Blur;
-		bool sampled = enabled && (glass || frosted) && !_glassFailed && _settings.HardwareAcceleration && !_settings.PrivacyMode;
+		bool requested = enabled && (glass || frosted) && _settings.HardwareAcceleration && !_settings.PrivacyMode;
+		if (!requested || _frosted != frosted)
+		{
+			_retryGlassAt = 0;
+			_glassRetries = 0;
+		}
+		bool sampled = requested && _retryGlassAt == 0;
 		bool acrylic = enabled && (effect == BackgroundEffect.Acrylic || (glass || frosted) && !sampled);
 		if (_backdrop is GlassBackdrop && !sampled || _backdrop is AcrylicBackdrop && !acrylic)
 		{
@@ -221,18 +229,34 @@ internal partial class FilePreviewWindow
 		{
 			Log.Warn("无法创建文件预览背景，回退到半透明", ex);
 			ReleaseBackdrop();
-			_glassFailed = sampled;
 			if (sampled)
 			{
+				ScheduleGlassRetry();
 				ConfigureBackdrop(hwnd, effect, enabled, radius);
 			}
 		}
 	}
+
+	// 和分区一样，短暂设备故障后最多重试两次。复用现有窗口计时器，不在关闭后持有窗口。
+	void ScheduleGlassRetry()
+	{
+		_retryGlassAt = _glassRetries < 2 ? Environment.TickCount64 + 2000 * ++_glassRetries : long.MaxValue;
+	}
+
+	void RetryGlassIfReady()
+	{
+		if (_retryGlassAt > 0 && Environment.TickCount64 >= _retryGlassAt && !_closed && IsVisible && IsActive && WindowState != WindowState.Minimized)
+		{
+			_retryGlassAt = 0;
+			ApplyAppearance();
+		}
+	}
+
 	void GlassFailed()
 	{
 		if (!_closed)
 		{
-			_glassFailed = true;
+			ScheduleGlassRetry();
 			ApplyAppearance();
 		}
 	}

@@ -332,14 +332,22 @@
 								<Image x:Name="Picture" Stretch="Fill" RenderOptions.BitmapScalingMode="HighQuality" HorizontalAlignment="Center" VerticalAlignment="Center" />
 							</ScrollViewer>
 							<Grid x:Name="PlayerHost" />
-							<StackPanel x:Name="Notice" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="20">
-								<Border HorizontalAlignment="Center" Width="74" Height="74" Background="{DynamicResource BadgeFill}" CornerRadius="{DynamicResource GroupRadius}">
-									<TextBlock x:Name="Mark" FontFamily="Segoe MDL2 Assets" Foreground="{DynamicResource Accent}" FontSize="34"
-											VerticalAlignment="Center" HorizontalAlignment="Center" />
-								</Border>
-								<TextBlock x:Name="Message" Margin="0,16,0,0" FontWeight="SemiBold" TextAlignment="Center" TextWrapping="Wrap" Foreground="{DynamicResource BodyInk}" />
-								<TextBlock x:Name="Details" Foreground="{DynamicResource Quiet}" TextAlignment="Center" Margin="0,6,0,0" TextWrapping="Wrap" />
-							</StackPanel>
+							<Grid x:Name="Notice" VerticalAlignment="Center" Margin="20,8">
+								<Grid.RowDefinitions>
+									<RowDefinition Height="Auto" />
+									<RowDefinition Height="*" />
+									<RowDefinition Height="Auto" />
+								</Grid.RowDefinitions>
+								<Viewbox x:Name="NoticeIcon" HorizontalAlignment="Center" StretchDirection="DownOnly" Height="74">
+									<Border Width="74" Height="74" Background="{DynamicResource BadgeFill}" CornerRadius="{DynamicResource GroupRadius}">
+										<TextBlock x:Name="Mark" FontFamily="Segoe MDL2 Assets" Foreground="{DynamicResource Accent}" FontSize="34"
+												VerticalAlignment="Center" HorizontalAlignment="Center" />
+									</Border>
+								</Viewbox>
+								<TextBlock Grid.Row="1" x:Name="Message" Margin="0,16,0,0" FontWeight="SemiBold" TextAlignment="Center" TextWrapping="Wrap"
+										TextTrimming="CharacterEllipsis" Foreground="{DynamicResource BodyInk}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+								<TextBlock Grid.Row="2" x:Name="Details" Foreground="{DynamicResource Quiet}" TextAlignment="Center" Margin="0,6,0,0" TextWrapping="Wrap" />
+							</Grid>
 						</Grid>
 					</Grid>
 				</Border>

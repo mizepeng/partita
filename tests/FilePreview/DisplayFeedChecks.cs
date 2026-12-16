@@ -77,8 +77,56 @@ internal static partial class PreviewTests
 		}
 	}
 
+	// 两次选择之间没有渲染帧。撤销不能被紧接着的重选合并掉，普通热插拔则不能让其他屏闪一下。
+	static void CheckCaptureRevocation()
+	{
+		var a = new GlassSource(201, true, -1280, 0, 1280, 720, 0, false) { Borderless = true };
+		var b = a with { Handle = 202, Left = 0 };
+		var frame = new GlassFrame(-80, 10, 160, 120, 10, 1, 1, 0, 0, 1, 0, 0, 0, []) { Fence = 31 };
+		var source = new GlassRenderer();
+		var left = new TestFeed();
+		var right = new TestFeed();
+		using var set = new GlassDisplaySet(s => s == a ? left : right, null);
+		int layout = 0;
+		void Select(params GlassSource[] screens) => source.SelectDisplays(screens, allowPreview: true);
+		void Render()
+		{
+			Check(set.Tick(source.Sources, [frame], false, () => false, (++layout, 0), [], 16), "授权切换后可继续推进");
+			set.AfterPresent(() => false);
+		}
+
+		Select(a);
+		Render();
+		Select(a with { }, b);
+		Render();
+		Check(left.Starts == 1 && right.Starts == 1, "增加显示器时不打断原屏会话");
+		var parent = source.Sources;
+		var strict = GlassRenderer.RenewSources([], parent, []);
+		var previous = left.Image;
+		source.Stop();
+		Select(a, b);
+		Render();
+		var next = GlassRenderer.RenewSources(strict, source.Sources, parent);
+		Check(next.All(s => s.RequireBorderless) && !ReferenceEquals(strict[0], next[0]) && !ReferenceEquals(strict[1], next[1]),
+				"预览重新核实两侧授权且不能沿用旧会话");
+		parent = source.Sources;
+		Check(left.Releases == 1 && right.Releases == 1 && left.Starts == 2 && !ReferenceEquals(left.Image, previous),
+				$"快速停止再开启必须丢弃旧会话和纹理，实际启动 {left.Starts}/{right.Starts}，释放 {left.Releases}/{right.Releases}");
+		Select(a);
+		Select(a, b);
+		Render();
+		var restored = GlassRenderer.RenewSources(next, source.Sources, parent);
+		Check(ReferenceEquals(next[0], restored[0]) && !ReferenceEquals(next[1], restored[1]), "预览只复用授权连续的一侧");
+		Check(left.Starts == 2 && right.Starts == 3, "短暂移除又恢复同一个显示器时仅重开对应通道");
+		Select();
+		Select(a, b);
+		Render();
+		Check(left.Starts == 3 && right.Starts == 4, "快速清空范围后重新勾选会重建全部通道");
+	}
+
 	static void DisplayFeedChecks()
 	{
+		CheckCaptureRevocation();
 		var a = new GlassSource(101, true, -1000, 0, 1000, 800, 0, false);
 		var b = a with { Handle = 102, Left = 0 };
 		GlassSource[] selection = [a, b];

@@ -95,7 +95,11 @@ internal partial class FilePreviewWindow : Window
 			UpdateScale();
 		};
 		ContentArea.SizeChanged += (_, _) => UpdateClip();
-		Viewport.SizeChanged += (_, _) => UpdateScale();
+		Viewport.SizeChanged += (_, _) =>
+		{
+			UpdateScale();
+			UpdateNoticeLayout();
+		};
 		DpiChanged += (_, e) =>
 		{
 			// Image 换图也会冒泡 DPI 事件，只有实际窗口跨屏时才重新请求像素。
@@ -185,6 +189,7 @@ internal partial class FilePreviewWindow : Window
 			Dismiss?.Invoke(false);
 			return;
 		}
+		RetryGlassIfReady();
 		if (_appliedSources != null)
 		{
 			SyncCapture();
@@ -363,7 +368,28 @@ internal partial class FilePreviewWindow : Window
 		Mark.Text = mark;
 		Message.Text = message;
 		Details.Text = details;
+		Details.Visibility = details.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
 		Notice.Visibility = Visibility.Visible;
+		UpdateNoticeLayout();
+	}
+
+	// 播放控件换行、字体或 DPI 变化都会改变剩余空间。按当前宽度量出完整提示与详情，再分配装饰图标的高度。
+	void UpdateNoticeLayout()
+	{
+		if (Notice.Visibility != Visibility.Visible || Viewport.ActualHeight <= 0 || Viewport.ActualWidth <= 0)
+		{
+			return;
+		}
+		var size = new Size(Math.Max(1, Viewport.ActualWidth - Notice.Margin.Left - Notice.Margin.Right), double.PositiveInfinity);
+		Details.Measure(size);
+		Message.Measure(size);
+		double available = Viewport.ActualHeight - Notice.Margin.Top - Notice.Margin.Bottom;
+		double free = available - Details.DesiredSize.Height - (Message.DesiredSize.Height - Message.Margin.Top);
+		// 预留两个布局单位吸收分数缩放下的取整误差。空间过小时省掉图标，不压缩文字。
+		double icon = free >= 92 ? 74 : free >= 44 ? Math.Min(56, Math.Floor(free - 10)) : 0;
+		NoticeIcon.Visibility = icon > 0 ? Visibility.Visible : Visibility.Collapsed;
+		NoticeIcon.Height = icon;
+		Message.Margin = new Thickness(0, icon == 74 ? 16 : icon > 0 ? 8 : 0, 0, 0);
 	}
 
 	// 音频和视频共用当前预览窗口的音量，绝不改系统音量。

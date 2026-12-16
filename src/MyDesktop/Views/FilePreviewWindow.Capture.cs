@@ -49,9 +49,8 @@ internal partial class FilePreviewWindow
 		if (!ReferenceEquals(_appliedSources, sources))
 		{
 			// 预览只排除自身三层窗口。复用已允许的范围和各屏 HDR，独立核实无边框能力。
+			_previewGlass.SelectDisplays(sources.Where(s => CanUseDisplay(s)).ToArray(), previousParents: _appliedSources ?? []);
 			_appliedSources = sources;
-			_previewGlass.SelectDisplays(sources.Where(s => CanUseDisplay(s))
-					.Select(s => s with { RequireBorderless = true }).ToArray());
 		}
 	}
 
