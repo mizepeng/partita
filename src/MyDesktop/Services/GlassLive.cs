@@ -17,6 +17,7 @@ internal sealed class GlassLive : IDisposable
 	bool _visibleOnly;
 	GlassDevice.Capture? _capture;
 	long _started;
+	long _beforeExclusionChange;
 	long _lastCheck;
 	GlassSource? _checkedSource;
 	public GlassCoverage Coverage { get; private set; }
@@ -102,6 +103,10 @@ internal sealed class GlassLive : IDisposable
 	public bool Allows(in GlassFrame frame) =>
 			_capture is { Ready: true } capture && _visibility.Allows(frame.Fence, capture.FrameTime);
 
+	public bool CanKeepPresentation(in GlassFrame previous, in GlassFrame next) =>
+			_capture is { Ready: false } && _checkedSource is { } source
+			&& _visibility.CanKeepPresentation(source, previous, next, _beforeExclusionChange, Environment.TickCount64 - _started);
+
 	public bool? Tick(GlassSource? source, IEnumerable<GlassFrame> frames, bool pause, Func<bool> layoutChanged)
 	{
 		Stage = GlassCaptureStage.Source;
@@ -152,7 +157,7 @@ internal sealed class GlassLive : IDisposable
 			}
 			_started = now;
 		}
-		bool ready = _capture is { Ready: true };
+		long frameTime = _capture?.FrameTime ?? 0;
 		bool excluded = PrepareDisplay(source);
 		if (!excluded && !_visibility.CanCapture(false))
 		{
@@ -161,8 +166,10 @@ internal sealed class GlassLive : IDisposable
 			Status = Coverage.PausedStatus;
 			return false;
 		}
-		if (ready && !_capture!.Ready)
+		if (frameTime > 0 && !_capture!.Ready)
 		{
+			// 排除名单已核实，但新版本首帧尚未到达。只记下旧帧时间，连续变更不能续期。
+			_beforeExclusionChange = frameTime;
 			_started = now;
 		}
 		Stage = _capture!.Ready ? GlassCaptureStage.Frame : GlassCaptureStage.FirstFrame;
@@ -189,6 +196,7 @@ internal sealed class GlassLive : IDisposable
 
 	void CloseSession()
 	{
+		_beforeExclusionChange = 0;
 		_capture?.Dispose();
 		_capture = null;
 	}

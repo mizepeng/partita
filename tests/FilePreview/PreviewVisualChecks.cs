@@ -18,6 +18,119 @@ namespace MyDesktop.Tests;
 
 internal static partial class PreviewTests
 {
+	static async Task CheckPreviewOrder(FenceManager manager, FenceWindow fence, FilePreviewWindow preview, string report)
+	{
+		var handle = new WindowInteropHelper(preview).Handle;
+		static bool Top(nint hwnd) => (GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0;
+		var original = fence.Model.Effect;
+		var failures = new List<string>();
+		void Inspect(string step, bool raised)
+		{
+			var layers = new[] { handle, preview.Backdrop?.Handle ?? 0, preview.Underlay?.Handle ?? 0 }.Where(h => h != 0).ToArray();
+			var zone = new[] { fence.Handle, fence.BackdropHandle }.Where(h => h != 0).ToArray();
+			var order = DesktopHost.TopToBottom([.. layers, .. zone]);
+			if (!preview.IsActive || !layers.All(Top) || DesktopHost.PreviewFloor != layers[^1] || !order.Take(layers.Length).SequenceEqual(layers)
+					|| raised && (!zone.All(Top) || DesktopHost.InsertAfterAbove(zone, []) != layers[^1]))
+			{
+				failures.Add($"{step} top={string.Join(",", layers.Concat(zone).Select(Top))} order={string.Join(",", order.Select(h => Array.IndexOf(layers, h)))}");
+			}
+		}
+		try
+		{
+			Check(manager.IsClickRaised(fence), "preview opened from a click-raised zone");
+			Inspect("initial click", true);
+			manager.ReleaseClickRaise(fence);
+			foreach (var effect in new[] { BackgroundEffect.Translucent, BackgroundEffect.Acrylic, BackgroundEffect.Blur, BackgroundEffect.LiquidGlass })
+			{
+				fence.Model.Effect = effect;
+				fence.ApplyAppearance();
+				manager.Preview.RefreshAppearance();
+				await Task.Delay(60);
+				Inspect($"{effect} shown", false);
+				// 还原取景时的背板配对，仅调用层级接口，不请求显示器权限。
+				bool paired = fence.UsesGlass && fence.BackdropHandle != 0;
+				if (paired)
+				{
+					DesktopHost.SetGlassFront(fence.BackdropHandle, fence.Handle, hiding: false);
+				}
+				manager.RaiseOnClick(fence);
+				Inspect($"{effect} click", true);
+				if (paired)
+				{
+					DesktopHost.SetGlassFront(fence.BackdropHandle, 0, hiding: true);
+				}
+				manager.ReleaseClickRaise(fence);
+				DesktopHost.RaiseExpanded(fence.Handle, fence.BackdropHandle);
+				Inspect($"{effect} expanded", true);
+				for (int i = 0; i < 8; i++)
+				{
+					preview.Left += i < 4 ? 6 : -6;
+					await Task.Delay(16);
+					Inspect($"{effect} move {i}", true);
+				}
+				if (effect == BackgroundEffect.LiquidGlass)
+				{
+					await CheckPreviewPopup(manager, fence, preview, report);
+					Inspect($"{effect} popup", true);
+				}
+				DesktopHost.Lift([fence.Handle]);
+				Inspect($"{effect} lifted", true);
+				DesktopHost.Unlift([fence.Handle]);
+				Inspect($"{effect} restored", true);
+				DesktopHost.LowerExpanded(fence.Handle);
+				Inspect($"{effect} lowered", false);
+			}
+		}
+		finally
+		{
+			manager.ReleaseClickRaise(fence);
+			DesktopHost.Unlift([fence.Handle]);
+			DesktopHost.LowerExpanded(fence.Handle);
+			fence.Model.Effect = original;
+			fence.ApplyAppearance();
+			manager.Preview.RefreshAppearance();
+		}
+		File.AppendAllText(report, $"preview order failures={failures.Count}\n{string.Join("\n", failures)}\n");
+		Check(failures.Count == 0, "preview keeps all layers above raised zones");
+	}
+
+	// 在独立桌面打开真实提示窗，仅枚举窗口和几何范围，不启动实时捕获。
+	static async Task CheckPreviewPopup(FenceManager manager, FenceWindow fence, FilePreviewWindow preview, string report)
+	{
+		var bounds = GetWindowRect(fence.Handle);
+		var monitor = MonitorFromRect(ref bounds, MONITOR_DEFAULTTONEAREST);
+		var display = GlassLive.Choices().Single(s => s.Handle == monitor);
+		var scene = FilePreviewWindow.PreviewFrame(bounds, 1, 4, manager.Settings.GlassMaterial, manager.Settings.GlassQuality, null,
+				default, false, default, fence.Handle, fence.BackdropHandle, 0);
+		var geometry = new GlassOcclusion();
+		geometry.Scan(display, [scene]);
+		Check(geometry.Finish(true, 1, 1).Active == 1, "visible zone under preview");
+		var previous = scene with { LiveAreas = geometry.Regions(fence.Handle) };
+		var before = geometry.Own.ToArray();
+		var launch = (Button)preview.FindName("Launch");
+		var tip = new ToolTip { PlacementTarget = launch, Content = launch.ToolTip, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+		nint popup = 0;
+		try
+		{
+			tip.IsOpen = true;
+			await Task.Delay(100);
+			popup = ((HwndSource)PresentationSource.FromVisual(tip)).Handle;
+			geometry.Scan(display, [scene]);
+			Check(popup != 0 && !before.Contains(popup) && geometry.Own.Contains(popup), "tooltip changes exclusion list");
+			Check(geometry.Finish(true, 2, 0).Waiting == 1 && geometry.CanKeepPresentation(display, previous, scene, 1, 20), "keep visible zone on popup");
+			File.AppendAllText(report, $"preview popup exclusions={before.Length},{geometry.Own.Count}");
+		}
+		finally
+		{
+			tip.IsOpen = false;
+		}
+		await Task.Delay(250);
+		geometry.Scan(display, [scene]);
+		File.AppendAllText(report, $",{geometry.Own.Count}\n");
+		Check(!geometry.Own.Contains(popup) && geometry.Finish(true, 3, 0).Waiting == 1
+				&& geometry.CanKeepPresentation(display, previous, scene, 1, 48), "keep visible zone when popup closes");
+	}
+
 	// 通过窗口命中测试找到文字或图片，走 WPF 的鼠标路由，不向系统桌面发送输入。
 	static void MouseClick(FrameworkElement control)
 	{
