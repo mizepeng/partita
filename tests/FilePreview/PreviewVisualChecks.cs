@@ -510,6 +510,28 @@ internal static partial class PreviewTests
 			await Until(() => window.GlassPresents > count, "liquid glass resize");
 			CheckBackdrop(window.Backdrop!);
 		}
+		if (window.Backdrop is GlassBackdrop failed)
+		{
+			// 注入与设备丢失相同的失败通知，不重置真实驱动或改变系统显示设置。
+			failed.RenderFailed();
+			await Until(() => failed.Closed && window.Backdrop is AcrylicBackdrop, "preview fallback after render failure");
+			Check(window.Underlay == null, "fallback released the old glass layers");
+			settings.DefaultEffect = BackgroundEffect.Acrylic;
+			controller.RefreshAppearance();
+			settings.DefaultEffect = BackgroundEffect.LiquidGlass;
+			controller.RefreshAppearance();
+			File.AppendAllText(report, $"glass after explicit reselect {window.Backdrop?.GetType().Name}\n");
+			Check(window.UsesGlass, "preview must recover after explicitly reselecting glass");
+			var retry = (GlassBackdrop)window.Backdrop!;
+			var watch = Stopwatch.StartNew();
+			retry.RenderFailed();
+			await Until(() => retry.Closed && window.Backdrop is AcrylicBackdrop, "temporary acrylic during recovery");
+			long beforeRecovery = window.GlassPresents;
+			await Until(() => window.UsesGlass && window.GlassPresents > beforeRecovery, "auto-recover preview D3D surface");
+			Check(window.Underlay is AcrylicBackdrop && window.IsActive, "recovered preview layers");
+			CheckBackdrop(window.Backdrop!);
+			File.AppendAllText(report, $"preview GPU recovery {watch.ElapsedMilliseconds}ms, new frames={window.GlassPresents - beforeRecovery}\n");
+		}
 		var liquid = window.Backdrop;
 		var underlay = window.Underlay;
 		File.AppendAllText(report, $"glass {window.Backdrop?.GetType().Name} presents={window.GlassPresents}\n");

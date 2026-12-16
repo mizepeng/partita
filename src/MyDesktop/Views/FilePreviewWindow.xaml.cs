@@ -185,6 +185,7 @@ internal partial class FilePreviewWindow : Window
 			Dismiss?.Invoke(false);
 			return;
 		}
+		RetryGlassIfReady();
 		if (_appliedSources != null)
 		{
 			SyncCapture();
