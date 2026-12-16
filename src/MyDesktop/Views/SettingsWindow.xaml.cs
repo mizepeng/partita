@@ -72,7 +72,6 @@ internal partial class SettingsWindow : Window
 		Loaded += (_, _) => _ = RefreshPreviewToolsAsync();
 		if (StoreEdition.IsStore)
 		{
-			SupportAuthorButton.Visibility = Visibility.Collapsed;
 			UpdateCard.Visibility = Visibility.Collapsed;
 			StoreUpdateCard.Visibility = Visibility.Visible;
 			InitSponsorThanks();
@@ -1833,8 +1832,6 @@ internal partial class SettingsWindow : Window
 	}
 
 	void ThanksLink_Click(object sender, RoutedEventArgs e) => ThanksNavItem.IsSelected = true;
-
-	void SupportAuthor_Click(object sender, RoutedEventArgs e) => StoreEdition.OpenStorePage();
 
 	void Website_Click(object sender, RoutedEventArgs e)
 	{

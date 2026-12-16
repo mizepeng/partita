@@ -225,26 +225,31 @@ function Get-ReleaseNotes($Files) {
 	if (-not $match.Success) { throw '没有找到上版发行说明的主要功能，请核对发行说明模板' }
 	$features = $match.Groups[1].Value.Trim()
 	$lines = @('## 本版更新', $changes, '', '## 下载安装', '',
-		"下载下方的 `Partita-Setup-$version.exe`（在线安装包）或 `Partita-Offline-$version.exe`（离线安装包），任选一个双击安装。已装旧版的可以直接覆盖安装。", '',
-		'- 在线包较小，电脑上缺少 .NET 10 桌面运行时时会从微软下载并安装（约 60 MB）。',
-		'- 离线包内置运行时，适合内网电脑或无法从微软下载运行时的情况。',
-		'- 安装时会将格律加入桌面右键菜单，还可以选择开机自动启动。')
-	if ($Files.Name -contains "MyDesktop-Setup-$version.exe") {
-		$lines += "- `MyDesktop-Setup-$version.exe` 与在线包相同，供旧版本自动更新使用。"
-	}
-	$lines += @('', '1.0.2 及以后的版本会自动提示更新，1.0.1 及更早版本需要手动安装这一次。',
-		'如果出现「Windows 已保护你的电脑」，请核对文件名和 SHA-256，确认后点「更多信息」→「仍要运行」。如果提示「安装程序无法创建目录」，右键安装包选「以管理员身份运行」。',
-		'', '支持 Windows 11（64 位）。Windows 10 可自行试用，但没有经过测试，不保证兼容。卸载时在「设置 → 应用 → 已安装的应用」里找到「格律」（英文版 Windows 上叫「Partita」）。',
-		'', "[官网]($site/) · [安装常见问题]($site/faq/)", '', '## 主要功能', $features, '', '## 安装包与 SHA-256', '')
-	foreach ($file in $Files) {
-		if ($file.Mirror) {
-			$lines += "- $($file.Name) · [国内下载]($($mirror.Base)/releases/$version/$($file.Name)) · [GitHub](https://github.com/$repo/releases/download/$tag/$($file.Name))"
+		'两种安装包装好后功能完全一样，任选一个，下载后双击安装。已装旧版的直接覆盖安装，分区和设置都会保留。', '',
+		'| 安装包 | 适合谁 | 区别 | 下载 |', '| --- | --- | --- | --- |')
+	# site/Build-Site.ps1 从正文里按「[国内下载](…) · [GitHub](…)」匹配镜像地址，改这里的格式要同步改那边。
+	foreach ($file in $Files | Where-Object Mirror) {
+		$about = if ($file.Name -ceq "Partita-Setup-$version.exe") {
+			'**在线安装包**', '大多数人，电脑能正常上网', '体积小。电脑上缺少 .NET 10 桌面运行时时，安装过程中会自动从微软下载（约 60 MB）'
 		}
 		else {
-			$lines += "- $($file.Name)（旧版自动更新专用，与在线包相同）"
+			'**离线安装包**', '内网或不能上网的电脑，以及在线包下载运行时失败的情况', '体积大。已带好运行时，安装时不用联网'
 		}
-		$lines += "  - SHA-256 $($file.Hash)"
+		$size = ($file.Size / 1MB).ToString('0.0', [Globalization.CultureInfo]::InvariantCulture)
+		$links = "[国内下载]($($mirror.Base)/releases/$version/$($file.Name)) · [GitHub](https://github.com/$repo/releases/download/$tag/$($file.Name))"
+		$lines += "| $($about[0])（$size MB） | $($about[1]) | $($about[2]) | $links |"
 	}
+	$lines += @('', '「国内下载」和「GitHub」的文件相同，GitHub 打不开或下载慢时选「国内下载」。')
+	if ($Files.Name -contains "MyDesktop-Setup-$version.exe") {
+		$lines += "下方附件里的 MyDesktop-Setup-$version.exe 与在线安装包相同，只供旧版本自动更新使用，不用手动下载。"
+	}
+	$lines += @('', '- 安装时会将格律加入桌面右键菜单，还可以选择开机自动启动。',
+		'- 1.0.2 及以后的版本会自动提示更新，1.0.1 及更早版本需要手动安装这一次。',
+		'- 如果出现「Windows 已保护你的电脑」，确认安装包来自官网或本页后，点「更多信息」→「仍要运行」。',
+		'- 如果提示「安装程序无法创建目录」，右键安装包选「以管理员身份运行」。',
+		'- 支持 Windows 11（64 位）。Windows 10 可自行试用，但没有经过测试，不保证兼容。',
+		'- 卸载时在「设置 → 应用 → 已安装的应用」里找到「格律」（英文版 Windows 上叫「Partita」）。',
+		'', "[官网]($site/) · [安装常见问题]($site/faq/)", '', '## 主要功能', $features)
 	return $lines -join [Environment]::NewLine
 }
 
@@ -465,7 +470,8 @@ function Invoke-FreeEditionRelease {
 		$notes = Get-ReleaseNotes $files
 		$notesPath = Join-Path $directory 'notes.md'
 		[IO.File]::WriteAllText($notesPath, $notes)
-		if ([IO.File]::ReadAllText($notesPath) -cne $notes -or -not $notes.StartsWith('## 本版更新') -or -not $notes.EndsWith($files[-1].Hash)) {
+		if ([IO.File]::ReadAllText($notesPath) -cne $notes -or -not $notes.StartsWith('## 本版更新') -or
+				($files | Where-Object { $_.Mirror -and -not $notes.Contains("$($mirror.Base)/releases/$version/$($_.Name)") })) {
 			throw '发行说明校验失败'
 		}
 		if ((Get-MainCommit) -ne $commit) { throw '预检后 main 已改变' }

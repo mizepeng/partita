@@ -100,11 +100,11 @@ function Get-DownloadInfo([string]$Prefix) {
 		throw "最新正式版的 $Prefix 安装包或 SHA-256 不正确"
 	}
 	$hash = $Matches[1]
-	# 只接受发布入口生成、文件名与摘要都匹配本版附件的 HTTPS 直链。旧版、手写说明或更改附件时退回 GitHub。
+	# 只接受发布入口写进正文、版本和文件名都匹配本版附件的 HTTPS 直链，两端文件相同由发布入口下载核对。旧版没有国内直链，退回 GitHub。
 	$mirror = $null
 	$object = [regex]::Escape("/releases/$version/$name")
 	$pattern = '\[国内下载\]\((https://[a-zA-Z0-9.-]+(?:/[a-zA-Z0-9_-][a-zA-Z0-9._-]*)*' + $object + ')\) · \[GitHub\]\('
-	$pattern += [regex]::Escape($url) + '\)\r?\n  - SHA-256 ' + $hash + '(?:\r?\n|$)'
+	$pattern += [regex]::Escape($url) + '\)'
 	if ($release.body -cmatch $pattern) { $mirror = $Matches[1] }
 	return [ordered]@{ name = $name; size = $asset.size; url = $url; sha256 = $hash; mirror = $mirror }
 }
