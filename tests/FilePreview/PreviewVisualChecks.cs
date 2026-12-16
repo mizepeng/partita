@@ -895,6 +895,14 @@ internal static partial class PreviewTests
 		await Open(Local("sheet.xlsx"));
 		Check(Get<DataGrid>("Table").Columns.Count == 3 && Get<ListBox>("Sections").Items.Count == 1, "spreadsheet");
 		ClickCell(Get<DataGrid>("Table"));
+		foreach (string archive in new[] { "mixed.tar", "emoji.tar" })
+		{
+			await Open(Local(archive));
+			var rows = Get<ListBox>("Entries").Items.Cast<FilePreviewWindow.Listing>().ToArray();
+			Check(rows.Length == (archive == "mixed.tar" ? 7 : 1) && rows.Any(row => row.Name == "海岸 🌊.txt"), "visible TAR entries " + archive);
+			File.AppendAllText(report, $"TAR UI {archive} count={rows.Length} names={string.Join('|', rows.Select(row => row.Name))}\n");
+			Snapshot(archive);
+		}
 		await Open(Local("tree.zip"));
 		Check(Get<ListBox>("Entries").Items.Count == 7, "archive implicit folders");
 		Click("SortSize");

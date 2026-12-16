@@ -12,6 +12,7 @@ namespace MyDesktop.Core;
 internal sealed partial class PreviewArchive(ZipArchive archive)
 {
 	const int MaxParts = 12000;
+	const int MaxListingChars = 28000;
 	const int MaxXml = 8 * 1024 * 1024;
 	int _remaining = MaxXml;
 	bool _partial;
@@ -140,8 +141,17 @@ internal sealed partial class PreviewArchive(ZipArchive archive)
 		}
 	}
 
-	public static async Task<PreviewResult> SystemListAsync(FileStream file)
+	public static async Task<PreviewResult> SystemListAsync(FileStream file, string extension)
 	{
+		long deadline = Environment.TickCount64 + 2000;
+		if (PreviewWorker.IsServing && extension is ".tar" or ".tgz" or ".gz" && TryTar(file, extension != ".tar", deadline) is { } listing)
+		{
+			return listing;
+		}
+		if (Environment.TickCount64 >= deadline)
+		{
+			return PreviewResult.Info(PreviewStatus.Timeout);
+		}
 		string exe = Path.Combine(Environment.SystemDirectory, "tar.exe");
 		if (!File.Exists(exe))
 		{
@@ -156,11 +166,11 @@ internal sealed partial class PreviewArchive(ZipArchive archive)
 		start.ArgumentList.Add("-");
 		start.Environment.Remove("TAR_OPTIONS");
 		using var process = StartTar(start, file);
-		using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+		using var timeout = new CancellationTokenSource((int)Math.Max(0, deadline - Environment.TickCount64));
 		try
 		{
 			var errors = process.StandardError.BaseStream.CopyToAsync(Stream.Null, timeout.Token);
-			var names = new char[28000];
+			var names = new char[MaxListingChars];
 			int length = await process.StandardOutput.ReadBlockAsync(names, timeout.Token);
 			bool truncated = length == names.Length;
 			bool failed = false;
