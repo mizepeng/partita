@@ -2970,11 +2970,13 @@ internal partial class FenceWindow : Window
 
 	public bool CanRaiseOnClick => IsVisible && !_autoHidden && !_tabCloaked && !_allowClose;
 
-	public bool HoldsClickRaise => _inSizeMove || _menuOpen || _dragInside || IsMouseCaptureWithin || DesktopDrag.Current != null
+	public bool ProtectsOutsidePress => _inSizeMove || _dragInside || IsMouseCaptureWithin || DesktopDrag.Current != null || _verifyingLock;
+
+	public bool HoldsClickRaise => ProtectsOutsidePress || _menuOpen
 #if CLICK_RAISE_WITH_PREVIEW
 			|| _manager.Preview.IsFrom(this)
 #endif
-			|| _verifyingLock || _clickRename.IsPending || IsEditing();
+			|| _clickRename.IsPending || IsEditing();
 
 	bool RaisedAboveApps => _tempExpanded || _manager.IsClickRaised(this);
 

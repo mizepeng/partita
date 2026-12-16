@@ -49,12 +49,12 @@ internal sealed partial class FenceManager
 	ShellChangeWatcher? _shellChanges;
 	readonly WinEventProc _foregroundCallback;
 	readonly WinEventProc _reorderCallback;
-	readonly WinEventProc _privacyForegroundCallback;
+	readonly WinEventProc _anyForegroundCallback;
 	readonly IntPtr _rootWindow = GetDesktopWindow();
 	IntPtr _foregroundHook;
 	IntPtr _reorderHook;
-	// 隐私模式「桌面在前台时露出」：本程序自己的窗口成为前台也要知道，单独一个不跳过本进程的钩子
-	IntPtr _privacyForegroundHook;
+	// 隐私模式和点击置顶都需要知道本程序自己的窗口何时成为前台。
+	IntPtr _anyForegroundHook;
 	bool _desktopActive;
 	TrayIcon? _tray;
 	// 框选后弹出新建分区菜单时留在原处的选框
@@ -129,7 +129,7 @@ internal sealed partial class FenceManager
 		// 委托必须由字段持有，防止被 GC 回收
 		_foregroundCallback = OnForegroundChanged;
 		_reorderCallback = OnZOrderChanged;
-		_privacyForegroundCallback = OnPrivacyForegroundChanged;
+		_anyForegroundCallback = OnAnyForegroundChanged;
 		Organizer = new DesktopOrganizer(this);
 		Updater = new Updater(this);
 	}
@@ -259,7 +259,7 @@ internal sealed partial class FenceManager
 				WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
 		_reorderHook = SetWinEventHook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER, IntPtr.Zero, _reorderCallback, 0, 0,
 				WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-		_privacyForegroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, _privacyForegroundCallback, 0, 0,
+		_anyForegroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, _anyForegroundCallback, 0, 0,
 				WINEVENT_OUTOFCONTEXT);
 		// 用密码解锁、上了密码锁的分区却没有密码（配置被手动改过）：没法验证，取消这些分区的密码锁，记进日志
 		if (Settings.FenceLockMethod == FenceLockMethod.Password && Settings.FenceLockPassword == null && Settings.Fences.Any(f => f.PasswordLocked))
@@ -486,7 +486,7 @@ internal sealed partial class FenceManager
 		_iconReloadTimer.Stop();
 		_registryWatchers.ForEach(w => w.Dispose());
 		_shellChanges?.Dispose();
-		foreach (var hook in new[] { _foregroundHook, _reorderHook, _privacyForegroundHook })
+		foreach (var hook in new[] { _foregroundHook, _reorderHook, _anyForegroundHook })
 		{
 			if (hook != IntPtr.Zero)
 			{
@@ -495,7 +495,7 @@ internal sealed partial class FenceManager
 		}
 		_foregroundHook = IntPtr.Zero;
 		_reorderHook = IntPtr.Zero;
-		_privacyForegroundHook = IntPtr.Zero;
+		_anyForegroundHook = IntPtr.Zero;
 		// 先关设置窗口，它关闭时会写回未保存的规则修改
 		_settingsWindow?.Close();
 		EndPeek(false);
@@ -2089,7 +2089,7 @@ internal sealed partial class FenceManager
 	}
 
 	/// <summary>
-	/// 「双击桌面隐藏」「框选后新建分区」和接管桌面图标后的框选、键盘保护共用一套钩子，都用不上时卸载。
+	/// 点击置顶、双击桌面隐藏、框选后新建分区和接管桌面图标后的框选、键盘保护共用一套钩子，都用不上时卸载。
 	/// </summary>
 	public void ApplyMouseHookSettings()
 	{
@@ -2104,7 +2104,7 @@ internal sealed partial class FenceManager
 		}
 		bool takeover = _takeover?.IsActive == true;
 		FilePreview.ConfigureHook(takeover ? Settings.PreviewTool : PreviewProvider.None, Settings.CustomPreviewPath);
-		if (!Settings.DoubleClickToHide && !Settings.DrawToCreate && !takeover)
+		if (!Settings.RaiseFenceOnClick && !Settings.DoubleClickToHide && !Settings.DrawToCreate && !takeover)
 		{
 			_mouse?.Stop();
 			return;
@@ -3242,7 +3242,7 @@ internal sealed partial class FenceManager
 		return settings == IntPtr.Zero || (hwnd != settings && GetWindow(hwnd, GW_OWNER) != settings);
 	}
 
-	void OnPrivacyForegroundChanged(IntPtr hook, uint eventType, IntPtr hwnd, int objectId, int childId, uint threadId, uint time)
+	void OnAnyForegroundChanged(IntPtr hook, uint eventType, IntPtr hwnd, int objectId, int childId, uint threadId, uint time)
 	{
 		// 由系统直接回调，异常不会进入 WPF 的未处理异常流程，必须就地捕获，否则进程会被终止
 		try
@@ -3251,6 +3251,11 @@ internal sealed partial class FenceManager
 			if (hwnd == IntPtr.Zero)
 			{
 				return;
+			}
+			// 切到本程序的设置窗口也要解除。忽略排队期间失效的前台通知，保留当前分区及其预览。
+			if (_clickRaised is { } window && hwnd == GetForegroundWindow() && !IsClickRaiseSurface(window, hwnd))
+			{
+				OnClickRaiseInterrupted();
 			}
 			if (DesktopHost.IsDesktopSurface(hwnd))
 			{
@@ -3265,7 +3270,7 @@ internal sealed partial class FenceManager
 		}
 		catch (Exception ex)
 		{
-			Log.Warn("隐私模式处理前台切换失败", ex);
+			Log.Warn("点击置顶或隐私模式处理前台切换失败", ex);
 		}
 	}
 
@@ -3962,11 +3967,6 @@ internal sealed partial class FenceManager
 		try
 		{
 			DesktopHost.TraceZOrder("前台换成 {0}", hwnd);
-			// 此钩子跳过本进程。只认仍在前台的外部窗口，忽略排队期间已经失效的通知和瞬时空前台。
-			if (_clickRaised != null && hwnd != IntPtr.Zero && hwnd == GetForegroundWindow())
-			{
-				OnClickRaiseInterrupted();
-			}
 			KeepFencesAboveDesktop();
 			if (DesktopHost.IsWindows10)
 			{

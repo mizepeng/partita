@@ -897,13 +897,22 @@ internal static class DesktopHost
 	}
 
 	/// <summary>
-	/// 挡在本程序窗口上面的其他程序窗口：可见、不是鼠标穿透的。
+	/// 回到桌面层时，设置和普通对话框也应挡住分区。分区、图标层和辅助窗口都使用 WS_EX_TOOLWINDOW。
 	/// </summary>
 	static bool IsBlocking(IntPtr hwnd)
 	{
 		GetWindowThreadProcessId(hwnd, out uint process);
-		return process != (uint)Environment.ProcessId && !IsIgnorable(hwnd);
+#if CLICK_RAISE_WITH_PREVIEW
+		if (hwnd == PreviewFloor)
+		{
+			return !IsIgnorable(hwnd);
+		}
+#endif
+		return !IsDesktopTool(hwnd, process) && !IsIgnorable(hwnd);
 	}
+
+	static bool IsDesktopTool(IntPtr hwnd, uint process) => process == (uint)Environment.ProcessId
+			&& (GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64() & WS_EX_TOOLWINDOW) != 0;
 
 	/// <summary>
 	/// 要插到 hwnd 正上方时用作 hWndInsertAfter 的窗口：hwnd 上面第一个不该越过的窗口（越过 IsIgnorable 的窗口和 skip 里的窗口）；
@@ -961,7 +970,7 @@ internal static class DesktopHost
 	}
 
 	/// <summary>
-	/// 桌面窗口是否在其他程序的所有普通窗口之上（「显示桌面」之后，或者没有打开的窗口）。这时激活桌面会把它提到最前。
+	/// 桌面窗口是否在所有普通窗口之上（「显示桌面」之后，或者没有打开的窗口）。这时激活桌面会把它提到最前。
 	/// 只读窗口属性、不发消息，可以在钩子回调里调用。
 	/// </summary>
 	public static bool IsDesktopOnTop()
@@ -971,7 +980,6 @@ internal static class DesktopHost
 		{
 			return false;
 		}
-		uint ownProcess = (uint)Environment.ProcessId;
 		for (var above = GetWindow(desktop, GW_HWNDPREV); above != IntPtr.Zero; above = GetWindow(above, GW_HWNDPREV))
 		{
 			// 再往上都是任务栏这类置顶窗口，本来就在桌面之上
@@ -980,7 +988,7 @@ internal static class DesktopHost
 				return true;
 			}
 			GetWindowThreadProcessId(above, out uint process);
-			if (process == ownProcess || !IsWindowVisible(above) || IsIconic(above))
+			if (IsDesktopTool(above, process) || !IsWindowVisible(above) || IsIconic(above))
 			{
 				continue;
 			}

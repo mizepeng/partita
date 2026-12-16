@@ -49,8 +49,53 @@ internal sealed partial class FenceManager
 		ClickPointerChanged(window, true);
 		if (_mouse != null)
 		{
-			_mouse.ExternalPress = OnClickRaiseInterrupted;
+			_mouse.PressObserved = OnClickRaisePress;
 		}
+	}
+
+	// 以按下时实际命中的窗口为准，设置和普通对话框也算分区外。命中失败时再用当时的屏幕坐标。
+	internal void OnClickRaisePress(IntPtr hit, POINT point)
+	{
+		if (_clickRaised is not { } window || IsClickRaiseSurface(window, hit)
+				|| (hit == IntPtr.Zero && window.GetBounds().Contains(point)))
+		{
+			return;
+		}
+		// 拖动或验证中仍保护当前操作。明确点到外面时，不等编辑框失焦或菜单关闭后的下一次计时。
+		if (window.ProtectsOutsidePress)
+		{
+			OnClickRaiseInterrupted();
+			return;
+		}
+		ReleaseClickRaise();
+	}
+
+	bool IsClickRaiseSurface(FenceWindow window, IntPtr hit)
+	{
+		if (hit == IntPtr.Zero)
+		{
+			return false;
+		}
+		var owner = NativeMethods.GetWindow(hit, NativeMethods.GW_OWNER);
+		if (hit == window.Handle || owner == window.Handle)
+		{
+			return true;
+		}
+#if CLICK_RAISE_WITH_PREVIEW
+		// 只保护来自当前分区的预览和它的弹窗，设置等独立窗口仍按外部处理。
+		if (Preview.IsFrom(window))
+		{
+			foreach (var preview in System.Windows.Application.Current.Windows.OfType<FilePreviewWindow>())
+			{
+				var handle = new System.Windows.Interop.WindowInteropHelper(preview).Handle;
+				if (handle != IntPtr.Zero && (hit == handle || owner == handle))
+				{
+					return true;
+				}
+			}
+		}
+#endif
+		return false;
 	}
 
 	public void ClickPointerChanged(FenceWindow window, bool inside)
@@ -132,7 +177,7 @@ internal sealed partial class FenceManager
 		_clickRaiseTimer.Stop();
 		if (_mouse != null)
 		{
-			_mouse.ExternalPress = null;
+			_mouse.PressObserved = null;
 		}
 		window.SyncExpandedZOrder();
 	}

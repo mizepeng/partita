@@ -1405,6 +1405,7 @@ internal partial class SettingsWindow : Window
 				Settings.SnapGap = defaults.SnapGap;
 				Settings.ShowHiddenFiles = defaults.ShowHiddenFiles;
 				Settings.OpenPortalFoldersInExplorer = defaults.OpenPortalFoldersInExplorer;
+				_manager.ApplyMouseHookSettings();
 				_manager.ApplyCollapseDelay();
 				_manager.ApplyAutoHide();
 				_manager.RefreshAllTabs();
