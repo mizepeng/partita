@@ -230,9 +230,17 @@ internal sealed class GlassRenderer
 		}
 	}
 
+	internal PreviewDevicePool? PreviewDevices { get; init; }
+	bool _endPreviewSession;
+
 	void Start()
 	{
 		_signal = new AutoResetEvent(true);
+		if (PreviewDevices != null)
+		{
+			PreviewDevices.Start(RenderSession);
+			return;
+		}
 		new Thread(Render) { IsBackground = true, Name = "LiquidGlass" }.Start();
 	}
 
@@ -278,6 +286,8 @@ internal sealed class GlassRenderer
 		{
 			if (_frames.Remove(window) && _signal != null)
 			{
+				// 立即开关隐私模式时，新背景可能赶在渲染线程醒来前入队。仍须先结束旧会话。
+				_endPreviewSession = PreviewDevices != null && _frames.Count == 0;
 				ZonesChanged?.Invoke();
 				Interlocked.Increment(ref _layoutVersion);
 				_signal.Set();
@@ -287,10 +297,16 @@ internal sealed class GlassRenderer
 
 	void Render()
 	{
+		GlassDevice? gpu = null;
+		RenderSession(ref gpu);
+	}
+
+	void RenderSession(ref GlassDevice? gpu)
+	{
 		var surfaces = new Dictionary<GlassBackdrop, (GlassDevice.Surface Surface, GlassFrame Frame)>();
 		var snapshot = new Dictionary<GlassBackdrop, GlassFrame>();
 		var used = new HashSet<GlassImage>(ReferenceEqualityComparer.Instance);
-		GlassDevice? gpu = null;
+		bool failed = false;
 		GlassDisplaySet? feed = null;
 		int delay = Timeout.Infinite;
 		long last = 0;
@@ -309,7 +325,7 @@ internal sealed class GlassRenderer
 				bool fullscreen;
 				lock (_gate)
 				{
-					if (_frames.Count == 0)
+					if (_frames.Count == 0 || _endPreviewSession)
 					{
 						return;
 					}
@@ -346,7 +362,7 @@ internal sealed class GlassRenderer
 				snapshot.Clear();
 				lock (_gate)
 				{
-					if (_frames.Count == 0)
+					if (_frames.Count == 0 || _endPreviewSession)
 					{
 						return;
 					}
@@ -482,9 +498,14 @@ internal sealed class GlassRenderer
 		}
 		catch (Exception ex)
 		{
+			failed = true;
 			Log.Warn("液态玻璃设备或合成窗口不可用，本次改用毛玻璃", ex);
 			lock (_gate)
 			{
+				if (_endPreviewSession)
+				{
+					return;
+				}
 				foreach (var window in _frames.Keys)
 				{
 					window.RenderFailed();
@@ -499,7 +520,11 @@ internal sealed class GlassRenderer
 				entry.Surface.Dispose();
 			}
 			feed?.Dispose();
-			gpu?.Dispose();
+			if (PreviewDevices == null || failed)
+			{
+				gpu?.Dispose();
+				gpu = null;
+			}
 			// 释放资源时可能已有新窗口入队，交接期间不能同时操作同一 HWND。
 			lock (_gate)
 			{
@@ -517,6 +542,7 @@ internal sealed class GlassRenderer
 						SetStatus(_sources.Length > 0 ? GlassFeedStatus.PreviewReady : GlassFeedStatus.Stopped);
 					}
 				}
+				_endPreviewSession = false;
 				_signal?.Dispose();
 				_signal = null;
 				if (_frames.Count != 0)

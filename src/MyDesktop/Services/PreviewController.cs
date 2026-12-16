@@ -41,7 +41,18 @@ internal sealed class PreviewController(FenceManager? manager = null)
 	public void RefreshAppearance() => _window?.ApplyAppearance();
 
 	public void SyncCapture() => _window?.SyncCapture();
-	public void StopCapture() => _window?.StopCapture();
+	internal PreviewDevicePool Devices { get; } = new();
+
+	public void StopCapture()
+	{
+		Devices.Clear();
+		_window?.StopCapture();
+		if (_window?.Backdrop is GlassBackdrop && manager?.Settings is { PrivacyMode: true } or { HardwareAcceleration: false })
+		{
+			_window.ApplyAppearance();
+		}
+	}
+
 	PreviewSource? _source;
 	FilePreviewWindow? _window;
 	CancellationTokenSource? _pending;
@@ -214,8 +225,13 @@ internal sealed class PreviewController(FenceManager? manager = null)
 	{
 		if (e.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.RemoteDisconnect or SessionSwitchReason.ConsoleDisconnect)
 		{
+			var pending = _pending;
 			_source?.Owner.Dispatcher.BeginInvoke(DispatcherPriority.Send, () =>
 			{
+				if (pending == null || pending != _pending)
+				{
+					return;
+				}
 				StopCapture();
 				Close();
 			});

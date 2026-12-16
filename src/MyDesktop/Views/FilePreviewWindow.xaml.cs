@@ -43,6 +43,7 @@ internal partial class FilePreviewWindow : Window
 		_settings = settings;
 		_zone = (owner as FenceWindow)?.Model;
 		_manager = manager;
+		_previewGlass = new GlassRenderer { PreviewDevices = manager?.Preview.Devices };
 		_showHidden = settings.ShowHiddenFiles;
 		InitializeComponent();
 		ApplyAppearance();

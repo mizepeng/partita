@@ -166,7 +166,7 @@ internal partial class FilePreviewWindow
 
 	// 显示器来源由外观统一授权，分区和预览按各自的窗口层级独立裁剪。
 	AcrylicBackdrop? _underlay;
-	readonly GlassRenderer _previewGlass = new();
+	readonly GlassRenderer _previewGlass;
 	NativeBackdrop? _backdrop;
 	long _retryGlassAt;
 	int _glassRetries;
