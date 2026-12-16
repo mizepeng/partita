@@ -136,12 +136,12 @@ Partita/updates/v1
 
 ## 商店版（赞助版）
 
-- 赞助版通过 Microsoft Store 分发，主包清单为 `installer/Store/AppxManifest.xml`。`Build-StorePackage.ps1` 自带运行时，使用 makepri 和 makeappx。旁加载测试包由本机签名，`-Store` 上传包由商店签名。
+- 赞助版曾通过 Microsoft Store 分发，2026-12-16 停售，已购买的用户仍可使用和重新下载。主包清单为 `installer/Store/AppxManifest.xml`。`Build-StorePackage.ps1` 自带运行时，使用 makepri 和 makeappx。旁加载测试包由本机签名，`-Store` 上传包由商店签名。
 - `Core/StoreEdition` 依靠 `GetCurrentPackageFullName` 识别商店主包。免费版的右键菜单服务进程也有包身份，需要排除 `MyDesktop.DesktopMenu`。
 - 商店版由 Microsoft Store 更新，不启动免费版的 `Updater`，不通过 OSS 或 GitHub 检查更新。托盘移除「检查更新…」，「关于」页显示「由 Microsoft Store 自动更新」。
-- 免费版的设置窗口导航栏底部和托盘菜单都有「支持作者」入口。`StoreEdition.OpenStorePage` 先用 `ms-windows-store://`，失败时退回商店网页。商店版隐藏这些入口。
+- 免费版原来在设置窗口导航栏底部和托盘菜单有「支持作者」入口，打开赞助版的商店页。商店停售后已移除，等赞助版在爱发电上架后再加回（原实现见 v1.21.0 的 `StoreEdition.OpenStorePage`）。
 - 右键菜单和 `fileExplorerContextMenus` 直接写在商店主包清单里，不注册免费版的扩展包或右键菜单注册表项。
-- 清单关着文件和注册表的写入虚拟化（`desktop6:FileSystemWriteVirtualization`、`RegistryWriteVirtualization` 设为 disabled，要受限功能 `unvirtualizedResources`）：分区里的文件用的右键菜单和「属性」对话框在本进程里运行，开着虚拟化时它们写的 HKCU、AppData 进了包私有的注册表和目录，包外不生效（2026-12-07 实测：Start11 的「固定到 Start11」、「兼容性」页的「以管理员身份运行」都不生效；在包里注册的注册表变更通知也收不到包外的改动）。2026-12-07 第一次申请按 10.6.3 没批，1.17、1.18 开着虚拟化上架；Max 2026-12-09 定再申请一次，不通过就不做商店版、改用爱发电。双击和右键菜单启动的程序没有包身份，在包外运行，开不开虚拟化都不受影响。
+- 清单关着文件和注册表的写入虚拟化（`desktop6:FileSystemWriteVirtualization`、`RegistryWriteVirtualization` 设为 disabled，要受限功能 `unvirtualizedResources`）：分区里的文件用的右键菜单和「属性」对话框在本进程里运行，开着虚拟化时它们写的 HKCU、AppData 进了包私有的注册表和目录，包外不生效（2026-12-07 实测：Start11 的「固定到 Start11」、「兼容性」页的「以管理员身份运行」都不生效；在包里注册的注册表变更通知也收不到包外的改动）。2026-12-07 第一次申请按 10.6.3 没批，1.17、1.18 开着虚拟化上架；第二次申请（1.18.1）2026-12-16 仍按 10.6.3 没批，商店版随即停售，赞助改用爱发电。双击和右键菜单启动的程序没有包身份，在包外运行，开不开虚拟化都不受影响。
 - 配置与日志和免费版共用 `%APPDATA%\MyDesktop`，卸载商店版不删（`StoreEdition.ChooseDataDir`）。1.17、1.18 开着虚拟化时，包内新建的目录整个落到包的私有目录 `LocalCache\Roaming`，包外按原路径找不到，所以那时没装过免费版的放在包的 `LocalState`；`LocalState` 里已有配置的一直用它，不搬文件，卸载商店版时随包删除。应用装在别的盘时，包的数据目录是通到 `X:\WpSystem` 的联接，在那里 `File.Replace` 合并权限会报「参数错误」，所以 `SettingsStore.Save` 替换时忽略元数据错误。单实例互斥体按 `%APPDATA%\MyDesktop` 命名（`--data` 时按指定目录），两个版本互相认得。两个版本不能同时装：启动时（占互斥体之前）发现免费版的卸载项就提示卸载，经资源管理器打开它的卸载程序，本次不启动（`StoreEdition.EnsureFreeEditionRemoved`）。
 - 开机自启（`AutoStart`，Max 2026-12-06 实测后定为方案 B）：和免费版一样用计划任务跳板，任务名 `MyDesktop 赞助版开机启动（用户名）`（不能以免费版卸载时按前缀删除的「MyDesktop 开机启动」开头），经应用别名 `%LOCALAPPDATA%\Microsoft\WindowsApps\MyDesktop.exe` 启动（安装目录带版本号，商店更新后会变），开关记在包的 LocalState（`autostart.txt`），记着开启、任务却没了时启动时重建。第一次运行怎么定（商店政策 10.2.8 要求改 Windows 设置让用户知情，Max 2026-12-06 定）：检测到免费版时先记下它开没开（计划任务启用，或 Run 项在且没被禁用；`AutoStart.RememberFreeEdition`），卸载免费版后照搬；没见过免费版的默认开启，欢迎语里说一句怎么关，已有配置不出欢迎语的改在通知区提示。实测开机后约 25 秒接管完成（登录后约 1 秒跳板就跑起来）。卸载商店版时任务会残留，之后每次登录悄悄失败（`0x80070002`，不弹窗）。
 - 备用方案 A：清单里的启动任务（`desktop:StartupTask`，`uap10:Parameters="--autostart"`），`Build-StorePackage.ps1 -AutoStart StartupTask` 打的包才保留，程序发现包里声明了它就改用它，经 WinRT 的 StartupTask 开关（`Core/PackagedStartupTask`，按虚表直接调用，不引入 C#/WinRT 投影）。卸载干净，但资源管理器把它排在所有 Run 项之后启动（Shell-Core 事件 62408），实测约 50 秒才接管；用户在任务管理器里禁用后程序开不了（`DisabledByUser`）。上架审核不接受计划任务时改用它。
