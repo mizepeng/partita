@@ -87,6 +87,7 @@ internal partial class FilePreviewWindow
 		Header.MinHeight = Math.Ceiling(Math.Max(72, FontSize * 3.8));
 		WindowChrome.GetWindowChrome(this).CaptionHeight = Header.MinHeight;
 		PositionBackdrop();
+		UpdateNoticeLayout();
 		if (_reading is { } reading && _item != null && Article.IsVisible)
 		{
 			double position = Reader.VerticalOffset;

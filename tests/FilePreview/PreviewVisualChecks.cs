@@ -307,6 +307,54 @@ internal static partial class PreviewTests
 			encoder.Save(file);
 		}
 
+		void CheckNoticeText(string tag, bool longName = false)
+		{
+			window.UpdateLayout();
+			var viewport = Get<Grid>("Viewport");
+			var title = Get<TextBlock>("Message");
+			var details = Get<TextBlock>("Details");
+			Check(title.IsVisible && title.Text.Length != 0 && details.IsVisible && details.Text.Length != 0, tag + " notice text");
+			foreach (var line in new[] { details, title })
+			{
+				// TextBlock 自身的高度可能正常，父容器的布局裁剪仍会切掉最后一行。
+				var bounds = new Rect(line.RenderSize);
+				var visible = bounds;
+				for (Visual? layer = line; layer != null; layer = VisualTreeHelper.GetParent(layer) as Visual)
+				{
+					if (VisualTreeHelper.GetClip(layer) is { } clip)
+					{
+						var limit = layer == line ? clip.Bounds : layer.TransformToDescendant(line).TransformBounds(clip.Bounds);
+						visible.Intersect(limit);
+					}
+					if (layer == viewport)
+					{
+						visible.Intersect(viewport.TransformToDescendant(line).TransformBounds(new Rect(viewport.RenderSize)));
+						break;
+					}
+				}
+				var natural = new TextBlock
+				{
+					Text = line.Text, FontFamily = line.FontFamily, FontWeight = line.FontWeight, FontSize = line.FontSize,
+					FontStyle = line.FontStyle, FontStretch = line.FontStretch,
+				};
+				TextOptions.SetTextFormattingMode(natural, TextOptions.GetTextFormattingMode(line));
+				VisualTreeHelper.SetRootDpi(natural, VisualTreeHelper.GetDpi(line));
+				natural.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+				File.AppendAllText(report, $"{tag} {line.Name} viewport={viewport.ActualHeight:F1} height={bounds.Height:F1} "
+						+ $"visible={visible.Height:F1} line={natural.DesiredSize.Height:F1} dpi={VisualTreeHelper.GetDpi(line).DpiScaleY:F2}\n");
+				Check(!visible.IsEmpty && visible.Height + 0.5 >= bounds.Height && visible.Height + 1 >= natural.DesiredSize.Height,
+						tag + " clipped " + line.Name);
+				if (line == details || !longName)
+				{
+					natural.TextWrapping = TextWrapping.Wrap;
+					natural.Measure(new Size(bounds.Width, double.PositiveInfinity));
+					Check(visible.Height + 1 >= natural.DesiredSize.Height && visible.Width + 1 >= natural.DesiredSize.Width, tag + " incomplete " + line.Name);
+				}
+			}
+			Check(title.TranslatePoint(new Point(0, title.ActualHeight), viewport).Y <= details.TranslatePoint(new Point(), viewport).Y,
+					tag + " notice text overlap");
+		}
+
 		async Task Thumbnails(int count)
 		{
 			var list = Get<ListBox>("Sections");
@@ -364,6 +412,7 @@ internal static partial class PreviewTests
 			Click("Mute");
 			Check(Math.Abs(player.Volume - .68) < .01 && player.IsMuted, "mp3 restore, keep test inaudible");
 			Snapshot("sample-mp3");
+			CheckNoticeText("sample-mp3");
 			Check(play.IsEnabled && seek.IsEnabled && Get<TextBlock>("Message").Text.Length != 0, "MP3 controls and title");
 			var playback = (IInvokeProvider)new ButtonAutomationPeer(play).GetPattern(PatternInterface.Invoke)!;
 			playback.Invoke();
@@ -383,7 +432,53 @@ internal static partial class PreviewTests
 			await Task.Delay(120);
 			Check(Get<Slider>("Seek").ActualWidth > 45 && volume.ActualWidth >= 50, "narrow playback toolbar");
 			Snapshot("narrow-audio");
+			CheckNoticeText("narrow-audio");
+			string longAudio = Local("海边录音 🎵 · Recording 0123456789 — Coastal evening, 2026 — 海边的晚风和来往的船只 — Acoustic field recording.mp3");
+			File.Copy(Directory.EnumerateFiles(audioSamples, "*.mp3").Single(), longAudio);
+			await Open(longAudio);
+			var message = Get<TextBlock>("Message");
+			string fullTitle = message.Text;
+			Check(fullTitle.StartsWith("海边录音") && fullTitle.Contains("Acoustic"), "actual long audio name");
+			window.Width = 380;
+			window.Height = 282;
+			await Task.Delay(120);
+			Snapshot("minimum-audio");
+			CheckNoticeText("minimum-audio", true);
+			Check(message.TextTrimming == TextTrimming.CharacterEllipsis && Equals(message.ToolTip, fullTitle), "long audio name still available");
+			var originalFont = settings.DesktopFontSize;
+			settings.DesktopFontSize = 20;
+			controller.RefreshAppearance();
+			await Task.Delay(120);
+			Snapshot("large-font-audio");
+			CheckNoticeText("large-font-audio", true);
+			window.Width = 390;
+			window.Height = 340;
+			await Task.Delay(120);
+			Snapshot("long-audio");
+			CheckNoticeText("long-audio", true);
+			settings.DesktopFontSize = originalFont;
+			controller.RefreshAppearance();
+			window.Height = 600;
+			await Task.Delay(120);
+			Snapshot("tall-audio");
+			CheckNoticeText("tall-audio");
+			Check(message.TextWrapping == TextWrapping.Wrap && message.ActualHeight > 2 * message.FontSize, "tall audio shows wrapped name");
 		}
+		var normalFont = settings.DesktopFontSize;
+		settings.DesktopFontSize = 20;
+		await Open(Local("bad.png"));
+		window.Width = 380;
+		window.Height = 282;
+		await Task.Delay(120);
+		Snapshot("bad-small");
+		Check(Get<TextBlock>("Message").Text == L.FilePreviewMessage(PreviewStatus.Invalid), "damaged file notice");
+		CheckNoticeText("bad-small");
+		window.Width = 660;
+		window.Height = 360;
+		await Task.Delay(120);
+		Snapshot("bad-normal");
+		CheckNoticeText("bad-normal");
+		settings.DesktopFontSize = normalFont;
 		await Open(Local("guide.md"));
 		var sections = Get<ListBox>("Sections");
 		Check(sections.Items.Count == 3 && sections.IsVisible, "Markdown outline");
