@@ -1,0 +1,673 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using MyDesktop.Core;
+using MyDesktop.Models;
+using MyDesktop.Services;
+using MyDesktop.Native;
+using static MyDesktop.Native.NativeMethods;
+
+namespace MyDesktop.Views;
+
+internal partial class FilePreviewWindow : Window
+{
+	readonly PreviewWorkerClient _worker = new();
+	readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(200) };
+	readonly bool _showHidden;
+	CancellationTokenSource? _request;
+	long _generation;
+	bool _closed;
+	FenceItem? _item;
+	Func<FenceItem, bool>? _valid;
+	DateTime _modified;
+	long _size;
+	int _page;
+	int _pages;
+	double _zoom = 1;
+	Point? _drag;
+	MediaElement? _media;
+	bool _playing;
+	bool _updatingTime;
+	double _lastVolume = 50;
+
+	public event Action<int>? Navigate;
+	public event Action? OpenCurrent;
+	public event Action<bool>? Dismiss;
+
+	public FilePreviewWindow(AppSettings settings, Window owner, FenceManager? manager)
+	{
+		_settings = settings;
+		_zone = (owner as FenceWindow)?.Model;
+		_manager = manager;
+		_showHidden = settings.ShowHiddenFiles;
+		InitializeComponent();
+		ApplyAppearance();
+		LocationChanged += (_, _) => PositionBackdrop();
+		IsVisibleChanged += (_, _) => PositionBackdrop();
+		StateChanged += (_, _) => PositionBackdrop();
+		Activated += (_, _) => PositionBackdrop();
+		PreviewMouseLeftButtonDown += (_, e) => GlassClick(e.GetPosition(this));
+		MouseMove += (_, e) => UpdateGlassPointer(e.GetPosition(this));
+		MouseLeave += (_, _) => UpdateGlassPointer(null);
+		ToggleSide.Click += (_, _) =>
+		{
+			_sideWanted = !_sideWanted;
+			UpdateSidebar();
+		};
+		Entries.AddHandler(Mouse.MouseUpEvent, new MouseButtonEventHandler(EntryClick), true);
+		SortName.Click += (_, _) => SortEntries(false);
+		SortSize.Click += (_, _) => SortEntries(true);
+		Formatted.Click += (_, _) => SwitchRaw(false);
+		SourceMode.Click += (_, _) => SwitchRaw(true);
+		Previous.Click += (_, _) => Navigate?.Invoke(-1);
+		Next.Click += (_, _) => Navigate?.Invoke(1);
+		Launch.Click += (_, _) => OpenCurrent?.Invoke();
+		ClosePreview.Click += (_, _) => Dismiss?.Invoke(true);
+		BackPage.Click += (_, _) => TurnPage(-1);
+		ForwardPage.Click += (_, _) => TurnPage(1);
+		ZoomIn.Click += (_, _) => ChangeZoom(1.25);
+		ZoomOut.Click += (_, _) => ChangeZoom(0.8);
+		Fit.Click += (_, _) => FitImage();
+		CanvasArea.PreviewMouseWheel += Wheel;
+		CanvasArea.PreviewMouseLeftButtonDown += StartPan;
+		CanvasArea.PreviewMouseLeftButtonUp += (_, _) => EndPan();
+		CanvasArea.LostMouseCapture += (_, _) => _drag = null;
+		CanvasArea.MouseMove += Pan;
+		Mute.Click += (_, _) => Volume.Value = Volume.Value > 0 ? 0 : _lastVolume;
+		Volume.ValueChanged += (_, _) => UpdateVolume();
+		Play.Click += (_, _) => SetPlaying(!_playing);
+		Seek.ValueChanged += (_, _) =>
+		{
+			if (!_updatingTime && _media != null)
+			{
+				_media.Position = TimeSpan.FromSeconds(Seek.Value);
+			}
+		};
+		_timer.Tick += Tick;
+		SizeChanged += (_, _) =>
+		{
+			UpdateLayoutMode();
+			PositionBackdrop();
+			UpdateScale();
+		};
+		ContentArea.SizeChanged += (_, _) => UpdateClip();
+		Viewport.SizeChanged += (_, _) => UpdateScale();
+		DpiChanged += (_, e) =>
+		{
+			// Image 换图也会冒泡 DPI 事件，只有实际窗口跨屏时才重新请求像素。
+			if (ReferenceEquals(e.OriginalSource, this) && !e.OldDpi.Equals(e.NewDpi) && Picture.Source != null && !_closed)
+			{
+				Dispatcher.BeginInvoke(() =>
+				{
+					if (!_closed && Picture.Source != null)
+					{
+						LoadCurrent(paging: true);
+					}
+				});
+			}
+		};
+		Loaded += (_, _) =>
+		{
+			if (_closed)
+			{
+				return;
+			}
+			ContentArea.Focus();
+			LoadCurrent();
+			_timer.Start();
+		};
+		Deactivated += (_, _) => Dispatcher.BeginInvoke(() =>
+		{
+			if (!_closed && !IsActive)
+			{
+				StopCapture();
+				Dismiss?.Invoke(false);
+			}
+		});
+	}
+
+	protected override void OnSourceInitialized(EventArgs e)
+	{
+		base.OnSourceInitialized(e);
+		ApplyAppearance();
+	}
+
+	public void ShowAt(IntPtr source)
+	{
+		var rect = GetWindowRect(source);
+		var (work, scale) = GetMonitorWorkArea(MonitorFromRect(ref rect, MONITOR_DEFAULTTONEAREST));
+		var handle = new WindowInteropHelper(this).EnsureHandle();
+		int width = (int)Math.Min(820 * scale, work.Width * 0.9);
+		int height = (int)Math.Min(560 * scale, work.Height * 0.9);
+		SetWindowPos(handle, IntPtr.Zero, work.Left + (work.Width - width) / 2, work.Top + (work.Height - height) / 2,
+				width, height, SWP_NOACTIVATE | SWP_NOZORDER);
+		// 跨屏时 WPF 首次收到 DPI 改变会自行缩放窗口，第二次修正物理边界。
+		SetWindowPos(handle, IntPtr.Zero, work.Left + (work.Width - width) / 2, work.Top + (work.Height - height) / 2,
+				width, height, SWP_NOACTIVATE | SWP_NOZORDER);
+		Show();
+		if (!IsActive && !Activate())
+		{
+			Dispatcher.BeginInvoke(() =>
+			{
+				if (!IsActive && !_closed)
+				{
+					Dismiss?.Invoke(false);
+				}
+			});
+		}
+	}
+
+	public void Display(FenceItem item, int index, int total, Func<FenceItem, bool> valid)
+	{
+		_item = item;
+		_valid = valid;
+		_modified = item.Modified;
+		_size = item.Size;
+		_page = _pages = 0;
+		FileTitle.Text = item.FileName;
+		KindGlyph.Text = Glyph(item.IsFolder ? PreviewKind.Folder : PreviewKind.Information);
+		Counter.Text = $"{index + 1}  /  {total}";
+		Previous.IsEnabled = index > 0;
+		Next.IsEnabled = index + 1 < total;
+		if (IsLoaded)
+		{
+			LoadCurrent();
+		}
+	}
+
+	void Tick(object? sender, EventArgs args)
+	{
+		if (_item == null || _valid?.Invoke(_item) != true)
+		{
+			Dismiss?.Invoke(false);
+			return;
+		}
+		if (_appliedSource != null)
+		{
+			SyncCapture();
+		}
+		if (_modified != _item.Modified || _size != _item.Size)
+		{
+			_modified = _item.Modified;
+			_size = _item.Size;
+			_page = _pages = 0;
+			LoadCurrent();
+		}
+		if (_media is { NaturalDuration.HasTimeSpan: true } media)
+		{
+			// 部分 MP3 在暂停加载时已经有音轨和时长，但没有及时触发 MediaOpened。
+			if (!Play.IsEnabled && (media.HasAudio || media.HasVideo))
+			{
+				MediaReady(media);
+			}
+			Seek.IsEnabled = Play.IsEnabled && media.NaturalDuration.TimeSpan > TimeSpan.Zero;
+			_updatingTime = true;
+			Seek.Maximum = media.NaturalDuration.TimeSpan.TotalSeconds;
+			if (!Seek.IsMouseCaptureWithin)
+			{
+				Seek.Value = media.Position.TotalSeconds;
+			}
+			Time.Text = media.NaturalDuration.TimeSpan.TotalHours >= 1
+					? $"{media.Position:hh\\:mm\\:ss} / {media.NaturalDuration.TimeSpan:hh\\:mm\\:ss}"
+					: $"{media.Position:mm\\:ss} / {media.NaturalDuration.TimeSpan:mm\\:ss}";
+			_updatingTime = false;
+		}
+	}
+
+	static string Join(params string?[] parts) => string.Join("    ·    ", parts.Where(s => !string.IsNullOrWhiteSpace(s)));
+
+	void LoadCurrent(bool paging = false)
+	{
+		if (_item == null || _closed)
+		{
+			return;
+		}
+		_request?.Cancel();
+		_request?.Dispose();
+		_request = new CancellationTokenSource();
+		if (!paging)
+		{
+			ResetNavigation();
+			_rawMode = false;
+			ClearContent();
+		}
+		_renderingPage = true;
+		Status.Text = Join(_item.SizeText, _item.ModifiedText);
+		Launch.IsEnabled = false;
+		double scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
+		int edge = Math.Clamp((int)(Math.Max(ActualWidth, ActualHeight) * scale * 1.5), 800, PreviewProtocol.MaxEdge);
+		var request = new PreviewRequest(++_generation, _item.FullPath, _showHidden, edge, _page);
+		_ = ReadAsync(request, _request.Token);
+	}
+
+	async Task ReadAsync(PreviewRequest request, CancellationToken token)
+	{
+		try
+		{
+			// 连续方向键只提交最后停留的一项。
+			if (request.Id > 1)
+			{
+				await Task.Delay(55, token);
+			}
+			var task = _worker.ReadAsync(request, token);
+			if (await Task.WhenAny(task, Task.Delay(150, token)) != task && !token.IsCancellationRequested)
+			{
+				ShowNotice(L.FilePreviewLoading);
+			}
+			var result = await task;
+			token.ThrowIfCancellationRequested();
+			BitmapSource? image = null;
+			if (result.Pixels is { } pixels)
+			{
+				image = await Task.Run(() =>
+				{
+					var bitmap = BitmapSource.Create(result.Width, result.Height, 96, 96, PixelFormats.Pbgra32, null, pixels, result.Width * 4);
+					bitmap.Freeze();
+					return bitmap;
+				}, token);
+				result.Pixels = null;
+			}
+			if (token.IsCancellationRequested || _closed || request.Id != _generation || _item == null || _valid?.Invoke(_item) != true)
+			{
+				return;
+			}
+			Notice.Visibility = Visibility.Collapsed;
+			Message.Text = "";
+			Launch.IsEnabled = true;
+			if (result.Kind == PreviewKind.Information)
+			{
+				ResetNavigation();
+				ClearContent();
+			}
+			_kind = result.Kind;
+			ShowResult(_item, result, image);
+			UpdateLayoutMode();
+		}
+		catch (OperationCanceledException) when (token.IsCancellationRequested)
+		{
+		}
+		catch (Exception ex)
+		{
+			if (!token.IsCancellationRequested && !_closed)
+			{
+				Log.Warn($"文件预览显示失败：{ex.GetType().Name}");
+				ShowNotice(L.FilePreviewMessage(PreviewStatus.Invalid));
+			}
+		}
+		finally
+		{
+			if (!token.IsCancellationRequested && request.Id == _generation)
+			{
+				_renderingPage = false;
+				RequestTiles();
+			}
+		}
+	}
+
+	void ShowResult(FenceItem item, PreviewResult result, BitmapSource? image)
+	{
+		string note = L.FilePreviewMessage(result.Status);
+		KindGlyph.Text = Glyph(result.Kind);
+		Viewport.SetResourceReference(BackgroundProperty, result.Kind == PreviewKind.Pdf ? "PageDesk" : "Stage");
+		Status.Text = Join(item.IsFolder ? L.FilePreviewFolder : Path.GetExtension(item.FileName).TrimStart('.').ToUpperInvariant(), item.SizeText, note);
+		switch (result.Kind)
+		{
+			case PreviewKind.Pdf:
+			case PreviewKind.Slides:
+			case PreviewKind.Image:
+				Picture.Source = image;
+				CanvasArea.Visibility = Tools.Visibility = Zoom.Visibility = Visibility.Visible;
+				if (result.Kind is PreviewKind.Pdf or PreviewKind.Slides)
+				{
+					ShowPages(item, result);
+				}
+				else
+				{
+					Status.Text = Join($"{result.SourceWidth} × {result.SourceHeight}", item.SizeText,
+							result.Status == PreviewStatus.Partial ? L.FilePreviewFrame : null,
+							result.SourceWidth > result.Width || result.SourceHeight > result.Height ? L.FilePreviewReduced : null);
+				}
+				FitImage();
+				break;
+			case PreviewKind.Archive:
+			case PreviewKind.Folder:
+				var rows = result.Entries ?? [];
+				ShowEntries(rows);
+				Status.Text = Join(L.FilePreviewCount(Entries.Items.Count), note);
+				break;
+			case PreviewKind.Document:
+			case PreviewKind.Spreadsheet:
+			case PreviewKind.Text:
+				_pictures = image;
+				ShowReading(item, result);
+				break;
+			case PreviewKind.Audio:
+			case PreviewKind.Video:
+				ShowMedia(item, result.Kind == PreviewKind.Audio);
+				break;
+			case PreviewKind.Information:
+				ShowNotice(note, Join(item.TypeName, item.SizeText, item.ModifiedText));
+				break;
+		}
+	}
+
+	void ShowNotice(string message, string details = "", string mark = "\uE8A5")
+	{
+		Mark.Text = mark;
+		Message.Text = message;
+		Details.Text = details;
+		Notice.Visibility = Visibility.Visible;
+	}
+
+	// 音频和视频共用当前预览窗口的音量，绝不改系统音量。
+	void UpdateVolume()
+	{
+		double value = Volume.Value;
+		if (value > 0)
+		{
+			_lastVolume = value;
+		}
+		Mute.Content = value switch { 0 => "\uE74F", < 34 => "\uE993", < 67 => "\uE994", _ => "\uE995" };
+		Mute.ToolTip = value == 0 ? L.FilePreviewUnmute : L.FilePreviewMute;
+		Volume.ToolTip = $"{L.FilePreviewVolume} {value:0}%";
+		if (_media != null)
+		{
+			_media.Volume = value / 100;
+		}
+	}
+
+	void ShowMedia(FenceItem item, bool audio)
+	{
+		if (Environment.IsPrivilegedProcess)
+		{
+			ShowNotice(L.FilePreviewElevated);
+			return;
+		}
+		// 仅在工作进程验证本地媒体文件头后创建播放器，不加载播放列表或链接。
+		var media = new MediaElement
+		{
+			LoadedBehavior = MediaState.Manual, UnloadedBehavior = MediaState.Close, ScrubbingEnabled = !audio, Stretch = Stretch.Uniform,
+		};
+		_media = media;
+		UpdateVolume();
+		media.MediaFailed += (_, _) =>
+		{
+			if (_media == media)
+			{
+				StopMedia();
+				ShowNotice(L.FilePreviewNoMedia);
+			}
+		};
+		media.MediaEnded += (_, _) =>
+		{
+			if (_media == media)
+			{
+				SetPlaying(false);
+				media.Position = TimeSpan.Zero;
+			}
+		};
+		media.MediaOpened += (_, _) => MediaReady(media);
+		Play.IsEnabled = Seek.IsEnabled = false;
+		PlayerHost.Children.Add(media);
+		Play.ToolTip = L.FilePreviewPlay;
+		Play.Content = "\uE768";
+		Playback.Visibility = Tools.Visibility = Visibility.Visible;
+		if (audio)
+		{
+			ShowNotice(item.DisplayName, item.SizeText, "\uE8D6");
+		}
+		media.Source = new Uri(item.FullPath, UriKind.Absolute);
+		media.Pause();
+	}
+
+	void MediaReady(MediaElement media)
+	{
+		if (_media != media || _item == null)
+		{
+			return;
+		}
+		Play.IsEnabled = true;
+		Seek.IsEnabled = media.NaturalDuration.HasTimeSpan && media.NaturalDuration.TimeSpan > TimeSpan.Zero;
+		if (_kind == PreviewKind.Video && !media.HasVideo)
+		{
+			ShowNotice(_item.DisplayName, _item.SizeText, "\uE8D6");
+		}
+	}
+
+	void SetPlaying(bool value)
+	{
+		if (_media == null)
+		{
+			return;
+		}
+		if (value)
+		{
+			_media.Play();
+		}
+		else
+		{
+			_media.Pause();
+		}
+		_playing = value;
+		Play.ToolTip = value ? L.FilePreviewPause : L.FilePreviewPlay;
+		Play.Content = value ? "\uE769" : "\uE768";
+	}
+
+	void StopMedia()
+	{
+		if (_media is { } media)
+		{
+			_media = null;
+			_playing = false;
+			media.Close();
+			PlayerHost.Children.Clear();
+			Playback.Visibility = Tools.Visibility = Visibility.Collapsed;
+			Seek.Value = 0;
+			Time.Text = "";
+		}
+	}
+
+	void ClearContent()
+	{
+		StopMedia();
+		EndPan();
+		Tools.Visibility = Zoom.Visibility = Pages.Visibility = TextModes.Visibility = CanvasArea.Visibility = Reader.Visibility = Notice.Visibility = Visibility.Collapsed;
+		_entries = [];
+		Sorting.Visibility = Visibility.Collapsed;
+		Entries.ItemsSource = null;
+		Entries.Visibility = Visibility.Collapsed;
+		Table.ItemsSource = null;
+		Table.Columns.Clear();
+		Table.Visibility = Visibility.Collapsed;
+		Article.Children.Clear();
+		LineNumbers.Text = "";
+		_reading = null;
+		_pictures = null;
+		Picture.Source = null;
+		Body.Text = Mark.Text = Details.Text = Message.Text = PageLabel.Text = "";
+	}
+
+	void TurnPage(int step)
+	{
+		if (step != 0 && _page + step >= 0 && _page + step < _pages)
+		{
+			_page += step;
+			SelectSection(_page - _sideStart);
+			LoadCurrent(paging: true);
+		}
+	}
+
+	void UpdateScale()
+	{
+		if (Picture.Source is not BitmapSource image || Viewport.ActualWidth < 1)
+		{
+			return;
+		}
+		double limit = 1 / VisualTreeHelper.GetDpi(this).DpiScaleX;
+		double fit = Math.Min((Viewport.ActualWidth - 16) / image.PixelWidth, (Viewport.ActualHeight - 16) / image.PixelHeight);
+		double factor = Math.Max(0.001, Math.Min(limit, fit)) * _zoom;
+		Picture.Width = Math.Max(1, image.PixelWidth * factor);
+		Picture.Height = Math.Max(1, image.PixelHeight * factor);
+		Scale.Text = $"{_zoom:P0}";
+		UpdateZoomButtons();
+	}
+
+	void UpdateZoomButtons()
+	{
+		ZoomIn.IsEnabled = _zoom < 8;
+		ZoomOut.IsEnabled = _zoom > 0.25;
+		Fit.SetResourceReference(BackgroundProperty, Math.Abs(_zoom - 1) < 0.001 ? "Selection" : "Group");
+	}
+
+	void FitImage()
+	{
+		_zoom = 1;
+		UpdateScale();
+		CanvasArea.ScrollToHome();
+	}
+
+	void ChangeZoom(double factor, Point? anchor = null)
+	{
+		if (Picture.Source == null)
+		{
+			return;
+		}
+		var point = anchor ?? new Point(CanvasArea.ActualWidth / 2, CanvasArea.ActualHeight / 2);
+		var local = CanvasArea.TranslatePoint(point, Picture);
+		double before = _zoom;
+		_zoom = Math.Clamp(_zoom * factor, 0.25, 8);
+		UpdateScale();
+		CanvasArea.ScrollToHorizontalOffset(Math.Max(0, local.X * _zoom / before - point.X));
+		CanvasArea.ScrollToVerticalOffset(Math.Max(0, local.Y * _zoom / before - point.Y));
+	}
+
+	void Wheel(object sender, MouseWheelEventArgs e)
+	{
+		ChangeZoom(e.Delta > 0 ? 1.15 : 1 / 1.15, e.GetPosition(CanvasArea));
+		e.Handled = true;
+	}
+
+	void StartPan(object sender, MouseButtonEventArgs e)
+	{
+		if (e.OriginalSource != Picture)
+		{
+			return;
+		}
+		if (e.ClickCount == 2)
+		{
+			FitImage();
+			return;
+		}
+		_drag = e.GetPosition(CanvasArea);
+		CanvasArea.CaptureMouse();
+		CanvasArea.Cursor = Cursors.Hand;
+	}
+
+	void Pan(object sender, MouseEventArgs e)
+	{
+		if (_drag is not Point origin)
+		{
+			return;
+		}
+		var current = e.GetPosition(CanvasArea);
+		CanvasArea.ScrollToHorizontalOffset(CanvasArea.HorizontalOffset + origin.X - current.X);
+		CanvasArea.ScrollToVerticalOffset(CanvasArea.VerticalOffset + origin.Y - current.Y);
+		_drag = current;
+	}
+
+	void EndPan()
+	{
+		_drag = null;
+		CanvasArea.ReleaseMouseCapture();
+		CanvasArea.Cursor = null;
+	}
+
+	protected override void OnPreviewKeyDown(KeyEventArgs e)
+	{
+		base.OnPreviewKeyDown(e);
+		if (Keyboard.Modifiers != ModifierKeys.None)
+		{
+			return;
+		}
+		if (Table.IsVisible && Table.IsKeyboardFocusWithin && e.Key is not (Key.Escape or Key.Space))
+		{
+			return;
+		}
+		e.Handled = true;
+		if (Entries.IsVisible && e.Key == Key.Enter && Entries.SelectedItem is Listing entry)
+		{
+			if (!e.IsRepeat)
+			{
+				ToggleEntry(entry);
+			}
+			return;
+		}
+		if (Entries.IsVisible && e.Key is Key.Up or Key.Down or Key.PageUp or Key.PageDown or Key.Home or Key.End)
+		{
+			var index = Entries.SelectedIndex;
+			int destination = e.Key switch
+			{
+				Key.Up => index - 1, Key.Down => index + 1, Key.PageUp => index - 8, Key.PageDown => index + 8,
+				Key.Home => 0, _ => Entries.Items.Count - 1,
+			};
+			Entries.SelectedIndex = Math.Clamp(destination, 0, Entries.Items.Count - 1);
+			Entries.ScrollIntoView(Entries.SelectedItem);
+			return;
+		}
+		switch (e.Key)
+		{
+			case Key.Escape:
+			case Key.Space:
+				if (!e.IsRepeat)
+				{
+					Dismiss?.Invoke(true);
+				}
+				break;
+			case Key.Left:
+			case Key.Right:
+				Navigate?.Invoke(e.Key == Key.Left ? -1 : 1);
+				break;
+			case Key.PageDown when _pages > 0:
+			case Key.PageUp when _pages > 0:
+				TurnPage(e.Key == Key.PageUp ? -1 : 1);
+				break;
+			case Key.Up or Key.Down when _pages > 0 && CanvasArea.ScrollableHeight < 1:
+				TurnPage(e.Key == Key.Up ? -1 : 1);
+				break;
+			case Key.Home or Key.End when _pages > 0:
+				TurnPage((e.Key == Key.Home ? 0 : _pages - 1) - _page);
+				break;
+			case Key.Up when CanvasArea.IsVisible: CanvasArea.LineUp(); break;
+			case Key.Down when CanvasArea.IsVisible: CanvasArea.LineDown(); break;
+			case Key.Up: Reader.LineUp(); break;
+			case Key.Down: Reader.LineDown(); break;
+			case Key.PageUp: Reader.PageUp(); break;
+			case Key.PageDown: Reader.PageDown(); break;
+			case Key.Home: Reader.ScrollToHome(); break;
+			case Key.End: Reader.ScrollToEnd(); break;
+			case Key.Add or Key.OemPlus: ChangeZoom(1.25); break;
+			case Key.Subtract or Key.OemMinus: ChangeZoom(0.8); break;
+			default: e.Handled = false; break;
+		}
+	}
+
+	protected override void OnClosed(EventArgs e)
+	{
+		_closed = true;
+		ReleaseBackdrop();
+		_timer.Stop();
+		_request?.Cancel();
+		_request?.Dispose();
+		ResetNavigation();
+		_worker.Dispose();
+		ClearContent();
+		FileTitle.Text = Counter.Text = Status.Text = KindGlyph.Text = "";
+		_item = null;
+		_valid = null;
+		base.OnClosed(e);
+	}
+}

@@ -10,12 +10,14 @@ namespace MyDesktop.Views;
 /// </summary>
 internal abstract class NativeBackdrop : IDisposable
 {
+	const int UserData = -21;
 	const string ClassName = "MyDesktopAcrylicBackdrop";
 	// 窗口过程要一直被引用，免得被回收
 	static readonly WindowProc Proc = WindowProcedure;
 	static bool _registered;
 
 	readonly IntPtr _hwnd;
+	readonly IntPtr _previewAnchor;
 	byte _alpha = 255;
 	// 正在预热（见 WarmUpAsync）
 	bool _warming;
@@ -23,7 +25,7 @@ internal abstract class NativeBackdrop : IDisposable
 	// 由 DirectComposition 提供全部像素时，避免下方另有一块不透明的 GDI 重定向位图。
 	const uint NoRedirectionBitmap = 0x00200000;
 
-	protected NativeBackdrop(bool composition = false)
+	protected NativeBackdrop(bool composition = false, nint preview = 0)
 	{
 		var instance = GetModuleHandle(null);
 		if (!_registered)
@@ -43,7 +45,16 @@ internal abstract class NativeBackdrop : IDisposable
 		{
 			throw new InvalidOperationException($"创建分区背景窗口失败（错误码 {Marshal.GetLastWin32Error()}）");
 		}
-		DesktopHost.Backdrops.Add(_hwnd);
+		if (preview == 0)
+		{
+			DesktopHost.Backdrops.Add(_hwnd);
+		}
+		else
+		{
+			// 预览背景只跟随本进程的上一层预览 HWND，不参与分区升降和显示桌面重排。
+			_previewAnchor = preview;
+			SetWindowLongPtr(_hwnd, UserData, preview);
+		}
 		SetLayeredWindowAttributes(_hwnd, 0, _alpha, LWA_ALPHA);
 		// DWM 给圆角窗口画的那圈边框去掉，边框由分区自己画
 		int border = DWMWA_COLOR_NONE;
@@ -54,7 +65,20 @@ internal abstract class NativeBackdrop : IDisposable
 	{
 		if (msg == WM_WINDOWPOSCHANGING)
 		{
-			DesktopHost.KeepBackdropAboveFloor(hwnd, lParam);
+			var preview = GetWindowLongPtr(hwnd, UserData);
+			if (preview == 0)
+			{
+				DesktopHost.KeepBackdropAboveFloor(hwnd, lParam);
+			}
+			else
+			{
+				var pos = Marshal.PtrToStructure<WINDOWPOS>(lParam);
+				if ((pos.flags & SWP_NOZORDER) == 0)
+				{
+					pos.hwndInsertAfter = preview;
+					Marshal.StructureToPtr(pos, lParam, false);
+				}
+			}
 		}
 		return DefWindowProc(hwnd, msg, wParam, lParam);
 	}
@@ -73,7 +97,10 @@ internal abstract class NativeBackdrop : IDisposable
 		}
 		// 调整层级的过程中（比如这一批正把亚克力窗口和分区一起摆好），分区收到 WM_WINDOWPOSCHANGED 就会来这里：只改位置，
 		// 否则它会按那一批的要求再插一次，跑到刚摆好的分区上面
-		uint zOrder = DesktopHost.IsAdjustingZOrder ? SWP_NOZORDER : 0;
+		// 拖动预览时已贴在上一层下方的背景只需跟随坐标，避免每帧重复重排。
+		bool aligned = _previewAnchor != 0 && GetWindow(_hwnd, GW_HWNDPREV) == _previewAnchor
+				&& (GetWindowLongPtr(_hwnd, GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0;
+		uint zOrder = DesktopHost.IsAdjustingZOrder || aligned ? SWP_NOZORDER : 0;
 		SetWindowPos(_hwnd, HWND_TOP, rect.Left, rect.Top, rect.Width, rect.Height, SWP_NOACTIVATE | SWP_SHOWWINDOW | zOrder);
 	}
 

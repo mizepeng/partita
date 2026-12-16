@@ -18,5 +18,6 @@
 		<Compile Include="../../src/MyDesktop/Native/GlassDevice.cs" Link="GlassDevice.cs" />
 		<EmbeddedResource Include="../../src/MyDesktop/Assets/Shaders/LiquidGlass.vs" LogicalName="LiquidGlass.vs" />
 		<EmbeddedResource Include="../../src/MyDesktop/Assets/Shaders/LiquidGlass.ps" LogicalName="LiquidGlass.ps" />
+		<EmbeddedResource Include="../../src/MyDesktop/Assets/Shaders/Frosted.ps" LogicalName="Frosted.ps" />
 	</ItemGroup>
 </Project>

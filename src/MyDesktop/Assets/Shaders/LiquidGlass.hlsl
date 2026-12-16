@@ -256,6 +256,37 @@ float rectMask(float2 p, float4 area, float fade)
 	return smoothstep(-fade, fade, min(d.x, d.y)) * step(1, area.z - area.x);
 }
 
+// 与分区毛玻璃相同，先按用户半径缩小，再以六个低分辨率像素为高斯半径。
+// 所有采样都经过 readColor，不能从预览矩形、授权显示器或可见块以外读入颜色。
+float4 Frosted(float4 position : SV_Position) : SV_Target
+{
+	if (hasImage == 0)
+	{
+		return 0;
+	}
+	float2 p = position.xy * inverseRatio;
+	float2 halfSize = size * 0.5;
+	float corner = min(radius, min(halfSize.x, halfSize.y));
+	float2 q = abs(p - halfSize) - halfSize + corner;
+	float d = corner - length(max(q, 0)) - min(max(q.x, q.y), 0);
+	float alpha = saturate(d / max(inverseRatio.x, inverseRatio.y) + 0.5);
+	float3 sum = 0;
+	float total = 0;
+	[loop]
+	for (int y = -6; y <= 6; ++y)
+	{
+		[unroll]
+		for (int x = -6; x <= 6; ++x)
+		{
+			float2 delta = float2(x, y);
+			float weight = exp(-dot(delta, delta) / 8);
+			sum += weight * readColor((offset + p + delta * inverseRatio) * pixel);
+			total += weight;
+		}
+	}
+	return float4(sum * (alpha / total), alpha);
+}
+
 float4 Pixel(float4 position : SV_Position) : SV_Target
 {
 	float2 p = position.xy * inverseRatio;

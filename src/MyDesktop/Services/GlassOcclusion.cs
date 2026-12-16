@@ -7,7 +7,7 @@ namespace MyDesktop.Services;
 
 internal enum GlassFeedStatus
 {
-	Off, Starting, Running, Partial, Occluded, Checking, Unavailable, Stopped, Paused,
+	Off, Starting, Running, Partial, Occluded, Checking, Unavailable, Stopped, Paused, PreviewReady,
 }
 
 internal readonly record struct GlassCoverage(int Total, int Covered, int Unknown, int Waiting, int Partial = 0)
@@ -61,6 +61,7 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 	Dictionary<nint, Zone> _reuse = [];
 	readonly HashSet<nint> _visited = [];
 	readonly HashSet<nint> _tabs = [];
+	readonly HashSet<nint> _previewLayers = [];
 	readonly List<nint> _own = [];
 	readonly List<nint> _visible = [];
 	// 排除名单按句柄排序以保持稳定。分区叠放关系另外保留原始 Z 序。
@@ -128,6 +129,7 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 	{
 		_screen = new RECT(source.Left, source.Top, source.Left + source.Width, source.Top + source.Height);
 		_tabs.Clear();
+		_previewLayers.Clear();
 		_visible.Clear();
 		_fronts.Clear();
 		_positions.Clear();
@@ -153,6 +155,12 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 			if (f.TabWindows != null)
 			{
 				_tabs.UnionWith(f.TabWindows);
+			}
+			if (f.PreviewBase != 0)
+			{
+				_previewLayers.Add(f.Fence);
+				_previewLayers.Add(f.Backdrop);
+				_previewLayers.Add(f.PreviewBase);
 			}
 			var zone = _reuse.GetValueOrDefault(f.Fence);
 			if (zone == null)
@@ -196,6 +204,11 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 
 	internal void OwnWindow(nint hwnd, bool visible)
 	{
+		// 预览独立取景。位于它下方的格律分区和图标也是实际背景，不能连同预览一起排除。
+		if (_previewLayers.Count != 0 && (!visible || !_previewLayers.Contains(hwnd)))
+		{
+			return;
+		}
 		_own.Add(hwnd);
 		_visible.Add(hwnd);
 		_positions[hwnd] = _visible.Count;
@@ -256,7 +269,8 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 		_visible.Sort();
 		_own.Sort();
 		_overlays.Sort();
-		_complete = valid && _visible.Count != 0;
+		// 三层必须同时可见且仍归当前进程所有。首次显示或重建期间宁可等下一帧，也不能捕获自身。
+		_complete = valid && _visible.Count != 0 && (_previewLayers.Count == 0 || _previewLayers.Count == 3 && _previewLayers.SetEquals(_visible));
 	}
 
 	static bool IsCloaked(nint hwnd) => DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out int value, sizeof(int)) == 0 && value != 0;
@@ -290,17 +304,17 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 					continue;
 				}
 				bool known = GetWindowThreadProcessId(hwnd, out uint pid) != 0;
-				if (known && pid == Environment.ProcessId && !IsContent(source, hwnd))
+				if (known && pid == Environment.ProcessId && (_previewLayers.Count == 0 ? !IsContent(source, hwnd) : _previewLayers.Contains(hwnd)))
 				{
 					bool anchor = _zones.ContainsKey(hwnd);
 					if (anchor)
 					{
 						remaining--;
 					}
-					OwnWindow(hwnd, !anchor || !IsCloaked(hwnd));
+					OwnWindow(hwnd, !anchor && _previewLayers.Count == 0 || !IsCloaked(hwnd));
 					continue;
 				}
-				if (remaining == 0 || !source.Monitor && hwnd == source.Handle || known && pid == explorer && GetClassName(hwnd) is "Progman" or "WorkerW")
+				if (remaining == 0 || known && pid == explorer && GetClassName(hwnd) is "Progman" or "WorkerW")
 				{
 					continue;
 				}
@@ -314,7 +328,7 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 				if (!gotRect && !gotFrame)
 				{
 					// 已消失或位于其他屏幕的窗口不影响本屏。仍可见但位置未知时尝试从会话排除。
-					if (IsWindow(hwnd) && IsWindowVisible(hwnd) && (!source.Monitor || MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) == source.Handle))
+					if (IsWindow(hwnd) && IsWindowVisible(hwnd) && MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) == source.Handle)
 					{
 						Obstacle(hwnd, pid, _screen, true, true);
 					}
@@ -473,6 +487,26 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 
 	public bool Allows(nint fence, long frameTime) =>
 			_zones.TryGetValue(fence, out var zone) && !zone.Held && frameTime >= zone.ResumeAfter && zone.Tiles.Visible.Length != 0;
+
+	// 提示窗显隐会让共享取景等待新版排除名单的首帧。短暂保留原地已显示的合成结果，不重新采样旧纹理。
+	// 只忽略指针和动效的进度。窗口、可见区域、几何或材质变化，或无法核实遮挡时立即回退。
+	internal bool CanKeepPresentation(GlassSource source, in GlassFrame previous, in GlassFrame next, long frameTime, long elapsedMs)
+	{
+		if (frameTime <= 0 || elapsedMs is < 0 or > 150 || previous.SuppressLive || next.SuppressLive || !Allows(next.Fence, frameTime))
+		{
+			return false;
+		}
+		// 已合成下层图标的分区还要核对叠放方向和每块交集，避免短暂留下已移开的内容。
+		if (previous.Overlay is { Layers: var layers } && !ReferenceEquals(layers, Layers(source, next.Fence, frameTime, layers)))
+		{
+			return false;
+		}
+		return previous == (next with
+		{
+			LiveAreas = Regions(next.Fence),
+			PointerX = previous.PointerX, PointerY = previous.PointerY, Hover = previous.Hover, Motion = previous.Motion,
+		});
+	}
 }
 
 /// <summary>

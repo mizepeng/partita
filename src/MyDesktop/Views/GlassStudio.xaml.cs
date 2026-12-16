@@ -321,34 +321,19 @@ internal partial class GlassStudio : Window
 		}
 	}
 
-	static string SourceName(GlassSource source, int index)
-	{
-		string detail = $"{source.Width} × {source.Height}  ({source.Left}, {source.Top})";
-		if (!source.Monitor)
-		{
-			try
-			{
-				using var process = Process.GetProcessById((int)source.Process);
-				string name = process.ProcessName;
-				detail = (name is "wallpaper32" or "wallpaper64" ? "Wallpaper Engine" : name) + " · " + detail;
-			}
-			catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
-			{
-				// 播放器可能已经退出，开始取景前会复核窗口和进程。
-			}
-			detail += $" · PID {source.Process}";
-		}
-		return (source.Embedded ? L.GlassEmbeddedName + " · " : "") + L.GlassSourceName(source.Monitor, index, detail);
-	}
+	static string SourceName(GlassSource source, int index) =>
+			L.GlassSourceName(index, $"{source.Width} × {source.Height}  ({source.Left}, {source.Top})");
 
 	void Scan(object sender, RoutedEventArgs e)
 	{
 		_sources = GlassLive.Choices();
-		int screens = 0, windows = 0;
-		Sources.ItemsSource = _sources.Select(s => SourceName(s, s.Monitor ? ++screens : ++windows)).ToArray();
-		var areas = _manager.Glass.VisibleAreas();
-		var suggested = _manager.Glass.Source ?? GlassLive.ScreenFor(_sources, areas) ?? GlassLive.WallpaperFor(_sources, areas);
-		Sources.SelectedIndex = suggested == null || _manager.Glass.CaptureFailure != null ? -1 : _sources.IndexOf(suggested.ForLookup());
+		Sources.ItemsSource = _sources.Select((source, index) => SourceName(source, index + 1)).ToArray();
+		var current = _manager.Glass.Source ?? GlassLive.ScreenFor(_sources, _manager.Glass.VisibleAreas());
+		Sources.SelectedIndex = current != null ? _sources.IndexOf(current.ForLookup()) : _sources.Count == 1 ? 0 : -1;
+		if (current != null)
+		{
+			HdrBox.IsChecked = current.Hdr;
+		}
 		StatusChanged();
 	}
 
@@ -357,13 +342,19 @@ internal partial class GlassStudio : Window
 		var source = _manager.Glass.Source;
 		bool pending = _manager.Glass.Pending;
 		AutoCapture.IsChecked = _manager.Settings.GlassAutoCapture;
-		LiveStatus.Text = _manager.GlassSuppressed ? L.GlassSystemOff : _manager.Glass.CaptureFailure is { } failure ? L.GlassProblem(failure)
+		LiveStatus.Text = _manager.GlassSuppressed ? L.GlassSystemOff
+				: pending ? L.GlassConsentPending
+				: _manager.Glass.CaptureFailure is { } failure ? L.GlassProblem(failure)
+				: _manager.Settings.UsesPreviewCapture() && source == null && _manager.Glass.Status == GlassFeedStatus.Unavailable ? L.GlassPreviewUnavailable
+				: _manager.Settings.UsesPreviewCapture() && source == null && _manager.Glass.VisibleAreas().Length == 0 ? L.GlassPreviewSource
 				: L.GlassCaptureStatus(_manager.Glass, _manager.Settings.GlassAutoCapture);
 		if (source != null)
 		{
-			LiveStatus.Text += Environment.NewLine + L.GlassSourceName(source.Monitor,
-					Math.Max(1, _sources.Where(s => s.Monitor == source.Monitor).ToList().FindIndex(s => s.Handle == source.Handle) + 1),
-					$"{source.Width} × {source.Height}  ({source.Left}, {source.Top})");
+			LiveStatus.Text += Environment.NewLine + SourceName(source, Math.Max(1, _sources.IndexOf(source.ForLookup()) + 1));
+			if (!source.Borderless && _manager.Settings.UsesPreviewCapture())
+			{
+				LiveStatus.Text += Environment.NewLine + L.GlassPreviewUnavailable;
+			}
 		}
 		StopButton.IsEnabled = pending || source != null || _manager.Settings.GlassAutoCapture;
 		StopTop.Visibility = StopButton.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
@@ -377,13 +368,6 @@ internal partial class GlassStudio : Window
 			return;
 		}
 		var source = _sources[Sources.SelectedIndex] with { Hdr = HdrBox.IsChecked == true };
-		if (source.Embedded)
-		{
-			var display = GlassLive.DisplayFor(source, _sources);
-			Sources.SelectedIndex = display == null ? -1 : _sources.IndexOf(display);
-			Note(L.GlassEmbedded);
-			return;
-		}
 		if (!_manager.GlassCapture.SelectManual(source))
 		{
 			Note(L.GlassUnavailable);

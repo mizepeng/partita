@@ -18,7 +18,7 @@ internal sealed class GlassBackdrop : NativeBackdrop
 	readonly Dispatcher _dispatcher = Dispatcher.CurrentDispatcher;
 	volatile bool _closed;
 
-	public GlassBackdrop(GlassRenderer renderer, Action fallback) : base(composition: true)
+	public GlassBackdrop(GlassRenderer renderer, Action fallback, nint preview = 0) : base(composition: true, preview: preview)
 	{
 		_renderer = renderer;
 		_fallback = fallback;
@@ -62,7 +62,8 @@ internal sealed class GlassBackdrop : NativeBackdrop
 	{
 		if (!_closed && frame.Width > 0 && frame.Height > 0)
 		{
-			DesktopHost.SetGlassFront(Handle, _renderer.Source is { Monitor: true } ? frame.Fence : 0, hiding: false);
+			// 文件预览自行管理前景、合成和系统背景三层，分区配对不能改写预览的层级。
+			DesktopHost.SetGlassFront(Handle, frame.PreviewBase == 0 && _renderer.Source is { Monitor: true } ? frame.Fence : 0, hiding: false);
 			_renderer.Submit(this, frame);
 		}
 	}

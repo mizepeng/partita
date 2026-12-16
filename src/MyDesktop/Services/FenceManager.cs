@@ -91,6 +91,8 @@ internal sealed class FenceManager
 	public FenceManager(AppSettings settings)
 	{
 		Settings = settings;
+		Preview = new PreviewController(this);
+		Glass.StatusChanged += Preview.SyncCapture;
 		GlassCapture = new GlassCaptureController(this);
 		_startedWithHardware = settings.HardwareAcceleration;
 		ShellIconLoader.ShowShortcutArrows = settings.ShowShortcutArrows;
@@ -136,6 +138,42 @@ internal sealed class FenceManager
 
 	public AppSettings Settings { get; }
 
+	public PreviewController Preview { get; }
+	volatile bool _hasPreviewSelection;
+
+	// 选择在 UI 线程变化时刷新，钩子只读取结果，不遍历窗口或查询文件。
+	public void RefreshPreviewSelection()
+	{
+		_hasPreviewSelection = !_peeking && ((!_iconsHidden && _takeover?.CanPreviewSelection == true)
+				|| (!_fencesHidden && _windows.Any(w => w.HasSelection && w.CanPreviewSelection)));
+	}
+
+	public bool ToggleFilePreview(FenceWindow? origin)
+	{
+		if (_peeking || Settings.PreviewTool == PreviewProvider.None)
+		{
+			return false;
+		}
+		if (Preview.ToggleOff())
+		{
+			return true;
+		}
+		if (origin == null && _takeover?.SelectedItems.Count > 0 && !_iconsHidden)
+		{
+			return Preview.Start(Settings, _takeover.PreviewSelection());
+		}
+		if (origin?.HasSelection != true)
+		{
+			var candidates = _windows.Where(w => w.HasSelection && w.CanPreviewSelection).Take(2).ToArray();
+			if (candidates.Length == 0 && !_iconsHidden)
+			{
+				return Preview.Start(Settings, _takeover?.PreviewSelection());
+			}
+			origin = candidates.Length == 1 ? candidates[0] : null;
+		}
+		return !_fencesHidden && Preview.Start(Settings, origin?.PreviewSelection());
+	}
+
 	public DesktopOrganizer Organizer { get; }
 
 	public Updater Updater { get; }
@@ -169,6 +207,7 @@ internal sealed class FenceManager
 		if (GlassSuppressed)
 		{
 			Glass.Stop();
+			Preview.StopCapture();
 		}
 		if (_windows.Any(w => (w.Model.Effect ?? Settings.DefaultEffect) == BackgroundEffect.LiquidGlass))
 		{
@@ -226,6 +265,8 @@ internal sealed class FenceManager
 		_tray.GlassEnvironmentChanged += () => _dispatcher.InvokeAsync(CheckGlassEnvironment, DispatcherPriority.Background);
 		_tray.SessionInterrupted += Glass.Stop;
 		_tray.DisplayChanged += Glass.Stop;
+		_tray.SessionInterrupted += Preview.StopCapture;
+		_tray.DisplayChanged += Preview.StopCapture;
 		_tray.DisplayChanged += () => _dispatcher.InvokeAsync(() =>
 		{
 			ApplyDisplayLayout();
@@ -540,6 +581,7 @@ internal sealed class FenceManager
 		_reorderHook = IntPtr.Zero;
 		_privacyForegroundHook = IntPtr.Zero;
 		// 先关设置窗口，它关闭时会写回未保存的规则修改
+		Preview.Close();
 		_settingsWindow?.Close();
 		EndPeek(false);
 		_peekBackdrop?.Dispose();
@@ -2022,6 +2064,10 @@ internal sealed class FenceManager
 
 	void SetHidden(bool iconsHidden, bool fencesHidden)
 	{
+		if (iconsHidden || fencesHidden)
+		{
+			Preview.Close();
+		}
 		// 先切换桌面图标（接管时淡入淡出图标层，否则直接显示/隐藏资源管理器的图标），再让分区淡入淡出，两者同时开始
 		if (_iconsHidden != iconsHidden)
 		{
@@ -2052,6 +2098,7 @@ internal sealed class FenceManager
 				}
 			}
 		}
+		RefreshPreviewSelection();
 		// 记下来，下次启动「和上次退出时一样」时恢复
 		HideTarget? last = (iconsHidden, fencesHidden) switch
 		{
@@ -2125,6 +2172,8 @@ internal sealed class FenceManager
 			ToggleHidden();
 		}
 		bool takeover = _takeover?.IsActive == true;
+		RefreshPreviewSelection();
+		Preview.SettingsChanged(Settings);
 		FilePreview.ConfigureHook(takeover ? Settings.PreviewTool : PreviewProvider.None, Settings.CustomPreviewPath);
 		if (!Settings.DoubleClickToHide && !Settings.DrawToCreate && !takeover)
 		{
@@ -2133,7 +2182,7 @@ internal sealed class FenceManager
 		}
 		if (_mouse == null)
 		{
-			_mouse = new DesktopMouseWatcher(_dispatcher, FilePreview.CanPreviewFromHook);
+			_mouse = new DesktopMouseWatcher(_dispatcher, () => _hasPreviewSelection && FilePreview.CanPreviewFromHook());
 			_mouse.DoubleClicked += ToggleHidden;
 			_mouse.BlankPressed += additive =>
 			{
@@ -2183,7 +2232,13 @@ internal sealed class FenceManager
 				_unliftTimer.Start();
 			};
 			_mouse.MenuDismissRequested += () => EndMenu();
-			_mouse.KeyIntercepted += (key, shift) => _takeover?.HandleKey(key, shift);
+			_mouse.KeyIntercepted += (key, shift) =>
+			{
+				if (key != DesktopKey.Preview || DesktopHost.IsDesktopSurface(GetForegroundWindow()))
+				{
+					_takeover?.HandleKey(key, shift);
+				}
+			};
 			_mouse.CharIntercepted += character => _takeover?.TypeAhead(character.ToString());
 		}
 		_mouse.DoubleClickEnabled = Settings.DoubleClickToHide;
@@ -2516,10 +2571,12 @@ internal sealed class FenceManager
 			window.ApplyFonts();
 		}
 		_takeover?.ApplyFonts();
+		Preview.RefreshAppearance();
 	}
 
 	public void RefreshAllAppearance()
 	{
+		Preview.RefreshAppearance();
 		foreach (var window in _windows)
 		{
 			window.ApplyAppearance();
@@ -2540,6 +2597,7 @@ internal sealed class FenceManager
 
 	public void RefreshGlass()
 	{
+		Preview.RefreshAppearance();
 		foreach (var window in _windows)
 		{
 			window.RefreshGlass();
@@ -3261,6 +3319,7 @@ internal sealed class FenceManager
 		if (Settings.PrivacyMode)
 		{
 			Glass.Stop();
+			Preview.StopCapture();
 		}
 		var reveal = Settings.PrivacyReveal;
 		bool obscure = Settings.PrivacyMode && !(reveal == PrivacyReveal.DesktopActive && _desktopActive);
@@ -3268,6 +3327,7 @@ internal sealed class FenceManager
 		PrivacyMask Mask(PrivacyContent content) => new(obscure && content.Icons, obscure && content.Names, obscure && content.Titles);
 		Privacy.Update(new PrivacyState(Mask(areas.DesktopIcons), Mask(areas.DesktopFences), Mask(areas.PortalFences), Mask(areas.SmartFences),
 				reveal == PrivacyReveal.Hover, Settings.PrivacyBlurLevel));
+		RefreshPreviewSelection();
 	}
 
 	/// <summary>
@@ -3300,6 +3360,7 @@ internal sealed class FenceManager
 			}
 			if (DesktopHost.IsDesktopSurface(hwnd))
 			{
+				RefreshPreviewSelection();
 				FilePreview.NotifyDesktopFocused();
 			}
 			bool active = IsPrivacyDesktop(hwnd);
@@ -3328,7 +3389,9 @@ internal sealed class FenceManager
 		{
 			return;
 		}
+		Preview.Close();
 		_peeking = true;
+		RefreshPreviewSelection();
 		foreach (var window in _windows)
 		{
 			window.SetPeekReveal(true);
@@ -3411,6 +3474,7 @@ internal sealed class FenceManager
 			return;
 		}
 		_peeking = false;
+		RefreshPreviewSelection();
 		foreach (var window in _windows)
 		{
 			window.SetPeekReveal(false);

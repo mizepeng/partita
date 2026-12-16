@@ -46,8 +46,9 @@ internal sealed class GlassCaptureController
 		}
 	}
 
-	bool CanConnect() => _started && !_manager.ShuttingDown && !_manager.Settings.PrivacyMode && !_manager.GlassSuppressed
-			&& _manager.Windows.Any(w => w.IsVisible && w.UsesGlass && !w.IsLockedAway)
+	bool CanConnect(bool allowPreview = false) => _started && !_manager.ShuttingDown && !_manager.Settings.PrivacyMode && !_manager.GlassSuppressed
+			&& _manager.Settings.HardwareAcceleration
+			&& (_manager.Windows.Any(w => w.IsVisible && w.UsesGlass && !w.IsLockedAway) || allowPreview && _manager.Settings.UsesPreviewCapture())
 			&& !_manager.Windows.Any(w => w.IsVisible && w.UsesGlass && w.IsLockedAway) && SessionState.Query().IsActiveAndUnlocked;
 
 	// 已有来源仍覆盖分区时不随悬停、展开或临时的面积变化反复切屏。
@@ -67,7 +68,7 @@ internal sealed class GlassCaptureController
 		{
 			return;
 		}
-		var display = GlassLive.ScreenFor(GlassLive.Displays(), areas);
+		var display = GlassLive.ScreenFor(GlassLive.Choices(), areas);
 		if (display != null)
 		{
 			Connect(display, true);
@@ -92,18 +93,18 @@ internal sealed class GlassCaptureController
 
 	public bool SelectManual(GlassSource source)
 	{
-		if (!Valid(source))
+		if (!Valid(source, true))
 		{
 			return false;
 		}
-		// 手动来源只用于本次运行。来源失效或应用重启后不自动改用屏幕。
+		// 手动指定的显示器只用于本次运行。来源失效或重启后不改用其他显示器。
 		SetAutomatic(false);
 		Connect(source, false);
 		return true;
 	}
 
-	bool Valid(GlassSource source) => !source.Embedded && CanConnect()
-			&& (source.Monitor ? GlassLive.Displays() : GlassLive.Choices()).Contains(source.ForLookup());
+	bool Valid(GlassSource source, bool allowPreview) => source.Monitor && CanConnect(allowPreview)
+			&& GlassLive.Choices().Contains(source.ForLookup());
 
 	async void Connect(GlassSource source, bool automatic)
 	{
@@ -143,11 +144,11 @@ internal sealed class GlassCaptureController
 		{
 			return;
 		}
-		if (!Valid(source) || automatic && (!_manager.Settings.GlassAutoCapture || GlassLive.ScreenFor([source], _renderer.VisibleAreas()) == null))
+		if (!Valid(source, !automatic) || automatic && (!_manager.Settings.GlassAutoCapture || GlassLive.ScreenFor([source], _renderer.VisibleAreas()) == null))
 		{
 			_renderer.EndConsent(version);
 			return;
 		}
-		_renderer.Select(source with { Borderless = borderless }, version);
+		_renderer.Select(source with { Borderless = borderless }, version, allowPreview: !automatic && _manager.Settings.UsesPreviewCapture());
 	}
 }

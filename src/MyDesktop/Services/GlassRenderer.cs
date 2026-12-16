@@ -40,8 +40,9 @@ internal sealed class GlassRenderer
 					.Where(r => r.Width > 0 && r.Height > 0).ToArray();
 		}
 	}
+
 	Failure? _failure;
-	internal sealed record Failure(GlassCaptureStage Stage, int Code, bool Window);
+	internal sealed record Failure(GlassCaptureStage Stage, int Code);
 	public Failure? CaptureFailure
 	{
 		get { lock (_gate) { return _failure; } }
@@ -145,7 +146,7 @@ internal sealed class GlassRenderer
 		}
 	}
 
-	public void Select(GlassSource? source, int? consent = null)
+	public void Select(GlassSource? source, int? consent = null, bool allowPreview = false)
 	{
 		lock (_gate)
 		{
@@ -157,8 +158,10 @@ internal sealed class GlassRenderer
 			_failure = null;
 			if (source != null && _frames.Count == 0)
 			{
-				_source = null;
-				SetStatus(GlassFeedStatus.Unavailable);
+				// 没有可见玻璃分区时只保留本次明确确认的显示器，不启动后台采集。
+				bool ready = allowPreview && source.Monitor && source.Borderless;
+				_source = ready ? source : null;
+				SetStatus(ready ? GlassFeedStatus.PreviewReady : GlassFeedStatus.Unavailable);
 				return;
 			}
 			_source = source;
@@ -196,7 +199,8 @@ internal sealed class GlassRenderer
 			{
 				return;
 			}
-			if (previous.Fence != frame.Fence || previous.TabWindows != frame.TabWindows)
+			if (previous.Fence != frame.Fence || previous.TabWindows != frame.TabWindows || previous.PreviewBase != frame.PreviewBase
+					|| frame.PreviewBase != 0 && (previous.Left != frame.Left || previous.Top != frame.Top || previous.Width != frame.Width || previous.Height != frame.Height))
 			{
 				Interlocked.Increment(ref _layoutVersion);
 			}
@@ -341,7 +345,7 @@ internal sealed class GlassRenderer
 					{
 						if (ReferenceEquals(_source, source))
 						{
-							_failure = new Failure(stage, ex.HResult, source is { Monitor: false });
+							_failure = new Failure(stage, ex.HResult);
 							_source = null;
 							SetStatus(GlassFeedStatus.Unavailable);
 						}
@@ -369,6 +373,17 @@ internal sealed class GlassRenderer
 					{
 						// 使用权也是表面状态的一部分。即使取景没有新帧，被挡的分区也必须立刻撤掉旧图。
 						bool allowed = feed.Allows(requested);
+						var frame = requested.Resolve(renderTime, out bool running);
+						bool suspend = pause || frame.Motion.State.Z != 0 && frame.Quality?.Fullscreen == 2;
+						used.UnionWith(frame.Screens);
+						if (!fresh && !allowed && !suspend && surfaces.TryGetValue(window, out var shown) && feed.CanKeepPresentation(shown.Frame, frame))
+						{
+							if (shown.Frame.Overlay != null)
+							{
+								used.Add(shown.Frame.Overlay.Image);
+							}
+							continue;
+						}
 						var layers = allowed && source is { Monitor: true } ? feed.Layers(source, requested.Fence, window.Layers) : null;
 						window.Layers = layers;
 						var overlay = layers != null && ReferenceEquals(requested.Overlay?.Layers, layers) ? requested.Overlay : null;
@@ -376,20 +391,18 @@ internal sealed class GlassRenderer
 						{
 							used.Add(overlay.Image);
 						}
-						var frame = requested.Resolve(renderTime, out bool running) with
+						frame = frame with
 						{
 							SuppressLive = !allowed,
 							Overlay = overlay,
 							LiveAreas = allowed ? feed.Regions(requested.Fence) : null,
 						};
 						bool update = fresh && !frame.SuppressLive;
-						bool suspend = pause || frame.Motion.State.Z != 0 && frame.Quality?.Fullscreen == 2;
 						if (running && !suspend)
 						{
 							// 下一帧由合成时钟或下轮限帧控制，不等待界面线程唤醒。
 							delay = 0;
 						}
-						used.UnionWith(frame.Screens);
 						if (!update && suspend
 								&& surfaces.TryGetValue(window, out var frozen)
 								&& (frozen.Frame with { PointerX = frame.PointerX, PointerY = frame.PointerY, Hover = frame.Hover, Motion = frame.Motion }) == frame)
@@ -447,7 +460,7 @@ internal sealed class GlassRenderer
 				if (_frames.Count == 0)
 				{
 					EndConsent();
-					if (_source != null)
+					if (_source != null && _status != GlassFeedStatus.PreviewReady)
 					{
 						_source = null;
 						SetStatus(GlassFeedStatus.Stopped);

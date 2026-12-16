@@ -404,6 +404,35 @@ internal partial class FenceWindow : Window
 
 	public bool HasSelection => ItemsList.SelectedItems.Count > 0;
 
+	public bool CanPreviewSelection => IsVisible && !IsCollapsed && !IsLockedAway && !_manager.IsHiddenTab(this) &&
+			!_menuOpen && !_dragInside && !_inSizeMove && PreviewSource.Allowed(Privacy.AreaOf(Model))
+			&& ItemsList.SelectedItems.Cast<FenceItem>().Any(PreviewSource.Eligible);
+
+	public PreviewSource? PreviewSelection()
+	{
+		if (!CanPreviewSelection || IsEditing())
+		{
+			return null;
+		}
+		var selected = SelectedItems;
+		var current = Keyboard.FocusedElement is FrameworkElement { DataContext: FenceItem focus } && selected.Contains(focus) ? focus : selected.LastOrDefault();
+		var directory = _subFolder;
+		var filter = _filter;
+		IEnumerable<FenceItem> order = _items;
+		if (UsesFreeLayout && FindDescendant<FreeGridPanel>(ItemsList) is { } panel)
+		{
+			// 从已排版的容器取格子，避免逐项查找容器造成平方级扫描。
+			var cells = panel.Children.OfType<FrameworkElement>()
+					.Where(c => c.DataContext is FenceItem && panel.CellOf(c).HasValue)
+					.ToDictionary(c => (FenceItem)c.DataContext, c => panel.CellOf(c)!.Value);
+			order = _items.OrderBy(i => cells.TryGetValue(i, out var cell) ? (cell.Row, cell.Column) : (int.MaxValue, int.MaxValue));
+		}
+		return PreviewSource.Create(this, order, selected, current,
+				item => !IsLockedAway && !IsCollapsed && !_manager.IsHiddenTab(this) && directory == _subFolder && filter == _filter
+						&& _items.Contains(item) && PreviewSource.Allowed(Privacy.AreaOf(Model)),
+				item => OpenItems([item]));
+	}
+
 	static bool IsAdditive => (Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Shift)) != 0;
 
 	#region 生命周期
@@ -2261,20 +2290,15 @@ internal partial class FenceWindow : Window
 		// 浅色且足够不透明的背景上改用深色文字
 		bool light = Appearance.Luminance(baseColor) > 0.6 && opacity >= 0.35;
 		// 设成 0% 时也至少留 1/255：分层窗口完全透明的像素不接收鼠标，分区空白处会点穿到桌面，1/255 看上去和全透明一样
-		byte alpha = (byte)Math.Max(1, Math.Round(opacity * 255));
-		Frame.Background = Frozen(Color.FromArgb(alpha, baseColor.R, baseColor.G, baseColor.B));
+		Frame.Background = Frozen(Appearance.Surface(baseColor, opacity));
 		// 不显示边框时边框涂成和背景一样的颜色（背景只填边框里面，同色时那一圈和里面一模一样，实测），粗细不变：
 		// 设成透明的话相邻分区之间会露出一道缝；卷起后那一条的厚度等按边框计算的尺寸也都不用改。拖放时的高亮边框照常显示
 		_frameBorder = !(Model.Border ?? Settings.DefaultBorder) ? Frame.Background
-				: Frozen(light ? Color.FromArgb(0x30, 0, 0, 0) : Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF));
+				: Frozen(Appearance.Rim(light));
 		SetDropHighlight(false);
 		Frame.CornerRadius = new CornerRadius(Radius);
 		UpdateBlur();
-		// 标题栏的灰底随背景不透明度一起变淡：45% 及以上和原来一样，低于 45% 按比例减，调到 0% 时几乎看不见，
-		// 背景调成全透明、只留图标时不会剩一条灰底；至少留 1/255，标题栏照样能拖（见上面背景色的说明）
-		double titleScale = Math.Min(1, opacity / 0.45);
-		byte titleAlpha = (byte)Math.Max(1, Math.Round((light ? 0x12 : 0x30) * titleScale));
-		_titleBackground = Frozen(Color.FromArgb(UsesGlass ? (byte)Math.Max(1, titleAlpha / 4) : titleAlpha, 0, 0, 0));
+		_titleBackground = Frozen(Appearance.TitleShade(light, opacity, UsesGlass));
 		TitleBar.Background = _titleBackground;
 		Resources["FenceForeground"] = Frozen(accessible ? SystemColors.WindowTextColor : light ? Color.FromRgb(0x1F, 0x1F, 0x1F) : Colors.White);
 		Resources["FenceHover"] = Frozen(light ? Color.FromArgb(0x14, 0, 0, 0) : Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF));
@@ -2335,8 +2359,7 @@ internal partial class FenceWindow : Window
 	/// <summary>
 	/// 分区的圆角。用系统亚克力时只能取 DWM 窗口圆角的三档：直角、小圆角 4、圆角 8，分区的背景、边框跟着取同样的值，和亚克力对齐。
 	/// </summary>
-	double Radius => UsesGlass && Material.Radius >= 0 ? Material.Radius
-			: !UsesAcrylic ? Settings.CornerRadius : Settings.CornerRadius <= 0 ? 0 : Settings.CornerRadius <= 4 ? 4 : 8;
+	double Radius => Appearance.Radius(Settings.CornerRadius, UsesAcrylic, UsesGlass ? Material.Radius : -1);
 
 	void UpdateNativeBackdrop()
 	{
@@ -3154,7 +3177,7 @@ internal partial class FenceWindow : Window
 			return;
 		}
 		// 鼠标仍在窗口内、正在移动或调整大小（吸附时边框与鼠标会错开）、菜单打开、拖放或重命名进行中时保持展开，稍后再检查
-		if (GetBounds().Contains(NativeMethods.GetCursorPos()) || _inSizeMove || _menuOpen || _dragInside || IsEditing())
+		if (_manager.Preview.IsFrom(this) || GetBounds().Contains(NativeMethods.GetCursorPos()) || _inSizeMove || _menuOpen || _dragInside || IsEditing())
 		{
 			RestartTimer(_collapseTimer);
 			return;
@@ -3862,6 +3885,8 @@ internal partial class FenceWindow : Window
 	/// </summary>
 	void ItemsList_SelectionChanged(object sender, SelectionChangedEventArgs e)
 	{
+		_manager.Preview.SelectionChanged();
+		_manager.RefreshPreviewSelection();
 		_expandedName = ItemOps.ExpandSelectedName(ItemsList, e, _expandedName, CanExpandNames);
 		if (e.AddedItems.Count > 0 && !IsAdditive)
 		{
@@ -4650,8 +4675,10 @@ internal partial class FenceWindow : Window
 			}, Checked: Model.Opacity == null, Radio: true),
 		]));
 
+		bool hasLiveWallpaper = WallpaperBlur.HasLiveWallpaper();
 		var effects = Enum.GetValues<BackgroundEffect>()
-				.Select(effect => new ExtraMenuItem(effect.DisplayName(), () => SetBackground(effect), Checked: Model.Effect == effect, Radio: true))
+				.Select(effect => new ExtraMenuItem(L.BackgroundEffectName(effect, hasLiveWallpaper), () => SetBackground(effect),
+						Checked: Model.Effect == effect, Radio: true, Enabled: WallpaperBlur.CanSelect(effect, hasLiveWallpaper)))
 				.ToList();
 		effects.Add(separator);
 		effects.Add(new(L.MenuFollowGlobal, () => SetBackground(null), Checked: Model.Effect == null, Radio: true));
@@ -4982,6 +5009,10 @@ internal partial class FenceWindow : Window
 
 	void SetBackground(BackgroundEffect? background)
 	{
+		if (background == BackgroundEffect.Blur && WallpaperBlur.HasLiveWallpaper())
+		{
+			return;
+		}
 		Model.Effect = background;
 		ApplyAppearance();
 		_manager.UpdateWallpaperUsage();
@@ -5022,6 +5053,7 @@ internal partial class FenceWindow : Window
 		}
 		if (locked)
 		{
+			_manager.Preview.CloseFor(this);
 			_relockTimer.Stop();
 			ItemsList.UnselectAll();
 			if (IsLoaded)
@@ -5590,9 +5622,8 @@ internal partial class FenceWindow : Window
 			case Key.Enter:
 				OpenSelected();
 				break;
-			case Key.Space when !ctrl && !shift && (modifiers & ModifierKeys.Alt) == 0:
-				var previewItems = SelectedItems.Count > 0 ? SelectedItems : _manager.AllSelectedItems();
-				if (!FilePreview.Preview(Settings, previewItems))
+			case Key.Space when modifiers == ModifierKeys.None:
+				if (e.IsRepeat ? Settings.PreviewTool == PreviewProvider.None || !HasSelection : !_manager.ToggleFilePreview(this))
 				{
 					return;
 				}

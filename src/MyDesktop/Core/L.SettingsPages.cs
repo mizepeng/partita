@@ -34,13 +34,12 @@ internal static partial class L
 
 	public static string SpacePreviewLabel => T("空格预览文件", "Preview files with Space");
 
-	public static string SpacePreviewHint => T("选中分区或桌面里的图标后按空格键，调用第三方预览工具查看内容（装了多个时同时只能启用一个，不影响第三方软件自己的快捷键）",
-			"Select an icon in a zone or on the desktop and press Space to view it in a third-party preview tool. Only one tool can be used at a time; their own shortcuts aren't "
-			+ "affected.");
+	public static string SpacePreviewHint => T("选中桌面或分区里的文件后按空格键预览。默认使用格律内置预览，也可指定一个第三方工具。",
+			"Press Space on a file in a zone or on the desktop. Use Partita Preview by default or choose one external tool.");
 
 	public static string PreviewOff => T("关闭", "Off");
 
-	public static string PreviewAuto => T("自动选择", "Automatic");
+	public static string PreviewFollow => T("内置预览跟随格律外观", "Match Partita appearance in built-in previews");
 
 	public static string PreviewCustom => T("自定义程序", "Custom program");
 

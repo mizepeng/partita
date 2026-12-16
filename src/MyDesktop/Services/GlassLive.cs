@@ -6,7 +6,7 @@ using static MyDesktop.Native.NativeMethods;
 namespace MyDesktop.Services;
 
 /// <summary>
-/// 单一取景来源。来源失效时撤掉纹理，手动指定的壁纸窗口不能自动扩大到整屏。
+/// 只接受当前所选的单台显示器。未获准或显示器失效时撤掉纹理。
 /// </summary>
 internal sealed class GlassLive : IDisposable
 {
@@ -17,6 +17,7 @@ internal sealed class GlassLive : IDisposable
 	bool _visibleOnly;
 	GlassDevice.Capture? _capture;
 	long _started;
+	long _beforeExclusionChange;
 	long _lastCheck;
 	GlassSource? _checkedSource;
 	public GlassCoverage Coverage { get; private set; }
@@ -29,24 +30,6 @@ internal sealed class GlassLive : IDisposable
 	public static List<GlassSource> Choices()
 	{
 		var result = new List<GlassSource>();
-		foreach (var hwnd in WallpaperBlur.WallpaperWindows())
-		{
-			if (GetWindowThreadProcessId(hwnd, out uint process) != 0 && GetWindowRect(hwnd, out var r) && r.Width > 0 && r.Height > 0)
-			{
-				var root = GetAncestor(hwnd, GA_ROOT);
-				if (root != 0 && process != Environment.ProcessId)
-				{
-					result.Add(new(hwnd, false, r.Left, r.Top, r.Width, r.Height, process, false) { Embedded = root != hwnd });
-				}
-			}
-		}
-		result.AddRange(Displays());
-		return result;
-	}
-
-	public static List<GlassSource> Displays()
-	{
-		var result = new List<GlassSource>();
 		EnumDisplayMonitors(0, 0, (nint monitor, nint _, ref RECT r, nint _) =>
 		{
 			result.Add(new(monitor, true, r.Left, r.Top, r.Width, r.Height, 0, false));
@@ -55,36 +38,9 @@ internal sealed class GlassLive : IDisposable
 		return result;
 	}
 
-	internal static GlassSource? WallpaperFor(IEnumerable<GlassSource> choices, IEnumerable<RECT> zones) =>
-			GlassSource.BestSource(choices, zones, false);
-
-	// 单路实时纹理优先覆盖最多的分区面积。只看目标类别，找不到交集时保留静态材质。
+	// 自动取景只从显示器中按可见分区覆盖面积选择。
 	internal static GlassSource? ScreenFor(IEnumerable<GlassSource> choices, IEnumerable<RECT> zones) =>
 			GlassSource.BestSource(choices, zones, true);
-
-	// 手动选择了嵌入式壁纸时，只有唯一相交的显示器可以作为建议。
-	internal static GlassSource? DisplayFor(GlassSource wallpaper, IEnumerable<GlassSource> choices)
-	{
-		if (wallpaper.Monitor)
-		{
-			return null;
-		}
-		var area = new RECT(wallpaper.Left, wallpaper.Top, wallpaper.Left + wallpaper.Width, wallpaper.Top + wallpaper.Height);
-		GlassSource? match = null;
-		foreach (var screen in choices)
-		{
-			if (!screen.Monitor || !area.IntersectsWith(new RECT(screen.Left, screen.Top, screen.Left + screen.Width, screen.Top + screen.Height)))
-			{
-				continue;
-			}
-			if (match != null)
-			{
-				return null;
-			}
-			match = screen;
-		}
-		return match;
-	}
 
 	bool PrepareDisplay(GlassSource source)
 	{
@@ -147,6 +103,10 @@ internal sealed class GlassLive : IDisposable
 	public bool Allows(in GlassFrame frame) =>
 			_capture is { Ready: true } capture && _visibility.Allows(frame.Fence, capture.FrameTime);
 
+	public bool CanKeepPresentation(in GlassFrame previous, in GlassFrame next) =>
+			_capture is { Ready: false } && _checkedSource is { } source
+			&& _visibility.CanKeepPresentation(source, previous, next, _beforeExclusionChange, Environment.TickCount64 - _started);
+
 	public bool? Tick(GlassSource? source, IEnumerable<GlassFrame> frames, bool pause, Func<bool> layoutChanged)
 	{
 		Stage = GlassCaptureStage.Source;
@@ -178,7 +138,7 @@ internal sealed class GlassLive : IDisposable
 			_unsupported = [];
 		}
 		bool rejected = _unsupported.Length != 0 && CollectionsMarshal.AsSpan(_visibility.Overlays).SequenceEqual(_unsupported);
-		if (!_visibility.CanCapture(source.Monitor && !rejected))
+		if (!_visibility.CanCapture(!rejected))
 		{
 			Coverage = _visibility.Finish(false, GlassOcclusion.Clock, 0);
 			CloseSession();
@@ -190,33 +150,27 @@ internal sealed class GlassLive : IDisposable
 		long checkedAt = GlassOcclusion.Clock;
 		if (_capture == null)
 		{
-			// 全部被挡期间无需每帧枚举壁纸。重开会话前仍要防止原句柄已被其他窗口复用。
+			// 重新开启前复核显示器及其物理范围，不能仅依赖上一次的句柄。
 			if (!checkedNow)
 			{
 				CheckSource(source, now);
 			}
 			_started = now;
-			if (!source.Monitor)
-			{
-				_capture = new GlassDevice.Capture(_device, source, []);
-			}
 		}
-		bool excluded = false;
-		if (source.Monitor)
+		long frameTime = _capture?.FrameTime ?? 0;
+		bool excluded = PrepareDisplay(source);
+		if (!excluded && !_visibility.CanCapture(false))
 		{
-			bool ready = _capture is { Ready: true };
-			excluded = PrepareDisplay(source);
-			if (!excluded && !_visibility.CanCapture(false))
-			{
-				Coverage = _visibility.Finish(false, GlassOcclusion.Clock, 0);
-				CloseSession();
-				Status = Coverage.PausedStatus;
-				return false;
-			}
-			if (ready && !_capture!.Ready)
-			{
-				_started = now;
-			}
+			Coverage = _visibility.Finish(false, GlassOcclusion.Clock, 0);
+			CloseSession();
+			Status = Coverage.PausedStatus;
+			return false;
+		}
+		if (frameTime > 0 && !_capture!.Ready)
+		{
+			// 排除名单已核实，但新版本首帧尚未到达。只记下旧帧时间，连续变更不能续期。
+			_beforeExclusionChange = frameTime;
+			_started = now;
 		}
 		Stage = _capture!.Ready ? GlassCaptureStage.Frame : GlassCaptureStage.FirstFrame;
 		bool fresh = _capture.Update(_visibility.Copies(excluded));
@@ -232,7 +186,7 @@ internal sealed class GlassLive : IDisposable
 
 	void CheckSource(GlassSource source, long now)
 	{
-		if (!SessionState.Query().IsActiveAndUnlocked || source.Embedded || !(source.Monitor ? Displays() : Choices()).Contains(source.ForLookup()))
+		if (!source.Monitor || !SessionState.Query().IsActiveAndUnlocked || !Choices().Contains(source.ForLookup()))
 		{
 			throw new InvalidOperationException("取景来源或桌面会话已变化");
 		}
@@ -242,6 +196,7 @@ internal sealed class GlassLive : IDisposable
 
 	void CloseSession()
 	{
+		_beforeExclusionChange = 0;
 		_capture?.Dispose();
 		_capture = null;
 	}

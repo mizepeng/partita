@@ -26,11 +26,14 @@ internal readonly record struct GlassFrame(int Left, int Top, int Width, int Hei
 	public nint Fence { get; init; }
 	// 标签页切换时前景句柄会变，共用的背景和整组窗口名单保持不变。
 	public nint Backdrop { get; init; }
+	// 预览的底层亚克力只在没有可用实时画面时透出。取景必须同时排除本窗、合成层和底层。
+	public nint PreviewBase { get; init; }
+	public float FrostScale { get; init; }
 	public nint[]? TabWindows { get; init; }
 	public bool SuppressLive { get; init; }
 	public RECT[]? LiveAreas { get; init; }
 	public GlassOverlay? Overlay { get; init; }
-	public float Ratio => (Quality?.Percent ?? 100) * 0.01f;
+	public float Ratio => FrostScale > 0 ? FrostScale : (Quality?.Percent ?? 100) * 0.01f;
 	public GlassTransition Transition { get; init; }
 
 	// 按即将提交给 GPU 的时刻插值。即使 WPF 正在排版、鼠标没有移动，仍能连续画到终点。
@@ -290,6 +293,7 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 	nint _composition;
 	nint _vertex;
 	nint _pixel;
+	nint _frost;
 	nint _constants;
 	nint _sampler;
 	readonly Dictionary<GlassImage, nint> _textures = new(ReferenceEqualityComparer.Instance);
@@ -470,7 +474,12 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 			((delegate* unmanaged[Stdcall]<nint, nint, float*, void>)Slot(_context, 50))(_context, target, clear);
 			((delegate* unmanaged[Stdcall]<nint, int, void>)Slot(_context, 24))(_context, TriangleList);
 			((delegate* unmanaged[Stdcall]<nint, nint, nint, int, void>)Slot(_context, 11))(_context, _vertex, 0, 0);
-			((delegate* unmanaged[Stdcall]<nint, nint, nint, int, void>)Slot(_context, 9))(_context, _pixel, 0, 0);
+			if (frame.FrostScale > 0 && _frost == 0)
+			{
+				_frost = Shader("Frosted.ps", 15);
+			}
+			var pixel = frame.FrostScale > 0 ? _frost : _pixel;
+			((delegate* unmanaged[Stdcall]<nint, nint, nint, int, void>)Slot(_context, 9))(_context, pixel, 0, 0);
 			Bind(10, _sampler);
 			Bind(16, _constants);
 			// 整窗处于取景范围时只画可见块。避开先画整窗静态效果再覆盖的重复工作。
@@ -771,6 +780,7 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 		Release(ref _sampler);
 		Release(ref _constants);
 		Release(ref _pixel);
+		Release(ref _frost);
 		Release(ref _vertex);
 		Release(ref _composition);
 		Release(ref _factory);

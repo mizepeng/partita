@@ -32,16 +32,18 @@ public enum OverlayMode
 }
 
 /// <summary>
-/// 选中图标后按空格键调用的第三方预览工具（同时只能启用一个）。
+/// 选中图标后按空格键使用的预览工具（同时只能启用一个）。
 /// </summary>
 public enum PreviewProvider
 {
 	None = 0,
-	Auto = 1,
+	// 旧版自动选择的编号 1 只用于迁移。
 	QuickLook = 2,
 	PowerToysPeek = 3,
 	Seer = 4,
 	Custom = 5,
+	Pulse = 6,
+	BuiltIn = 7,
 }
 
 public enum IconSizeMode
@@ -609,9 +611,60 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 	public double FenceRelockSeconds { get; set; } = 3;
 
 	/// <summary>
-	/// 空格预览文件使用的第三方工具；默认自动选择本机检测到的已安装工具（同时只能启用一个）。
+	/// 空格预览默认用格律内置预览，第三方工具需要手动选择。
 	/// </summary>
-	public PreviewProvider PreviewTool { get; set; } = PreviewProvider.Auto;
+	[JsonIgnore]
+	public PreviewProvider PreviewTool
+	{
+		get => _previewTool != PreviewProvider.None ? _previewTool :
+				_useBuiltInPreview ? PreviewProvider.BuiltIn : _usePulsePreview ? PreviewProvider.Pulse : PreviewProvider.None;
+		set
+		{
+			_previewTool = value;
+			_useBuiltInPreview = value == PreviewProvider.BuiltIn;
+			_usePulsePreview = value == PreviewProvider.Pulse;
+		}
+	}
+
+	public bool PreviewFollowsAppearance { get; set; } = true;
+
+	// 未指定即沿用旧版的纯色明暗外观。重新勾选跟随时保留独立选择。
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public BackgroundEffect? PreviewBackground { get; set; }
+
+	internal BackgroundEffect? PreviewEffect(FenceSettings? zone) => PreviewFollowsAppearance ? zone?.Effect ?? DefaultEffect
+			: PreviewBackground is { } value && Enum.IsDefined(value) ? value : null;
+
+	internal bool UsesPreviewCapture() => PreviewTool == PreviewProvider.BuiltIn && HardwareAcceleration
+			&& (PreviewEffect(null) is BackgroundEffect.Blur or BackgroundEffect.LiquidGlass
+					|| PreviewFollowsAppearance && Fences.Any(f => f.Effect is BackgroundEffect.Blur or BackgroundEffect.LiquidGlass));
+
+	PreviewProvider _previewTool = PreviewProvider.BuiltIn;
+	bool _useBuiltInPreview;
+	bool _usePulsePreview;
+
+	// 旧版不能识别新增的枚举名称。将内置预览和 Pulse 保存成关闭和各自的独立标记，回退时仍能读出整份配置。
+	[JsonPropertyName(nameof(PreviewTool))]
+	[JsonConverter(typeof(PreviewProviderConverter))]
+	public PreviewProvider StoredPreviewTool
+	{
+		get => PreviewTool is PreviewProvider.BuiltIn or PreviewProvider.Pulse ? PreviewProvider.None : PreviewTool;
+		set => _previewTool = value;
+	}
+
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+	public bool UseBuiltInPreview
+	{
+		get => PreviewTool == PreviewProvider.BuiltIn;
+		set => _useBuiltInPreview = value;
+	}
+
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+	public bool UsePulsePreview
+	{
+		get => PreviewTool == PreviewProvider.Pulse;
+		set => _usePulsePreview = value;
+	}
 
 	/// <summary>
 	/// 自定义预览工具的可执行文件路径（PreviewTool 为 Custom 时使用）。

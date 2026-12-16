@@ -1526,6 +1526,30 @@ internal sealed class DesktopTakeover : IDisposable
 	/// </summary>
 	public List<FenceItem> AllSelectedItems() => _manager.AllSelectedItems();
 
+	public void RefreshPreviewSelection()
+	{
+		_manager.Preview.SelectionChanged();
+		_manager.RefreshPreviewSelection();
+	}
+
+	public bool CanPreviewSelection => _active && !_layersHidden && PreviewSource.Allowed(PrivacyArea.DesktopIcons)
+			&& _layers.Any(l => l.IsVisible && l.HasPreviewSelection);
+
+	public PreviewSource? PreviewSelection()
+	{
+		if (!CanPreviewSelection || !LayersVisible)
+		{
+			return null;
+		}
+		var selection = SelectedItems;
+		var current = _anchor != null && selection.Contains(_anchor) && PreviewSource.Eligible(_anchor) ? _anchor : selection.First(PreviewSource.Eligible);
+		var layer = _layers.First(l => l.SelectedItems.Contains(current));
+		var byPath = LooseItems.ToLookup(i => i.FullPath, StringComparer.OrdinalIgnoreCase);
+		return PreviewSource.Create(layer, _order.SelectMany(key => byPath[key]), selection, current,
+				item => _active && !_layersHidden && !_dpiRelayoutPending && LooseItems.Contains(item) && PreviewSource.Allowed(PrivacyArea.DesktopIcons),
+				item => Open([item], layer.Handle));
+	}
+
 	/// <summary>
 	/// 从桌面上发起右键菜单、属性、拖动时实际作用的图标，见 FenceManager.SelectionForShell。
 	/// </summary>
@@ -1583,7 +1607,7 @@ internal sealed class DesktopTakeover : IDisposable
 			DesktopKey.Redo => () => DesktopHost.PostViewCommand(DesktopHost.ViewCommand.Redo),
 			DesktopKey.ContextMenu => () => ShowMenuForSelection(owner, selected),
 			DesktopKey.Properties => () => ShowPropertiesForSelection(owner),
-			DesktopKey.Preview => () => handled = FilePreview.Preview(Settings, selected.Count > 0 ? selected : all),
+			DesktopKey.Preview => () => handled = _manager.ToggleFilePreview(null),
 			DesktopKey.Left or DesktopKey.Up or DesktopKey.Right or DesktopKey.Down or DesktopKey.Home or DesktopKey.End => () => Navigate(key, shift),
 		};
 		action();
