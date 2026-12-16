@@ -419,27 +419,13 @@ internal partial class FilePreviewWindow : Window
 		// 仅在工作进程验证本地媒体文件头后创建播放器，不加载播放列表或链接。
 		var media = new MediaElement
 		{
-			LoadedBehavior = MediaState.Manual, UnloadedBehavior = MediaState.Close, ScrubbingEnabled = !audio, Stretch = Stretch.Uniform,
+			LoadedBehavior = MediaState.Manual, UnloadedBehavior = MediaState.Manual, ScrubbingEnabled = !audio, Stretch = Stretch.Uniform,
 		};
 		_media = media;
 		UpdateVolume();
-		media.MediaFailed += (_, _) =>
-		{
-			if (_media == media)
-			{
-				StopMedia();
-				ShowNotice(L.FilePreviewNoMedia);
-			}
-		};
-		media.MediaEnded += (_, _) =>
-		{
-			if (_media == media)
-			{
-				SetPlaying(false);
-				media.Position = TimeSpan.Zero;
-			}
-		};
-		media.MediaOpened += (_, _) => MediaReady(media);
+		media.MediaFailed += MediaFailed;
+		media.MediaEnded += MediaEnded;
+		media.MediaOpened += MediaOpened;
 		Play.IsEnabled = Seek.IsEnabled = false;
 		PlayerHost.Children.Add(media);
 		Play.ToolTip = L.FilePreviewPlay;
@@ -452,6 +438,26 @@ internal partial class FilePreviewWindow : Window
 		media.Source = new Uri(item.FullPath, UriKind.Absolute);
 		media.Pause();
 	}
+
+	void MediaFailed(object? sender, ExceptionRoutedEventArgs e)
+	{
+		if (sender is MediaElement && _media == sender)
+		{
+			StopMedia(failed: true);
+			ShowNotice(L.FilePreviewNoMedia);
+		}
+	}
+
+	void MediaEnded(object sender, RoutedEventArgs e)
+	{
+		if (_media is { } media && media == sender)
+		{
+			SetPlaying(false);
+			media.Position = TimeSpan.Zero;
+		}
+	}
+
+	void MediaOpened(object sender, RoutedEventArgs e) => MediaReady((MediaElement)sender);
 
 	void MediaReady(MediaElement media)
 	{
@@ -486,14 +492,49 @@ internal partial class FilePreviewWindow : Window
 		Play.Content = value ? "\uE769" : "\uE768";
 	}
 
-	void StopMedia()
+	// WPF 刚收到打开请求时立刻 Close，异步的媒体后端可能在关闭之后才打开文件。
+	// 控件从窗口移除后只等待自己的就绪或失败通知，绝不回写已切换的选区，也不持有原窗口。
+	internal static async Task CloseOpeningMediaAsync(MediaElement media)
+	{
+		var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		void Finish(object? sender, RoutedEventArgs e) => ready.TrySetResult();
+		media.MediaOpened += Finish;
+		media.MediaFailed += Finish;
+		try
+		{
+			await Task.WhenAny(ready.Task, Task.Delay(2000));
+		}
+		finally
+		{
+			media.MediaOpened -= Finish;
+			media.MediaFailed -= Finish;
+			media.Close();
+			media.Source = null;
+		}
+	}
+
+	void StopMedia(bool failed = false)
 	{
 		if (_media is { } media)
 		{
+			bool closeNow = failed || _playing || Play.IsEnabled || media.Source == null;
 			_media = null;
 			_playing = false;
-			media.Close();
+			media.MediaFailed -= MediaFailed;
+			media.MediaEnded -= MediaEnded;
+			media.MediaOpened -= MediaOpened;
+			// 即使窗口正在关闭或父控件已经禁用，也不能把正在播放的声音留给异步清理。
+			media.IsMuted = true;
 			PlayerHost.Children.Clear();
+			if (closeNow)
+			{
+				media.Close();
+				media.Source = null;
+			}
+			else
+			{
+				_ = CloseOpeningMediaAsync(media);
+			}
 			Playback.Visibility = Tools.Visibility = Visibility.Collapsed;
 			Seek.Value = 0;
 			Time.Text = "";

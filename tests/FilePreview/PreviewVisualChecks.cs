@@ -252,6 +252,105 @@ internal static partial class PreviewTests
 		Check(list.SelectedIndex == index, $"select {list.Name} with mouse {index} actual={list.SelectedIndex}, focusable={row.Focusable}");
 	}
 
+	// 加载中关闭、换项及静音播放后关闭。使用独立副本，避免下一次成功掩盖前一次仍未释放的句柄。
+	static async Task MediaReleaseChecks(string report)
+	{
+		var owner = new Window { Width = 400, Height = 300, ShowInTaskbar = false };
+		owner.Show();
+		var settings = new AppSettings { PreviewTool = PreviewProvider.BuiltIn, GlassAutoCapture = false };
+		var controller = new PreviewController();
+		var text = FenceItem.Create(new FileInfo(Local("empty.txt")));
+		var audio = Environment.GetEnvironmentVariable("PARTITA_PREVIEW_SAMPLES") is string folder
+				? Directory.EnumerateFiles(folder, "*.mp3").Single() : Local("silent.wav");
+		var files = new List<string>();
+		int waiting = 0;
+		try
+		{
+			for (int i = 0; i < 8; i++)
+			{
+				string original = i % 2 == 0 ? audio : Local("clip.mp4");
+				string path = Local($"media-{i}" + Path.GetExtension(original));
+				File.Copy(original, path);
+				files.Add(path);
+				var item = FenceItem.Create(new FileInfo(path));
+				owner.Activate();
+				Check(controller.Start(settings, PreviewSource.Create(owner, [item, text], [item], item, _ => true, _ => { })), "media release start");
+				var window = Application.Current.Windows.OfType<FilePreviewWindow>().Single();
+				var launch = (Button)window.FindName("Launch");
+				var play = (Button)window.FindName("Play");
+				var player = (Grid)window.FindName("PlayerHost");
+				var clock = Stopwatch.StartNew();
+				while (!launch.IsEnabled && clock.ElapsedMilliseconds < 5000)
+				{
+					await Task.Delay(5);
+				}
+				var media = player.Children.OfType<MediaElement>().Single();
+				if (i >= 4)
+				{
+					media.IsMuted = true;
+					while (!play.IsEnabled && clock.ElapsedMilliseconds < 6000)
+					{
+						await Task.Delay(20);
+					}
+					Check(play.IsEnabled, "muted playback ready");
+					play.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+					await Task.Delay(180);
+				}
+				else if (!play.IsEnabled)
+				{
+					waiting++;
+				}
+				if (i % 4 < 2)
+				{
+					controller.Close();
+				}
+				else
+				{
+					((Button)window.FindName("Next")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+				}
+				Check(player.Children.Count == 0 && media.IsMuted, "stop silences and detaches player synchronously");
+				await Task.Delay(120);
+				controller.Close();
+			}
+			// 文件探测不能占用负责分发 MediaOpened 的界面线程。
+			await Task.Delay(400);
+			await Task.Run(async () =>
+			{
+				var elapsed = Stopwatch.StartNew();
+				foreach (var path in files)
+				{
+					while (true)
+					{
+						try
+						{
+							using var probe = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+							break;
+						}
+						catch (IOException) when (elapsed.ElapsedMilliseconds < 3000)
+						{
+							await Task.Delay(50);
+						}
+					}
+				}
+			});
+			// 未挂到视觉树且卸载时关闭，不会有就绪或失败事件。模拟多个后端都不回调。
+			var silent = Enumerable.Range(0, 8).Select(_ => new MediaElement
+			{
+				LoadedBehavior = MediaState.Manual, UnloadedBehavior = MediaState.Close, IsMuted = true, Source = new Uri(Local("silent.wav")),
+			}).ToArray();
+			var timer = Stopwatch.StartNew();
+			await Task.WhenAll(silent.Select(FilePreviewWindow.CloseOpeningMediaAsync)).WaitAsync(TimeSpan.FromSeconds(5));
+			Check(silent.All(m => m.Source == null) && timer.ElapsedMilliseconds >= 1900, "bounded cleanup without media events");
+			Check(!Application.Current.Windows.OfType<FilePreviewWindow>().Any(), "no delayed reopening");
+			File.AppendAllText(report, $"media release files={files.Count} pending={waiting} exclusive=OK silent={silent.Length} timeout={timer.ElapsedMilliseconds}ms\n");
+		}
+		finally
+		{
+			controller.Close();
+			owner.Close();
+		}
+	}
+
 	static async Task VisualTest(string report)
 	{
 		File.WriteAllText(Local("guide.md"), "# Coastal journal\n\n## Sunrise\n> 06:00\n" + string.Concat(Enumerable.Repeat("Morning walk\n\n", 20))
@@ -259,6 +358,7 @@ internal static partial class PreviewTests
 		// 文末跳转需要有足够的滚动距离，即使在大屏阅读尺寸下也应保留超过一屏的内容。
 		File.WriteAllText(Local("tail.md"), "Welcome\n====\n" + string.Concat(Enumerable.Repeat("Hello\n\n", 70)) + "End\n---\nEnd content\n");
 		File.WriteAllText(Local("readings.csv"), "Place,Value,Note\nBay,26,\"wind, low\"\nPier,18,\"two\nlines\"\n");
+		await MediaReleaseChecks(report);
 		var owner = new Window { ShowInTaskbar = false, Width = 540, Height = 320 };
 		owner.Show();
 		var settings = new AppSettings
