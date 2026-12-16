@@ -60,6 +60,8 @@ internal static class NativeMethods
 	public const int WM_LBUTTONUP = 0x0202;
 	public const int WM_RBUTTONDOWN = 0x0204;
 	public const int WM_RBUTTONUP = 0x0205;
+	public const int WM_MBUTTONDOWN = 0x0207;
+	public const int WM_XBUTTONDOWN = 0x020B;
 	public const int WM_SIZING = 0x0214;
 	public const int WM_MOVING = 0x0216;
 	public const int WM_ENTERSIZEMOVE = 0x0231;

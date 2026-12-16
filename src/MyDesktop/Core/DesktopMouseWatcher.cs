@@ -119,8 +119,8 @@ internal sealed class DesktopMouseWatcher : IDisposable
 
 	public event Action? DoubleClicked;
 
-	// 只有分区因点击浮起时才观察点在别的程序或散放图标上的按下。它们可能不改变前台窗口。
-	public volatile Action? ExternalPress;
+	// 只在分区因点击浮起时观察按下。由界面线程判断命中的窗口是否属于这次交互。
+	public volatile Action<IntPtr, POINT>? PressObserved;
 
 	/// <summary>
 	/// 在桌面空白处按下鼠标（参数表示是否按着 Ctrl 或 Shift 追加选择），在界面线程上触发。
@@ -428,6 +428,7 @@ internal sealed class DesktopMouseWatcher : IDisposable
 			{
 				WM_MOUSEMOVE => _leftDown || _rightDown,
 				WM_LBUTTONDOWN or WM_LBUTTONUP or WM_RBUTTONDOWN or WM_RBUTTONUP => true,
+				WM_MBUTTONDOWN or WM_XBUTTONDOWN => PressObserved != null,
 				_ => false,
 			};
 			if (code >= 0 && relevant && HandleMouse(message, Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam)))
@@ -442,19 +443,24 @@ internal sealed class DesktopMouseWatcher : IDisposable
 		return CallNextHookEx(_hook, code, wParam, lParam);
 	}
 
-	// 菜单、关联预览等本进程窗口不算外部点击。钩子只投递通知，不等待界面线程，不改变按下和松开的处理。
-	void NotifyExternalPress(IntPtr hit, Action notify)
+	// 原生菜单可能在界面线程收到通知前就关闭，按下时先取出菜单所属窗口。钩子不等待界面线程。
+	void NotifyPress(IntPtr hit, POINT point, Action<IntPtr, POINT> notify)
 	{
-		if (GetWindowThreadProcessId(hit, out uint process) == 0 || (process == (uint)Environment.ProcessId && !DesktopHost.IsLayer(hit)))
+		if (hit != IntPtr.Zero && GetClassName(hit) == "#32768")
 		{
-			return;
+			uint thread = GetWindowThreadProcessId(hit, out _);
+			var gui = new GUITHREADINFO { cbSize = Marshal.SizeOf<GUITHREADINFO>() };
+			if (thread != 0 && GetGUIThreadInfo(thread, ref gui) && gui.hwndMenuOwner != IntPtr.Zero)
+			{
+				hit = gui.hwndMenuOwner;
+			}
 		}
 		_uiDispatcher.BeginInvoke(() =>
 		{
 			// 点击另一分区后订阅已换，旧通知不能撤销新分区的置顶。
-			if (ReferenceEquals(ExternalPress, notify))
+			if (ReferenceEquals(PressObserved, notify))
 			{
-				notify();
+				notify(hit, point);
 			}
 		});
 	}
@@ -464,9 +470,9 @@ internal sealed class DesktopMouseWatcher : IDisposable
 	/// </summary>
 	bool HandleMouse(int message, MSLLHOOKSTRUCT info)
 	{
-		if (message is WM_LBUTTONDOWN or WM_RBUTTONDOWN && ExternalPress is { } notify)
+		if (message is WM_LBUTTONDOWN or WM_RBUTTONDOWN or WM_MBUTTONDOWN or WM_XBUTTONDOWN && PressObserved is { } notify)
 		{
-			NotifyExternalPress(GetAncestor(WindowFromPoint(info.pt), GA_ROOT), notify);
+			NotifyPress(GetAncestor(WindowFromPoint(info.pt), GA_ROOT), info.pt, notify);
 		}
 		// 菜单开着时按在菜单外面：关掉菜单，这次点击照常往下处理
 		if (_menuOpen && (message is WM_LBUTTONDOWN or WM_RBUTTONDOWN) && GetClassName(GetAncestor(WindowFromPoint(info.pt), GA_ROOT)) != "#32768")
