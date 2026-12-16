@@ -326,8 +326,8 @@ internal sealed unsafe partial class GlassDevice
 		}
 		Stack(60);
 		var plan = view.Layers(screen, 1, 60, null)!;
-		Require(plan.Slices is [{ Window: 2, Area: { Left: -264, Right: -172 } }] && view.Layers(screen, 2, 60, null) == null
-				&& ReferenceEquals(plan, view.Layers(screen, 1, 60, plan)), "只将下层分区的交集提交给上层，稳定时复用同一计划");
+		Require(plan.Slices is [{ Window: 2, Area: { Left: -264, Right: -128 } }] && view.Layers(screen, 2, 60, null) == null
+				&& ReferenceEquals(plan, view.Layers(screen, 1, 60, plan)), "仅为相交的下层可见块建立纹理，坐标与下层对齐");
 		Require(view.Layers(wallpaper, 1, 60, plan) == null && !ReferenceEquals(plan, view.Layers(screen with { }, 1, 60, plan)),
 				"取景换源不能沿用旧前景，单独取壁纸时不合成分区");
 
@@ -364,5 +364,95 @@ internal sealed unsafe partial class GlassDevice
 		}
 		Require(CheckLens(true) != null && CheckLens(false) == null,
 				"实际前景位于上层玻璃背板之前时不重复折射，位于背板之后才允许合成");
+
+		// 让前景重绘落后渲染一帧，模拟移动消息和 WPF 绘制交错。图标固定在屏幕坐标上，始终位于两分区交集内。
+		GlassOverlay IconImage(GlassLayers layers)
+		{
+			var r = layers.Slices.Single().Area;
+			var pixels = new byte[r.Width * r.Height * 4];
+			for (int y = 25; y < 35; y++)
+			{
+				for (int x = -233; x < -223; x++)
+				{
+					int pixel = ((y - r.Top) * r.Width + x - r.Left) * 4;
+					pixels[pixel + 2] = pixels[pixel + 3] = 255;
+				}
+			}
+			return new(layers, r, new GlassImage(r.Left, r.Top, r.Width, r.Height, pixels));
+		}
+
+		view.Reset();
+		Stack(90);
+		var cached = IconImage(view.Layers(screen, 1, 90, null)!);
+		int missing = 0, redraws = 0;
+		for (int i = 0; i < 80; i++)
+		{
+			int step = i < 40 ? 1 + i / 2 : (79 - i) / 2;
+			var moving = a with { Left = a.Left + step * 2, Top = a.Top + step / 2 };
+			int time = 100 + i;
+			view.Begin(screen, [moving, lower]);
+			view.OwnWindow(1, true);
+			view.OwnWindow(2, true);
+			view.Complete(true);
+			view.Finish(true, time, time);
+			var current = view.Layers(screen, 1, time, cached.Layers)!;
+			var ready = ReferenceEquals(current, cached.Layers) ? cached : null;
+			var pixels = TabPixels(moving with { Overlay = ready }, 32, time);
+			int icon = ((30 - moving.Top) * moving.Width + (-228 - moving.Left)) * 4;
+			if (pixels[icon + 2] < 190)
+			{
+				missing++;
+			}
+			if (ready == null)
+			{
+				cached = IconImage(current);
+				redraws++;
+			}
+		}
+		Console.WriteLine($"交叠往返 80 帧，图标消失 {missing} 帧，前景重建 {redraws} 次");
+		Require(missing == 0 && redraws == 0, "玻璃往返移动时下层图标连续显示，静止图标无需逐帧重画");
+		// 捕获慢于拖动。新露出的边缘要等新帧，连续可见的中心仍有可靠的像素。
+		int blanks = 0;
+		for (int i = 1; i <= 16; i++)
+		{
+			var moving = a with { Left = a.Left + 2 * i };
+			view.Begin(screen, [moving, lower]);
+			view.OwnWindow(1, true);
+			view.OwnWindow(2, true);
+			view.Complete(true);
+			view.Finish(true, 179 + i, 179);
+			var current = view.Layers(screen, 1, 179, cached.Layers);
+			if (!ReferenceEquals(current, cached.Layers))
+			{
+				blanks++;
+			}
+			if (view.Regions(1)!.Any(r => r.Right > a.Left + a.Width - a.Margin))
+			{
+				throw new InvalidOperationException("拖动新露出的区域读取了旧帧");
+			}
+		}
+		Console.WriteLine($"取景滞后 16 步，交叠图标中断 {blanks} 步");
+		Require(blanks == 0, "取景落后多次移动时仅保留连续可见的交集");
+		Require(view.Regions(1) is [{ Left: -276, Right: -172 }], "旧帧只保留始终可见的区域，两端均不越界");
+		view.Begin(screen, [a with { Left = a.Left + 32 }, lower]);
+		Require(End(196, 196).Active == 2 && view.Regions(1) is [{ Left: -276, Right: -140 }], "取景追上移动后补齐新露出的边缘");
+		var history = new GlassTiles();
+		for (int i = 0; i <= 12; i++)
+		{
+			history.Begin(new RECT(i, 0, i + 160, 120));
+			if (i == 2)
+			{
+				history.Subtract(new RECT(60, 0, 90, 120));
+			}
+			history.Resolve(1 + i, 1);
+		}
+		Require(history.Visible.Length == 2 && history.Visible.All(r => r.Left >= 12 && r.Right <= 160 && (r.Right <= 60 || r.Left >= 90)),
+				"压缩多轮拖动历史后仍保留期间遮挡过的缺口");
+		history.Begin(new RECT(12, 0, 172, 120));
+		history.Resolve(14, 14);
+		Require(history.Visible is [{ Left: 12, Right: 172 }], "安全新帧到达后解除历史裁剪");
+		view.Begin(screen, [a, b]);
+		End(197, 197);
+		Require(view.Layers(screen, 1, 197, cached.Layers) == null, "移出下层分区后立即停止合成原图标");
 	}
 }

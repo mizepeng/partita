@@ -183,8 +183,8 @@ internal static class GlassChecks
 		var rise = hover.Resolve(At(80), out bool rising);
 		var peak = hover.Resolve(At(200), out _);
 		var held = hover.Resolve(At(900), out bool settled);
-		Require(rising && !settled && rise.Motion.Elastic.Y is > 0 and < 1 && peak.Motion.Elastic.Y > 1.1f && held.Motion.Elastic.Y == 1,
-				"悬停先抬起，经过峰值后保持，静止时停止调度");
+		Require(rising && !settled && rise.Motion.Elastic.Y is > 0 and < 1 && peak.Motion.Elastic.Y > 1.1f && held.Motion.Elastic.Y == 0 && held.Hover == 1,
+				"悬停弹起一次后恢复原位，保留高光并停止调度");
 		int Edge(GlassFrame sample)
 		{
 			var pixels = gpu.Readback(sample);
@@ -192,8 +192,20 @@ internal static class GlassChecks
 		}
 		int home = Edge(frame), high = Edge(peak), steady = Edge(held);
 		Console.WriteLine($"悬停顶部轮廓，静止 {home}，峰值 {high}，停留 {steady}，缩放 {frame.Scale}");
-		Require(high < steady && steady <= home - 2 && Edge(peak with { Style = style with { Lift = 0 } }) == home,
-				"真实轮廓从峰值回落后仍有抬升，悬浮高度归零不移动边缘");
+		Require(high <= home - 2 && steady == home && Edge(peak with { Style = style with { Lift = 0 } }) == home
+				&& gpu.Readback(held).SequenceEqual(gpu.Readback(frame with { Hover = 1 })),
+				"悬停顶部轮廓保留首次弹起幅度，停留时与原尺寸和同等光照的整帧像素一致");
+		var leaving = hover with { Transition = new GlassTransition { Hover = entry.Move(false, At(900), style) } };
+		var fade = leaving.Resolve(At(970), out bool fading);
+		Require(fading && fade.Hover is > 0 and < 1 && fade.Motion.Elastic.Y == 0 && Edge(fade) == home
+				&& gpu.Readback(leaving.Resolve(At(1200), out _)).SequenceEqual(gpu.Readback(frame)),
+				"归位后移出只淡掉高光，不触发二次缩放");
+		var mid = entry.Move(false, At(340), style);
+		var midway = hover with { Transition = new GlassTransition { Hover = mid } };
+		var back = hover with { Transition = new GlassTransition { Hover = mid.Move(true, At(390), style) } };
+		Require(gpu.Readback(hover.Resolve(At(340), out _)).SequenceEqual(gpu.Readback(midway.Resolve(At(340), out _)))
+				&& gpu.Readback(midway.Resolve(At(390), out _)).SequenceEqual(gpu.Readback(back.Resolve(At(390), out _)))
+				&& gpu.Readback(back.Resolve(At(1050), out _)).SequenceEqual(gpu.Readback(held)), "收回途中移出再移入，切换瞬间连续并最终归位");
 		var reverse = frame with { Transition = new GlassTransition { Hover = entry.Move(false, At(80), style) } };
 		var rest = reverse.Resolve(At(900), out bool returning);
 		Require(gpu.Readback(rise).SequenceEqual(gpu.Readback(reverse.Resolve(At(80), out _))) && !returning

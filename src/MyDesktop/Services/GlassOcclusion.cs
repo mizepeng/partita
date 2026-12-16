@@ -458,18 +458,22 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 			{
 				continue;
 			}
-			foreach (var upperArea in front.Tiles.Visible)
+			// 前景纹理锚定下层可见块。上层平移只改变取样位置，不再每一帧撤下静止图标等待 WPF 重画。
+			// 每个下层块只画一次。上层仍由 DrawVisible 和 liveClip 限制在当前允许的交集内。
+			foreach (var lowerArea in lower.Tiles.Visible)
 			{
-				foreach (var lowerArea in lower.Tiles.Visible)
+				foreach (var upperArea in front.Tiles.Visible)
 				{
-					if (upperArea.IntersectsWith(lowerArea))
+					if (!upperArea.IntersectsWith(lowerArea))
 					{
-						if (_slices.Count >= 32)
-						{
-							return null;
-						}
-						_slices.Add(new(handle, Intersect(upperArea, lowerArea), lower.Bounds));
+						continue;
 					}
+					if (_slices.Count >= 32)
+					{
+						return null;
+					}
+					_slices.Add(new(handle, lowerArea, lower.Bounds));
+					break;
 				}
 			}
 		}
@@ -583,11 +587,11 @@ internal sealed class GlassTiles
 		{
 			if (_last.Length != 0 && frameTime < now)
 			{
-				// 旧帧长期停留时不无限累积历史。合并为全区等待，收到新帧后自动解开。
+				// 旧帧落后多次移动时压缩历史。上次可见块已经是此前各次范围的交集，仍需再与本次范围相交。
 				if (_history.Count >= 4)
 				{
 					_history.Clear();
-					_history.Add((now, []));
+					_history.Add((now, Visible));
 				}
 				else
 				{

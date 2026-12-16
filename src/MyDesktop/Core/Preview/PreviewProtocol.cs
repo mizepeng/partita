@@ -73,6 +73,22 @@ internal static class PreviewProtocol
 	public const int MaxEdge = 2048;
 	public const int MaxText = 32000;
 	public const int MaxRows = 200;
+
+	// 仅用扩展名预估窗口布局和选择解码器。文件内容仍由工作进程核验。
+	public static PreviewKind KindForExtension(string ext) => ext switch
+	{
+		".lnk" or ".url" or ".exe" or ".dll" or ".sys" or ".msi" or ".com" or ".scr" or ".pif" or ".iso" => PreviewKind.Information,
+		".mp4" or ".m4v" or ".mov" or ".wmv" or ".avi" or ".mkv" or ".webm" => PreviewKind.Video,
+		".mp3" or ".wav" or ".wma" or ".m4a" or ".flac" or ".ogg" or ".aac" => PreviewKind.Audio,
+		".jpg" or ".jpeg" or ".jpe" or ".png" or ".bmp" or ".gif" or ".tiff" or ".tif" or ".webp" or ".heic" or ".heif" or ".avif" or ".ico" => PreviewKind.Image,
+		".pdf" => PreviewKind.Pdf,
+		".7z" or ".rar" or ".tar" or ".tgz" or ".gz" or ".bz2" or ".xz" or ".cbr" or ".cb7" or ".zip" or ".jar" or ".apk" or ".cbz" => PreviewKind.Archive,
+		".docx" or ".docm" or ".odt" => PreviewKind.Document,
+		".xlsx" or ".xlsm" or ".ods" => PreviewKind.Spreadsheet,
+		".pptx" or ".pptm" or ".odp" => PreviewKind.Slides,
+		_ => PreviewKind.Text,
+	};
+
 	const int Magic = 0x31565047;
 	const int MaxHeader = 256 * 1024;
 

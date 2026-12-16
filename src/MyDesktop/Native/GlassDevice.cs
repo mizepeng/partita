@@ -10,7 +10,7 @@ namespace MyDesktop.Native;
 /// </summary>
 internal sealed record GlassImage(int Left, int Top, int Width, int Height, byte[] Pixels);
 
-// 只传递下层分区前景的可见交集。每次层级或可见区改变都更换计划，旧图不能用于新计划。
+// 只缓存与上层相交的下层可见前景块。换源、换层或下层可见范围变化时重新核对。
 internal readonly record struct GlassSlice(nint Window, RECT Area, RECT Bounds);
 internal sealed record GlassLayers(GlassSource Source, nint Fence, GlassSlice[] Slices);
 internal sealed record GlassOverlay(GlassLayers Layers, RECT Area, GlassImage Image);
@@ -96,9 +96,9 @@ internal readonly record struct GlassTransition(long TabStart, Vector4 From, boo
 }
 
 /// <summary>
-/// 移入按欠阻尼弹簧抬起，移出按临界阻尼落稳。只记录目标切换时的位置和速度，按实际出帧时间求解。
+/// 移入时轮廓只弹起一次再归位，光照保留至移出。中途反向时继承当前位移、速度和光照。
 /// </summary>
-internal readonly record struct GlassHover(bool Over, long Start, float From, float Velocity)
+internal readonly record struct GlassHover(bool Over, long Start, float From, float Velocity, float LightFrom)
 {
 	public GlassHover Move(bool over, long now, GlassStyle style)
 	{
@@ -106,21 +106,30 @@ internal readonly record struct GlassHover(bool Over, long Start, float From, fl
 		{
 			return this;
 		}
-		Sample(now, style, out float position, out float speed);
-		return new(over, now, position, speed);
+		Sample(now, style, out float position, out float speed, out float light);
+		return new(over, now, position, speed, light);
 	}
 
-	bool Sample(long now, GlassStyle style, out float position, out float speed)
+	bool Sample(long now, GlassStyle style, out float position, out float speed, out float light)
 	{
+		const float peak = 0.2f;
+		const float settle = 0.34f;
 		float target = Over ? 1 : 0;
 		float t = Math.Max(0, (float)Stopwatch.GetElapsedTime(Start, now).TotalSeconds * (style.Speed * 0.01f));
 		float frequency = 14 + style.Elasticity * 0.08f;
 		float decay = Over ? 7 + style.Damping * 0.05f : frequency;
-		if (Start == 0 || t * decay > 7)
+		if (Start == 0 || t >= (Over ? peak + settle : 7 / decay))
 		{
-			position = target;
-			speed = 0;
+			position = speed = 0;
+			light = target;
 			return false;
+		}
+		float u = Math.Min(1, t / 0.16f);
+		light = LightFrom + (target - LightFrom) * u * u * (3 - 2 * u);
+		if (!Over && From == 0 && Velocity == 0)
+		{
+			position = speed = 0;
+			return u < 1;
 		}
 		float offset = From - target;
 		float v = Velocity + decay * offset;
@@ -130,6 +139,14 @@ internal readonly record struct GlassHover(bool Over, long Start, float From, fl
 		float travel = offset * cos + v * (w > 0 ? sin / w : t);
 		position = Math.Clamp(target + envelope * travel, 0, 1.4f);
 		speed = envelope * (v * cos - offset * w * sin - decay * travel);
+		if (Over && t > peak)
+		{
+			// 保留第一下弹起的力度，随后用两端斜率为零的曲线收回。速度同步求导，途中移出不会再向外弹。
+			float remaining = 1 - (t - peak) / settle;
+			float weight = remaining * remaining * (3 - 2 * remaining);
+			speed = speed * weight - position * 6 * remaining * (1 - remaining) / settle;
+			position *= weight;
+		}
 		return true;
 	}
 
@@ -140,9 +157,8 @@ internal readonly record struct GlassHover(bool Over, long Start, float From, fl
 		{
 			return false;
 		}
-		bool active = Sample(now, style, out float position, out _);
-		hover = Math.Min(1, position);
-		float lift = motion == 1 ? hover * 0.4f : position;
+		bool active = Sample(now, style, out float position, out _, out hover);
+		float lift = motion == 1 ? Math.Min(1, position) * 0.4f : position;
 		frame = frame with { Elastic = frame.Elastic with { Y = lift } };
 		return active;
 	}

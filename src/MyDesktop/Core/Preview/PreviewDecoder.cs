@@ -128,25 +128,18 @@ internal static class PreviewDecoder
 	static async Task<PreviewResult> DecodeAsync(FileStream file, PreviewRequest request)
 	{
 		string ext = Path.GetExtension(request.Path).ToLowerInvariant();
-		switch (ext)
+		var kind = PreviewProtocol.KindForExtension(ext);
+		return kind switch
 		{
-			case ".lnk" or ".url" or ".exe" or ".dll" or ".sys" or ".msi" or ".com" or ".scr" or ".pif" or ".iso":
-				return PreviewResult.Info(PreviewStatus.Unsupported);
-			case ".mp4" or ".m4v" or ".mov" or ".wmv" or ".avi" or ".mkv" or ".webm" or ".mp3" or ".wav" or ".wma" or ".m4a" or ".flac" or ".ogg" or ".aac":
-				return Media(file, ext);
-			case ".jpg" or ".jpeg" or ".jpe" or ".png" or ".bmp" or ".gif" or ".tiff" or ".tif" or ".webp" or ".heic" or ".heif" or ".avif":
-				return file.Length > MaxFileSize ? PreviewResult.Info(PreviewStatus.TooLarge) : await ImageAsync(file, request);
-			case ".ico":
-				return Icon(file);
-			case ".pdf":
-				return file.Length > MaxFileSize ? PreviewResult.Info(PreviewStatus.TooLarge) : await PdfAsync(file, request);
-			case ".7z" or ".rar" or ".tar" or ".tgz" or ".gz" or ".bz2" or ".xz" or ".cbr" or ".cb7":
-				return await PreviewArchive.SystemListAsync(request.Path);
-			case ".zip" or ".jar" or ".apk" or ".cbz" or ".docx" or ".xlsx" or ".pptx" or ".docm" or ".xlsm" or ".pptm" or ".odt" or ".ods" or ".odp":
-				return PreviewArchive.Read(file, ext, request);
-			default:
-				return PlainText(file, ext);
-		}
+			PreviewKind.Information or PreviewKind.Folder => PreviewResult.Info(PreviewStatus.Unsupported),
+			PreviewKind.Video or PreviewKind.Audio => Media(file, ext, kind),
+			PreviewKind.Image when ext == ".ico" => Icon(file),
+			PreviewKind.Image => file.Length > MaxFileSize ? PreviewResult.Info(PreviewStatus.TooLarge) : await ImageAsync(file, request),
+			PreviewKind.Pdf => file.Length > MaxFileSize ? PreviewResult.Info(PreviewStatus.TooLarge) : await PdfAsync(file, request),
+			PreviewKind.Archive when ext is not (".zip" or ".jar" or ".apk" or ".cbz") => await PreviewArchive.SystemListAsync(request.Path),
+			PreviewKind.Archive or PreviewKind.Document or PreviewKind.Spreadsheet or PreviewKind.Slides => PreviewArchive.Read(file, ext, request),
+			PreviewKind.Text => PlainText(file, ext),
+		};
 	}
 
 	static PreviewResult PlainText(FileStream file, string ext)
@@ -235,7 +228,7 @@ internal static class PreviewDecoder
 		return new(kind, partial ? PreviewStatus.Partial : PreviewStatus.Complete, output.ToString(), encoding);
 	}
 
-	static PreviewResult Media(FileStream file, string ext)
+	static PreviewResult Media(FileStream file, string ext, PreviewKind kind)
 	{
 		Span<byte> h = stackalloc byte[16];
 		if (file.Read(h) != h.Length)
@@ -252,8 +245,7 @@ internal static class PreviewDecoder
 			".webm" or ".mkv" => h.StartsWith(new byte[] {0x1a, (byte)0x45, 0xdf, 0xa3 }),
 			_ => h.StartsWith(new byte[] {0x30, (byte)0x26, 0xb2, 0x75 }),
 		};
-		bool audio = ext is ".mp3" or ".wav" or ".wma" or ".m4a" or ".flac" or ".ogg" or ".aac";
-		return valid ? new(audio ? PreviewKind.Audio : PreviewKind.Video) : PreviewResult.Info(PreviewStatus.Invalid);
+		return valid ? new(kind) : PreviewResult.Info(PreviewStatus.Invalid);
 	}
 
 	static PreviewResult Icon(FileStream file)

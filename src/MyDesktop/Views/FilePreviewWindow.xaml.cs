@@ -133,6 +133,7 @@ internal partial class FilePreviewWindow : Window
 	protected override void OnSourceInitialized(EventArgs e)
 	{
 		base.OnSourceInitialized(e);
+		HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)?.AddHook(SizingHook);
 		ApplyAppearance();
 	}
 
@@ -141,13 +142,11 @@ internal partial class FilePreviewWindow : Window
 		var rect = GetWindowRect(source);
 		var (work, scale) = GetMonitorWorkArea(MonitorFromRect(ref rect, MONITOR_DEFAULTTONEAREST));
 		var handle = new WindowInteropHelper(this).EnsureHandle();
-		int width = (int)Math.Min(820 * scale, work.Width * 0.9);
-		int height = (int)Math.Min(560 * scale, work.Height * 0.9);
-		SetWindowPos(handle, IntPtr.Zero, work.Left + (work.Width - width) / 2, work.Top + (work.Height - height) / 2,
-				width, height, SWP_NOACTIVATE | SWP_NOZORDER);
+		var layout = _item == null ? new PreviewSizing(PreviewKind.Information) : PreviewSizing.For(_item);
+		var bounds = layout.Bounds(work, scale, FontSize, work);
+		PlacePreview(handle, bounds);
 		// 跨屏时 WPF 首次收到 DPI 改变会自行缩放窗口，第二次修正物理边界。
-		SetWindowPos(handle, IntPtr.Zero, work.Left + (work.Width - width) / 2, work.Top + (work.Height - height) / 2,
-				width, height, SWP_NOACTIVATE | SWP_NOZORDER);
+		PlacePreview(handle, bounds);
 		Show();
 		if (!IsActive && !Activate())
 		{
@@ -229,6 +228,7 @@ internal partial class FilePreviewWindow : Window
 		_request?.Cancel();
 		_request?.Dispose();
 		_request = new CancellationTokenSource();
+		_deferredSize = null;
 		if (!paging)
 		{
 			ResetNavigation();
@@ -238,13 +238,11 @@ internal partial class FilePreviewWindow : Window
 		_renderingPage = true;
 		Status.Text = Join(_item.SizeText, _item.ModifiedText);
 		Launch.IsEnabled = false;
-		double scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
-		int edge = Math.Clamp((int)(Math.Max(ActualWidth, ActualHeight) * scale * 1.5), 800, PreviewProtocol.MaxEdge);
-		var request = new PreviewRequest(++_generation, _item.FullPath, _showHidden, edge, _page);
-		_ = ReadAsync(request, _request.Token);
+		var request = new PreviewRequest(++_generation, _item.FullPath, _showHidden, DecodeEdge(_item), _page);
+		_ = ReadAsync(request, _request.Token, paging);
 	}
 
-	async Task ReadAsync(PreviewRequest request, CancellationToken token)
+	async Task ReadAsync(PreviewRequest request, CancellationToken token, bool paging)
 	{
 		try
 		{
@@ -284,6 +282,10 @@ internal partial class FilePreviewWindow : Window
 				ClearContent();
 			}
 			_kind = result.Kind;
+			if (!paging || result.Kind == PreviewKind.Image)
+			{
+				ResizeForContent(PreviewSizing.For(_item, result));
+			}
 			ShowResult(_item, result, image);
 			UpdateLayoutMode();
 		}
@@ -319,6 +321,7 @@ internal partial class FilePreviewWindow : Window
 			case PreviewKind.Pdf:
 			case PreviewKind.Slides:
 			case PreviewKind.Image:
+				_sourceEdge = result.Kind == PreviewKind.Image ? Math.Max(result.SourceWidth, result.SourceHeight) : 0;
 				Picture.Source = image;
 				CanvasArea.Visibility = Tools.Visibility = Zoom.Visibility = Visibility.Visible;
 				if (result.Kind is PreviewKind.Pdf or PreviewKind.Slides)
@@ -512,7 +515,8 @@ internal partial class FilePreviewWindow : Window
 		double factor = Math.Max(0.001, Math.Min(limit, fit)) * _zoom;
 		Picture.Width = Math.Max(1, image.PixelWidth * factor);
 		Picture.Height = Math.Max(1, image.PixelHeight * factor);
-		Scale.Text = $"{_zoom:P0}";
+		double percent = _sourceEdge > 0 ? Math.Max(image.PixelWidth, image.PixelHeight) * factor / (limit * _sourceEdge) : _zoom;
+		Scale.Text = $"{percent:P0}";
 		UpdateZoomButtons();
 	}
 
