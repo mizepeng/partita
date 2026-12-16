@@ -558,6 +558,7 @@ internal static partial class PreviewTests
 		// 只实例化分区窗口，直接填充内存选区，不启动管理器或监视真实桌面。
 		var resources = new ResourceDictionary { Source = new Uri("pack://application:,,,/MyDesktop;component/Themes/FenceStyles.xaml") };
 		Application.Current.Resources.MergedDictionaries.Add(resources);
+		await SelectionLightTest(report);
 		var settings = new AppSettings { PreviewTool = PreviewProvider.BuiltIn, GlassAutoCapture = false };
 #if PARTITA_CLICK_RAISE
 		settings.RaiseFenceOnClick = true;

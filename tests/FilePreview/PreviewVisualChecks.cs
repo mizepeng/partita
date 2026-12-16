@@ -19,6 +19,103 @@ namespace MyDesktop.Tests;
 
 internal static partial class PreviewTests
 {
+	// 读取 WPF 已提交的实际画笔和像素，不主动令控件重画，否则会掩盖首次选择的布局时序问题。
+	static async Task SelectionLightTest(string report)
+	{
+		var settings = new AppSettings { GlassAutoCapture = false, GlassQuality = GlassQuality.Standard with { FollowTransparency = false } };
+		var manager = new FenceManager(settings);
+		var pixels = Enumerable.Repeat(unchecked((int)0xff32cfec), 32 * 32).ToArray();
+		var image = BitmapSource.Create(32, 32, 96, 96, PixelFormats.Pbgra32, null, pixels, 128);
+		image.Freeze();
+		static int Painted(GlassSelectionLight light)
+		{
+			if (!light.IsVisible || VisualTreeHelper.GetDrawing(light) is not { } drawing)
+			{
+				return 0;
+			}
+			var visual = new DrawingVisual();
+			using (var context = visual.RenderOpen())
+			{
+				context.DrawDrawing(drawing);
+			}
+			int width = (int)Math.Ceiling(light.ActualWidth);
+			int height = (int)Math.Ceiling(light.ActualHeight);
+			var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+			bitmap.Render(visual);
+			var samples = new int[width * height];
+			bitmap.CopyPixels(samples, width * 4, 0);
+			return samples.Count(pixel => pixel >>> 24 > 0 && (pixel & 255) > (pixel >> 16 & 255));
+		}
+
+		foreach (var (view, names) in new[] { (FenceView.Icons, true), (FenceView.Icons, false), (FenceView.List, true) })
+		{
+			settings.ShowIconNames = names;
+			var model = new FenceSettings { Title = "Light", X = 240, Y = 200, Width = 640, Height = 470, Effect = BackgroundEffect.LiquidGlass, View = view };
+			var window = new FenceWindow(manager, model) { ShowActivated = false };
+			try
+			{
+				new WindowInteropHelper(window).EnsureHandle();
+				window.UpdateTitle();
+				window.ApplyFonts();
+				window.ApplyAppearance();
+				window.ApplyViewMode();
+				window.ApplyBounds();
+				var list = (ListBox)window.FindName("ItemsList");
+				for (int index = 0; index < 4; index++)
+				{
+					string path = Local($"light-{index}.txt");
+					File.WriteAllText(path, "fixture");
+					var item = FenceItem.Create(new FileInfo(path));
+					item.Icon = image;
+					((IList<FenceItem>)window.Items).Add(item);
+				}
+				window.Show();
+				await Task.Delay(160);
+				if (SystemParameters.HighContrast)
+				{
+					Check(!window.UsesGlass, "high contrast suppresses glass");
+					continue;
+				}
+				Check(window.UsesGlass && manager.Glass.Sources.Length == 0, "isolated selection light without real capture");
+				GlassSelectionLight? last = null;
+				for (int pass = 1; pass <= 2; pass++)
+				{
+					var counts = new List<int>();
+					for (int index = 0; index < 4; index++)
+					{
+						list.SelectedIndex = index;
+						await Task.Delay(100);
+						var box = (ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(index);
+						var lamp = (GlassSelectionLight)box.Template.FindName("SelectionLight", box);
+						Check(box.IsSelected && FenceWindow.VisibleIcon(box) is { ActualWidth: > 0 } && lamp.Strength > 0, "visible selected image");
+						Check(last == null || Painted(last) == 0, "unselected light off");
+						counts.Add(Painted(lamp));
+						last = lamp;
+					}
+					File.AppendAllText(report, $"selection view={view} names={names} pass={pass} colored={string.Join(',', counts)}\n");
+					Check(counts.All(count => count > 10), "first selection must paint a colored glow");
+				}
+				var selected = (FenceItem)list.SelectedItem;
+				selected.IsInFlight = true;
+				await Task.Delay(70);
+				Check(Painted(last!) == 0, "in-flight light off");
+				selected.IsInFlight = false;
+				await Task.Delay(70);
+				Check(Painted(last!) > 0, "light restored after landing");
+				settings.PrivacyMode = true;
+				manager.ApplyPrivacy();
+				await Task.Delay(70);
+				Check(Painted(last!) == 0, "private selection light off");
+			}
+			finally
+			{
+				settings.PrivacyMode = false;
+				manager.ApplyPrivacy();
+				window.CloseForReal();
+			}
+		}
+	}
+
 	static void SizingChecks()
 	{
 		var work = new RECT(-2560, -80, 0, 1320);
