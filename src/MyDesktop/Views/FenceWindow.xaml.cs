@@ -2951,7 +2951,14 @@ internal partial class FenceWindow : Window
 	{
 		ApplyTabBackground();
 		var state = Privacy.Current;
-		Privacy.Apply(this, state, Privacy.AreaOf(Model), false);
+		var area = Privacy.AreaOf(Model);
+		Privacy.Apply(this, state, area, false);
+		if (state.IconsBetween(PrivacyArea.DesktopIcons, area) && (_flights != default || _landings != default))
+		{
+			_flights = default;
+			_landings = default;
+			RefreshGlass();
+		}
 		// 标签不跟着整个标题栏露出，只露出鼠标指着的那个；每个标签按它所属分区的区域打码。都由模板里的触发器设，
 		// 这里只断开从标题栏继承来的值，不给标签写本地值（本地值会盖过鼠标指着时露出的触发器）
 		Privacy.SetTitlesHidden(TabStrip, false);

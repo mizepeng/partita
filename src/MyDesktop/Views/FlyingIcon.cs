@@ -9,6 +9,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using MyDesktop.Core;
+using MyDesktop.Models;
 using MyDesktop.Native;
 using static MyDesktop.Native.NativeMethods;
 
@@ -83,7 +84,8 @@ internal sealed partial class FlyingIcon
 	/// </summary>
 	static Vector4[] _scaleBuffer = [];
 	static int[] _rowBuffer = [];
-	static int _openCount;
+	// 已经摆在桌面上但尚未起飞的图标也要立即响应隐私更改。仅由界面线程维护。
+	static readonly HashSet<FlyingIcon> OpenIcons = [];
 	// 还开着的飞行图标窗口：桌面被提到最前时要一起压回分区之上（只在界面线程上读写）
 	static readonly List<IntPtr> _openWindows = [];
 
@@ -92,6 +94,8 @@ internal sealed partial class FlyingIcon
 	readonly ImageSource _icon;
 	// 起飞时隐私模式在给图标打码：画主题色的色团，阴影也按色团画，不露出图标的形状
 	readonly bool _blurred;
+	readonly PrivacyArea _area = PrivacyArea.DesktopFences;
+	TaskCompletionSource? _dismissed;
 	bool _placed;
 	bool _closed;
 
@@ -120,7 +124,47 @@ internal sealed partial class FlyingIcon
 		_blurred = blurred;
 		_insertAfter = insertAfter;
 		_hardware = hardware;
-		_openCount++;
+		OpenIcons.Add(this);
+	}
+
+	// 目前所有飞行都经过桌面图标区，另一端可能是不同类型的分区，也可能仍在桌面。
+	public FlyingIcon(ImageSource icon, IntPtr insertAfter, PrivacyArea area, bool hardware)
+			: this(icon, insertAfter, Privacy.Current.IconsBetween(PrivacyArea.DesktopIcons, area), hardware)
+	{
+		_area = area;
+	}
+
+	internal static void ApplyPrivacy(PrivacyState state)
+	{
+		if (OpenIcons.Count == 0 || !state.AnyIcons)
+		{
+			return;
+		}
+		// 收紧时直接结束受影响的明文动画。落地走原本的 finally，由已应用隐私状态的分区或桌面层接手。
+		foreach (var icon in OpenIcons.ToArray())
+		{
+			if (!icon._blurred && state.IconsBetween(PrivacyArea.DesktopIcons, icon._area))
+			{
+				icon.Arrival = null;
+				icon.Close();
+			}
+		}
+		// 若仍有不受影响的图标共用场景，立即提交移除，不能等待下一次起飞或时钟唤醒。
+		lock (FrameLock)
+		{
+			PresentScene(Dispatcher.CurrentDispatcher);
+		}
+	}
+
+	public async Task<bool> WaitForTakeoffAsync(TimeSpan delay)
+	{
+		if (!_closed && delay > TimeSpan.Zero)
+		{
+			_dismissed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+			await Task.WhenAny(Task.Delay(delay), _dismissed.Task);
+			_dismissed = null;
+		}
+		return !_closed;
 	}
 
 	void PrepareLegacy(int[] pixels)
@@ -160,6 +204,10 @@ internal sealed partial class FlyingIcon
 	/// </summary>
 	public void Place(RECT image, double opacity)
 	{
+		if (_closed)
+		{
+			return;
+		}
 		// 第一次摆放时按起点和图标本身里大的那个尺寸画阴影（启动时从桌面飞进小图标的分区，起点比图标大）；
 		// 只用到自己的字段，在锁外面画，不耽误帧时钟线程摆别的图标
 		if (_sprite == null && _visual == null)
@@ -216,6 +264,10 @@ internal sealed partial class FlyingIcon
 
 	public void Show()
 	{
+		if (_closed)
+		{
+			return;
+		}
 		if (_visual != null)
 		{
 			lock (FrameLock)
@@ -237,21 +289,35 @@ internal sealed partial class FlyingIcon
 			return;
 		}
 		_closed = true;
-		if (_hwnd != 0)
-		{
-			_openWindows.Remove(_hwnd);
-			DestroyWindow(_hwnd);
-			Interlocked.Decrement(ref _legacy);
-		}
-		bool last = --_openCount == 0;
+		OpenIcons.Remove(this);
+		bool last = OpenIcons.Count == 0;
+		_dismissed?.TrySetResult();
 		lock (FrameLock)
 		{
+			// 先让时钟停止写入，再释放纹理或销毁分层窗口。续体不能在帧锁内执行。
+			for (int i = _flights.Count - 1; i >= 0; i--)
+			{
+				if (_flights[i].Icon == this)
+				{
+					var flight = _flights[i];
+					_flights.RemoveAt(i);
+					flight.Done.TrySetResult();
+				}
+			}
+			_sprite = null;
 			_visual?.Dispose();
 			_visual = null;
 			if (!last && _scene is { Dirty: true } && !_deviceLost)
 			{
 				StartFrameClock();
 			}
+		}
+		if (_hwnd != 0)
+		{
+			_openWindows.Remove(_hwnd);
+			DestroyWindow(_hwnd);
+			_hwnd = 0;
+			Interlocked.Decrement(ref _legacy);
 		}
 		if (last)
 		{
@@ -471,6 +537,10 @@ internal sealed partial class FlyingIcon
 	/// </summary>
 	public Task FlyAsync(RECT from, RECT to, bool fadeIn, bool fadeOut, FenceWindow? destination = null)
 	{
+		if (_closed)
+		{
+			return Task.CompletedTask;
+		}
 		if (!_placed)
 		{
 			throw new InvalidOperationException("飞行图标起飞前要先在界面线程上摆好");

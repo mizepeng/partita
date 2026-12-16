@@ -938,7 +938,7 @@ internal sealed class FenceManager
 				continue;
 			}
 			var from = window.GetIconRect(item.FullPath);
-			var flying = new FlyingIcon(image, insertAfter, Privacy.Current.IconsBetween(Privacy.AreaOf(window.Model), PrivacyArea.DesktopIcons), Settings.HardwareAcceleration);
+			var flying = new FlyingIcon(image, insertAfter, Privacy.AreaOf(window.Model), Settings.HardwareAcceleration);
 			try
 			{
 				// 看不到的图标先藏在分区中央，起飞时淡入
@@ -989,7 +989,10 @@ internal sealed class FenceManager
 	{
 		try
 		{
-			await Task.Delay(delay);
+			if (!await icon.Icon.WaitForTakeoffAsync(delay))
+			{
+				return;
+			}
 			// 落点按此刻的排布取；桌面上没有它（文件刚被删掉）或图标层没显示时不飞
 			if (_takeover?.GetIconRect(icon.Key) is RECT target)
 			{
