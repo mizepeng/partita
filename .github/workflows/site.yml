@@ -43,7 +43,7 @@ jobs:
       cancel-in-progress: false
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deploy1.outputs.page_url || steps.deploy2.outputs.page_url || steps.deploy3.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
       - name: 组装网站
@@ -55,5 +55,26 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: _site
-      - id: deployment
+      # GitHub 刚收到网站包时，部署步骤可能查不到它（报 Found 0 artifact(s)），延迟从不到 1 秒到 40 多秒都有，见 actions/deploy-pages#451。
+      # REST 接口和部署步骤查的不是同一处，先查到再部署没有用，所以先等 10 秒，失败再隔 30 秒、60 秒各重试一次。
+      - name: 等待网站包可用
+        run: sleep 10
+      - id: deploy1
+        name: 部署
+        continue-on-error: true
+        uses: actions/deploy-pages@v5
+      - if: steps.deploy1.outcome == 'failure'
+        name: 等待后重试
+        run: sleep 30
+      - id: deploy2
+        if: steps.deploy1.outcome == 'failure'
+        name: 部署（第 2 次）
+        continue-on-error: true
+        uses: actions/deploy-pages@v5
+      - if: steps.deploy2.outcome == 'failure'
+        name: 等待后再重试
+        run: sleep 60
+      - id: deploy3
+        if: steps.deploy2.outcome == 'failure'
+        name: 部署（第 3 次）
         uses: actions/deploy-pages@v5

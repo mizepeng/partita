@@ -413,7 +413,6 @@ async function initChangelogPage() {
 			<button class="chip" type="button" data-filter="fix" aria-pressed="false">${KIND_LABELS.fix} ${counts.fix}</button>
 		</div>
 		${releases.map((r, i) => renderRelease(r, i === 0)).join("")}`;
-	openExternalInNewTab(container);
 	container.querySelectorAll(".chip").forEach(chip => {
 		chip.addEventListener("click", () => {
 			const filter = chip.dataset.filter;
@@ -448,7 +447,6 @@ async function initLatestChanges() {
 		return;
 	}
 	container.innerHTML = renderRelease(latest, true).replace('class="release"', 'class="release" style="border-top:none;padding:0;grid-template-columns:1fr"');
-	openExternalInNewTab(container);
 }
 
 /* ---------- 致谢 ---------- */
@@ -538,7 +536,6 @@ async function initThanksPage() {
 					<div class="versions">${p.versions.map(v => `<span>${escapeHtml(v)}</span>`).join("")}</div>
 				</article>`).join("")}
 		</div>`;
-	openExternalInNewTab(container);
 }
 
 /* ---------- 语言提示 ---------- */
@@ -596,20 +593,23 @@ function initLanguageHint() {
 	document.querySelector(".site-header").after(hint);
 }
 
-/* ---------- 站外链接 ---------- */
+/* ---------- 链接打开方式 ---------- */
 
 /*
- * 站外链接（B 站、GitHub 等）在新标签页打开。
- * 下载安装包的按钮除外，免得多开一个一闪而过的空白标签页。
+ * 指向其他页面的链接（站内其他页、B 站、GitHub 等）都在新标签页打开，不盖掉当前页面。
+ * 例外：本页内的锚点、切换语言（还是同一页），以及直接下载安装包，免得多开一个一闪而过的空白标签页。
+ * 点击时再判断，后来才生成、或者读到版本信息后改过地址的链接也管得到。
  */
-function openExternalInNewTab(scope) {
-	scope.querySelectorAll("a[href]").forEach(a => {
-		if (a.hostname === location.hostname || a.dataset.rel === "download" || a.closest("[data-package]")) {
+function initNewTabLinks() {
+	const pagePath = url => url.origin + url.pathname.replace(/index\.html$/, "");
+	document.addEventListener("click", event => {
+		const link = event.target.closest("a[href]");
+		if (!link || link.hasAttribute("hreflang") || link.pathname.endsWith(".exe") || pagePath(link) === pagePath(location)) {
 			return;
 		}
-		a.target = "_blank";
-		a.rel = "noopener";
-	});
+		link.target = "_blank";
+		link.rel = "noopener";
+	}, true);
 }
 
 /* ---------- 演示视频与动效 ---------- */
@@ -728,7 +728,7 @@ renderHeader();
 renderFooter();
 initLanguageHint();
 applyConfigLinks();
-openExternalInNewTab(document);
+initNewTabLinks();
 applyRelease();
 initChangelogPage();
 initLatestChanges();
