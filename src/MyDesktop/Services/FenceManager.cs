@@ -183,7 +183,7 @@ internal sealed class FenceManager
 	/// </summary>
 	public WallpaperBlur Wallpaper { get; } = new();
 
-	public GlassRenderer Glass { get; } = new();
+	public GlassRenderer Glass { get; } = new() { Startup = new GlassStartupTrace(Log.Info) };
 	public GlassCaptureController GlassCapture { get; }
 	bool _transparency = true;
 
@@ -264,9 +264,8 @@ internal sealed class FenceManager
 		CheckGlassEnvironment();
 		_tray.GlassEnvironmentChanged += () => _dispatcher.InvokeAsync(CheckGlassEnvironment, DispatcherPriority.Background);
 		_tray.SessionInterrupted += Glass.Stop;
-		_tray.DisplayChanged += Glass.Stop;
+		_tray.DisplayChanged += GlassCapture.DisplaysChanged;
 		_tray.SessionInterrupted += Preview.StopCapture;
-		_tray.DisplayChanged += Preview.StopCapture;
 		_tray.DisplayChanged += () => _dispatcher.InvokeAsync(() =>
 		{
 			ApplyDisplayLayout();

@@ -591,6 +591,7 @@ internal partial class FenceWindow
 		glass.Submit(GlassFrameFor(r, motion) with
 		{
 			Margin = _glassPadding,
+			Moving = _inSizeMove,
 			// 新标签仍在遮蔽状态时只准备材质，不能和旧标签分别占用取景区。
 			Fence = _preparingTab ? 0 : _hwnd,
 			Backdrop = glass.Handle,
@@ -606,7 +607,7 @@ internal partial class FenceWindow
 	// WGC 仍排除所有玻璃窗口。只重绘与上层相交的下层可见 WPF 前景块，不读取合成窗口或桌面像素。
 	GlassOverlay? ForegroundBelow(GlassLayers? layers)
 	{
-		if (layers == null || layers.Fence != _hwnd || !ReferenceEquals(layers.Source, _manager.Glass.Source)
+		if (layers == null || layers.Fence != _hwnd || !_manager.Glass.Sources.Contains(layers.Source)
 				|| _preparingTab || Settings.PrivacyMode || IsLockedAway)
 		{
 			_overlay = null;

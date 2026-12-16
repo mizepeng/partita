@@ -34,6 +34,7 @@ internal partial class GlassStudio : Window
 	bool _madeThumbnails;
 	readonly List<(int Index, Border Outline, Border Tick)> _markers = [];
 	List<GlassSource> _sources = [];
+	readonly List<(GlassSource Screen, CheckBox Include, CheckBox Hdr)> _choices = [];
 	bool _loading = true;
 	bool _busy, _closed, _previewing;
 	GlassRipples _clicks;
@@ -332,12 +333,27 @@ internal partial class GlassStudio : Window
 	void Scan(object sender, RoutedEventArgs e)
 	{
 		_sources = GlassLive.Choices();
-		Sources.ItemsSource = _sources.Select((source, index) => SourceName(source, index + 1)).ToArray();
-		var current = _manager.Glass.Source ?? GlassLive.ScreenFor(_sources, _manager.Glass.VisibleAreas());
-		Sources.SelectedIndex = current != null ? _sources.IndexOf(current.ForLookup()) : _sources.Count == 1 ? 0 : -1;
-		if (current != null)
+		_choices.Clear();
+		Sources.Children.Clear();
+		var selected = _manager.Glass.Sources;
+		for (int i = 0; i < _sources.Count; i++)
 		{
-			HdrBox.IsChecked = current.Hdr;
+			var screen = _sources[i];
+			var current = selected.FirstOrDefault(s => s.ForLookup() == screen);
+			var include = new CheckBox
+			{
+				Content = SourceName(screen, i + 1), IsChecked = current != null || _sources.Count == 1,
+				Margin = new Thickness(0, 6, 0, 2),
+			};
+			var hdr = new CheckBox
+			{
+				Content = L.GlassHdr, IsChecked = current?.Hdr == true, IsEnabled = include.IsChecked == true,
+				Margin = new Thickness(22, 2, 0, 6),
+			};
+			include.Click += (_, _) => hdr.IsEnabled = include.IsChecked == true;
+			_choices.Add((screen, include, hdr));
+			Sources.Children.Add(include);
+			Sources.Children.Add(hdr);
 		}
 		StatusChanged();
 	}
@@ -351,11 +367,18 @@ internal partial class GlassStudio : Window
 				: pending ? L.GlassConsentPending
 				: _manager.Glass.CaptureFailure is { } failure ? L.GlassProblem(failure)
 				: _manager.Settings.UsesPreviewCapture() && source == null && _manager.Glass.Status == GlassFeedStatus.Unavailable ? L.GlassPreviewUnavailable
-				: _manager.Settings.UsesPreviewCapture() && source == null && _manager.Glass.VisibleAreas().Length == 0 ? L.GlassPreviewSource
+				: _manager.Settings.GlassAutoCapture && _manager.Settings.UsesPreviewCapture() && source == null && _manager.Glass.VisibleAreas().Length == 0 ? L.GlassPreviewSource
 				: L.GlassCaptureStatus(_manager.Glass, _manager.Settings.GlassAutoCapture);
 		if (source != null)
 		{
-			LiveStatus.Text += Environment.NewLine + SourceName(source, Math.Max(1, _sources.IndexOf(source.ForLookup()) + 1));
+			foreach (var display in _manager.Glass.Displays)
+			{
+				int index = _sources.IndexOf(display.Source.ForLookup());
+				if (index >= 0)
+				{
+					LiveStatus.Text += Environment.NewLine + L.GlassSourceName(index + 1, L.GlassDisplayStatus(display));
+				}
+			}
 			if (!source.Borderless && _manager.Settings.UsesPreviewCapture())
 			{
 				LiveStatus.Text += Environment.NewLine + L.GlassPreviewUnavailable;
@@ -367,13 +390,14 @@ internal partial class GlassStudio : Window
 
 	void StartCapture(object sender, RoutedEventArgs e)
 	{
-		if (Sources.SelectedIndex < 0)
+		var selected = _choices.Where(c => c.Include.IsChecked == true)
+				.Select(c => c.Screen with { Hdr = c.Hdr.IsChecked == true }).ToArray();
+		if (selected.Length == 0)
 		{
 			Note(L.GlassPick);
 			return;
 		}
-		var source = _sources[Sources.SelectedIndex] with { Hdr = HdrBox.IsChecked == true };
-		if (!_manager.GlassCapture.SelectManual(source))
+		if (!_manager.GlassCapture.SelectManual(selected))
 		{
 			Note(L.GlassUnavailable);
 		}

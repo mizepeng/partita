@@ -447,6 +447,12 @@ internal static partial class PreviewTests
 		Check(shared.Source == null, "wallpaper cannot substitute a display");
 		shared.Select(granted, shared.BeginConsent(), allowPreview: true);
 		Check(shared.Source == granted && shared.Status == GlassFeedStatus.PreviewReady && shared.Presents == 0, "standby without any glass zone");
+		var right = granted with { Handle = 10, Left = 0, Hdr = false };
+		shared.SelectDisplays([granted, right, screen with { Handle = 11 }], shared.BeginConsent(), allowPreview: true);
+		Check(shared.Sources.SequenceEqual([granted, right]) && shared.Presents == 0 && shared.Displays.Length == 0,
+				"multi-display standby filters bordered displays without taking any frames");
+		Check(FilePreviewWindow.CanUseDisplay(right, area) && FilePreviewWindow.CanUseDisplay(granted, area),
+				"cross-display preview keeps both approved sides");
 		var pending = shared.BeginConsent();
 		shared.Stop();
 		shared.Select(granted, pending, allowPreview: true);

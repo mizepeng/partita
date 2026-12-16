@@ -5,10 +5,26 @@ using static MyDesktop.Native.NativeMethods;
 
 namespace MyDesktop.Services;
 
+internal interface IGlassDisplayFeed : IDisposable
+{
+	GlassCoverage Coverage { get; }
+	GlassFeedStatus Status { get; }
+	GlassCaptureStage Stage { get; }
+	bool BorderRequired { get; }
+	GlassImage? Image { get; }
+	nint[] ContentWindows { set; }
+	void Prepare(GlassSource source);
+	bool? Tick(GlassSource source, IEnumerable<GlassFrame> frames, Func<bool> layoutChanged);
+	GlassLayers? Layers(GlassSource source, nint fence, GlassLayers? previous);
+	RECT[]? Regions(nint fence);
+	bool Allows(in GlassFrame frame);
+	bool CanKeepPresentation(in GlassFrame previous, in GlassFrame next);
+}
+
 /// <summary>
-/// 只接受当前所选的单台显示器。未获准或显示器失效时撤掉纹理。
+/// 每个实例对应一台显示器，各自管理帧池、遮挡、排除列表和首帧时限。
 /// </summary>
-internal sealed class GlassLive : IDisposable
+internal sealed class GlassLive : IGlassDisplayFeed
 {
 	readonly GlassDevice _device;
 	readonly GlassOcclusion _visibility = new(Log.Info);
@@ -16,6 +32,8 @@ internal sealed class GlassLive : IDisposable
 	nint[] _unsupported = [];
 	bool _visibleOnly;
 	GlassDevice.Capture? _capture;
+	GlassDevice.Capture? _warm;
+	public GlassImage? Image => _capture is { Ready: true } capture ? capture.Image : null;
 	long _started;
 	long _beforeExclusionChange;
 	long _lastCheck;
@@ -25,7 +43,44 @@ internal sealed class GlassLive : IDisposable
 	public GlassCaptureStage Stage { get; private set; }
 	public bool BorderRequired => _capture is { Borderless: false };
 
+	public GlassStartupTrace? Startup { get; init; }
+
 	public GlassLive(GlassDevice device) => _device = device;
+
+	public void Prepare(GlassSource source)
+	{
+		if (_warm == null)
+		{
+			CheckSource(source, Environment.TickCount64);
+			_warm = new GlassDevice.Capture(_device, source, [], prepareOnly: true);
+		}
+	}
+
+	GlassDevice.Capture Open(GlassSource source, List<nint> windows)
+	{
+		if (_warm is { } warm)
+		{
+			_warm = null;
+			try
+			{
+				Stage = GlassCaptureStage.Exclusion;
+				warm.SetExclusions(CollectionsMarshal.AsSpan(windows));
+				Stage = GlassCaptureStage.Start;
+				warm.Start();
+				Startup?.Opened(source);
+				return warm;
+			}
+			catch (Exception ex) when (ex is not OutOfMemoryException)
+			{
+				warm.Dispose();
+				Log.Warn($"取景预热资源失效，重新建立当前显示器的会话，返回值=0x{ex.HResult:X8}");
+			}
+		}
+		Stage = GlassCaptureStage.Source;
+		var session = new GlassDevice.Capture(_device, source, windows.ToArray());
+		Startup?.Opened(source);
+		return session;
+	}
 
 	public static List<GlassSource> Choices()
 	{
@@ -38,16 +93,12 @@ internal sealed class GlassLive : IDisposable
 		return result;
 	}
 
-	// 自动取景只从显示器中按可见分区覆盖面积选择。
-	internal static GlassSource? ScreenFor(IEnumerable<GlassSource> choices, IEnumerable<RECT> zones) =>
-			GlassSource.BestSource(choices, zones, true);
-
 	bool PrepareDisplay(GlassSource source)
 	{
 		var own = _visibleOnly ? _visibility.Visible : _visibility.Own;
 		try
 		{
-			_capture ??= new GlassDevice.Capture(_device, source, own.ToArray());
+			_capture ??= Open(source, own);
 			Stage = GlassCaptureStage.Exclusion;
 			return SetExclusions(CollectionsMarshal.AsSpan(own));
 		}
@@ -58,7 +109,7 @@ internal sealed class GlassLive : IDisposable
 			_visibleOnly = true;
 			Log.Warn($"取景无法预先排除隐藏标签，改为排除全部可见窗口，返回值=0x{ex.HResult:X8}");
 			bool recheck = _capture != null;
-			_capture ??= new GlassDevice.Capture(_device, source, _visibility.Visible.ToArray());
+			_capture ??= Open(source, _visibility.Visible);
 			return SetExclusions(CollectionsMarshal.AsSpan(_visibility.Visible), force: recheck);
 		}
 	}
@@ -103,23 +154,32 @@ internal sealed class GlassLive : IDisposable
 	public bool Allows(in GlassFrame frame) =>
 			_capture is { Ready: true } capture && _visibility.Allows(frame.Fence, capture.FrameTime);
 
-	public bool CanKeepPresentation(in GlassFrame previous, in GlassFrame next) =>
-			_capture is { Ready: false } && _checkedSource is { } source
-			&& _visibility.CanKeepPresentation(source, previous, next, _beforeExclusionChange, Environment.TickCount64 - _started);
+	public bool CanKeepPresentation(in GlassFrame previous, in GlassFrame next)
+	{
+		if (_capture is not { Ready: false } capture || _checkedSource == null || previous.Panels == null)
+		{
+			return false;
+		}
+		foreach (var panel in previous.Panels)
+		{
+			if (ReferenceEquals(panel.Image, capture.Image))
+			{
+				// 在同一个会话内逐屏核对旧画面的可见范围。不能用相同分辨率的新显示器替代原屏。
+				return _visibility.CanKeepPresentation(_checkedSource, previous with { LiveAreas = panel.Areas }, next,
+						_beforeExclusionChange, Environment.TickCount64 - _started);
+			}
+		}
+		return false;
+	}
 
-	public bool? Tick(GlassSource? source, IEnumerable<GlassFrame> frames, bool pause, Func<bool> layoutChanged)
+	public bool? Tick(GlassSource source, IEnumerable<GlassFrame> frames, Func<bool> layoutChanged)
 	{
 		Stage = GlassCaptureStage.Source;
 		long now = Environment.TickCount64;
 		Coverage = default;
-		if (!ReferenceEquals(_checkedSource, source) || pause || source == null)
+		if (_checkedSource != null && !ReferenceEquals(_checkedSource, source))
 		{
 			Dispose();
-			Status = pause && source != null ? GlassFeedStatus.Paused : GlassFeedStatus.Off;
-			if (source == null || pause)
-			{
-				return false;
-			}
 		}
 		bool checkedNow = _checkedSource == null || now - _lastCheck >= 450;
 		if (checkedNow)
@@ -196,6 +256,8 @@ internal sealed class GlassLive : IDisposable
 
 	void CloseSession()
 	{
+		_warm?.Dispose();
+		_warm = null;
 		_beforeExclusionChange = 0;
 		_capture?.Dispose();
 		_capture = null;
@@ -208,6 +270,7 @@ internal sealed class GlassLive : IDisposable
 		_visibleOnly = false;
 		_unsupported = [];
 		_visibility.Reset();
+		Status = GlassFeedStatus.Off;
 		Coverage = default;
 	}
 }

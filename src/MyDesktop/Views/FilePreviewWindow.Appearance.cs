@@ -316,6 +316,7 @@ internal partial class FilePreviewWindow
 				point, _pointer.HasValue, _clicks, new WindowInteropHelper(this).Handle, glass.Handle, _underlay.Handle);
 		glass.Submit(frame with
 		{
+			Moving = _moving,
 			Motion = new GlassMotionFrame
 			{
 				Title = new(0, 0, rect.Width, (float)Header.MinHeight * scale),

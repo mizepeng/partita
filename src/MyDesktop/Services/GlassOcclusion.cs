@@ -507,6 +507,7 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 		}
 		return previous == (next with
 		{
+			Panels = previous.Panels,
 			LiveAreas = Regions(next.Fence),
 			PointerX = previous.PointerX, PointerY = previous.PointerY, Hover = previous.Hover, Motion = previous.Motion,
 		});

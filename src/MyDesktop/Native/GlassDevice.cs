@@ -11,6 +11,7 @@ namespace MyDesktop.Native;
 internal sealed record GlassImage(int Left, int Top, int Width, int Height, byte[] Pixels);
 
 // 只缓存与上层相交的下层可见前景块。换源、换层或下层可见范围变化时重新核对。
+internal readonly record struct GlassPanel(GlassImage Image, RECT[] Areas);
 internal readonly record struct GlassSlice(nint Window, RECT Area, RECT Bounds);
 internal sealed record GlassLayers(GlassSource Source, nint Fence, GlassSlice[] Slices);
 internal sealed record GlassOverlay(GlassLayers Layers, RECT Area, GlassImage Image);
@@ -32,6 +33,9 @@ internal readonly record struct GlassFrame(int Left, int Top, int Width, int Hei
 	public nint[]? TabWindows { get; init; }
 	public bool SuppressLive { get; init; }
 	public RECT[]? LiveAreas { get; init; }
+	public GlassPanel[]? Panels { get; init; }
+	public bool Moving { get; init; }
+	public RECT Bounds => new RECT(Left, Top, Left + Width, Top + Height).Inflate(-(int)Margin);
 	public GlassOverlay? Overlay { get; init; }
 	public float Ratio => FrostScale > 0 ? FrostScale : (Quality?.Percent ?? 100) * 0.01f;
 	public GlassTransition Transition { get; init; }
@@ -510,6 +514,11 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 			((delegate* unmanaged[Stdcall]<nint, nint, nint, int, void>)Slot(_context, 9))(_context, pixel, 0, 0);
 			Bind(10, _sampler);
 			Bind(16, _constants);
+			// 大多数窗口只涉及一屏，保持原有的单纹理快速路径。
+			if (frame.Panels is { Length: 1 } one && _displays.TryGetValue(one[0].Image, out var binding))
+			{
+				UseLive(one[0].Image, binding.View, binding.Hdr, true);
+			}
 			// 整窗处于取景范围时只画可见块。避开先画整窗静态效果再覆盖的重复工作。
 			if (!frame.SuppressLive && frame.LiveAreas != null && _live is { } display
 					&& frame.Left >= display.Left && frame.Top >= display.Top && frame.Left + frame.Width <= display.Left + display.Width
@@ -533,7 +542,7 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 			{
 				DrawBase(frame, null, 0, 0, frame.Width, frame.Height);
 			}
-			// 最后用实时纹理覆盖获准区域，其余屏幕继续绘制自己的壁纸。
+			// 静态底图只补足缺少实时纹理的区域。
 			for (int index = 0; index <= frame.Screens.Length; index++)
 			{
 				var image = index < frame.Screens.Length ? frame.Screens[index] : frame.SuppressLive ? null : _live;
@@ -561,9 +570,24 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 					DrawBase(frame, image, left, top, width, height);
 				}
 			}
+			if (!frame.SuppressLive && frame.Panels is { Length: > 1 } panels)
+			{
+				foreach (var panel in panels)
+				{
+					if (_displays.TryGetValue(panel.Image, out var texture))
+					{
+						UseLive(panel.Image, texture.View, texture.Hdr, true);
+						DrawVisible(frame, panel.Image, panel.Areas);
+					}
+				}
+			}
 		}
 		finally
 		{
+			if (frame.Panels != null)
+			{
+				UseLive(null, 0, false);
+			}
 			Bind(8, 0);
 			Bind(8, 0, 1);
 			SetTarget(0);
@@ -571,39 +595,48 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 	}
 
 	// 跨屏时只在取景范围之外补静态底图，不能在被挡区域先跑一遍完整的玻璃着色器。
-	void DrawBase(GlassFrame frame, GlassImage? image, int x, int y, int width, int height)
+	void DrawBase(GlassFrame frame, GlassImage? image, int x, int y, int width, int height, int start = 0)
 	{
+		// 逐屏减去已接管的物理矩形。横排、竖排和不规则排列都不依赖主屏原点。
 		int right = x + width, bottom = y + height;
-		if (frame.LiveAreas == null || _live == null || frame.SuppressLive)
+		if (!frame.SuppressLive)
 		{
-			DrawRegion(frame, image, x, y, width, height);
-			return;
+			int count = frame.Panels?.Length ?? (frame.LiveAreas != null && _live != null ? 1 : 0);
+			for (int i = start; i < count; i++)
+			{
+				var display = frame.Panels == null ? _live! : frame.Panels[i].Image;
+				if (frame.Panels != null && !_displays.ContainsKey(display))
+				{
+					continue;
+				}
+				int top = Math.Max(y, display.Top - frame.Top);
+				int end = Math.Min(bottom, display.Top + display.Height - frame.Top);
+				int left = Math.Max(x, display.Left - frame.Left);
+				int last = Math.Min(right, display.Left + display.Width - frame.Left);
+				if (left >= last || top >= end)
+				{
+					continue;
+				}
+				if (top > y)
+				{
+					DrawBase(frame, image, x, y, width, top - y, i + 1);
+				}
+				if (end < bottom)
+				{
+					DrawBase(frame, image, x, end, width, bottom - end, i + 1);
+				}
+				if (left > x)
+				{
+					DrawBase(frame, image, x, top, left - x, end - top, i + 1);
+				}
+				if (last < right)
+				{
+					DrawBase(frame, image, last, top, right - last, end - top, i + 1);
+				}
+				return;
+			}
 		}
-		int top = Math.Max(y, _live.Top - frame.Top);
-		int end = Math.Min(bottom, _live.Top + _live.Height - frame.Top);
-		int left = Math.Max(x, _live.Left - frame.Left);
-		int last = Math.Min(right, _live.Left + _live.Width - frame.Left);
-		if (left >= last || top >= end)
-		{
-			DrawRegion(frame, image, x, y, width, height);
-			return;
-		}
-		if (top > y)
-		{
-			DrawRegion(frame, image, x, y, width, top - y);
-		}
-		if (end < bottom)
-		{
-			DrawRegion(frame, image, x, end, width, bottom - end);
-		}
-		if (left > x)
-		{
-			DrawRegion(frame, image, x, top, left - x, end - top);
-		}
-		if (last < right)
-		{
-			DrawRegion(frame, image, last, top, right - last, end - top);
-		}
+		DrawRegion(frame, image, x, y, width, height);
 	}
 
 	void DrawVisible(GlassFrame frame, GlassImage image, RECT[] areas)
