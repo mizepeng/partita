@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text;
 using Microsoft.Win32;
 using MyDesktop.Native;
 using static MyDesktop.Native.NativeMethods;
@@ -56,15 +57,22 @@ internal static class DesktopHost
 		{
 			return progman;
 		}
+		// Win10 的文件对话框和 CtrlNotifySink 也可能直接带着同名视图，不能把它们的列表当成桌面隐藏。
+		uint explorer = 0;
+		if (IsWindows10 && (progman == IntPtr.Zero || GetWindowThreadProcessId(progman, out explorer) == 0))
+		{
+			return IntPtr.Zero;
+		}
 		var cached = _workerHost;
-		if (cached != IntPtr.Zero && FindWindowEx(cached, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero)
+		if (cached != IntPtr.Zero && FindWindowEx(cached, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero
+				&& (!IsWindows10 || IsWorkerOf(cached, explorer)))
 		{
 			return cached;
 		}
 		var found = IntPtr.Zero;
 		EnumWindows((hwnd, _) =>
 		{
-			if (FindWindowEx(hwnd, IntPtr.Zero, "SHELLDLL_DefView", null) == IntPtr.Zero)
+			if (FindWindowEx(hwnd, IntPtr.Zero, "SHELLDLL_DefView", null) == IntPtr.Zero || (IsWindows10 && !IsWorkerOf(hwnd, explorer)))
 			{
 				return true;
 			}
@@ -80,12 +88,29 @@ internal static class DesktopHost
 		return found;
 	}
 
+	// 缓存命中时仍要防止句柄被复用。钩子、界面和诊断线程各用自己的缓冲，避免每个事件都分配字符串。
+	[ThreadStatic]
+	static StringBuilder? _workerClass;
+
+	internal static bool IsWorkerOf(IntPtr hwnd, uint explorer)
+	{
+		if (GetWindowThreadProcessId(hwnd, out uint owner) == 0 || owner != explorer)
+		{
+			return false;
+		}
+		const string worker = "WorkerW";
+		// 多留一个字符和结尾的空字符，防止前缀相同的长类名截断后误命中。
+		var name = _workerClass ??= new StringBuilder(worker.Length + 2);
+		return GetClassName(hwnd, name, name.Capacity) == worker.Length && name.Equals(worker.AsSpan());
+	}
+
 	/// <summary>
 	/// 桌面图标列表控件（SysListView32 "FolderView"）。
 	/// </summary>
 	public static IntPtr FindFolderView()
 	{
-		var defView = FindWindowEx(FindDesktopWindow(), IntPtr.Zero, "SHELLDLL_DefView", null);
+		var desktop = FindDesktopWindow();
+		var defView = desktop == IntPtr.Zero ? IntPtr.Zero : FindWindowEx(desktop, IntPtr.Zero, "SHELLDLL_DefView", null);
 		return defView == IntPtr.Zero ? IntPtr.Zero : FindWindowEx(defView, IntPtr.Zero, "SysListView32", null);
 	}
 
@@ -1281,7 +1306,7 @@ internal static class DesktopHost
 		{
 			return false;
 		}
-		return GetWindowThreadProcessId(hwnd, out uint process) != 0 && process == explorer;
+		return IsWorkerOf(hwnd, explorer);
 	}
 
 	/// <summary>
@@ -1308,6 +1333,7 @@ internal static class DesktopHost
 		bool posted = view != IntPtr.Zero && ShowWindowAsync(view, visible ? SW_SHOWNA : SW_HIDE);
 		if (IsWindows10)
 		{
+			DesktopDiagnostics.CancelBackgroundRequest();
 			Volatile.Write(ref _hiddenIconList, !visible && posted ? view : IntPtr.Zero);
 		}
 		if (view == IntPtr.Zero)

@@ -68,6 +68,8 @@ internal sealed class TrayIcon : IDisposable
 	/// </summary>
 	public event Action? WallpaperChanged;
 
+	internal static bool IsWallpaperChange(IntPtr action) => action == SPI_SETDESKWALLPAPER;
+
 	/// <summary>
 	/// 剪贴板内容变化（用来把被剪切的图标显示成半透明）。
 	/// </summary>
@@ -286,6 +288,11 @@ internal sealed class TrayIcon : IDisposable
 		}
 		else if (msg == _taskbarCreatedMessage)
 		{
+			// Win10 要在新进程上重新监视壁纸窗口，避免漏掉下一次定时检查前的交接。
+			if (DesktopHost.IsWindows10)
+			{
+				DesktopDiagnostics.HookExplorer();
+			}
 			// Explorer 重启后托盘区被重建，需要重新添加图标
 			Add();
 			TaskbarCreated?.Invoke();
@@ -351,7 +358,7 @@ internal sealed class TrayIcon : IDisposable
 			{
 				DisplayChanged?.Invoke();
 			}
-			else if ((int)wParam == SPI_SETDESKWALLPAPER)
+			else if (IsWallpaperChange(wParam))
 			{
 				WallpaperChanged?.Invoke();
 			}
