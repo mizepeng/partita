@@ -233,6 +233,17 @@ internal sealed unsafe partial class GlassDevice
 			}
 			Console.WriteLine($"通过 合成帧时间不倒退且落在本次采样窗口内，最大超前 {TimeSpan.FromTicks(maxLead).TotalMilliseconds:F3} 毫秒");
 			Console.WriteLine("通过 局部显存复制只刷新合成画面的可见区域");
+			if (device.PrepareForPreviewReuse())
+			{
+				throw new InvalidDataException("带有上一次合成帧的设备不能交接");
+			}
+			// 提前关闭测试帧池，在同一设备上绘制没有任何来源的新预览，中央应回到透明。
+			capture.Dispose();
+			if (!device.PrepareForPreviewReuse() || device.Readback(sample)[(60 * 160 + 80) * 4 + 3] != 0)
+			{
+				throw new InvalidDataException("预览复用时残留旧帧或设备不可用");
+			}
+			Console.WriteLine("通过 关闭帧池后复用原设备，新预览不含旧画面");
 			Console.WriteLine($"通过 进程内动态画面、WinRT 帧池和显存纹理，共 {frames} 次更新、{colors.Count} 种中心像素");
 		}
 		finally

@@ -835,6 +835,22 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 		}
 	}
 
+	// ID3D11Device.GetDeviceRemovedReason。检查和复用都只在设备的原渲染线程进行。
+	internal bool IsAvailable => _device != 0 && ((delegate* unmanaged[Stdcall]<nint, int>)Slot(_device, 39))(_device) == 0;
+
+	internal bool PrepareForPreviewReuse()
+	{
+		if (!IsAvailable || _live != null || _liveView != 0 || _displays.Count != 0)
+		{
+			return false;
+		}
+		// 帧池和交换链已经销毁。解除管线绑定并提交延迟释放，空闲时不保留上一窗口的纹理。
+		((delegate* unmanaged[Stdcall]<nint, void>)Slot(_context, 110))(_context);
+		RetainTextures([]);
+		((delegate* unmanaged[Stdcall]<nint, void>)Slot(_context, 111))(_context);
+		return true;
+	}
+
 	public void Dispose()
 	{
 		if (_context != 0)

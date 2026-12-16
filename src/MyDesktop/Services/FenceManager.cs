@@ -591,6 +591,7 @@ internal sealed partial class FenceManager
 		_anyForegroundHook = IntPtr.Zero;
 		// 先关设置窗口，它关闭时会写回未保存的规则修改
 		Preview.Close();
+		Preview.Devices.Clear();
 		_settingsWindow?.Close();
 		EndPeek(false);
 		_peekBackdrop?.Dispose();
