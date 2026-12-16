@@ -5,11 +5,12 @@
 ## 项目概况
 MyDesktop：Windows 10 / 11 桌面分区整理工具（对标 Fences），.NET 10 + WPF，单个项目 `src/MyDesktop`，没有第三方依赖。产品显示名中文「格律」、英文 Partita，GitHub 仓库 `mizepeng/partita`；代码、exe、数据目录等内部标识仍叫 MyDesktop。界面中英双语，跟随系统语言，可在设置里切换。没有测试项目和 lint 配置，验证靠编译加实机运行。README 面向最终用户，开发说明写在脚本开头：`installer/MyDesktop.iss`、`src/MyDesktop/ShellExtension/Pack-DesktopMenu.ps1`。
 ## 需求开发与集成
-- `main` 和 `dev` 共用项目主目录，按需切换，禁止为这两个分支另建工作树。每个新需求都从 `main` 创建独立分支和工作树，不得从 `dev` 切出或把 `dev` 同步到需求分支。
+- `main`、`dev`、`test` 共用项目主目录，按需切换，禁止为这三个分支另建工作树。每个需求都从 `main` 创建独立分支和工作树。禁止将 `dev` 或 `test` 合入需求分支或 `main`。
 - 动手前用 `git branch --show-current` 和 `git status` 核对分支与工作区。切换主目录分支前，先与正在使用该目录的会话协调。若有未提交改动，说明改动及归属，请用户决定如何处理，不得擅自暂存、搁置、覆盖或切换分支。
 - 较大需求先读[大型需求索引](docs/dev/requirements/README.md)，在 `docs/dev/requirements/YYYYMMDD-需求名/` 写好 `README.md` 开发方案并登记索引，再开始开发。
-- `dev` 只做集成验证。需求完成并验证通过后，按授权在 `dev` 上逐项执行 `git merge --no-ff <需求分支>` 并验证。禁止把 `dev` 合入 `main` 或从 `dev` 打正式包。
-- 用户明确要求发版并确认范围后，仅将选中且验证通过的需求分支逐个用 `--no-ff` 合入 `main`。核实没有夹带其他需求后，从 `main` 打正式包。按需从 `main` 向各需求分支和 `dev` 同步更新。
+- `dev` 用于日常集成和开发测试包。需求完成并验证通过后，按授权用 `--no-ff` 逐项合入 `dev` 并验证。它可能包含不发布的需求，禁止将 `dev` 合入 `test`。
+- 发布前只在 `test` 验收。每轮先让干净的 `test` 指向当次确认的最新 `main` 提交，再按指定顺序用 `--no-ff` 逐个合入选定需求的固定提交。用 `Build-Installer.ps1 -Test` 打签名测试包，记录基线、需求分支与完整 SHA、顺序、验收提交、树和结果。任一输入变化后重新准备并复验。
+- 用户明确要求发布后，在同一 `main` 基线上按同一顺序逐项用 `--no-ff` 合入已验收的固定提交。改版本、日志和致谢前核对完整 Git 树相同，随后复核仅有预期的发布元数据变更。正式包和双渠道发布只用 `main`。
 - 流程说明不授予提交、推送、发布或代用户发送消息的权限，仍按用户的明确授权执行。每次给出提交信息时，在代码块外分别标明是否已提交、是否已推送。
 ## 按需阅读的文档
 | 文档 | 什么时候读 |
@@ -17,7 +18,7 @@ MyDesktop：Windows 10 / 11 桌面分区整理工具（对标 Fences），.NET 1
 | [docs/dev/requirements/README.md](docs/dev/requirements/README.md) | 较大需求启动前必读。查需求目录和方案、登记进度、集成到 `dev` 或准备发版时也读 |
 | [docs/dev/architecture.md](docs/dev/architecture.md) | 改接管、窗口层级、分区、标签页、背景效果、整理动画、搜索、右键菜单、安装与自动更新等模块前 |
 | [docs/dev/constraints.md](docs/dev/constraints.md) | 改窗口层级、透明窗口、钩子、Shell 图标、亚克力与毛玻璃、动画、内存相关代码前（必读，都是实测结论） |
-| [docs/dev/setup-and-release.md](docs/dev/setup-and-release.md) | 换电脑配环境、签名证书、打测试包或发行版安装包时 |
+| [docs/dev/setup-and-release.md](docs/dev/setup-and-release.md) | 配置环境和签名、打开发测试包、准备 `test` 验收、复核文件树或从 `main` 正式发布时 |
 | [docs/dev/brand.md](docs/dev/brand.md) | 改应用图标、官网视觉、更新视频合成台、商店图前（图标 SVG 源稿在 `docs/dev/brand/`） |
 | [docs/dev/winui-migration-retrospective.md](docs/dev/winui-migration-retrospective.md) | 想重新考虑换界面框架（如 WinUI 3）时；2026-10 的 WinUI 迁移已暂停，记录了原因、内存实测和经验教训 |
 ## 常用命令
