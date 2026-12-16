@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text;
 using Microsoft.Win32;
 using MyDesktop.Native;
 using static MyDesktop.Native.NativeMethods;
@@ -34,9 +35,17 @@ internal static class DesktopHost
 	/// 这时要枚举全部顶层窗口才找得到，而本方法在资源管理器的每个界面事件、每次层级调整里都要调用，
 	/// 每次都枚举会让 CPU 一直居高不下（用户反馈 Win10 上持续占用、卡顿），所以记住找到的 WorkerW，它还承载着图标视图就直接用。
 	/// </summary>
-	public static IntPtr FindDesktopWindow()
+	public static IntPtr FindDesktopWindow() => ResolveDesktop().Host;
+
+	readonly record struct DesktopView(IntPtr Progman, uint Explorer, IntPtr Host, IntPtr View)
 	{
-		var host = LocateDesktopWindow();
+		public IntPtr List => FindChild(View, "SysListView32", Explorer);
+	}
+
+	static DesktopView ResolveDesktop()
+	{
+		var desktop = LocateDesktopWindow();
+		var host = desktop.Host;
 		// 查 Win10 点「显示桌面」后背景变黑用：图标视图换宿主时记下桌面窗口结构，并检测之后背景是否变成纯黑
 		if (IsWindows10 && host != IntPtr.Zero)
 		{
@@ -46,48 +55,117 @@ internal static class DesktopHost
 				DesktopDiagnostics.OnHostChanged(previous, host);
 			}
 		}
-		return host;
+		return desktop;
 	}
 
-	static IntPtr LocateDesktopWindow()
+	// Explorer 重启时，其他进程的同名窗口可能先出现。优先认系统登记的桌面，登记前须能和任务栏核对进程。
+	internal static IntPtr FindProgman(out uint explorer)
 	{
-		var progman = FindWindowEx(IntPtr.Zero, IntPtr.Zero, "Progman", null);
-		if (progman != IntPtr.Zero && FindWindowEx(progman, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero)
+		explorer = 0;
+		var shell = GetShellWindow();
+		if (shell == IntPtr.Zero)
 		{
-			return progman;
+			shell = FindWindowEx(IntPtr.Zero, IntPtr.Zero, "Shell_TrayWnd", null);
+		}
+		if (shell == IntPtr.Zero || GetWindowThreadProcessId(shell, out uint pid) == 0 || pid == 0 || GetAncestor(shell, GA_PARENT) != GetDesktopWindow())
+		{
+			return IntPtr.Zero;
+		}
+		var progman = IntPtr.Zero;
+		while ((progman = FindWindowEx(IntPtr.Zero, progman, "Progman", null)) != IntPtr.Zero)
+		{
+			if (progman == shell || (InProcess(progman, pid) && GetAncestor(progman, GA_PARENT) == GetDesktopWindow()))
+			{
+				explorer = pid;
+				return progman;
+			}
+		}
+		return IntPtr.Zero;
+	}
+
+	static bool InProcess(IntPtr hwnd, uint pid) => GetWindowThreadProcessId(hwnd, out uint owner) != 0 && owner == pid;
+
+	// FindWindowEx 的空父窗口会改为搜索顶层窗口，宿主或视图缺失时必须在这里停止。
+	static IntPtr FindChild(IntPtr parent, string className, uint explorer)
+	{
+		if (parent == IntPtr.Zero)
+		{
+			return IntPtr.Zero;
+		}
+		var child = FindWindowEx(parent, IntPtr.Zero, className, null);
+		return child != IntPtr.Zero && InProcess(child, explorer) && GetAncestor(child, GA_PARENT) == parent ? child : IntPtr.Zero;
+	}
+
+	static DesktopView LocateDesktopWindow()
+	{
+		var progman = FindProgman(out uint explorer);
+		if (progman == IntPtr.Zero)
+		{
+			return default;
+		}
+		var view = FindChild(progman, "SHELLDLL_DefView", explorer);
+		if (view != IntPtr.Zero)
+		{
+			return new(progman, explorer, progman, view);
 		}
 		var cached = _workerHost;
-		if (cached != IntPtr.Zero && FindWindowEx(cached, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero)
+		if (cached != IntPtr.Zero && IsWorkerOf(cached, explorer))
 		{
-			return cached;
+			view = FindChild(cached, "SHELLDLL_DefView", explorer);
+			if (view != IntPtr.Zero)
+			{
+				return new(progman, explorer, cached, view);
+			}
 		}
-		var found = IntPtr.Zero;
+		return FindWorkerView(progman, explorer);
+	}
+
+	static DesktopView FindWorkerView(IntPtr progman, uint explorer)
+	{
+		// 文件对话框和 CtrlNotifySink 也可能直接带着同名视图。图标尚未就绪时只保留层级定位用的 Progman。
+		var found = new DesktopView(progman, explorer, progman, IntPtr.Zero);
 		EnumWindows((hwnd, _) =>
 		{
-			if (FindWindowEx(hwnd, IntPtr.Zero, "SHELLDLL_DefView", null) == IntPtr.Zero)
+			var view = FindChild(hwnd, "SHELLDLL_DefView", explorer);
+			if (view == IntPtr.Zero || !IsWorkerOf(hwnd, explorer))
 			{
 				return true;
 			}
-			found = hwnd;
+			found = new(progman, explorer, hwnd, view);
 			return false;
 		}, IntPtr.Zero);
-		if (found == IntPtr.Zero)
+		if (found.View != IntPtr.Zero)
 		{
-			return progman;
+			_workerHost = found.Host;
+			Log.Info("桌面图标视图不在 Progman 里，改在 WorkerW 窗口中");
 		}
-		_workerHost = found;
-		Log.Info($"桌面图标视图不在 Progman 里，改在 {GetClassName(found)} 窗口中");
 		return found;
+	}
+
+	// 缓存命中时仍要防止句柄被复用。钩子、界面和诊断线程各用自己的缓冲，避免每个事件都分配字符串。
+	[ThreadStatic]
+	static StringBuilder? _workerClass;
+
+	internal static bool IsWorkerOf(IntPtr hwnd, uint explorer)
+	{
+		if (!InProcess(hwnd, explorer) || GetAncestor(hwnd, GA_PARENT) != GetDesktopWindow())
+		{
+			return false;
+		}
+		const string worker = "WorkerW";
+		// 多留一个字符和结尾的空字符，防止前缀相同的长类名截断后误命中。
+		var name = _workerClass ??= new StringBuilder(worker.Length + 2);
+		return GetClassName(hwnd, name, name.Capacity) == worker.Length && name.Equals(worker.AsSpan());
 	}
 
 	/// <summary>
 	/// 桌面图标列表控件（SysListView32 "FolderView"）。
 	/// </summary>
-	public static IntPtr FindFolderView()
-	{
-		var defView = FindWindowEx(FindDesktopWindow(), IntPtr.Zero, "SHELLDLL_DefView", null);
-		return defView == IntPtr.Zero ? IntPtr.Zero : FindWindowEx(defView, IntPtr.Zero, "SysListView32", null);
-	}
+	public static IntPtr FindFolderView() => ResolveDesktop().List;
+
+	// 对窗口产生影响的操作再核对一次。交接期间宿主、视图或列表已换代时，放弃本次操作。
+	static bool IsCurrent(DesktopView desktop, IntPtr list)
+			=> list != IntPtr.Zero && desktop == LocateDesktopWindow() && desktop.List == list;
 
 	/// <summary>
 	/// 桌面图标视图（SHELLDLL_DefView）自己的编辑命令，ID 取自 shell32 菜单资源，与资源管理器桌面右键菜单里的同名项相同。
@@ -105,12 +183,12 @@ internal static class DesktopHost
 	/// </summary>
 	public static void PostViewCommand(ViewCommand command)
 	{
-		var defView = FindWindowEx(FindDesktopWindow(), IntPtr.Zero, "SHELLDLL_DefView", null);
-		if (defView == IntPtr.Zero)
+		var desktop = ResolveDesktop();
+		if (!IsCurrent(desktop, desktop.List))
 		{
 			Log.Warn($"找不到桌面视图，无法执行 {command} 命令");
 		}
-		else if (!PostMessage(defView, WM_COMMAND, (IntPtr)(int)command, IntPtr.Zero))
+		else if (!PostMessage(desktop.View, WM_COMMAND, (IntPtr)(int)command, IntPtr.Zero))
 		{
 			Log.Warn($"向桌面视图投递 {command} 命令失败");
 		}
@@ -1180,10 +1258,10 @@ internal static class DesktopHost
 		}
 		return GetClassName(hwnd) switch
 		{
-			"SysListView32" => GetClassName(GetParent(hwnd)) == "SHELLDLL_DefView",
-			"SHELLDLL_DefView" => true,
-			"Progman" => true,
-			"WorkerW" => FindWindowEx(hwnd, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero || (IsWindows10 && IsExplorerDesktopWorker(hwnd)),
+			"SysListView32" => hwnd == FindFolderView(),
+			"SHELLDLL_DefView" => hwnd == ResolveDesktop().View,
+			"Progman" => hwnd == FindProgman(out _),
+			"WorkerW" => hwnd == FindDesktopWindow() || (IsWindows10 && IsExplorerDesktopWorker(hwnd)),
 			_ => false,
 		};
 	}
@@ -1206,12 +1284,7 @@ internal static class DesktopHost
 		{
 			return false;
 		}
-		var progman = FindWindowEx(IntPtr.Zero, IntPtr.Zero, "Progman", null);
-		if (progman == IntPtr.Zero || GetWindowThreadProcessId(progman, out uint explorer) == 0)
-		{
-			return false;
-		}
-		return GetWindowThreadProcessId(hwnd, out uint process) != 0 && process == explorer;
+		return FindProgman(out uint explorer) != IntPtr.Zero && IsWorkerOf(hwnd, explorer);
 	}
 
 	/// <summary>
@@ -1221,25 +1294,64 @@ internal static class DesktopHost
 	public static bool IsDesktopActivated(IntPtr foreground, IntPtr target)
 			=> foreground == target || (IsWindows10 && foreground != IntPtr.Zero && IsDesktopSurface(foreground));
 
+	// Win10 只给本程序请求隐藏的那一个列表补画背景。界面线程写，桌面窗口变化后的后台检查读取。
+	static IntPtr _hiddenIconList;
+	internal static IntPtr HiddenIconList => Volatile.Read(ref _hiddenIconList);
+
+	const int BackgroundRequestInterval = 3000;
+	static long _lastBackgroundRequest = -BackgroundRequestInterval;
+
 	/// <summary>
 	/// 只隐藏图标控件本身，不改动系统「显示桌面图标」设置，Explorer 重启后自动恢复。
 	/// 用异步版本，避免 Explorer 无响应时拖住本程序。
 	/// </summary>
 	public static void SetIconsVisible(bool visible)
 	{
-		var view = FindFolderView();
-		if (view != IntPtr.Zero)
+		var desktop = ResolveDesktop();
+		var view = desktop.List;
+		bool posted = IsCurrent(desktop, view) && ShowWindowAsync(view, visible ? SW_SHOWNA : SW_HIDE);
+		if (IsWindows10)
 		{
-			ShowWindowAsync(view, visible ? SW_SHOWNA : SW_HIDE);
+			DesktopDiagnostics.CancelBackgroundRequest();
+			Volatile.Write(ref _hiddenIconList, !visible && posted ? view : IntPtr.Zero);
 		}
-		else
+		if (view == IntPtr.Zero)
 		{
 			Log.Warn($"找不到资源管理器的桌面图标列表，没能{(visible ? "显示" : "隐藏")}（桌面窗口 {DescribeWindow(FindDesktopWindow())}）");
 		}
 	}
 
 	/// <summary>
-	/// 所有桌面图标列表（父窗口是 SHELLDLL_DefView 的 SysListView32），不管被放进了哪个窗口；资源管理器的文件夹窗口、文件对话框用的不是这种控件。
+	/// Win10 临时壁纸窗口撤走后，图标列表仍藏着，铺满 WorkerW 的是可见的 SHELLDLL_DefView。
+	/// 宿主带 WS_CLIPCHILDREN，单独让宿主重画会跳过这块区域。只把视图背景标脏，交给资源管理器在自己的消息循环里画。
+	/// </summary>
+	internal static bool InvalidateWorkerBackground(IntPtr worker, IntPtr list)
+	{
+		if (!IsWindows10 || list == IntPtr.Zero || list != HiddenIconList || IconsHiddenBySystem() || !IsExplorerDesktopWorker(worker))
+		{
+			return false;
+		}
+		var view = FindWindowEx(worker, IntPtr.Zero, "SHELLDLL_DefView", null);
+		if (view == IntPtr.Zero || !IsWindowVisible(view) || FindWindowEx(view, IntPtr.Zero, "SysListView32", null) != list || IsWindowVisible(list)
+				|| GetWindowThreadProcessId(worker, out uint explorer) == 0 || GetWindowThreadProcessId(view, out uint owner) == 0 || owner != explorer
+				|| GetWindowThreadProcessId(list, out uint listOwner) == 0 || listOwner != explorer)
+		{
+			return false;
+		}
+		// 只对符合条件的请求限频，防止连续几批窗口变化让背景反复重画。防抖定时器的回调可能重叠。
+		long last = Volatile.Read(ref _lastBackgroundRequest);
+		long now = Environment.TickCount64;
+		if (now - last < BackgroundRequestInterval || Interlocked.CompareExchange(ref _lastBackgroundRequest, now, last) != last)
+		{
+			return false;
+		}
+		bool queued = InvalidateRect(view, IntPtr.Zero, true);
+		Log.Info($"Win10 临时壁纸窗口撤走，单层 WorkerW 0x{worker:X} 上的桌面视图 0x{view:X} 请求重画背景{(queued ? "成功" : "失败")}");
+		return queued;
+	}
+
+	/// <summary>
+	/// 所有疑似桌面图标列表（父窗口是 SHELLDLL_DefView 的 SysListView32）。对话框也可能符合，只用于诊断。
 	/// 查「图标名称画了两遍」用（B 站反馈）：资源管理器的列表没藏住、或者另有一份时，和本程序画的图标叠在一起，图标重合看不出来，名称换行不同露出两份。
 	/// 要逐个枚举所有窗口的子窗口，只在看门狗里隔一段时间调一次。只读。
 	/// </summary>
