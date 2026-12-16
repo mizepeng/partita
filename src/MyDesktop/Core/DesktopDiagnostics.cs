@@ -80,9 +80,11 @@ internal static class DesktopDiagnostics
 	static IntPtr _workerHook;
 	static uint _hookedExplorer;
 	static readonly WinEventProc WorkerEventCallback = OnWorkerEvent;
-	// 特殊 WorkerW 出现的时刻和当时由本程序藏起的图标列表，只在界面线程上读写
-	static readonly Dictionary<IntPtr, (uint ShownAt, IntPtr HiddenList)> _specialWorkers = [];
-	static IntPtr _pendingHiddenList;
+	// 字典只在界面线程上读写。后台重画前按引用核对，区分同一句柄的不同轮显示。
+	sealed record WorkerAppearance(uint ShownAt, IntPtr HiddenList);
+	static readonly Dictionary<IntPtr, WorkerAppearance> _specialWorkers = [];
+	static volatile WorkerAppearance? _pendingBackground;
+	static int _watchGeneration;
 	static DateTime _lastSpecialSnapshot;
 
 	enum LayoutKind
@@ -179,12 +181,16 @@ internal static class DesktopDiagnostics
 
 	/// <summary>
 	/// 托盘隐藏窗口收到的系统消息（界面线程，只在 Win10 上调用）：显示器、工作区、设置、会话、电源、显示器开关、DWM 和主题变化都记一条，
-	/// 附上当时的显示器布局、是否远程会话和前台窗口，查黑屏前那次「显示器变化」到底是什么（用户日志 11-10 11:25:20）。只读、只记日志。
+	/// 壁纸、显示器或会话切换后，之前那次窗口交接不再适用。
 	/// </summary>
 	public static void OnTrayMessage(int msg, IntPtr wParam, IntPtr lParam)
 	{
 		try
 		{
+			if (msg is WM_DISPLAYCHANGE or WM_WTSSESSION_CHANGE || (msg == WM_SETTINGCHANGE && TrayIcon.IsWallpaperChange(wParam)))
+			{
+				CancelBackgroundRequest();
+			}
 			string? kind;
 			string detail;
 			switch (msg)
@@ -322,9 +328,9 @@ internal static class DesktopDiagnostics
 	}
 
 	/// <summary>
-	/// 在界面线程上给当前资源管理器进程装 WorkerW 事件钩子；资源管理器重启（Progman 换了进程）后由 CheckLayout 安排重装。
+	/// 在界面线程上给当前资源管理器进程装 WorkerW 事件钩子。任务栏重建时立即核对，桌面尚未就绪时由 CheckLayout 补装。
 	/// </summary>
-	static void HookExplorer()
+	internal static void HookExplorer()
 	{
 		if (_stopped)
 		{
@@ -339,6 +345,8 @@ internal static class DesktopDiagnostics
 		{
 			UnhookWinEvent(_workerHook);
 		}
+		CancelBackgroundRequest();
+		Interlocked.Increment(ref _watchGeneration);
 		_specialWorkers.Clear();
 		_hookedExplorer = explorer;
 		_workerHook = SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, IntPtr.Zero, WorkerEventCallback, explorer, 0, WINEVENT_OUTOFCONTEXT);
@@ -370,7 +378,12 @@ internal static class DesktopDiagnostics
 				{
 					string how = eventType == EVENT_OBJECT_DESTROY ? "销毁" : "隐藏";
 					uint duration = unchecked(time - worker.ShownAt);
-					_ = Task.Run(() => OnSpecialWorkerGone(hwnd, how, duration, worker.HiddenList));
+					// #42 中全黑之前消失的窗口只存在约 38～102 毫秒，常驻层退出时只记日志。
+					if (duration < 1000 && ReferenceEquals(worker, _pendingBackground))
+					{
+						_ = RequestBackgroundAsync(worker);
+					}
+					_ = Task.Run(() => OnSpecialWorkerGone(hwnd, how, duration));
 				}
 				return;
 			}
@@ -385,12 +398,19 @@ internal static class DesktopDiagnostics
 			}
 			// #42 中临时壁纸窗口铺满虚拟屏幕、不激活，撤走后只剩图标视图的宿主。换壁纸时淡入的分层窗口只做诊断。
 			var rect = GetWindowRect(hwnd);
-			bool wallpaper = (style & (WS_EX_NOACTIVATE | WS_EX_LAYERED)) == WS_EX_NOACTIVATE
-					&& rect.Width >= GetSystemMetrics(SM_CXVIRTUALSCREEN) && rect.Height >= GetSystemMetrics(SM_CYVIRTUALSCREEN);
-			if (_specialWorkers.TryAdd(hwnd, (time, wallpaper ? DesktopHost.HiddenIconList : IntPtr.Zero)))
+			bool full = rect.Width >= GetSystemMetrics(SM_CXVIRTUALSCREEN) && rect.Height >= GetSystemMetrics(SM_CYVIRTUALSCREEN);
+			bool wallpaper = full && (style & (WS_EX_NOACTIVATE | WS_EX_LAYERED)) == WS_EX_NOACTIVATE;
+			var shown = new WorkerAppearance(time, wallpaper ? DesktopHost.HiddenIconList : IntPtr.Zero);
+			if (_specialWorkers.TryAdd(hwnd, shown))
 			{
+				if (full)
+				{
+					_pendingBackground = shown.HiddenList == IntPtr.Zero ? null : shown;
+				}
 				var foreground = GetForegroundWindow();
-				_ = Task.Run(() => OnSpecialWorkerShown(hwnd, foreground));
+				// 一次监视已经会枚举所有桌面窗口，连续出现时只保留最新一轮。
+				int generation = Interlocked.Increment(ref _watchGeneration);
+				_ = Task.Run(() => OnSpecialWorkerShown(hwnd, foreground, generation));
 			}
 		}
 		catch (Exception ex)
@@ -403,7 +423,7 @@ internal static class DesktopDiagnostics
 	/// 特殊 WorkerW 出现：记它的样式、范围，当时的前台，最近的各类触发，挂在它下面的其他进程的窗口和快照（30 秒内多次出现时只记精简快照），
 	/// 再盯 5 秒桌面窗口的变化。
 	/// </summary>
-	static async Task OnSpecialWorkerShown(IntPtr hwnd, IntPtr foreground)
+	static async Task OnSpecialWorkerShown(IntPtr hwnd, IntPtr foreground, int generation)
 	{
 		try
 		{
@@ -421,7 +441,7 @@ internal static class DesktopDiagnostics
 			Log.Info($"出现鼠标穿透的 WorkerW 0x{hwnd.ToInt64():X}：style=0x{GetWindowLongPtr(hwnd, GWL_STYLE).ToInt64():X} exstyle=0x{GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64():X}"
 					+ $" rect=({rect.Left},{rect.Top},{rect.Width},{rect.Height})；当时前台 {Describe(foreground)}（pid={foregroundProcess}）；最近的触发：{RecentEvents()}；"
 					+ $"挂在它下面的其他进程窗口：{ForeignChildren(hwnd)}；{Snapshot(!full)}");
-			await WatchAsync(hwnd);
+			await WatchAsync(hwnd, generation);
 		}
 		catch (Exception ex)
 		{
@@ -429,7 +449,7 @@ internal static class DesktopDiagnostics
 		}
 	}
 
-	static void OnSpecialWorkerGone(IntPtr hwnd, string how, uint duration, IntPtr hiddenList)
+	static void OnSpecialWorkerGone(IntPtr hwnd, string how, uint duration)
 	{
 		try
 		{
@@ -439,19 +459,51 @@ internal static class DesktopDiagnostics
 		{
 			Log.Warn("记录 WorkerW 消失失败", ex);
 		}
-		// #42 中全黑之前消失的窗口只存在约 38～102 毫秒。按事件时间排除常驻的壁纸层，不把后台排队时间算进去。
-		Schedule("鼠标穿透的 WorkerW 消失", false, duration < 1000 ? hiddenList : IntPtr.Zero);
+		Schedule("鼠标穿透的 WorkerW 消失", false);
+	}
+
+	// 同一列表在缩放、恢复、重新接管后句柄可能没变。只允许最新一次交接使用当时的列表。
+	internal static void CancelBackgroundRequest() => _pendingBackground = null;
+
+	/// <summary>
+	/// 重绘只等壁纸窗口交接，不跟着前台和诊断事件不断推迟。窗口销毁后同一数值的句柄也可能被重用，按本次显示记录核对。
+	/// </summary>
+	static async Task RequestBackgroundAsync(WorkerAppearance worker)
+	{
+		try
+		{
+			await Task.Delay(DebounceMilliseconds).ConfigureAwait(false);
+			if (_stopped || !ReferenceEquals(worker, _pendingBackground) || !SessionState.Query().IsActiveAndUnlocked
+					|| ReadLayout() is not { Kind: LayoutKind.SimpleWorker } layout || WallpaperBlur.HasLiveWallpaper() || IsBlackSolidBackground())
+			{
+				return;
+			}
+			// 枚举窗口期间可能又开始了下一轮交接。
+			if (!ReferenceEquals(worker, _pendingBackground) || !DesktopHost.InvalidateWorkerBackground(layout.Host, worker.HiddenList))
+			{
+				return;
+			}
+			// 全屏应用可能还挡着桌面，留下一次正常采样供核对。
+			lock (Gate)
+			{
+				_lastResultLog = default;
+			}
+		}
+		catch (Exception ex)
+		{
+			Log.Warn("检查临时壁纸窗口退出后的桌面背景失败", ex);
+		}
 	}
 
 	/// <summary>
 	/// 特殊 WorkerW 出现后 5 秒内每 100 毫秒看一次桌面窗口（Progman、WorkerW 的上下次序、可见性、样式，图标列表是否可见），变了才记，最多 30 条。
 	/// </summary>
-	static async Task WatchAsync(IntPtr special)
+	static async Task WatchAsync(IntPtr special, int generation)
 	{
 		var start = DateTime.Now;
 		string? previous = null;
 		int lines = 0;
-		while (DateTime.Now - start < TimeSpan.FromSeconds(5) && lines < 30 && !_stopped)
+		while (DateTime.Now - start < TimeSpan.FromSeconds(5) && lines < 30 && !_stopped && generation == Volatile.Read(ref _watchGeneration))
 		{
 			string state = WatchState(special);
 			if (state != previous)
@@ -537,6 +589,7 @@ internal static class DesktopDiagnostics
 		lock (Gate)
 		{
 			_stopped = true;
+			CancelBackgroundRequest();
 			_layoutTimer?.Dispose();
 			_residentTimer?.Dispose();
 			_residentTimer = null;
@@ -617,17 +670,13 @@ internal static class DesktopDiagnostics
 		}
 	}
 
-	static void Schedule(string reason, bool needsDesktopOnTop, IntPtr hiddenList = default)
+	static void Schedule(string reason, bool needsDesktopOnTop)
 	{
 		lock (Gate)
 		{
 			if (_stopped)
 			{
 				return;
-			}
-			if (hiddenList != IntPtr.Zero)
-			{
-				_pendingHiddenList = hiddenList;
 			}
 			_pendingReasons.Add(reason);
 			_lastEvents[reason] = DateTime.Now;
@@ -641,7 +690,6 @@ internal static class DesktopDiagnostics
 	{
 		string reason;
 		bool needsDesktopOnTop;
-		IntPtr hiddenList;
 		lock (Gate)
 		{
 			if (_stopped || _pendingReasons.Count == 0)
@@ -650,24 +698,11 @@ internal static class DesktopDiagnostics
 			}
 			reason = string.Join("、", _pendingReasons);
 			needsDesktopOnTop = _pendingNeedsDesktopOnTop;
-			hiddenList = _pendingHiddenList;
-			_pendingHiddenList = IntPtr.Zero;
 			_pendingReasons.Clear();
 			_pendingNeedsDesktopOnTop = true;
 		}
 		try
 		{
-			// 等这批窗口变化结束，只在临时壁纸窗口消失后检查一次。全屏应用可能还挡着桌面，不等采到黑色才处理。
-			if (hiddenList != IntPtr.Zero && ReadLayout() is { Kind: LayoutKind.SimpleWorker } layout
-					&& !WallpaperBlur.HasLiveWallpaper() && !IsBlackSolidBackground() && !_stopped
-					&& DesktopHost.InvalidateWorkerBackground(layout.Host, hiddenList))
-			{
-				// 这一轮可能被全屏应用挡住。下次露出桌面时的首次正常采样也要记下来，便于核实请求后的实际画面。
-				lock (Gate)
-				{
-					_lastResultLog = default;
-				}
-			}
 			// 前台换成任务栏多半只是切换应用，桌面没被提上来就不用检测
 			if (needsDesktopOnTop && !DesktopHost.IsDesktopOnTop())
 			{
@@ -809,13 +844,21 @@ internal static class DesktopDiagnostics
 	static Layout ReadLayout()
 	{
 		var progman = FindWindowEx(IntPtr.Zero, IntPtr.Zero, "Progman", null);
-		GetWindowThreadProcessId(progman, out uint explorer);
+		if (progman == IntPtr.Zero || GetWindowThreadProcessId(progman, out uint explorer) == 0)
+		{
+			return new Layout(LayoutKind.Unknown, IntPtr.Zero, IntPtr.Zero);
+		}
 		int width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
 		int height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
 		var host = IntPtr.Zero;
 		var wallpaper = IntPtr.Zero;
 		EnumWindows((hwnd, _) =>
 		{
+			// #42 日志中对话框和 CtrlNotifySink 的视图曾抢在真正的桌面前面被选中。
+			if (hwnd != progman && !DesktopHost.IsWorkerOf(hwnd, explorer))
+			{
+				return true;
+			}
 			bool hasView = FindWindowEx(hwnd, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero;
 			if (host == IntPtr.Zero)
 			{
@@ -825,7 +868,7 @@ internal static class DesktopDiagnostics
 				}
 				return true;
 			}
-			if (!hasView && IsWindowVisible(hwnd) && GetClassName(hwnd) == "WorkerW" && GetWindowThreadProcessId(hwnd, out uint process) != 0 && process == explorer)
+			if (!hasView && hwnd != progman && IsWindowVisible(hwnd))
 			{
 				var rect = GetWindowRect(hwnd);
 				if (rect.Width >= width && rect.Height >= height)
