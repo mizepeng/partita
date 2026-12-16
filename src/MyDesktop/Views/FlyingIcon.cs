@@ -9,30 +9,24 @@ using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using MyDesktop.Core;
+using MyDesktop.Models;
 using MyDesktop.Native;
 using static MyDesktop.Native.NativeMethods;
 
 namespace MyDesktop.Views;
 
 /// <summary>
-/// 一键整理、删除分区动画里飞行的图标：鼠标穿透、不抢焦点的小窗口，按屏幕物理像素移动和缩放。
-/// 层级和桌面同一层（紧贴在最上面的分区之上），不置顶：桌面被别的程序挡住时动画也被挡住。
-/// 每个图标一个小窗口，比铺满屏幕的透明窗口省得多（透明窗口每帧都要整块重画）。
-/// 和选框（DrawFrameWindow）一样是原生分层窗口，每帧在 CPU 上合成好画面交给 UpdateLayeredWindow，不受硬件加速开关影响：
-/// WPF 的透明窗口每次改大小都要同步重画（实测每帧 1.2～1.5 毫秒），50 个图标错开起飞时界面线程忙不过来，每个图标只轮得到一半的帧；
-/// 这样每帧约 0.5 毫秒（实测进程 CPU 2.7 → 约 1.6 秒，每个图标的帧全部跑满），也不占显卡驱动的内存。
+/// 启动、整理和删除分区共用飞行时钟，物理像素坐标跨屏移动。硬件加速时所有图标共享每屏一层的动画窗口。
+/// 兼容路径保留每个图标一个原生分层窗口，按需缩放并通过 UpdateLayeredWindow 交给系统。
 /// </summary>
-internal sealed class FlyingIcon
+internal sealed partial class FlyingIcon
 {
 	/// <summary>
 	/// 图像四周留给阴影的边距（DIP），按画阴影时的图标大小算，图标变大变小时按比例缩放。
 	/// </summary>
 	const double ShadowPad = 10;
 
-	/// <summary>
-	/// 每个图标飞行的时长。
-	/// </summary>
-	public static readonly TimeSpan FlightDuration = TimeSpan.FromMilliseconds(520);
+	public FlightPath? Arrival { get; private set; }
 
 	/// <summary>
 	/// 同一批图标错开起飞的间隔。
@@ -40,7 +34,7 @@ internal sealed class FlyingIcon
 	public static readonly TimeSpan Stagger = TimeSpan.FromMilliseconds(40);
 
 	/// <summary>
-	/// 两帧之间至少隔这么久：240 Hz 等高刷新率的屏幕上隔一次合成才推进一帧，约 120 次/秒封顶；165 Hz 及以下每次合成都推进。
+	/// 兼容路径在高刷新率屏幕上保留原有节流。GPU 场景只在合成调用立即返回时防止空转。
 	/// 飞行图标每帧都要重新合成画面、更新窗口，帧数减半，开销也跟着减半。
 	/// </summary>
 	static readonly TimeSpan MinFrameInterval = TimeSpan.FromMilliseconds(5);
@@ -73,7 +67,7 @@ internal sealed class FlyingIcon
 	/// <summary>
 	/// 一次飞行：起止范围、淡入淡出、起飞时刻（Stopwatch 时间戳），飞完时完成 Done。
 	/// </summary>
-	sealed record Flight(FlyingIcon Icon, RECT From, RECT To, bool FadeIn, bool FadeOut, long Start, TaskCompletionSource Done);
+	sealed record Flight(FlyingIcon Icon, FlightPath Path, bool FadeIn, bool FadeOut, TaskCompletionSource Done);
 
 	/// <summary>
 	/// 合成画面用的 GDI 位图（_frameWidth × _frameHeight），所有飞行图标共用（在 FrameLock 里用），UpdateLayeredWindow 会把像素拷进窗口，
@@ -90,15 +84,18 @@ internal sealed class FlyingIcon
 	/// </summary>
 	static Vector4[] _scaleBuffer = [];
 	static int[] _rowBuffer = [];
-	static int _openCount;
+	// 已经摆在桌面上但尚未起飞的图标也要立即响应隐私更改。仅由界面线程维护。
+	static readonly HashSet<FlyingIcon> OpenIcons = [];
 	// 还开着的飞行图标窗口：桌面被提到最前时要一起压回分区之上（只在界面线程上读写）
 	static readonly List<IntPtr> _openWindows = [];
 
-	readonly IntPtr _hwnd;
+	IntPtr _hwnd;
 	readonly IntPtr _insertAfter;
 	readonly ImageSource _icon;
 	// 起飞时隐私模式在给图标打码：画主题色的色团，阴影也按色团画，不露出图标的形状
 	readonly bool _blurred;
+	readonly PrivacyArea _area = PrivacyArea.DesktopFences;
+	TaskCompletionSource? _dismissed;
 	bool _placed;
 	bool _closed;
 
@@ -121,11 +118,64 @@ internal sealed class FlyingIcon
 
 	/// <param name="insertAfter">层级上排在这个窗口之后，见 FenceManager.FlightInsertAfter。</param>
 	/// <param name="blurred">隐私模式下画成色团：由调用方按起点和终点所属的区域决定（见 PrivacyState.IconsBetween）。</param>
-	public FlyingIcon(ImageSource icon, IntPtr insertAfter, bool blurred)
+	public FlyingIcon(ImageSource icon, IntPtr insertAfter, bool blurred, bool hardware)
 	{
 		_icon = icon;
 		_blurred = blurred;
 		_insertAfter = insertAfter;
+		_hardware = hardware;
+		OpenIcons.Add(this);
+	}
+
+	// 目前所有飞行都经过桌面图标区，另一端可能是不同类型的分区，也可能仍在桌面。
+	public FlyingIcon(ImageSource icon, IntPtr insertAfter, PrivacyArea area, bool hardware)
+			: this(icon, insertAfter, Privacy.Current.IconsBetween(PrivacyArea.DesktopIcons, area), hardware)
+	{
+		_area = area;
+	}
+
+	internal static void ApplyPrivacy(PrivacyState state)
+	{
+		if (OpenIcons.Count == 0 || !state.AnyIcons)
+		{
+			return;
+		}
+		// 收紧时直接结束受影响的明文动画。落地走原本的 finally，由已应用隐私状态的分区或桌面层接手。
+		foreach (var icon in OpenIcons.ToArray())
+		{
+			if (!icon._blurred && state.IconsBetween(PrivacyArea.DesktopIcons, icon._area))
+			{
+				icon.Arrival = null;
+				icon.Close();
+			}
+		}
+		// 若仍有不受影响的图标共用场景，立即提交移除，不能等待下一次起飞或时钟唤醒。
+		lock (FrameLock)
+		{
+			PresentScene(Dispatcher.CurrentDispatcher);
+		}
+	}
+
+	public async Task<bool> WaitForTakeoffAsync(TimeSpan delay)
+	{
+		if (!_closed && delay > TimeSpan.Zero)
+		{
+			_dismissed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+			await Task.WhenAny(Task.Delay(delay), _dismissed.Task);
+			_dismissed = null;
+		}
+		return !_closed;
+	}
+
+	void PrepareLegacy(int[] pixels)
+	{
+		_placed = false;
+		_sprite = new Vector4[pixels.Length];
+		for (int i = 0; i < pixels.Length; i++)
+		{
+			int p = pixels[i];
+			_sprite[i] = new Vector4(p & 0xFF, (p >> 8) & 0xFF, (p >> 16) & 0xFF, (p >>> 24) & 0xFF);
+		}
 		// 内容全由 UpdateLayeredWindow 提供；窗口类见 DesktopHost.LayeredWindowClass（层级要在 WM_WINDOWPOSCHANGING 里定）
 		_hwnd = CreateWindowEx((uint)(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW), DesktopHost.LayeredWindowClass(), null,
 				unchecked((uint)WS_POPUP), 0, 0, 1, 1, IntPtr.Zero, IntPtr.Zero, GetModuleHandle(null), IntPtr.Zero);
@@ -133,7 +183,7 @@ internal sealed class FlyingIcon
 		{
 			throw new InvalidOperationException($"创建飞行图标窗口失败（错误码 {Marshal.GetLastWin32Error()}）");
 		}
-		_openCount++;
+		Interlocked.Increment(ref _legacy);
 		_openWindows.Add(_hwnd);
 	}
 
@@ -154,16 +204,21 @@ internal sealed class FlyingIcon
 	/// </summary>
 	public void Place(RECT image, double opacity)
 	{
+		if (_closed)
+		{
+			return;
+		}
 		// 第一次摆放时按起点和图标本身里大的那个尺寸画阴影（启动时从桌面飞进小图标的分区，起点比图标大）；
 		// 只用到自己的字段，在锁外面画，不耽误帧时钟线程摆别的图标
-		if (_sprite == null)
+		if (_sprite == null && _visual == null)
 		{
 			int iconPixels = _icon is BitmapSource bitmap ? bitmap.PixelWidth : (int)Math.Round(_icon.Width);
 			int size = Math.Max(image.Width, iconPixels);
 			var shadow = DrawShadow(size, GetDpiForRect(image) / 96.0, out int pad);
 			_padRatio = (double)pad / size;
 			_spriteSize = size + pad * 2;
-			_sprite = DrawSprite(shadow, pad, size);
+			PrepareSprite(DrawSprite(shadow, pad, size), image, opacity);
+			return;
 		}
 		lock (FrameLock)
 		{
@@ -178,6 +233,12 @@ internal sealed class FlyingIcon
 		int width = image.Width + padX * 2;
 		int height = image.Height + padY * 2;
 		var destination = new POINT(image.Left - padX, image.Top - padY);
+		if (_visual != null)
+		{
+			_visual.Place(destination.X, destination.Y, width, height, (float)opacity);
+			_placed = true;
+			return;
+		}
 		var blend = new BLENDFUNCTION { BlendOp = AC_SRC_OVER, SourceConstantAlpha = (byte)Math.Round(opacity * 255), AlphaFormat = AC_SRC_ALPHA };
 		if (width == _width && height == _height)
 		{
@@ -203,6 +264,18 @@ internal sealed class FlyingIcon
 
 	public void Show()
 	{
+		if (_closed)
+		{
+			return;
+		}
+		if (_visual != null)
+		{
+			lock (FrameLock)
+			{
+				StartFrameClock();
+			}
+			return;
+		}
 		SetWindowPos(_hwnd, IntPtr.Zero, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
 	}
 
@@ -216,15 +289,39 @@ internal sealed class FlyingIcon
 			return;
 		}
 		_closed = true;
-		_openWindows.Remove(_hwnd);
-		DestroyWindow(_hwnd);
-		// 一个都不开着时也就没有在飞的了，帧时钟线程不会再用共用位图；加锁只是保证它这一帧已经用完
-		if (--_openCount == 0)
+		OpenIcons.Remove(this);
+		bool last = OpenIcons.Count == 0;
+		_dismissed?.TrySetResult();
+		lock (FrameLock)
 		{
-			lock (FrameLock)
+			// 先让时钟停止写入，再释放纹理或销毁分层窗口。续体不能在帧锁内执行。
+			for (int i = _flights.Count - 1; i >= 0; i--)
 			{
-				ReleaseFrame();
+				if (_flights[i].Icon == this)
+				{
+					var flight = _flights[i];
+					_flights.RemoveAt(i);
+					flight.Done.TrySetResult();
+				}
 			}
+			_sprite = null;
+			_visual?.Dispose();
+			_visual = null;
+			if (!last && _scene is { Dirty: true } && !_deviceLost)
+			{
+				StartFrameClock();
+			}
+		}
+		if (_hwnd != 0)
+		{
+			_openWindows.Remove(_hwnd);
+			DestroyWindow(_hwnd);
+			_hwnd = 0;
+			Interlocked.Decrement(ref _legacy);
+		}
+		if (last)
+		{
+			ReleaseIdleLayer();
 		}
 	}
 
@@ -258,7 +355,7 @@ internal sealed class FlyingIcon
 	/// <summary>
 	/// 把阴影和图标合成为一整幅画面（边长 size + pad * 2），图标用 WPF 高质量缩放画在中间。只在第一次摆放时画一次，之后每帧只缩放它。
 	/// </summary>
-	Vector4[] DrawSprite(BitmapSource shadow, int pad, int size)
+	int[] DrawSprite(BitmapSource shadow, int pad, int size)
 	{
 		int side = size + pad * 2;
 		var drawing = new DrawingGroup();
@@ -285,13 +382,7 @@ internal sealed class FlyingIcon
 		target.Render(visual);
 		var pixels = new int[side * side];
 		target.CopyPixels(pixels, side * 4, 0);
-		var sprite = new Vector4[pixels.Length];
-		for (int i = 0; i < pixels.Length; i++)
-		{
-			int p = pixels[i];
-			sprite[i] = new Vector4(p & 0xFF, (p >> 8) & 0xFF, (p >> 16) & 0xFF, (p >>> 24) & 0xFF);
-		}
-		return sprite;
+		return pixels;
 	}
 
 	/// <summary>
@@ -444,14 +535,28 @@ internal sealed class FlyingIcon
 	/// 界面线程被建分区、排版、重画占住时所有图标一起停住。所以登记下来，由帧时钟线程每帧按同一个时刻一次摆完（AdvanceFlights）。
 	/// 只能在界面线程上调用，起飞前要先摆好（Place）。
 	/// </summary>
-	public Task FlyAsync(RECT from, RECT to, bool fadeIn, bool fadeOut)
+	public Task FlyAsync(RECT from, RECT to, bool fadeIn, bool fadeOut, FenceWindow? destination = null)
 	{
+		if (_closed)
+		{
+			return Task.CompletedTask;
+		}
 		if (!_placed)
 		{
 			throw new InvalidOperationException("飞行图标起飞前要先在界面线程上摆好");
 		}
 		// 飞完后的续体（关窗口、显示落地的图标）回到界面线程上排队执行，不在帧时钟线程上跑
-		var flight = new Flight(this, from, to, fadeIn, fadeOut, Stopwatch.GetTimestamp(), new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+		if (_deviceLost && _visual != null)
+		{
+			return Task.CompletedTask;
+		}
+		var path = new FlightPath(from, to, Stopwatch.GetTimestamp());
+		if (destination != null && !fadeOut && !_blurred)
+		{
+			Arrival = path;
+			destination.BeginIconFlight(path, _icon);
+		}
+		var flight = new Flight(this, path, fadeIn, fadeOut, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
 		lock (FrameLock)
 		{
 			_flights.Add(flight);
@@ -470,8 +575,8 @@ internal sealed class FlyingIcon
 		for (int i = 0; i < _flights.Count;)
 		{
 			var flight = _flights[i];
-			double u = Math.Max(0, Stopwatch.GetElapsedTime(flight.Start, frameTime) / FlightDuration);
-			if (u >= 1)
+			double u = flight.Path.Progress(frameTime);
+			if (u >= 1 || _deviceLost && flight.Icon._visual != null)
 			{
 				_flights.RemoveAt(i);
 				flight.Done.SetResult();
@@ -480,7 +585,7 @@ internal sealed class FlyingIcon
 			try
 			{
 				double opacity = (flight.FadeIn ? Math.Clamp(u / 0.3, 0, 1) : 1) * (flight.FadeOut ? 1 - Math.Clamp((u - 0.6) / 0.4, 0, 1) : 1);
-				flight.Icon.PlaceCore(Along(flight.From, flight.To, u), opacity);
+				flight.Icon.PlaceCore(flight.Path.Along(u), opacity);
 				i++;
 			}
 			catch (Exception ex)
@@ -491,26 +596,6 @@ internal sealed class FlyingIcon
 		}
 	}
 
-	/// <summary>
-	/// 飞行进度 u（0～1）时图像所在的范围：先快后慢地从 from 移到 to，路径向上拱起，中途放大一点。
-	/// </summary>
-	static RECT Along(RECT from, RECT to, double u)
-	{
-		double eased = u < 0.5 ? 4 * u * u * u : 1 - Math.Pow(-2 * u + 2, 3) / 2;
-		double arc = Math.Sin(Math.PI * u);
-		double fromX = (from.Left + from.Right) / 2.0;
-		double fromY = (from.Top + from.Bottom) / 2.0;
-		double toX = (to.Left + to.Right) / 2.0;
-		double toY = (to.Top + to.Bottom) / 2.0;
-		double distance = Math.Sqrt((toX - fromX) * (toX - fromX) + (toY - fromY) * (toY - fromY));
-		double lift = Math.Min(distance * 0.25, from.Height * 2.5) * arc;
-		double x = fromX + (toX - fromX) * eased;
-		double y = fromY + (toY - fromY) * eased - lift;
-		double width = (from.Width + (to.Width - from.Width) * eased) * (1 + 0.15 * arc);
-		double height = (from.Height + (to.Height - from.Height) * eased) * (1 + 0.15 * arc);
-		return new RECT((int)Math.Round(x - width / 2), (int)Math.Round(y - height / 2), (int)Math.Round(x + width / 2), (int)Math.Round(y + height / 2));
-	}
-
 	public static RECT CenteredIn(RECT area, int width, int height)
 	{
 		int left = (area.Left + area.Right - width) / 2;
@@ -519,7 +604,7 @@ internal sealed class FlyingIcon
 	}
 
 	/// <summary>
-	/// 等到下一帧：DWM 下一次合成之后，在界面线程上排在重绘之后接着执行；两帧至少隔 MinFrameInterval。只能在界面线程上调用。
+	/// DWM 下一次合成后在界面线程排在重绘之后接着执行。只能在界面线程上调用。
 	/// 不用 CompositionTarget.Rendering：它不按屏幕刷新节奏触发，在回调里接着订阅会连着触发，飞行动画的循环会空转。
 	/// </summary>
 	public static Task NextFrame()
@@ -556,7 +641,7 @@ internal sealed class FlyingIcon
 		while (true)
 		{
 			WaitForComposition(false);
-			while (Stopwatch.GetElapsedTime(lastFrame) < MinFrameInterval)
+			while (Stopwatch.GetElapsedTime(lastFrame) < (SharedLayerActive ? TimeSpan.FromMilliseconds(1) : MinFrameInterval))
 			{
 				WaitForComposition(true);
 			}
@@ -564,12 +649,13 @@ internal sealed class FlyingIcon
 			lock (FrameLock)
 			{
 				// 程序退出、调度器关闭后不再排任务（排了也不会执行）
-				if (dispatcher.HasShutdownStarted || (_flights.Count == 0 && _nextFrame == null && !_completionPosted))
+				if (dispatcher.HasShutdownStarted || (_flights.Count == 0 && _nextFrame == null && !_completionPosted && (_deviceLost || _scene is not { Dirty: true })))
 				{
 					_frameClockRunning = false;
 					return;
 				}
 				AdvanceFlights(lastFrame);
+				PresentScene(dispatcher);
 				if (_nextFrame != null && !_completionPosted)
 				{
 					_completionPosted = true;

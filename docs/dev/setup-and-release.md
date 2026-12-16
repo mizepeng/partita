@@ -8,12 +8,20 @@
 | 任务 | 所需环境 |
 | --- | --- |
 | 编译和调试 | Git、.NET 10 SDK。可用 `winget install Git.Git` 和 `winget install Microsoft.DotNet.SDK.10` 安装。 |
+| 两个版本的预览插件 | PowerShell 7.4+（`pwsh.exe`）、Visual Studio x64 C++ 生成工具和 Windows SDK。普通调试构建可不带插件。 |
 | 免费版签名构建 | Windows PowerShell 5.1、`curl.exe`、Inno Setup 6 和原签名证书。`winget install JRSoftware.InnoSetup` 默认按用户安装。 |
 | 发布和离线演练 | PowerShell 7.4+（`pwsh`）。正式发布还需要已登录的 GitHub CLI（`gh`）和官方 ossutil v2。 |
 | 商店版打包 | Windows SDK 中的 makeappx、makepri、signtool。可用 `winget install Microsoft.WindowsSDK.10.0.26100` 安装。 |
 
 [构建脚本](../../installer/Build-Installer.ps1) 在 `%LOCALAPPDATA%\Programs\Inno Setup 6` 或 `Program Files (x86)\Inno Setup 6` 中找 `ISCC.exe`。
-免费版的右键菜单扩展调用系统接口打包、签名，无需另外安装 Windows SDK。
+免费版的右键菜单扩展调用系统接口打包、签名。构建随包分发的 Pulse 预览插件需要 Windows SDK。
+
+### 随包分发的 Pulse 预览插件
+
+- 免费版和商店版构建脚本共用 [PreviewBundle.ps1](../../installer/PreviewBundle.ps1)。发布时传入 `-p:BundlePulsePreview=true`，打包前逐字节检查单文件程序或主程序集是否嵌入本次生成的扩展。安装格律不会修改 Pulse。
+- [Build-PulsePreview.ps1](../../src/PulsePreview/Build-PulsePreview.ps1) 首次从固定提交下载 `abi.h` 和 `workbench.h` 到 `src/PulsePreview/obj/pulse`。每次核对各自的 SHA-256，缓存有效即可离线复用。
+- 运行 `pwsh -NoProfile -File src/PulsePreview/Build-PulsePreview.ps1 -Test` 验证模拟宿主，测试要求 PowerShell 7.6+ 和 .NET 10 SDK。
+- 生成的 `.pulse-ext` 位于 `artifacts/PulsePreview`，不提交二进制文件或 SDK 缓存。
 
 ### 签名与证书
 

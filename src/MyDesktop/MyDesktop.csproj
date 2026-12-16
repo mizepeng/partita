@@ -2,8 +2,10 @@
 
 	<PropertyGroup>
 		<OutputType>WinExe</OutputType>
-		<TargetFramework>net10.0-windows</TargetFramework>
+		<TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+		<SupportedOSPlatformVersion>10.0.10240.0</SupportedOSPlatformVersion>
 		<UseWPF>true</UseWPF>
+		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 		<Nullable>enable</Nullable>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<RootNamespace>MyDesktop</RootNamespace>
@@ -33,10 +35,15 @@
 	</ItemGroup>
 
 	<ItemGroup>
+		<EmbeddedResource Include="..\..\artifacts\PulsePreview\Partita.PulsePreview.pulse-ext" LogicalName="Partita.PulsePreview.pulse-ext"
+				Condition="'$(BundlePulsePreview)' == 'true'" />
 		<Resource Include="Assets\app.ico" />
 		<Resource Include="Assets\app.png" />
 		<!-- 文字描边的像素着色器（源码 TextOutline.fx，改了以后用同目录的 Compile-Shaders.ps1 重新生成） -->
 		<Resource Include="Assets\Shaders\TextOutline.ps" />
+		<EmbeddedResource Include="Assets\Shaders\LiquidGlass.vs" LogicalName="LiquidGlass.vs" />
+		<EmbeddedResource Include="Assets\Shaders\LiquidGlass.ps" LogicalName="LiquidGlass.ps" />
+		<EmbeddedResource Include="Assets\Shaders\Frosted.ps" LogicalName="Frosted.ps" />
 		<!-- 仅打免费版时传入公开下载地址，普通编译不传时仍可通过 GitHub 更新 -->
 		<AssemblyMetadata Include="PartitaDownloadBase" Value="$(PartitaDownloadBase)" Condition="'$(PartitaDownloadBase)' != ''" />
 		<!-- 发行版安装包签名证书的公钥，自动更新时用它核对下载的安装包 -->

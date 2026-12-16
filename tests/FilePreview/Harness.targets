@@ -1,0 +1,16 @@
+<Project>
+	<!-- 只在测试构建注入测试入口。禁用右键菜单的打包和签名。 -->
+	<Target Name="PackDesktopMenu" />
+	<!-- 单独运行时验证悬停展开层级。组合了点击置顶时额外验证点击路径。 -->
+	<PropertyGroup Condition="Exists('$(MSBuildProjectDirectory)/Services/FenceManager.ClickRaise.cs')">
+		<DefineConstants>$(DefineConstants);PARTITA_CLICK_RAISE</DefineConstants>
+	</PropertyGroup>
+	<ItemGroup>
+		<Compile Include="$(MSBuildThisFileDirectory)PreviewTests.cs" />
+		<Compile Include="$(MSBuildThisFileDirectory)PreviewVisualChecks.cs" />
+		<Compile Include="$(MSBuildThisFileDirectory)FlightLayerChecks.cs" />
+		<Compile Include="$(MSBuildThisFileDirectory)DisplayFeedChecks.cs" />
+		<Compile Include="$(MSBuildThisFileDirectory)PreviewDeviceChecks.cs" />
+		<Compile Include="$(MSBuildThisFileDirectory)PendingCommandChecks.cs" />
+	</ItemGroup>
+</Project>

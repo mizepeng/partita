@@ -1520,6 +1520,30 @@ internal sealed class DesktopTakeover : IDisposable
 	/// </summary>
 	public List<FenceItem> AllSelectedItems() => _manager.AllSelectedItems();
 
+	public void RefreshPreviewSelection()
+	{
+		_manager.Preview.SelectionChanged();
+		_manager.RefreshPreviewSelection();
+	}
+
+	public bool CanPreviewSelection => _active && !_layersHidden && PreviewSource.Allowed(PrivacyArea.DesktopIcons)
+			&& _layers.Any(l => l.IsVisible && l.HasPreviewSelection);
+
+	public PreviewSource? PreviewSelection()
+	{
+		if (!CanPreviewSelection || !LayersVisible)
+		{
+			return null;
+		}
+		var selection = SelectedItems;
+		var current = _anchor != null && selection.Contains(_anchor) && PreviewSource.Eligible(_anchor) ? _anchor : selection.First(PreviewSource.Eligible);
+		var layer = _layers.First(l => l.SelectedItems.Contains(current));
+		var byPath = LooseItems.ToLookup(i => i.FullPath, StringComparer.OrdinalIgnoreCase);
+		return PreviewSource.Create(layer, _order.SelectMany(key => byPath[key]), selection, current,
+				item => _active && !_layersHidden && !_dpiRelayoutPending && LooseItems.Contains(item) && PreviewSource.Allowed(PrivacyArea.DesktopIcons),
+				item => Open([item], layer.Handle));
+	}
+
 	/// <summary>
 	/// 从桌面上发起右键菜单、属性、拖动时实际作用的图标，见 FenceManager.SelectionForShell。
 	/// </summary>
@@ -1577,7 +1601,7 @@ internal sealed class DesktopTakeover : IDisposable
 			DesktopKey.Redo => () => DesktopHost.PostViewCommand(DesktopHost.ViewCommand.Redo),
 			DesktopKey.ContextMenu => () => ShowMenuForSelection(owner, selected),
 			DesktopKey.Properties => () => ShowPropertiesForSelection(owner),
-			DesktopKey.Preview => () => handled = FilePreview.Preview(Settings, selected.Count > 0 ? selected : all),
+			DesktopKey.Preview => () => handled = _manager.ToggleFilePreview(null),
 			DesktopKey.Left or DesktopKey.Up or DesktopKey.Right or DesktopKey.Down or DesktopKey.Home or DesktopKey.End => () => Navigate(key, shift),
 		};
 		action();
@@ -1776,13 +1800,16 @@ internal sealed class DesktopTakeover : IDisposable
 	/// 确认框不挂在图标层名下：从属窗口必须在所有者之上，而图标层在 WM_WINDOWPOSCHANGING 里总把自己摆回紧贴桌面（KeepAboveDesktop），
 	/// 确认框一提到前面就连带图标层上来、又被一起压回去，用户反馈「删除多个项目」确认框一直闪烁；不指定所有者时它是独立的顶层窗口。
 	/// </summary>
-	void DeleteFromKeyboard(DesktopLayerWindow owner, List<FenceItem> items, bool permanent)
+	async void DeleteFromKeyboard(DesktopLayerWindow owner, List<FenceItem> items, bool permanent)
 	{
-		if (!owner.IsActive && !NativeMethods.ForceForegroundWindow(owner.Handle))
+		await PreviewMediaClose.RunAsync(owner, items, () => !_disposed && _active && _manager.CanResumeDelete(items), () =>
 		{
-			Log.Warn("删除前没能切到前台，确认框可能被挡住");
-		}
-		ItemOps.Delete(IntPtr.Zero, items, permanent);
+			if (!owner.IsActive && !NativeMethods.ForceForegroundWindow(owner.Handle))
+			{
+				Log.Warn("删除前没能切到前台，确认框可能被挡住");
+			}
+			ItemOps.Delete(IntPtr.Zero, items, permanent);
+		});
 	}
 
 	void ShowPropertiesForSelection(DesktopLayerWindow owner)

@@ -216,6 +216,29 @@ internal static class DesktopHost
 	/// </summary>
 	public static HashSet<IntPtr> Backdrops { get; } = [];
 
+	// 仅显示器取景的玻璃需要夹在自身前景和下层分区之间。只调整 Z 序，不建立父子或所有者关系。
+	static readonly Dictionary<IntPtr, IntPtr> GlassFronts = [];
+
+	public static void SetGlassFront(IntPtr backdrop, IntPtr fence, bool hiding)
+	{
+		if (GlassFronts.GetValueOrDefault(backdrop) == fence)
+		{
+			return;
+		}
+		if (fence == IntPtr.Zero)
+		{
+			GlassFronts.Remove(backdrop);
+		}
+		else
+		{
+			GlassFronts[backdrop] = fence;
+		}
+		if (!hiding && !_lifting && IsWindowVisible(backdrop) && GetBackdropInsertAfter(backdrop) is IntPtr after && after != backdrop)
+		{
+			SetZOrder([backdrop], after);
+		}
+	}
+
 	/// <summary>
 	/// 该点是否落在散放图标层的某个图标上；图标之外的透明处点击会穿透到桌面。
 	/// </summary>
@@ -256,6 +279,11 @@ internal static class DesktopHost
 	/// </summary>
 	public static bool IsAdjustingZOrder => _lifting;
 
+	// 内置预览从上到下可能有内容、玻璃、亚克力三层。分区临时置顶时也要排在最后一层之后。
+	internal static IntPtr PreviewFloor { get; set; }
+
+	static IntPtr TopOfZones => IsTopmost(PreviewFloor) && IsWindowVisible(PreviewFloor) ? PreviewFloor : HWND_TOPMOST;
+
 	/// <summary>
 	/// 把图标层、亚克力窗口和分区临时置顶：按这个次序从下到上，分区仍压在最上面；分区之间按原来的上下次序。
 	/// 亚克力窗口不跟着置顶的话，这期间会被提上来的桌面盖住，分区先变透明再恢复（实测）。
@@ -263,7 +291,7 @@ internal static class DesktopHost
 	public static void Lift(IEnumerable<IntPtr> fences)
 	{
 		TraceZOrder("临时置顶");
-		SetZOrder(_layers.Windows.Concat(Backdrops).Concat(BottomToTop(fences)), HWND_TOPMOST);
+		SetZOrder(_layers.Windows.Concat(Backdrops).Concat(BottomToTop(fences)), TopOfZones);
 		_lifted = true;
 		_layersLowered = false;
 	}
@@ -344,6 +372,22 @@ internal static class DesktopHost
 		RestackExpanded(added ? fence : IntPtr.Zero);
 	}
 
+	/// <summary>
+	/// 同组悬停展开的两个标签换手时，背景窗口本身留在原位。先交换置顶登记，
+	/// 旧标签隐藏时就只会把空闲背景带回桌面层，正在显示的玻璃不会被降层。
+	/// </summary>
+	public static bool TryExchangeExpandedBackdrops(IntPtr from, IntPtr to, IntPtr visible, IntPtr spare)
+	{
+		if (visible == IntPtr.Zero || spare == IntPtr.Zero || visible == spare || !_expanded.Contains(from) || !_expanded.Contains(to)
+				|| _expandedBackdrop.GetValueOrDefault(from) != visible || _expandedBackdrop.GetValueOrDefault(to) != spare)
+		{
+			return false;
+		}
+		_expandedBackdrop[from] = spare;
+		_expandedBackdrop[to] = visible;
+		return true;
+	}
+
 	static bool IsTopmost(IntPtr hwnd) => hwnd != IntPtr.Zero && IsWindow(hwnd)
 			&& (GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0;
 
@@ -420,7 +464,8 @@ internal static class DesktopHost
 	/// 紧贴图标层的那一串亚克力。展开置顶的不在这串里（它们在置顶层）。没有展开中的分区时直接用 <see cref="Backdrops"/>，避免每次校正都分配。
 	/// </summary>
 	static IReadOnlySet<IntPtr> BackdropBand()
-			=> _expandedBackdrop.Count == 0 ? Backdrops : Backdrops.Where(h => !IsExpandedBackdrop(h)).ToHashSet();
+			=> _expandedBackdrop.Count == 0 && GlassFronts.Count == 0 ? Backdrops
+					: Backdrops.Where(h => !IsExpandedBackdrop(h) && !GlassFronts.ContainsKey(h)).ToHashSet();
 
 	static bool IsExpandedBackdrop(IntPtr hwnd)
 	{
@@ -462,7 +507,7 @@ internal static class DesktopHost
 			}
 		}
 		var moving = backdrops.Concat(fences).ToList();
-		var anchor = LowestForeignTopmost(moving);
+		var anchor = LowestTopmostAboveZones(moving);
 		TraceZOrder(onTop == IntPtr.Zero ? "展开置顶" : "展开的分区提到最前 {0}", onTop);
 		SetZOrder(moving, anchor == IntPtr.Zero ? HWND_TOPMOST : anchor);
 	}
@@ -527,10 +572,10 @@ internal static class DesktopHost
 	static IEnumerable<IntPtr> NonZero(params IntPtr[] handles) => handles.Where(h => h != IntPtr.Zero);
 
 	/// <summary>
-	/// 置顶层里最下面的、不属于本程序也不在 <paramref name="moving"/> 中的可见窗口。
+	/// 置顶层里最下面的其他程序窗口或内置预览底层，略过 <paramref name="moving"/> 中的窗口。
 	/// 插在它之后就进置顶层、紧挨在它下面。没有这样的窗口时返回 0。
 	/// </summary>
-	static IntPtr LowestForeignTopmost(IReadOnlyCollection<IntPtr> moving)
+	static IntPtr LowestTopmostAboveZones(IReadOnlyCollection<IntPtr> moving)
 	{
 		uint ownProcess = (uint)Environment.ProcessId;
 		var lowest = IntPtr.Zero;
@@ -542,7 +587,7 @@ internal static class DesktopHost
 			}
 			bool topmost = (GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0;
 			GetWindowThreadProcessId(hwnd, out uint process);
-			if (topmost && (process == ownProcess || IsIconic(hwnd) || IsCloaked(hwnd)))
+			if (topmost && ((process == ownProcess && hwnd != PreviewFloor) || IsIconic(hwnd) || IsCloaked(hwnd)))
 			{
 				return true;
 			}
@@ -632,7 +677,7 @@ internal static class DesktopHost
 		}
 		if ((GetWindowLongPtr(top, GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0)
 		{
-			return HWND_TOPMOST;
+			return TopOfZones;
 		}
 		var above = AnchorAbove(top, moving);
 		return above == IntPtr.Zero || (GetWindowLongPtr(above, GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0 ? HWND_NOTOPMOST : above;
@@ -684,6 +729,25 @@ internal static class DesktopHost
 		if (list.Count == 0)
 		{
 			return;
+		}
+		// 同批重排分区与它的玻璃，避免把下层图标同时画在玻璃前面和折射纹理里。亚克力继续留在底座。
+		foreach (var (backdrop, fence) in GlassFronts)
+		{
+			int index = list.FindIndex(item => item.Hwnd == fence);
+			if (index < 0 || list[index].InsertAfter == backdrop)
+			{
+				continue;
+			}
+			int prior = list.FindIndex(item => item.Hwnd == backdrop);
+			if (prior >= 0)
+			{
+				list.RemoveAt(prior);
+				if (prior < index)
+				{
+					index--;
+				}
+			}
+			list.Insert(index, (backdrop, list[index].InsertAfter));
 		}
 		const uint flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
 		var moving = list.Select(item => item.Hwnd).ToList();
@@ -975,12 +1039,12 @@ internal static class DesktopHost
 	}
 
 	/// <summary>
-	/// 挡在本程序窗口上面的其他程序窗口：可见、不是鼠标穿透的。
+	/// 分区不能越过内置预览底层，也不能越过其他程序可见且不穿透鼠标的窗口。
 	/// </summary>
 	static bool IsBlocking(IntPtr hwnd)
 	{
 		GetWindowThreadProcessId(hwnd, out uint process);
-		return process != (uint)Environment.ProcessId && !IsIgnorable(hwnd);
+		return (hwnd == PreviewFloor || process != (uint)Environment.ProcessId) && !IsIgnorable(hwnd);
 	}
 
 	/// <summary>
@@ -1134,6 +1198,10 @@ internal static class DesktopHost
 	{
 		// 临时置顶、撤销置顶和调整分区上下的过程中（_lifting）分区每挪一下都会来摆亚克力窗口，这时不动它：
 		// 置顶时 _lifted 要等全部挪完才设上，之前按平时的规则摆，会把刚置顶的亚克力窗口摆回桌面上方、被提上来的桌面盖住（用户反馈）
+		if (!_lifting && GlassFronts.TryGetValue(hwnd, out var front) && IsWindowVisible(front))
+		{
+			return GetWindow(front, GW_HWNDNEXT) == hwnd ? null : front;
+		}
 		if (_lifted || _lifting || IsExpandedBackdrop(hwnd))
 		{
 			return null;

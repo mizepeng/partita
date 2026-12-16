@@ -91,6 +91,9 @@ internal sealed class FenceManager
 	public FenceManager(AppSettings settings)
 	{
 		Settings = settings;
+		Preview = new PreviewController(this);
+		Glass.StatusChanged += Preview.SyncCapture;
+		GlassCapture = new GlassCaptureController(this);
 		_startedWithHardware = settings.HardwareAcceleration;
 		ShellIconLoader.ShowShortcutArrows = settings.ShowShortcutArrows;
 		ShellIconLoader.ThumbnailExtensions = OrganizeRule.ParseExtensions(settings.ThumbnailExtensions);
@@ -135,6 +138,42 @@ internal sealed class FenceManager
 
 	public AppSettings Settings { get; }
 
+	public PreviewController Preview { get; }
+	volatile bool _hasPreviewSelection;
+
+	// 选择在 UI 线程变化时刷新，钩子只读取结果，不遍历窗口或查询文件。
+	public void RefreshPreviewSelection()
+	{
+		_hasPreviewSelection = !_peeking && ((!_iconsHidden && _takeover?.CanPreviewSelection == true)
+				|| (!_fencesHidden && _windows.Any(w => w.HasSelection && w.CanPreviewSelection)));
+	}
+
+	public bool ToggleFilePreview(FenceWindow? origin)
+	{
+		if (_peeking || Settings.PreviewTool == PreviewProvider.None)
+		{
+			return false;
+		}
+		if (Preview.ToggleOff())
+		{
+			return true;
+		}
+		if (origin == null && _takeover?.SelectedItems.Count > 0 && !_iconsHidden)
+		{
+			return Preview.Start(Settings, _takeover.PreviewSelection());
+		}
+		if (origin?.HasSelection != true)
+		{
+			var candidates = _windows.Where(w => w.HasSelection && w.CanPreviewSelection).Take(2).ToArray();
+			if (candidates.Length == 0 && !_iconsHidden)
+			{
+				return Preview.Start(Settings, _takeover?.PreviewSelection());
+			}
+			origin = candidates.Length == 1 ? candidates[0] : null;
+		}
+		return !_fencesHidden && Preview.Start(Settings, origin?.PreviewSelection());
+	}
+
 	public DesktopOrganizer Organizer { get; }
 
 	public Updater Updater { get; }
@@ -143,6 +182,50 @@ internal sealed class FenceManager
 	/// 分区毛玻璃背景用的模糊壁纸。
 	/// </summary>
 	public WallpaperBlur Wallpaper { get; } = new();
+
+	public GlassRenderer Glass { get; } = new() { Startup = new GlassStartupTrace(Log.Info) };
+	public GlassCaptureController GlassCapture { get; }
+	bool _transparency = true;
+
+	public bool GlassSuppressed => SystemParameters.HighContrast || (PreviewQuality ?? Settings.GlassQuality).FollowTransparency && !_transparency;
+
+	void CheckGlassEnvironment()
+	{
+		if (_shutdown)
+		{
+			return;
+		}
+		try
+		{
+			using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+			_transparency = key?.GetValue("EnableTransparency") is not 0;
+		}
+		catch (Exception ex)
+		{
+			Log.Warn("读取系统透明效果设置失败", ex);
+		}
+		if (GlassSuppressed)
+		{
+			Glass.Stop();
+			Preview.StopCapture();
+		}
+		if (_windows.Any(w => (w.Model.Effect ?? Settings.DefaultEffect) == BackgroundEffect.LiquidGlass))
+		{
+			RefreshAllAppearance();
+		}
+	}
+	public GlassQuality? PreviewQuality { get; set; }
+	public GlassStyle? PreviewStyle { get; set; }
+	public FenceSettings? PreviewZone { get; set; }
+
+	public GlassStyle GlassFor(FenceSettings model)
+	{
+		if (PreviewStyle != null && (model == PreviewZone || PreviewZone == null && model.GlassMaterial == null))
+		{
+			return PreviewStyle;
+		}
+		return model.GlassMaterial ?? Settings.GlassMaterial;
+	}
 
 	public IReadOnlyList<FenceWindow> Windows => _windows;
 
@@ -178,6 +261,12 @@ internal sealed class FenceManager
 			}
 		};
 		_tray.TaskbarCreated += OnExplorerRestarted;
+		CheckGlassEnvironment();
+		_tray.GlassEnvironmentChanged += () => _dispatcher.InvokeAsync(CheckGlassEnvironment, DispatcherPriority.Background);
+		_tray.SessionInterrupted += Glass.Stop;
+		_tray.DisplayChanged += GlassCapture.DisplaysChanged;
+		_tray.SessionInterrupted += Preview.StopCapture;
+		_tray.SessionInterrupted += PreviewMediaClose.Interrupt;
 		_tray.DisplayChanged += () => _dispatcher.InvokeAsync(() =>
 		{
 			ApplyDisplayLayout();
@@ -410,7 +499,13 @@ internal sealed class FenceManager
 		ApplyMouseHookSettings();
 		if (!_flyInAtStartup)
 		{
+			EndStartupFlight();
 			return;
+		}
+		if (Settings.HardwareAcceleration && Settings.GlassAutoCapture && !GlassSuppressed
+				&& _windows.Any(w => w.IsVisible && w.UsesGlass && !w.IsLockedAway) && FlyingIcon.PrepareStartup(FlightInsertAfter()))
+		{
+			GlassCapture.Start();
 		}
 		// 迟迟接管不了（读不到资源管理器的桌面视图）时不再等，分区里的图标直接显示
 		var timeout = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
@@ -472,7 +567,9 @@ internal sealed class FenceManager
 		_shutdown = true;
 		_watchdogTimer.Stop();
 		Updater.Stop();
-		Wallpaper.Enabled = false;
+		GlassCapture.Shutdown();
+		FlyingIcon.ReleaseIdleLayer();
+		Wallpaper.SetUsage(false, false);
 		Wallpaper.Changed -= RefreshAllAppearance;
 		_zOrderTimer.Stop();
 		_unliftTimer.Stop();
@@ -490,6 +587,8 @@ internal sealed class FenceManager
 		_reorderHook = IntPtr.Zero;
 		_privacyForegroundHook = IntPtr.Zero;
 		// 先关设置窗口，它关闭时会写回未保存的规则修改
+		Preview.Close();
+		Preview.Devices.Clear();
 		_settingsWindow?.Close();
 		EndPeek(false);
 		_peekBackdrop?.Dispose();
@@ -555,6 +654,7 @@ internal sealed class FenceManager
 		model.Height = rect.Height;
 		Settings.Fences.Add(model);
 		var window = OpenWindow(model);
+		window.BeginGlassBirth();
 		SaveSoon();
 		_takeover?.RelayoutSoon();
 		if (editTitle)
@@ -806,7 +906,9 @@ internal sealed class FenceManager
 		{
 			SetForegroundWindow(DesktopHost.FindDesktopWindow());
 		}
+		window.GlassDelete();
 		window.CloseForReal();
+		UpdateWallpaperUsage();
 		SaveSoon();
 		if (homing.Count > 0)
 		{
@@ -838,11 +940,19 @@ internal sealed class FenceManager
 				continue;
 			}
 			var from = window.GetIconRect(item.FullPath);
-			var flying = new FlyingIcon(image, insertAfter, Privacy.Current.IconsBetween(Privacy.AreaOf(window.Model), PrivacyArea.DesktopIcons));
-			// 看不到的图标先藏在分区中央，起飞时淡入
-			flying.Place(from ?? FlyingIcon.CenteredIn(fence, 1, 1), from == null ? 0 : 1);
-			flying.Show();
-			icons.Add(new HomingIcon(item.FullPath, flying, from, fence));
+			var flying = new FlyingIcon(image, insertAfter, Privacy.AreaOf(window.Model), Settings.HardwareAcceleration);
+			try
+			{
+				// 看不到的图标先藏在分区中央，起飞时淡入
+				flying.Place(from ?? FlyingIcon.CenteredIn(fence, 1, 1), from == null ? 0 : 1);
+				flying.Show();
+				icons.Add(new HomingIcon(item.FullPath, flying, from, fence));
+			}
+			catch (Exception ex) when (ex is not OutOfMemoryException)
+			{
+				flying.Close();
+				Log.Warn("飞回桌面前准备图标失败，跳过该图标的动画", ex);
+			}
 		}
 		_takeover?.ExpectArrivals(icons.Select(i => i.Key));
 		return icons;
@@ -881,7 +991,10 @@ internal sealed class FenceManager
 	{
 		try
 		{
-			await Task.Delay(delay);
+			if (!await icon.Icon.WaitForTakeoffAsync(delay))
+			{
+				return;
+			}
 			// 落点按此刻的排布取；桌面上没有它（文件刚被删掉）或图标层没显示时不飞
 			if (_takeover?.GetIconRect(icon.Key) is RECT target)
 			{
@@ -1176,6 +1289,7 @@ internal sealed class FenceManager
 		{
 			return;
 		}
+		PreviewMediaClose.Interrupt();
 		var current = WindowOf(group.Active);
 		group.Active = target.Model.Id;
 		// 不刷新标签条：各分区的标签条都把自己那个标签标为当前，换了当前标签也不用变；
@@ -1264,6 +1378,7 @@ internal sealed class FenceManager
 		{
 			return;
 		}
+		var glassOrigin = window.GetLayoutBounds();
 		LeaveGroup(window);
 		var model = window.Model;
 		if (cursor is POINT point)
@@ -1290,6 +1405,7 @@ internal sealed class FenceManager
 			window.Show();
 		}
 		BringToFront(window);
+		window.GlassDetach(glassOrigin);
 		Log.Info($"分区「{model.Title}」拆出标签组");
 		SaveSoon();
 		_takeover?.RelayoutSoon();
@@ -1391,10 +1507,17 @@ internal sealed class FenceManager
 	/// </summary>
 	public void EndStartupFlight()
 	{
+		FlyingIcon.ReleaseIdleLayer();
+		if (_shutdown)
+		{
+			return;
+		}
 		if (_takeover != null)
 		{
 			_takeover.KeepExplorerPlaces = false;
 		}
+		// 兼容路径只在临时窗口全部关闭后开放取景。跳过动画、无图标和接管超时也从这里启动。
+		GlassCapture.Start();
 	}
 
 	/// <summary>
@@ -1564,6 +1687,10 @@ internal sealed class FenceManager
 		items.AddRange(_takeover?.SelectedItems ?? []);
 		return items;
 	}
+
+	// 多选可以跨分区，等待播放器退出期间任一选中分区被锁，都要取消整组删除。
+	internal bool CanResumeDelete(List<FenceItem> original) => !_shutdown && !Settings.PrivacyMode
+			&& !_windows.Any(w => w.IsLockedAway && w.HasSelection) && original.SequenceEqual(AllSelectedItems());
 
 	/// <summary>
 	/// 右键菜单、属性、拖动要把选中的图标合成一组 Shell 项：都是桌面上的图标（散放图标和桌面分区里的），或都在同一个映射分区里时合在一起；
@@ -1967,6 +2094,10 @@ internal sealed class FenceManager
 
 	void SetHidden(bool iconsHidden, bool fencesHidden)
 	{
+		if (iconsHidden || fencesHidden)
+		{
+			Preview.Close();
+		}
 		// 先切换桌面图标（接管时淡入淡出图标层，否则直接显示/隐藏资源管理器的图标），再让分区淡入淡出，两者同时开始
 		if (_iconsHidden != iconsHidden)
 		{
@@ -1997,6 +2128,7 @@ internal sealed class FenceManager
 				}
 			}
 		}
+		RefreshPreviewSelection();
 		// 记下来，下次启动「和上次退出时一样」时恢复
 		HideTarget? last = (iconsHidden, fencesHidden) switch
 		{
@@ -2070,6 +2202,8 @@ internal sealed class FenceManager
 			ToggleHidden();
 		}
 		bool takeover = _takeover?.IsActive == true;
+		RefreshPreviewSelection();
+		Preview.SettingsChanged(Settings);
 		FilePreview.ConfigureHook(takeover ? Settings.PreviewTool : PreviewProvider.None, Settings.CustomPreviewPath);
 		if (!Settings.DoubleClickToHide && !Settings.DrawToCreate && !takeover)
 		{
@@ -2078,7 +2212,7 @@ internal sealed class FenceManager
 		}
 		if (_mouse == null)
 		{
-			_mouse = new DesktopMouseWatcher(_dispatcher, FilePreview.CanPreviewFromHook);
+			_mouse = new DesktopMouseWatcher(_dispatcher, () => _hasPreviewSelection && FilePreview.CanPreviewFromHook());
 			_mouse.DoubleClicked += ToggleHidden;
 			_mouse.BlankPressed += additive =>
 			{
@@ -2128,7 +2262,13 @@ internal sealed class FenceManager
 				_unliftTimer.Start();
 			};
 			_mouse.MenuDismissRequested += () => EndMenu();
-			_mouse.KeyIntercepted += (key, shift) => _takeover?.HandleKey(key, shift);
+			_mouse.KeyIntercepted += (key, shift) =>
+			{
+				if (key != DesktopKey.Preview || DesktopHost.IsDesktopSurface(GetForegroundWindow()))
+				{
+					_takeover?.HandleKey(key, shift);
+				}
+			};
 			_mouse.CharIntercepted += character => _takeover?.TypeAhead(character.ToString());
 		}
 		_mouse.DoubleClickEnabled = Settings.DoubleClickToHide;
@@ -2461,10 +2601,12 @@ internal sealed class FenceManager
 			window.ApplyFonts();
 		}
 		_takeover?.ApplyFonts();
+		Preview.RefreshAppearance();
 	}
 
 	public void RefreshAllAppearance()
 	{
+		Preview.RefreshAppearance();
 		foreach (var window in _windows)
 		{
 			window.ApplyAppearance();
@@ -2473,9 +2615,24 @@ internal sealed class FenceManager
 	}
 
 	/// <summary>
-	/// 有分区用毛玻璃时才让 WallpaperBlur 检查壁纸、生成模糊图；改了背景效果后调用，没有分区用了就停下、放掉模糊图。
+	/// 根据当前分区的实际渲染方式启动壁纸服务，最后一个使用者退出时释放对应图像。
 	/// </summary>
-	public void UpdateWallpaperUsage() => Wallpaper.Enabled = _windows.Any(w => w.UsesBlur);
+	public void UpdateWallpaperUsage()
+	{
+		if (!_shutdown)
+		{
+			Wallpaper.SetUsage(_windows.Any(w => w.UsesBlur), _windows.Any(w => w.UsesGlass));
+		}
+	}
+
+	public void RefreshGlass()
+	{
+		Preview.RefreshAppearance();
+		foreach (var window in _windows)
+		{
+			window.RefreshGlass();
+		}
+	}
 
 	/// <summary>
 	/// 硬件加速开关：之后创建的窗口按进程设置，已经打开的窗口逐个改，不用重启。
@@ -2533,7 +2690,8 @@ internal sealed class FenceManager
 		}
 		foreach (var other in others)
 		{
-			(other.Color, other.Opacity, other.Background, other.Border) = (model.Color, model.Opacity, model.Background, model.Border);
+			(other.Color, other.Opacity, other.Effect, other.Border) = (model.Color, model.Opacity, model.Effect, model.Border);
+			other.GlassMaterial = model.GlassMaterial;
 			(other.IconSize, other.ShowIconNames) = (model.IconSize, model.ShowIconNames);
 		}
 		Log.Info($"分区「{model.Title}」的外观应用到其他 {others.Count} 个分区");
@@ -2561,7 +2719,7 @@ internal sealed class FenceManager
 		{
 			model.Color = null;
 			model.Opacity = null;
-			model.Background = null;
+			model.Effect = null;
 			model.Border = null;
 			model.IconSize = null;
 			model.ShowIconNames = null;
@@ -2741,6 +2899,7 @@ internal sealed class FenceManager
 		if (_settingsWindow == null)
 		{
 			_settingsWindow = new SettingsWindow(this);
+			Glass.TrackSettings(_settingsWindow);
 			_settingsWindow.Closed += (_, _) => _settingsWindow = null;
 			_settingsWindow.Show();
 		}
@@ -2804,6 +2963,10 @@ internal sealed class FenceManager
 				sub.Add(target.DisplayName(), () => SetDoubleClickTarget(target), isChecked: Settings.DoubleClickTarget == target, radio: true);
 			}
 		}, enabled: Settings.DoubleClickToHide);
+		if (Glass.Source != null || Glass.Pending)
+		{
+			menu.Add($"{L.GlassCaptureStatus(Glass)} · {L.GlassStop}", () => GlassCapture.SetAutomatic(false));
+		}
 		menu.Add(L.MenuPrivacyMode(language), () => SetPrivacyMode(!Settings.PrivacyMode), isChecked: Settings.PrivacyMode);
 		menu.Add(L.LockAllZones, () => SetAllLocked(!allLocked), isChecked: allLocked, enabled: _windows.Count > 0);
 		menu.Add(L.ResetZonePositions, ResetFencePositions, enabled: _windows.Count > 0);
@@ -3182,12 +3345,19 @@ internal sealed class FenceManager
 	/// </summary>
 	public void ApplyPrivacy()
 	{
+		if (Settings.PrivacyMode)
+		{
+			Glass.Stop();
+			Preview.StopCapture();
+			PreviewMediaClose.Interrupt();
+		}
 		var reveal = Settings.PrivacyReveal;
 		bool obscure = Settings.PrivacyMode && !(reveal == PrivacyReveal.DesktopActive && _desktopActive);
 		var areas = Settings.PrivacyAreas;
 		PrivacyMask Mask(PrivacyContent content) => new(obscure && content.Icons, obscure && content.Names, obscure && content.Titles);
 		Privacy.Update(new PrivacyState(Mask(areas.DesktopIcons), Mask(areas.DesktopFences), Mask(areas.PortalFences), Mask(areas.SmartFences),
 				reveal == PrivacyReveal.Hover, Settings.PrivacyBlurLevel));
+		RefreshPreviewSelection();
 	}
 
 	/// <summary>
@@ -3218,8 +3388,10 @@ internal sealed class FenceManager
 			{
 				return;
 			}
+			PreviewMediaClose.ForegroundChanged(hwnd);
 			if (DesktopHost.IsDesktopSurface(hwnd))
 			{
+				RefreshPreviewSelection();
 				FilePreview.NotifyDesktopFocused();
 			}
 			bool active = IsPrivacyDesktop(hwnd);
@@ -3248,7 +3420,9 @@ internal sealed class FenceManager
 		{
 			return;
 		}
+		Preview.Close();
 		_peeking = true;
+		RefreshPreviewSelection();
 		foreach (var window in _windows)
 		{
 			window.SetPeekReveal(true);
@@ -3331,6 +3505,7 @@ internal sealed class FenceManager
 			return;
 		}
 		_peeking = false;
+		RefreshPreviewSelection();
 		foreach (var window in _windows)
 		{
 			window.SetPeekReveal(false);
@@ -3911,6 +4086,7 @@ internal sealed class FenceManager
 			window.ExpectArrivals(model.Members);
 		}
 		window.ShowOnDesktop();
+		UpdateWallpaperUsage();
 		if (_fencesHidden)
 		{
 			window.Hide();
@@ -3981,7 +4157,8 @@ internal sealed class FenceManager
 				labels[window.Handle] = $"分区「{window.Model.Title}」";
 				if (window.BackdropHandle != IntPtr.Zero)
 				{
-					labels[window.BackdropHandle] = $"亚克力「{window.Model.Title}」";
+					string material = window.UsesGlass ? "液态玻璃" : "亚克力";
+					labels[window.BackdropHandle] = $"{material}「{window.Model.Title}」";
 				}
 				pairs.Add((window.Handle, window.BackdropHandle));
 			}
@@ -4147,6 +4324,7 @@ internal sealed class FenceManager
 
 	void Watchdog()
 	{
+		GlassCapture.Refresh();
 		if (!CheckDesktop())
 		{
 			return;

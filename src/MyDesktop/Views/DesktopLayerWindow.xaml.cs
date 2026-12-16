@@ -106,6 +106,8 @@ internal partial class DesktopLayerWindow : Window
 
 	public List<FenceItem> SelectedItems => ItemsList.SelectedItems.Cast<FenceItem>().ToList();
 
+	public bool HasPreviewSelection => !_dragInside && ItemsList.SelectedItems.Cast<FenceItem>().Any(PreviewSource.Eligible);
+
 	public FenceItem? FindItem(string key) => _items.FirstOrDefault(i => string.Equals(i.FullPath, key, StringComparison.OrdinalIgnoreCase));
 
 	/// <summary>
@@ -512,6 +514,8 @@ internal partial class DesktopLayerWindow : Window
 	/// </summary>
 	void ItemsList_SelectionChanged(object sender, SelectionChangedEventArgs e)
 	{
+		PreviewMediaClose.Interrupt();
+		_takeover.RefreshPreviewSelection();
 		var expanded = ItemOps.ExpandSelectedName(ItemsList, e, _expandedName, true);
 		if (expanded != _expandedName)
 		{
@@ -862,17 +866,22 @@ internal partial class DesktopLayerWindow : Window
 		}
 	}
 
-	void CommitRename(FenceItem item)
+	async void CommitRename(FenceItem item)
 	{
 		if (!item.IsRenaming)
 		{
 			return;
 		}
 		item.IsRenaming = false;
-		if (ItemOps.Rename(_hwnd, item, item.RenameText) is string path)
+		string input = item.RenameText;
+		await PreviewMediaClose.RunAsync(this, [item], () => _takeover.IsActive && !_takeover.Settings.PrivacyMode
+				&& !item.IsRenaming && item.RenameText == input && _items.Contains(item) && ItemsList.SelectedItems.Contains(item), () =>
 		{
-			_takeover.OnRenamed(item.FullPath, path);
-		}
+			if (ItemOps.Rename(_hwnd, item, input) is string path)
+			{
+				_takeover.OnRenamed(item.FullPath, path);
+			}
+		});
 	}
 
 	#endregion
@@ -894,7 +903,7 @@ internal partial class DesktopLayerWindow : Window
 		var key = e.Key == Key.System ? e.SystemKey : e.Key;
 		DesktopKey? command = key switch
 		{
-			Key.Space when !ctrl && !shift && !alt => DesktopKey.Preview,
+			Key.Space when modifiers == ModifierKeys.None => DesktopKey.Preview,
 			Key.Enter when alt => DesktopKey.Properties,
 			Key.Enter => DesktopKey.Open,
 			Key.Delete => shift ? DesktopKey.DeletePermanently : DesktopKey.Delete,
@@ -918,7 +927,9 @@ internal partial class DesktopLayerWindow : Window
 		};
 		if (command is DesktopKey value)
 		{
-			e.Handled = _takeover.HandleKey(value, shift);
+			e.Handled = value == DesktopKey.Preview && e.IsRepeat
+					? _takeover.Settings.PreviewTool != PreviewProvider.None && HasPreviewSelection
+					: _takeover.HandleKey(value, shift);
 			return;
 		}
 		else if (key == Key.F5)

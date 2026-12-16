@@ -6,11 +6,12 @@
 <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
 		xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
 		xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+		xmlns:uap11="http://schemas.microsoft.com/appx/manifest/uap/windows10/11"
 		xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
 		xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
 		xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
 		xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-		IgnorableNamespaces="uap uap10 desktop4 desktop5 com rescap">
+		IgnorableNamespaces="uap uap10 uap11 desktop4 desktop5 com rescap">
 	<Identity Name="MyDesktop.DesktopMenu" Publisher="CN=MyDesktop" Version="__VERSION__" ProcessorArchitecture="neutral" />
 	<Properties>
 		<DisplayName>Partita context menu</DisplayName>
@@ -25,6 +26,7 @@
 		<TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26300.0" />
 	</Dependencies>
 	<Capabilities>
+		<uap11:Capability Name="graphicsCaptureWithoutBorder" />
 		<rescap:Capability Name="runFullTrust" />
 		<!-- Win10 要求 uap10:TrustLevel="mediumIL" 的应用声明此功能，否则清单验证失败（0x80080204）；Win11 不要求，声明了也不影响 -->
 		<rescap:Capability Name="unvirtualizedResources" />

@@ -60,13 +60,15 @@ internal static partial class L
 		};
 	}
 
-	public static string BackgroundEffectName(BackgroundEffect effect)
+	public static string BackgroundEffectName(BackgroundEffect effect, bool liveWallpaper = false)
 	{
 		return effect switch
 		{
 			BackgroundEffect.Translucent => T("半透明", "Translucent"),
+			BackgroundEffect.Blur when liveWallpaper => T("毛玻璃（检测到动态壁纸）", "Frosted glass (live wallpaper)"),
 			BackgroundEffect.Blur => T("毛玻璃", "Frosted glass"),
-			BackgroundEffect.Acrylic => T("系统亚克力（实验性）", "System acrylic (experimental)"),
+			BackgroundEffect.LiquidGlass => T("液态玻璃", "Liquid glass"),
+			BackgroundEffect.Acrylic => T("系统亚克力", "System acrylic"),
 		};
 	}
 
