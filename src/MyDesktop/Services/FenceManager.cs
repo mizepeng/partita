@@ -266,6 +266,7 @@ internal sealed class FenceManager
 		_tray.SessionInterrupted += Glass.Stop;
 		_tray.DisplayChanged += GlassCapture.DisplaysChanged;
 		_tray.SessionInterrupted += Preview.StopCapture;
+		_tray.SessionInterrupted += PreviewMediaClose.Interrupt;
 		_tray.DisplayChanged += () => _dispatcher.InvokeAsync(() =>
 		{
 			ApplyDisplayLayout();
@@ -1288,6 +1289,7 @@ internal sealed class FenceManager
 		{
 			return;
 		}
+		PreviewMediaClose.Interrupt();
 		var current = WindowOf(group.Active);
 		group.Active = target.Model.Id;
 		// 不刷新标签条：各分区的标签条都把自己那个标签标为当前，换了当前标签也不用变；
@@ -1685,6 +1687,10 @@ internal sealed class FenceManager
 		items.AddRange(_takeover?.SelectedItems ?? []);
 		return items;
 	}
+
+	// 多选可以跨分区，等待播放器退出期间任一选中分区被锁，都要取消整组删除。
+	internal bool CanResumeDelete(List<FenceItem> original) => !_shutdown && !Settings.PrivacyMode
+			&& !_windows.Any(w => w.IsLockedAway && w.HasSelection) && original.SequenceEqual(AllSelectedItems());
 
 	/// <summary>
 	/// 右键菜单、属性、拖动要把选中的图标合成一组 Shell 项：都是桌面上的图标（散放图标和桌面分区里的），或都在同一个映射分区里时合在一起；
@@ -3343,6 +3349,7 @@ internal sealed class FenceManager
 		{
 			Glass.Stop();
 			Preview.StopCapture();
+			PreviewMediaClose.Interrupt();
 		}
 		var reveal = Settings.PrivacyReveal;
 		bool obscure = Settings.PrivacyMode && !(reveal == PrivacyReveal.DesktopActive && _desktopActive);
@@ -3381,6 +3388,7 @@ internal sealed class FenceManager
 			{
 				return;
 			}
+			PreviewMediaClose.ForegroundChanged(hwnd);
 			if (DesktopHost.IsDesktopSurface(hwnd))
 			{
 				RefreshPreviewSelection();

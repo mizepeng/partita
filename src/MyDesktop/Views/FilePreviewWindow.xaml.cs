@@ -497,13 +497,15 @@ internal partial class FilePreviewWindow : Window
 	// 控件从窗口移除后只等待自己的就绪或失败通知，绝不回写已切换的选区，也不持有原窗口。
 	internal static async Task CloseOpeningMediaAsync(MediaElement media)
 	{
+		using var closing = media.Source is { IsFile: true } path ? new PreviewMediaClose(path.LocalPath) : null;
 		var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 		void Finish(object? sender, RoutedEventArgs e) => ready.TrySetResult();
 		media.MediaOpened += Finish;
 		media.MediaFailed += Finish;
+		bool completed;
 		try
 		{
-			await Task.WhenAny(ready.Task, Task.Delay(2000));
+			completed = await Task.WhenAny(ready.Task, Task.Delay(2000)) == ready.Task;
 		}
 		finally
 		{
@@ -511,6 +513,10 @@ internal partial class FilePreviewWindow : Window
 			media.MediaFailed -= Finish;
 			media.Close();
 			media.Source = null;
+		}
+		if (completed)
+		{
+			closing?.Complete();
 		}
 	}
 
