@@ -3562,15 +3562,15 @@ internal partial class FenceWindow : Window
 	/// </summary>
 	public void ExpectArrivals(IEnumerable<string> keys) => _arriving.UnionWith(keys);
 
-	public void CompleteArrival(string key)
+	public void CompleteArrival(string key, FlightPath? path)
 	{
 		_arriving.Remove(key);
 		if (FindItem(key) is { } item)
 		{
 			item.IsInFlight = false;
-			if (AnimateGlass && GetIconRect(key) is RECT rect)
+			if (path is { } flight && AnimateGlass && item.Icon is { } icon && GetIconRect(key) is RECT rect)
 			{
-				GlassPulse(new POINT((rect.Left + rect.Right) / 2, (rect.Top + rect.Bottom) / 2), true);
+				LandIcon(flight, icon, rect);
 			}
 		}
 	}

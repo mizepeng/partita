@@ -99,6 +99,7 @@ internal static partial class PreviewTests
 				File.AppendAllText(report, "settings OK\n");
 				await Files(report);
 				await WindowTest(report);
+				await FlightLayerTest(report);
 				await FenceTest(report);
 				await VisualTest(report);
 				if (Environment.GetEnvironmentVariable("PARTITA_PREVIEW_BENCH") == "1" && L.Current == UiLanguage.Chinese)

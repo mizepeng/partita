@@ -71,7 +71,13 @@ internal readonly record struct GlassFrame(int Left, int Top, int Width, int Hei
 		{
 			running |= Transition.Hover.Apply(now, m, Quality?.Motion ?? 2, ref motion, out hover);
 		}
-		running |= Transition.Clicks.Apply(now, m, Quality?.Motion ?? 2, ref motion);
+		int detail = Quality?.Motion ?? 2;
+		running |= Transition.Clicks.Apply(now, m, detail, ref motion);
+		if (detail != 0 && (Transition.Flights.Active(now) || Transition.Landings.Active(now, m)))
+		{
+			motion = motion with { Flights = Transition.Flights, Landings = Transition.Landings, ClickTime = now };
+			running = true;
+		}
 		if (Transition.SweepStart != 0 && m.HoverSweep > 0)
 		{
 			float t = Math.Max(0, (float)Stopwatch.GetElapsedTime(Transition.SweepStart, now).TotalSeconds * speed * 1.7f);
@@ -93,6 +99,8 @@ internal readonly record struct GlassTransition(long TabStart, Vector4 From, boo
 {
 	public GlassRipples Clicks { get; init; }
 	public GlassHover Hover { get; init; }
+	public GlassFlights Flights { get; init; }
+	public GlassRipples Landings { get; init; }
 }
 
 /// <summary>
@@ -169,10 +177,10 @@ internal readonly record struct GlassHover(bool Over, long Start, float From, fl
 /// </summary>
 internal readonly record struct GlassRipples
 {
-	// 与 LiquidGlass.hlsl 中的 mRipples 长度一致。
+	// 点击和图标落点各保留一组，合并上传到 LiquidGlass.hlsl 的 mRipples。
 	public const int Capacity = 12;
 	const int BasicCapacity = 4;
-	readonly record struct Hit(Vector2 Point, long Start);
+	readonly record struct Hit(Vector2 Point, long Start, float Impact);
 	readonly Hit[]? _hits;
 
 	GlassRipples(Hit[] hits) => _hits = hits;
@@ -181,9 +189,9 @@ internal readonly record struct GlassRipples
 	static float Age(long start, long now, GlassStyle style) =>
 			Math.Max(0, (float)Stopwatch.GetElapsedTime(start, now).TotalSeconds * (style.Speed * 0.01f));
 
-	public GlassRipples Press(Vector2 point, long now, GlassStyle style, int motion, float scale)
+	public GlassRipples Press(Vector2 point, long now, GlassStyle style, int motion, float scale, float impact = 0)
 	{
-		if (motion == 0 || style.Ripple == 0)
+		if (motion == 0 || (impact > 0 ? style.Landing : style.Ripple) == 0)
 		{
 			return default;
 		}
@@ -207,7 +215,7 @@ internal readonly record struct GlassRipples
 			count++;
 		}
 		var hits = new Hit[Math.Min(count + 1, limit)];
-		hits[0] = new Hit(point, now);
+		hits[0] = new Hit(point, now, impact);
 		if (count < limit)
 		{
 			old[..count].CopyTo(hits.AsSpan(1));
@@ -229,8 +237,10 @@ internal readonly record struct GlassRipples
 		return new GlassRipples(hits);
 	}
 
+	int Strength(GlassStyle style) => _hits is { Length: > 0 } && _hits[0].Impact > 0 ? style.Landing : style.Ripple;
+
 	public bool Active(long now, GlassStyle style) =>
-			_hits is { Length: > 0 } && style.Ripple > 0 && Age(_hits[0].Start, now, style) < Duration(style);
+			_hits is { Length: > 0 } && Strength(style) > 0 && Age(_hits[0].Start, now, style) < Duration(style);
 
 	static float Smooth(float x)
 	{
@@ -250,12 +260,12 @@ internal readonly record struct GlassRipples
 
 	public int Sample(long now, GlassStyle style, int motion, Span<Vector4> destination)
 	{
-		if (_hits == null || motion == 0 || style.Ripple == 0)
+		if (_hits == null || motion == 0 || Strength(style) == 0)
 		{
 			return 0;
 		}
 		float duration = Duration(style);
-		float gain = style.Ripple * (motion == 1 ? 0.007f : 0.0135f);
+		float gain = Strength(style) * (motion == 1 ? 0.007f : 0.0135f);
 		float decay = 1.1f + style.Decay * 0.026f;
 		int count = 0;
 		foreach (var hit in _hits)
@@ -267,7 +277,7 @@ internal readonly record struct GlassRipples
 			}
 			// 每道波只受自身年龄和材质影响，不因下一次按下而提前衰减。
 			float envelope = Smooth(t / 0.022f) * Smooth((duration - t) / (duration * 0.48f));
-			destination[count++] = new Vector4(hit.Point, t, gain * envelope * MathF.Exp(-decay * t));
+			destination[count++] = new Vector4(hit.Point, t, gain * envelope * MathF.Exp(-decay * t) * (hit.Impact > 0 ? hit.Impact : 1));
 		}
 		return count;
 	}
@@ -278,6 +288,8 @@ internal readonly record struct GlassMotionFrame
 	public Vector4 Travel { get; init; }
 	public GlassRipples Clicks { get; init; }
 	public long ClickTime { get; init; }
+	public GlassFlights Flights { get; init; }
+	public GlassRipples Landings { get; init; }
 	public Vector4 Landing { get; init; }
 	public Vector4 State { get; init; }
 	public Vector4 Title { get; init; }
@@ -298,7 +310,7 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 {
 	const int Bgra8 = 87;
 	const int BaseConstantCount = 120;
-	const int ConstantCount = BaseConstantCount + 4 * GlassRipples.Capacity;
+	const int ConstantCount = BaseConstantCount + 8 * GlassRipples.Capacity + 8 * GlassFlights.Capacity;
 	const int TriangleList = 4;
 	const int BindConstantBuffer = 4;
 	const int BindShaderResource = 8;
@@ -625,9 +637,13 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 		var f = frame.Motion;
 		var q = frame.Quality ?? GlassQuality.Standard;
 		float* values = stackalloc float[ConstantCount];
-		var waves = new Span<Vector4>(values + BaseConstantCount, GlassRipples.Capacity);
+		var waves = new Span<Vector4>(values + BaseConstantCount, 2 * GlassRipples.Capacity);
+		var lamps = new Span<Vector4>(values + BaseConstantCount + 4 * waves.Length, 2 * GlassFlights.Capacity);
 		waves.Clear();
+		lamps.Clear();
 		int waveCount = f.Clicks.Sample(f.ClickTime, m, q.Motion, waves);
+		waveCount += f.Landings.Sample(f.ClickTime, m, q.Motion, waves[waveCount..]);
+		int lampCount = f.Flights.Sample(frame, f.ClickTime, m, q.Motion, lamps);
 		Vector4 layer = default;
 		if (frame.Overlay is { } overlay && _monitorSource && ReferenceEquals(image, _live) && image != null && clip.Width > 0)
 		{
@@ -665,7 +681,7 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 			m.Bloom, m.InnerShadow, m.Shadow, m.Elevation,
 			m.ShadowSoftness, m.Occlusion, m.Pointer, m.Lift,
 			m.Readability, (_monitorSource || clip.Width > 0) && image == _live && image != null ? 1 : 0, m.CenterZoom, m.FillAngle,
-			m.FillHue, m.FillColor, waveCount, 0,
+			m.FillHue, m.FillColor, waveCount, lampCount,
 			clip.Left, clip.Top, clip.Right, clip.Bottom,
 			layer.X, layer.Y, layer.Z, layer.W,
 		};

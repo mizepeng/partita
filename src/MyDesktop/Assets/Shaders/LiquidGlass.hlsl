@@ -84,10 +84,12 @@ cbuffer Glass : register(b0)
 	float sFillHue;
 	float sFillColor;
 	float rippleCount;
-	float reserved;
+	float lampCount;
 	float4 liveClip;
 	float4 layerUV;
-	float4 mRipples[12];
+	float4 mRipples[24];
+	// 每个飞行光源占两个向量，分别为位置、半径、亮度和主色、落点形变。
+	float4 mLamps[16];
 };
 
 float3 readColor(float2 uv)
@@ -349,6 +351,27 @@ float4 Pixel(float4 position : SV_Position) : SV_Target
 		return float4(tint * glow, saturate(outer + glow)) * saturate((margin + d) / (3 * scale));
 	}
 
+	float4 flightLight = 0;
+	float2 impact = 0;
+	[loop]
+	for (int j = 0; j < (int)lampCount; j++)
+	{
+		float4 lamp = mLamps[j * 2];
+		float2 a = (p - lamp.xy) / lamp.z;
+		float r2 = dot(a, a);
+		[branch]
+		if (r2 < 4)
+		{
+			float4 tint = mLamps[j * 2 + 1];
+			float falloff = exp2(-1.8 * r2) * saturate(4 - r2);
+			// 色光在图标边缘形成柔和亮环。叠加后统一压缩，避免连续落地过曝。
+			float rim = r2 - 0.22;
+			float glow = lamp.w * falloff * (0.72 + 0.66 * exp2(-32 * rim * rim));
+			flightLight += float4(tint.rgb, 1) * glow;
+			// 压入和回弹改变局部法线，保留分区外框与实际点击位置。
+			impact += a * exp2(-4.5 * r2) * tint.w;
+		}
+	}
 	float2 landing = wave(p, mLanding);
 	float3 water = 0;
 	[loop]
@@ -366,7 +389,7 @@ float4 Pixel(float4 position : SV_Position) : SV_Target
 		float2 ice = float2(hash(cell), hash(cell + 29)) - 0.5;
 		surface += ice * sIce * 0.007;
 	}
-	surface += landing * 0.26 + click * 0.37;
+	surface += landing * 0.26 + click * 0.37 + impact * rsqrt(1 + dot(impact, impact)) * 1.46;
 	float power = strength * sThickness * 0.01;
 	float2 displacement = -surface * (band * power / (1 + 0.32 * abs(power)));
 	displacement *= 1 + sCompress * 0.014 * fromEdge;
@@ -483,6 +506,12 @@ float4 Pixel(float4 position : SV_Position) : SV_Target
 	light = saturate(light * shine);
 	float alpha = lerp(light + shadow * (1 - light), 1, hasImage);
 	color = lerp(color * hasImage * (1 - shadow), specular, light);
+	if (flightLight.a > 0)
+	{
+		float amount = 1 - exp2(-1.6 * flightLight.a);
+		color = lerp(color, flightLight.rgb / flightLight.a, amount);
+		alpha += (1 - alpha) * amount;
+	}
 	if (mIcon.z > 0 && mIcon.w > 0)
 	{
 		// 高亮环落在图标的可见外缘，宽光晕往外扩散。即使没有壁纸纹理也独立合成主色。

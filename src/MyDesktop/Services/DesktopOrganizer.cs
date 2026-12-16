@@ -174,11 +174,13 @@ internal sealed class DesktopOrganizer : IDisposable
 	{
 		var flights = new List<Task>();
 		var windows = _manager.Windows.Where(w => !w.Model.IsPortal).ToList();
-		var insertAfter = _manager.FlightInsertAfter();
+		// 交给飞行任务前由这里持有窗口，准备失败时也要在启动取景前关闭。
+		var preparing = new HashSet<FlyingIcon>();
 		// 飞进分区的图标的起点和起飞时刻，留在桌面上的图标要等落点上的图标飞走
 		var departures = new List<(RECT Rect, TimeSpan Delay)>();
 		try
 		{
+			var insertAfter = _manager.FlightInsertAfter();
 			var groupDelay = TimeSpan.Zero;
 			foreach (var window in windows)
 			{
@@ -191,10 +193,13 @@ internal sealed class DesktopOrganizer : IDisposable
 					{
 						continue;
 					}
-					var flying = new FlyingIcon(icon, insertAfter, Privacy.Current.IconsBetween(PrivacyArea.DesktopIcons, Privacy.AreaOf(window.Model)));
+					bool hideIcon = Privacy.Current.IconsBetween(PrivacyArea.DesktopIcons, Privacy.AreaOf(window.Model));
+					var flying = new FlyingIcon(icon, insertAfter, hideIcon, _manager.Settings.HardwareAcceleration);
+					preparing.Add(flying);
 					flying.Place(source, 1);
 					flying.Show();
 					flights.Add(FlyInAsync(window, item.FullPath, flying, source, delay));
+					preparing.Remove(flying);
 					departures.Add((source, delay));
 					keys.Add(item.FullPath);
 					delay += FlyingIcon.Stagger;
@@ -211,7 +216,8 @@ internal sealed class DesktopOrganizer : IDisposable
 			var settlers = new List<(string Key, FlyingIcon Icon, RECT From)>();
 			foreach (var (key, (rect, icon)) in settling)
 			{
-				var flying = new FlyingIcon(icon, insertAfter, Privacy.Current.DesktopIcons.Icons);
+				var flying = new FlyingIcon(icon, insertAfter, Privacy.Current.DesktopIcons.Icons, _manager.Settings.HardwareAcceleration);
+				preparing.Add(flying);
 				flying.Place(rect, 1);
 				flying.Show();
 				settlers.Add((key, flying, rect));
@@ -229,10 +235,20 @@ internal sealed class DesktopOrganizer : IDisposable
 					// 没换格子，图标层里已经照常显示
 					flying.Close();
 				}
+				preparing.Remove(flying);
+			}
+			// 所有显示器的动画层已就位，图标起落只改变合成树，不再逐个增删取景排除窗口。
+			if (FlyingIcon.SharedLayerActive)
+			{
+				_manager.GlassCapture.Start();
 			}
 		}
 		catch (Exception ex)
 		{
+			foreach (var flying in preparing)
+			{
+				flying.Close();
+			}
 			// 准备动画出错时不能让分区里的图标一直藏着，全部直接显示
 			Log.Error("准备启动动画出错", ex);
 			foreach (var window in windows)
@@ -249,7 +265,10 @@ internal sealed class DesktopOrganizer : IDisposable
 			// 只是动画出错，飞行结束时图标都已显示出来
 			Log.Warn("启动动画出错", ex);
 		}
-		_manager.EndStartupFlight();
+		finally
+		{
+			_manager.EndStartupFlight();
+		}
 		_manager.RevealHighlights();
 	}
 
@@ -263,12 +282,12 @@ internal sealed class DesktopOrganizer : IDisposable
 			await Task.Delay(delay);
 			var target = window.GetIconRect(key);
 			var to = target ?? FlyingIcon.CenteredIn(window.FlightFallbackRect(), source.Width / 2, source.Height / 2);
-			await flying.FlyAsync(source, to, fadeIn: false, fadeOut: target == null);
+			await flying.FlyAsync(source, to, fadeIn: false, fadeOut: target == null, destination: window);
 		}
 		finally
 		{
 			flying.Close();
-			window.CompleteArrival(key);
+			window.CompleteArrival(key, flying.Arrival);
 		}
 	}
 
@@ -304,19 +323,20 @@ internal sealed class DesktopOrganizer : IDisposable
 			await Dispatcher.Yield(DispatcherPriority.Loaded);
 			var target = window.GetIconRect(key);
 			var to = target ?? FlyingIcon.CenteredIn(window.FlightFallbackRect(), source.Rect.Width / 2, source.Rect.Height / 2);
-			flying = new FlyingIcon(source.Icon, _manager.FlightInsertAfter(), Privacy.Current.IconsBetween(PrivacyArea.DesktopIcons, Privacy.AreaOf(window.Model)));
+			bool hideIcon = Privacy.Current.IconsBetween(PrivacyArea.DesktopIcons, Privacy.AreaOf(window.Model));
+			flying = new FlyingIcon(source.Icon, _manager.FlightInsertAfter(), hideIcon, _manager.Settings.HardwareAcceleration);
 			flying.Place(source.Rect, 1);
 			// 桌面原处的图标与飞行的图标同时换手
 			_manager.TakeOff(key);
 			flying.Show();
-			await flying.FlyAsync(source.Rect, to, fadeIn: false, fadeOut: target == null);
+			await flying.FlyAsync(source.Rect, to, fadeIn: false, fadeOut: target == null, destination: window);
 		}
 		finally
 		{
 			flying?.Close();
 			// 中途出错时也要把图标从桌面上拿走、在分区里显示出来
 			_manager.TakeOff(key);
-			window.CompleteArrival(key);
+			window.CompleteArrival(key, flying?.Arrival);
 		}
 	}
 
