@@ -64,7 +64,7 @@
 过渡期内将已签名在线包原样复制为旧名，只上传 GitHub。是否生成由 `$legacyNameUntil` 决定。重试时按首次构建记录恢复这一组文件。
 
 版本目录中的对象禁止覆盖。清单独立更新，旧清单在新版制品就绪前继续生效。GitHub 公开、OSS 切换和 Pages 部署分开完成，可能暂时显示不同版本。
-[site.yml](../../.github/workflows/site.yml) 将发布事件转到 main 部署。[Build-Site.ps1](../../site/Build-Site.ps1) 从附件取大小和摘要，从正文匹配同版文件的国内地址、GitHub 地址及 SHA-256。
+[site.yml](../../.github/workflows/site.yml) 将发布事件转到 main 部署。[Build-Site.ps1](../../site/Build-Site.ps1) 从附件取大小和摘要，从正文匹配同版文件的国内地址和 GitHub 地址。刚上传的网站包可能要等一会儿才查得到，工作流会自动重试部署。
 匹配不到镜像时该包只显示 GitHub 下载。历史版本没有离线包时隐藏离线入口。网站构建无需 OSS 凭据，客户端也不依赖官网更新。
 
 ### 运行时与安装

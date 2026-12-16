@@ -169,7 +169,7 @@ pwsh -NoProfile -File installer/Publish-FreeEdition.ps1 -Publish
 
 [Publish-FreeEdition.ps1](../../installer/Publish-FreeEdition.ps1) 负责完整的免费版流程。不要再单独建 Release 或预先手工打包上传。
 
-1. 构建签名包，保存本批记录，生成签名清单和 UTF-8 发行说明。`Get-ReleaseNotes` 使用本版更新日志首节、上版主要功能、实际下载地址及哈希。脚本输出正文后会继续发布。
+1. 构建签名包，保存本批记录，生成签名清单和 UTF-8 发行说明。`Get-ReleaseNotes` 使用本版更新日志首节、上版主要功能和实际下载地址，用表格说明两种包的区别和适合的人。脚本输出正文后会继续发布。
 2. 先建或复用 GitHub 草稿，下载附件逐一核对。向 `releases/X.Y.Z/<文件名>` 上传相同的两份 Partita 包，从匿名下载域名完整读回，比较大小和 SHA-256。
 3. 复查 main、目标标签及草稿附件，最后才把草稿公开为最新正式版。验证匿名 GitHub latest、标签提交和全部公开附件后，再以一次 PUT 更新 OSS 签名清单并匿名验签。
 4. [官网工作流](../../.github/workflows/site.yml) 收到发布事件后在 main 触发 Pages 部署。发布脚本核对 `data/release.json` 和中英文页面标记。另需在实际页面核对两种包的四条直链和摘要。
