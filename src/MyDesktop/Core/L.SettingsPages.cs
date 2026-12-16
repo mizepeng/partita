@@ -34,13 +34,12 @@ internal static partial class L
 
 	public static string SpacePreviewLabel => T("空格预览文件", "Preview files with Space");
 
-	public static string SpacePreviewHint => T("选中分区或桌面里的图标后按空格键，调用第三方预览工具查看内容（装了多个时同时只能启用一个，不影响第三方软件自己的快捷键）",
-			"Select an icon in a zone or on the desktop and press Space to view it in a third-party preview tool. Only one tool can be used at a time; their own shortcuts aren't "
-			+ "affected.");
+	public static string SpacePreviewHint => T("选中桌面或分区里的文件后按空格键预览。默认使用格律内置预览，也可指定一个第三方工具。",
+			"Press Space on a file in a zone or on the desktop. Use Partita Preview by default or choose one external tool.");
 
 	public static string PreviewOff => T("关闭", "Off");
 
-	public static string PreviewAuto => T("自动选择", "Automatic");
+	public static string PreviewFollow => T("内置预览跟随格律外观", "Match Partita appearance in built-in previews");
 
 	public static string PreviewCustom => T("自定义程序", "Custom program");
 
@@ -93,6 +92,11 @@ internal static partial class L
 			"Appears only when you right-click empty desktop space. When installed with the installer, it also appears in the new Windows 11 menu.");
 
 	public static string PageZones => T("分区", "Zones");
+
+	public static string RaiseFenceOnClickLabel => T("点击分区时临时置顶", "Temporarily bring a zone to the front when clicked");
+
+	public static string RaiseFenceOnClickHint => T("点击分区露出的部分，就能看到被其他窗口挡住的图标。点分区外或按 Esc 立即恢复，只移开鼠标则等 300 毫秒",
+			"Click the visible part of a zone to reach icons behind other windows. Click outside or press Esc to send it back immediately, or move the pointer away for 300 ms.");
 
 	public static string SectionIcons => T("图标", "Icons");
 

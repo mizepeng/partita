@@ -11,13 +11,14 @@
 		xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
 		xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
 		xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+		xmlns:uap11="http://schemas.microsoft.com/appx/manifest/uap/windows10/11"
 		xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
 		xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
 		xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
 		xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
 		xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
 		xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-		IgnorableNamespaces="uap uap3 uap10 desktop desktop4 desktop5 desktop6 com rescap">
+		IgnorableNamespaces="uap uap3 uap10 uap11 desktop desktop4 desktop5 desktop6 com rescap">
 	<Identity Name="A93170CA.MyDesktop" Publisher="CN=65ECDB12-4C83-4430-B394-50234AC91CF5" Version="0.0.0.0" ProcessorArchitecture="x64" />
 	<Properties>
 		<DisplayName>ms-resource:AppDisplayName</DisplayName>
@@ -41,6 +42,7 @@
 		<TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26300.0" />
 	</Dependencies>
 	<Capabilities>
+		<uap11:Capability Name="graphicsCaptureWithoutBorder" />
 		<rescap:Capability Name="runFullTrust" />
 		<rescap:Capability Name="unvirtualizedResources" />
 	</Capabilities>

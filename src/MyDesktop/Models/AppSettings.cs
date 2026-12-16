@@ -32,16 +32,18 @@ public enum OverlayMode
 }
 
 /// <summary>
-/// 选中图标后按空格键调用的第三方预览工具（同时只能启用一个）。
+/// 选中图标后按空格键使用的预览工具（同时只能启用一个）。
 /// </summary>
 public enum PreviewProvider
 {
 	None = 0,
-	Auto = 1,
+	// 旧版自动选择的编号 1 只用于迁移。
 	QuickLook = 2,
 	PowerToysPeek = 3,
 	Seer = 4,
 	Custom = 5,
+	Pulse = 6,
+	BuiltIn = 7,
 }
 
 public enum IconSizeMode
@@ -126,9 +128,13 @@ public enum BackgroundEffect
 	/// </summary>
 	Blur,
 	/// <summary>
-	/// 系统亚克力（实验性，Views/AcrylicBackdrop）：能透出动态壁纸，用的是系统未公开的接口。
+	/// 系统亚克力（Views/AcrylicBackdrop）：能透出动态壁纸，用的是系统未公开的接口。
 	/// </summary>
 	Acrylic,
+	/// <summary>
+	/// 自绘液态玻璃。保存时用旧版可读的毛玻璃加独立标记。
+	/// </summary>
+	LiquidGlass,
 }
 
 /// <summary>
@@ -328,6 +334,11 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 	public bool ExpandOnHover { get; set; } = true;
 
 	/// <summary>
+	/// 点击时把当前分区暂时放到普通窗口上方。与卷起分区的悬停展开相互独立。
+	/// </summary>
+	public bool RaiseFenceOnClick { get; set; } = true;
+
+	/// <summary>
 	/// 单击分区里的图标就打开，不用双击；按住 Ctrl、Shift 单击仍是多选。开着时不再「单击已选中图标的名称开始改名」，改名用 F2 或右键菜单。
 	/// </summary>
 	public bool FenceSingleClickOpen { get; set; }
@@ -525,12 +536,37 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 	/// </summary>
 	void IJsonOnDeserializing.OnDeserializing()
 	{
+		// 旧配置可能省略原默认毛玻璃。只有全新配置和主动重置使用新的亚克力默认值。
+		DefaultBackground = BackgroundEffect.Blur;
+		GlassPresetRevision = 0;
 		PrivacyAreas = null!;
 		Language = LanguagePreference.Chinese;
 	}
 
 	void IJsonOnDeserialized.OnDeserialized()
 	{
+		GlassMaterial ??= GlassStyle.Standard;
+		if (GlassPresetRevision < 1)
+		{
+			// 仅迁移完全匹配旧冰晶预设的当前外观。保留微调、预设库和后续主动添加的蓝色。
+			var ice = GlassStyle.Presets[10];
+			var oldIce = ice with { Tint = 24, TintHue = 205 };
+			if (GlassMaterial == oldIce)
+			{
+				GlassMaterial = ice;
+			}
+			foreach (var fence in Fences ?? [])
+			{
+				if (fence?.GlassMaterial == oldIce)
+				{
+					fence.GlassMaterial = ice;
+				}
+			}
+			GlassPresetRevision = 1;
+		}
+		GlassQuality = (GlassQuality ?? GlassQuality.Standard).Validated();
+		GlassLibrary = (GlassLibrary ?? []).Where(p => p.Value != null && p.Key.Length is > 0 and <= 48)
+				.Take(100).DistinctBy(p => p.Key, StringComparer.OrdinalIgnoreCase).ToDictionary(p => p.Key, p => p.Value, StringComparer.OrdinalIgnoreCase);
 		if (PrivacyAreas == null)
 		{
 			// 旧配置升级保留现状：四个区域都按旧的全局开关打码，桌面图标也照旧打码，不用新装的默认值；下次保存时写回新字段，只迁移这一次
@@ -580,9 +616,60 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 	public double FenceRelockSeconds { get; set; } = 3;
 
 	/// <summary>
-	/// 空格预览文件使用的第三方工具；默认自动选择本机检测到的已安装工具（同时只能启用一个）。
+	/// 空格预览默认用格律内置预览，第三方工具需要手动选择。
 	/// </summary>
-	public PreviewProvider PreviewTool { get; set; } = PreviewProvider.Auto;
+	[JsonIgnore]
+	public PreviewProvider PreviewTool
+	{
+		get => _previewTool != PreviewProvider.None ? _previewTool :
+				_useBuiltInPreview ? PreviewProvider.BuiltIn : _usePulsePreview ? PreviewProvider.Pulse : PreviewProvider.None;
+		set
+		{
+			_previewTool = value;
+			_useBuiltInPreview = value == PreviewProvider.BuiltIn;
+			_usePulsePreview = value == PreviewProvider.Pulse;
+		}
+	}
+
+	public bool PreviewFollowsAppearance { get; set; } = true;
+
+	// 未指定即沿用旧版的纯色明暗外观。重新勾选跟随时保留独立选择。
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public BackgroundEffect? PreviewBackground { get; set; }
+
+	internal BackgroundEffect? PreviewEffect(FenceSettings? zone) => PreviewFollowsAppearance ? zone?.Effect ?? DefaultEffect
+			: PreviewBackground is { } value && Enum.IsDefined(value) ? value : null;
+
+	internal bool UsesPreviewCapture() => PreviewTool == PreviewProvider.BuiltIn && HardwareAcceleration
+			&& (PreviewEffect(null) is BackgroundEffect.Blur or BackgroundEffect.LiquidGlass
+					|| PreviewFollowsAppearance && Fences.Any(f => f.Effect is BackgroundEffect.Blur or BackgroundEffect.LiquidGlass));
+
+	PreviewProvider _previewTool = PreviewProvider.BuiltIn;
+	bool _useBuiltInPreview;
+	bool _usePulsePreview;
+
+	// 旧版不能识别新增的枚举名称。将内置预览和 Pulse 保存成关闭和各自的独立标记，回退时仍能读出整份配置。
+	[JsonPropertyName(nameof(PreviewTool))]
+	[JsonConverter(typeof(PreviewProviderConverter))]
+	public PreviewProvider StoredPreviewTool
+	{
+		get => PreviewTool is PreviewProvider.BuiltIn or PreviewProvider.Pulse ? PreviewProvider.None : PreviewTool;
+		set => _previewTool = value;
+	}
+
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+	public bool UseBuiltInPreview
+	{
+		get => PreviewTool == PreviewProvider.BuiltIn;
+		set => _useBuiltInPreview = value;
+	}
+
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+	public bool UsePulsePreview
+	{
+		get => PreviewTool == PreviewProvider.Pulse;
+		set => _usePulsePreview = value;
+	}
 
 	/// <summary>
 	/// 自定义预览工具的可执行文件路径（PreviewTool 为 Custom 时使用）。
@@ -679,7 +766,32 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 
 	public IconSizeMode DefaultIconSize { get; set; } = IconSizeMode.Medium;
 
-	public BackgroundEffect DefaultBackground { get; set; } = BackgroundEffect.Blur;
+	public BackgroundEffect DefaultBackground { get; set; } = BackgroundEffect.Acrylic;
+
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+	[JsonConverter(typeof(GlassFieldConverter<bool>))]
+	public bool DefaultGlass { get; set; }
+
+	[JsonIgnore]
+	public BackgroundEffect DefaultEffect
+	{
+		get => DefaultGlass && DefaultBackground == BackgroundEffect.Blur ? BackgroundEffect.LiquidGlass : DefaultBackground;
+		set
+		{
+			DefaultGlass = value == BackgroundEffect.LiquidGlass;
+			DefaultBackground = DefaultGlass ? BackgroundEffect.Blur : value;
+		}
+	}
+
+	public GlassStyle GlassMaterial { get; set; } = GlassStyle.Standard;
+	[JsonConverter(typeof(GlassFieldConverter<int>))]
+	public int GlassPresetRevision { get; set; } = 1;
+	[JsonConverter(typeof(GlassFieldConverter<GlassQuality>))]
+	public GlassQuality GlassQuality { get; set; } = GlassQuality.Standard;
+	[JsonConverter(typeof(GlassFieldConverter<bool>))]
+	public bool GlassAutoCapture { get; set; } = true;
+	[JsonConverter(typeof(GlassFieldConverter<Dictionary<string, GlassStyle>>))]
+	public Dictionary<string, GlassStyle> GlassLibrary { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
 	/// <summary>
 	/// 1.2.0 及以前的「毛玻璃背景」开关：只读不写，关着的改成半透明。
@@ -893,6 +1005,28 @@ public sealed class FenceSettings
 	public double? Opacity { get; set; }
 
 	public BackgroundEffect? Background { get; set; }
+
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+	[JsonConverter(typeof(GlassFieldConverter<bool>))]
+	public bool Glass { get; set; }
+
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public GlassStyle? GlassMaterial { get; set; }
+
+	[JsonIgnore]
+	public BackgroundEffect? Effect
+	{
+		get => Glass && Background == BackgroundEffect.Blur ? BackgroundEffect.LiquidGlass : Background;
+		set
+		{
+			Glass = value == BackgroundEffect.LiquidGlass;
+			if (!Glass)
+			{
+				GlassMaterial = null;
+			}
+			Background = Glass ? BackgroundEffect.Blur : value;
+		}
+	}
 
 	/// <summary>
 	/// 1.2.0 及以前单独设置的「毛玻璃背景」开关：只读不写，开着的改成毛玻璃、关着的改成半透明。

@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-	把本目录的 .fx 像素着色器编译成 WPF ShaderEffect 用的 ps_2_0 字节码（同名 .ps），编译产物随仓库提交，平时构建不需要运行。
+	编译 WPF 文字描边和 Direct3D 11 液态玻璃着色器，编译产物随仓库提交，平时构建不需要运行。
 .DESCRIPTION
 	用 Windows 自带的 d3dcompiler_47.dll，不依赖 Windows SDK 的 fxc。修改 .fx 后在仓库根目录运行：
 	powershell -ExecutionPolicy Bypass -File src\MyDesktop\Assets\Shaders\Compile-Shaders.ps1
@@ -24,11 +24,11 @@ public static class ShaderCompiler
 		[PreserveSig] UIntPtr GetBufferSize();
 	}
 
-	public static byte[] Compile(byte[] source, string name)
+	public static byte[] Compile(byte[] source, string name, string entry, string target)
 	{
 		IntPtr code, errors;
 		// D3DCOMPILE_OPTIMIZATION_LEVEL3
-		int hr = D3DCompile(source, (UIntPtr)source.Length, name, IntPtr.Zero, IntPtr.Zero, "main", "ps_2_0", 1u << 15, 0, out code, out errors);
+		int hr = D3DCompile(source, (UIntPtr)source.Length, name, IntPtr.Zero, IntPtr.Zero, entry, target, 1u << 15, 0, out code, out errors);
 		if (hr < 0)
 		{
 			string message = errors == IntPtr.Zero ? "" : System.Text.Encoding.ASCII.GetString(Read(errors));
@@ -51,7 +51,16 @@ public static class ShaderCompiler
 foreach ($source in Get-ChildItem -Path $PSScriptRoot -Filter *.fx)
 {
 	$output = [IO.Path]::ChangeExtension($source.FullName, '.ps')
-	$bytes = [ShaderCompiler]::Compile([IO.File]::ReadAllBytes($source.FullName), $source.Name)
+	$bytes = [ShaderCompiler]::Compile([IO.File]::ReadAllBytes($source.FullName), $source.Name, "main", "ps_2_0")
+	[IO.File]::WriteAllBytes($output, $bytes)
+	Write-Host "已生成 $output（$($bytes.Length) 字节）"
+}
+
+$glass = Join-Path $PSScriptRoot 'LiquidGlass.hlsl'
+foreach ($shader in @(@('Vertex', 'vs', 'LiquidGlass.vs'), @('Pixel', 'ps', 'LiquidGlass.ps'), @('Frosted', 'ps', 'Frosted.ps')))
+{
+	$output = Join-Path $PSScriptRoot $shader[2]
+	$bytes = [ShaderCompiler]::Compile([IO.File]::ReadAllBytes($glass), 'LiquidGlass.hlsl', $shader[0], ($shader[1] + '_4_0'))
 	[IO.File]::WriteAllBytes($output, $bytes)
 	Write-Host "已生成 $output（$($bytes.Length) 字节）"
 }

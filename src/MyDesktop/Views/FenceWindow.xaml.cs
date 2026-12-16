@@ -80,8 +80,11 @@ internal partial class FenceWindow : Window
 	ImageBrush? _blurBrush;
 	// 拖动或调整大小期间毛玻璃暂时淡出
 	bool _blurHidden;
-	// 背景效果是系统亚克力时垫在下面的窗口
-	AcrylicBackdrop? _backdrop;
+	// 系统亚克力与液态玻璃共用同一层级，一次只启用一个背景窗口。
+	NativeBackdrop? _backdrop;
+	bool _glassFailed;
+	bool _acrylicFailed;
+	RECT _glassRect;
 	bool _folderExisted;
 	// 映射分区里进入的子文件夹；为空时显示映射的文件夹本身
 	string? _subFolder;
@@ -89,6 +92,8 @@ internal partial class FenceWindow : Window
 	long _crumbClickedAt;
 	bool _allowClose;
 	bool _tempExpanded;
+	// 只有悬停展开后的收回动画需要保持置顶。手动卷起期间仍可立即解除或交接点击置顶。
+	bool _collapsingHover;
 	// 详细信息视图里名称列至少留的宽度，后三列拖动调整时至少留的宽度，类型、大小两列在 12 号字时的自动宽度
 	const double DetailsNameMinWidth = 120;
 	const double DetailsColumnMinWidth = 40;
@@ -96,6 +101,12 @@ internal partial class FenceWindow : Window
 	const double DetailsSizeWidth = 80;
 	// 卷起、展开动画的裁剪区域，没在播时为 null
 	RectangleGeometry? _rollClip;
+	// 展开过程中切换标签时，裁剪动画和完成通知一起交给新窗口。收起动画仍由原窗口收尾。
+	sealed class Expansion(FenceWindow window)
+	{
+		public FenceWindow Window = window;
+	}
+	Expansion? _expansion;
 	// 卷起、展开要挪窗口左上角时顶替显示的截图（见 MoveBehindStandIn）
 	StandInWindow? _standIn;
 	static readonly Duration RollDuration = TimeSpan.FromMilliseconds(180);
@@ -192,6 +203,11 @@ internal partial class FenceWindow : Window
 			if (e.ViewportWidthChange != 0 || e.ExtentHeightChange != 0 || e.ViewportHeightChange != 0)
 			{
 				UpdateDetailsColumns();
+			}
+			if (UsesGlass && e.OriginalSource is ScrollViewer viewer)
+			{
+				_scroller = viewer;
+				RefreshGlass();
 			}
 		}));
 		_refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
@@ -390,6 +406,35 @@ internal partial class FenceWindow : Window
 
 	public bool HasSelection => ItemsList.SelectedItems.Count > 0;
 
+	public bool CanPreviewSelection => IsVisible && !IsCollapsed && !IsLockedAway && !_manager.IsHiddenTab(this) &&
+			!_menuOpen && !_dragInside && !_inSizeMove && PreviewSource.Allowed(Privacy.AreaOf(Model))
+			&& ItemsList.SelectedItems.Cast<FenceItem>().Any(PreviewSource.Eligible);
+
+	public PreviewSource? PreviewSelection()
+	{
+		if (!CanPreviewSelection || IsEditing())
+		{
+			return null;
+		}
+		var selected = SelectedItems;
+		var current = Keyboard.FocusedElement is FrameworkElement { DataContext: FenceItem focus } && selected.Contains(focus) ? focus : selected.LastOrDefault();
+		var directory = _subFolder;
+		var filter = _filter;
+		IEnumerable<FenceItem> order = _items;
+		if (UsesFreeLayout && FindDescendant<FreeGridPanel>(ItemsList) is { } panel)
+		{
+			// 从已排版的容器取格子，避免逐项查找容器造成平方级扫描。
+			var cells = panel.Children.OfType<FrameworkElement>()
+					.Where(c => c.DataContext is FenceItem && panel.CellOf(c).HasValue)
+					.ToDictionary(c => (FenceItem)c.DataContext, c => panel.CellOf(c)!.Value);
+			order = _items.OrderBy(i => cells.TryGetValue(i, out var cell) ? (cell.Row, cell.Column) : (int.MaxValue, int.MaxValue));
+		}
+		return PreviewSource.Create(this, order, selected, current,
+				item => !IsLockedAway && !IsCollapsed && !_manager.IsHiddenTab(this) && directory == _subFolder && filter == _filter
+						&& _items.Contains(item) && PreviewSource.Allowed(Privacy.AreaOf(Model)),
+				item => OpenItems([item]));
+	}
+
 	static bool IsAdditive => (Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Shift)) != 0;
 
 	#region 生命周期
@@ -440,8 +485,12 @@ internal partial class FenceWindow : Window
 		SetWindowLongPtr(_hwnd, GWL_STYLE, new IntPtr(style & ~(WS_MINIMIZEBOX | WS_MAXIMIZEBOX)));
 		IsVisibleChanged += (_, _) =>
 		{
+			if (!IsVisible)
+			{
+				_manager.ReleaseClickRaise(this);
+			}
 			// 先记下展开置顶再摆亚克力，免得亚克力按平时的规则落到桌面层、再被提上来闪一下
-			if (IsVisible && _tempExpanded)
+			if (IsVisible && RaisedAboveApps)
 			{
 				SyncExpandedZOrder();
 				UpdateBackdrop();
@@ -452,7 +501,7 @@ internal partial class FenceWindow : Window
 				SyncExpandedZOrder();
 			}
 		};
-		UpdateAcrylic();
+		UpdateNativeBackdrop();
 	}
 
 	public void CloseForReal()
@@ -461,10 +510,13 @@ internal partial class FenceWindow : Window
 		StopWatcher();
 		_clickRename.Cancel();
 		_tempExpanded = false;
-		// 关掉之前先退出悬停展开的置顶，别把已销毁的窗口留在置顶名单里
+		// 关掉之前清除两种置顶，别把已销毁的窗口留在置顶名单里
+		_manager.ReleaseClickRaise(this);
 		SyncExpandedZOrder(deferCollapse: false);
 		_standIn?.Dispose();
+		StopGlassClock();
 		_backdrop?.Dispose();
+		_backdrop = null;
 		_refreshTimer.Stop();
 		_collapseTimer.Stop();
 		_revealTimer.Stop();
@@ -490,6 +542,12 @@ internal partial class FenceWindow : Window
 	protected override void OnClosed(EventArgs e)
 	{
 		base.OnClosed(e);
+		_manager.ReleaseClickRaise(this);
+		_manager.Glass.SetContentWindow(_hwnd, false);
+		StopGlassClock();
+		_backdrop?.Dispose();
+		_backdrop = null;
+		CompositionTarget.Rendering -= OnRollFrame;
 		Privacy.Changed -= ApplyPrivacy;
 		_titleRevealTimer.Stop();
 		StopWatcher();
@@ -549,6 +607,10 @@ internal partial class FenceWindow : Window
 				UpdateBackdrop();
 				break;
 			}
+			case WM_NCLBUTTONDOWN:
+				// 缩放边框是非客户区，收不到 WPF 的 PreviewMouseDown。
+				_manager.RaiseOnClick(this);
+				break;
 			case WM_ENTERSIZEMOVE:
 			{
 				_slideVersion++;
@@ -640,6 +702,7 @@ internal partial class FenceWindow : Window
 		bool right = !(lengthwiseOnly && vertical) && x >= rect.Right - border;
 		bool top = !(lengthwiseOnly && !vertical) && y < rect.Top + border;
 		bool bottom = !(lengthwiseOnly && !vertical) && y >= rect.Bottom - border;
+		bool allowCorner = !lengthwiseOnly;
 		// 标题栏那一侧贴着屏幕边缘时，那条边不当作调整大小的边：鼠标顶到屏幕边缘时要点得到标题栏和标签
 		// （原来这几个像素是调整大小的区域，实测）；贴着屏幕边缘本来也拉不出去，要调大小拖另外几条边
 		var info = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
@@ -652,15 +715,22 @@ internal partial class FenceWindow : Window
 					top &= rect.Top > screen.Top;
 					break;
 				case RollEdge.Bottom:
+					allowCorner &= rect.Bottom < screen.Bottom;
 					bottom &= rect.Bottom < screen.Bottom;
 					break;
 				case RollEdge.Left:
 					left &= rect.Left > screen.Left;
 					break;
 				case RollEdge.Right:
+					allowCorner &= rect.Right < screen.Right;
 					right &= rect.Right < screen.Right;
 					break;
 			}
+		}
+		if (allowCorner && !left && !top && InBottomRightGrip(rect, x, y, ScaleFactor, Radius,
+				_scroller?.ComputedVerticalScrollBarVisibility == Visibility.Visible))
+		{
+			return HTBOTTOMRIGHT;
 		}
 		if (top)
 		{
@@ -671,6 +741,31 @@ internal partial class FenceWindow : Window
 			return left ? HTBOTTOMLEFT : right ? HTBOTTOMRIGHT : HTBOTTOM;
 		}
 		return left ? HTLEFT : right ? HTRIGHT : 0;
+	}
+
+	// 分层窗口只有非透明像素能收到命中测试。大圆角的 5 × 5 DIP 交点可能全透明，
+	// 沿两条边及可见圆弧向内延伸，保留滚动条和中部的单向缩放区域。
+	internal static bool InBottomRightGrip(RECT rect, int x, int y, double scale, double radius, bool scrolling)
+	{
+		int dx = rect.Right - x, dy = rect.Bottom - y;
+		double r = Math.Min(radius * scale, Math.Min(rect.Width, rect.Height) * 0.5);
+		int border = (int)Math.Ceiling(ResizeBorderDip * scale);
+		double reach = Math.Min(Math.Min(rect.Width, rect.Height) * 0.4, Math.Max(17 * scale, r * 0.55 + border));
+		if (dx <= 0 || dy <= 0 || dx > reach || dy > reach)
+		{
+			return false;
+		}
+		if (dx <= border || dy <= border)
+		{
+			return true;
+		}
+		if (scrolling && dx <= Math.Ceiling(10 * scale))
+		{
+			return false;
+		}
+		double a = Math.Max(0, r - dx), b = Math.Max(0, r - dy);
+		double inner = Math.Max(0, r - border - 2 * scale);
+		return dx + dy <= 17 * scale || a * a + b * b > inner * inner;
 	}
 
 	sealed class SnapLines
@@ -1358,6 +1453,11 @@ internal partial class FenceWindow : Window
 			ApplyBounds();
 			return;
 		}
+		if (AnimateGlass)
+		{
+			_rollAt = Now;
+			WakeGlass();
+		}
 		double? extent = _rollClip is { } clip ? RevealExtent(clip.Rect) : null;
 		StopRollAnimation();
 		double strip = CollapsedHeight() / ScaleFactor;
@@ -1395,11 +1495,13 @@ internal partial class FenceWindow : Window
 		{
 			EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
 		};
+		var expansion = _expansion = completed == null ? new Expansion(this) : null;
 		// 结束事件在渲染过程中触发，收尾（可能要缩小窗口）挪到之后再做；在那之前裁剪停在终点，画面不变
 		animation.Completed += (_, _) => Dispatcher.BeginInvoke(() =>
 		{
 			// 已被新的动画或直接摆放接替
-			if (_rollClip != clip)
+			var owner = expansion?.Window ?? this;
+			if (owner._rollClip != clip)
 			{
 				return;
 			}
@@ -1409,7 +1511,7 @@ internal partial class FenceWindow : Window
 			}
 			else
 			{
-				ClearRollClip();
+				owner.ClearRollClip();
 			}
 		});
 		clip.BeginAnimation(RectangleGeometry.RectProperty, animation);
@@ -1420,7 +1522,7 @@ internal partial class FenceWindow : Window
 		var clip = new RectangleGeometry(rect, Radius, Radius);
 		_rollClip = clip;
 		((UIElement)Content).Clip = clip;
-		// 动画期间亚克力窗口逐帧跟着裁剪改大小
+		// 动画期间原生背景逐帧跟着裁剪改大小
 		CompositionTarget.Rendering -= OnRollFrame;
 		CompositionTarget.Rendering += OnRollFrame;
 		return clip;
@@ -1428,6 +1530,8 @@ internal partial class FenceWindow : Window
 
 	void ClearRollClip()
 	{
+		_collapsingHover = false;
+		_expansion = null;
 		_rollClip = null;
 		((UIElement)Content).Clip = null;
 		CompositionTarget.Rendering -= OnRollFrame;
@@ -1534,7 +1638,7 @@ internal partial class FenceWindow : Window
 	/// <summary>
 	/// 没显示的标签预热自己的亚克力窗口，第一次切过来时不闪（见 AcrylicBackdrop.WarmUpAsync）；显示着的、不用亚克力的什么也不做。
 	/// </summary>
-	public Task WarmUpBackdropAsync() => _backdrop != null && !IsVisible ? _backdrop.WarmUpAsync(TargetRect()) : Task.CompletedTask;
+	public Task WarmUpBackdropAsync() => _backdrop is AcrylicBackdrop && !IsVisible ? _backdrop.WarmUpAsync(TargetRect()) : Task.CompletedTask;
 
 	/// <summary>
 	/// 用 DWM 藏起（cloak）分区，亚克力窗口一起藏。
@@ -1666,7 +1770,7 @@ internal partial class FenceWindow : Window
 		Model.RolledUp = !Model.RolledUp;
 		_tempExpanded = false;
 		_collapseTimer.Stop();
-		// 固定展开后可能盖到旁边的分区，放在它们上面。固定展开不置顶，和一直展开的分区一样留在普通应用之下
+		// 固定展开后可能盖到旁边的分区，放在它们上面。固定展开本身不触发置顶
 		if (!Model.RolledUp)
 		{
 			_manager.BringToFront(this);
@@ -1743,6 +1847,10 @@ internal partial class FenceWindow : Window
 		if (_autoHidden != hidden)
 		{
 			_autoHidden = hidden;
+			if (hidden)
+			{
+				_manager.ReleaseClickRaise(this);
+			}
 			UpdateBackdrop();
 		}
 	}
@@ -1887,6 +1995,9 @@ internal partial class FenceWindow : Window
 	public void UpdateTabs()
 	{
 		var tabs = _manager.TabsOf(this);
+		bool refreshCapture = _glassTabs != null || tabs.Count > 1;
+		_glassTabs = tabs.Count > 1 ? tabs : null;
+		_tabWindows = null;
 		bool vertical = _titleEdge is RollEdge.Left or RollEdge.Right;
 		bool fill = Settings.TabsFillWidth;
 		TabStripPanel.SetFill(TabStrip, fill);
@@ -1894,6 +2005,10 @@ internal partial class FenceWindow : Window
 		TabStrip.ItemsSource = tabs.Count > 1 ? tabs.Select(window => new FenceTab(window, window == this, vertical, fill)).ToList() : null;
 		ShowTitleText(TitleEditor.Visibility != Visibility.Visible);
 		UpdateBadges();
+		if (refreshCapture)
+		{
+			RefreshGlass();
+		}
 	}
 
 	/// <summary>
@@ -2018,6 +2133,8 @@ internal partial class FenceWindow : Window
 		}
 		ApplyBounds();
 		SetCloaked(true);
+		_preparingTab = true;
+		_deferTabGlass = CanShareTabGlass(current);
 		try
 		{
 			Show();
@@ -2030,14 +2147,28 @@ internal partial class FenceWindow : Window
 			{
 				CarryTabReveal();
 			}
-			DesktopHost.PlaceBelow(_hwnd, current.Handle);
-			// 第一帧排版，第二帧图标画出来，再等一帧送到屏幕上
+			// 仅靠点击置顶的标签等换手时再一起抬高，避免等待期间点击已解除，隐藏的新标签却被留在置顶层。
+			if (_tempExpanded || !_manager.IsClickRaised(current))
+			{
+				DesktopHost.PlaceBelow(_hwnd, current.Handle);
+			}
+			// 保留前景排版和图标绘制的两帧。共享背景已在合成，不必再等第三帧或同步阻塞界面线程。
 			await FlyingIcon.NextFrame();
 			await FlyingIcon.NextFrame();
-			await FlyingIcon.NextFrame();
+			if (!_deferTabGlass || !CanShareTabGlass(current))
+			{
+				if (_deferTabGlass)
+				{
+					_deferTabGlass = false;
+					UpdateBackdrop();
+				}
+				await FlyingIcon.NextFrame();
+			}
 		}
 		catch
 		{
+			_preparingTab = false;
+			_deferTabGlass = false;
 			SetCloaked(false);
 			throw;
 		}
@@ -2052,9 +2183,52 @@ internal partial class FenceWindow : Window
 	/// </summary>
 	public void TakeOverFrom(FenceWindow current)
 	{
-		DwmFlush();
+		bool reuse = _deferTabGlass && IsVisible && CanShareTabGlass(current);
+		if (reuse && RaisedAboveApps)
+		{
+			reuse = DesktopHost.TryExchangeExpandedBackdrops(current.Handle, Handle, current.BackdropHandle, BackdropHandle);
+		}
+		if (!reuse && _deferTabGlass)
+		{
+			// 等待排版期间若展开状态或置顶登记已变化，在解除遮蔽前补齐原先延迟的背景。
+			_deferTabGlass = false;
+			UpdateBackdrop();
+		}
+		if (!reuse)
+		{
+			DwmFlush();
+		}
+		BeginTabTransition(current);
+		var opening = reuse ? current._expansion : null;
+		if (opening != null)
+		{
+			// 继续使用原来的动画时钟和裁剪位置，避免展开途中跳到全高再重新取景。
+			_expansion = opening;
+			opening.Window = this;
+			current._expansion = null;
+			_rollClip = current._rollClip;
+			current._rollClip = null;
+			((UIElement)Content).Clip = _rollClip;
+			CompositionTarget.Rendering -= current.OnRollFrame;
+			CompositionTarget.Rendering += OnRollFrame;
+		}
+		// 先让新前景可见再提交新句柄，避免渲染线程读到仍被 DWM 隐藏的取景目标。
 		SetCloaked(false);
+		_deferTabGlass = false;
+		_preparingTab = false;
+		if (reuse)
+		{
+			AdoptTabGlass(current);
+		}
+		else
+		{
+			RefreshGlass();
+		}
 		current.SetCloaked(true);
+		if (opening != null)
+		{
+			((UIElement)current.Content).Clip = null;
+		}
 	}
 
 	/// <summary>
@@ -2062,6 +2236,14 @@ internal partial class FenceWindow : Window
 	/// </summary>
 	void SetMergeTarget(FenceWindow? target)
 	{
+		if (target != null && target.UsesGlass && !target.IsLockedAway)
+		{
+			ConnectGlass(target.GetBounds(), true);
+		}
+		else
+		{
+			BreakGlass();
+		}
 		if (target == _mergeTarget)
 		{
 			return;
@@ -2120,28 +2302,31 @@ internal partial class FenceWindow : Window
 	{
 		var baseColor = Appearance.ParseColor(Model.Color ?? Settings.DefaultColor, Color.FromRgb(0x1E, 0x1E, 0x1E));
 		double opacity = Math.Clamp(Model.Opacity ?? Settings.DefaultOpacity, 0, 1);
+		bool accessible = BackgroundKind == BackgroundEffect.LiquidGlass && _manager.GlassSuppressed;
+		if (accessible)
+		{
+			baseColor = SystemColors.WindowColor;
+			opacity = 1;
+		}
 		// 浅色且足够不透明的背景上改用深色文字
 		bool light = Appearance.Luminance(baseColor) > 0.6 && opacity >= 0.35;
 		// 设成 0% 时也至少留 1/255：分层窗口完全透明的像素不接收鼠标，分区空白处会点穿到桌面，1/255 看上去和全透明一样
-		byte alpha = (byte)Math.Max(1, Math.Round(opacity * 255));
-		Frame.Background = Frozen(Color.FromArgb(alpha, baseColor.R, baseColor.G, baseColor.B));
+		Frame.Background = Frozen(Appearance.Surface(baseColor, opacity));
 		// 不显示边框时边框涂成和背景一样的颜色（背景只填边框里面，同色时那一圈和里面一模一样，实测），粗细不变：
 		// 设成透明的话相邻分区之间会露出一道缝；卷起后那一条的厚度等按边框计算的尺寸也都不用改。拖放时的高亮边框照常显示
 		_frameBorder = !(Model.Border ?? Settings.DefaultBorder) ? Frame.Background
-				: Frozen(light ? Color.FromArgb(0x30, 0, 0, 0) : Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF));
+				: Frozen(Appearance.Rim(light));
 		SetDropHighlight(false);
 		Frame.CornerRadius = new CornerRadius(Radius);
 		UpdateBlur();
-		// 标题栏的灰底随背景不透明度一起变淡：45% 及以上和原来一样，低于 45% 按比例减，调到 0% 时几乎看不见，
-		// 背景调成全透明、只留图标时不会剩一条灰底；至少留 1/255，标题栏照样能拖（见上面背景色的说明）
-		double titleScale = Math.Min(1, opacity / 0.45);
-		byte titleAlpha = (byte)Math.Max(1, Math.Round((light ? 0x12 : 0x30) * titleScale));
-		_titleBackground = Frozen(Color.FromArgb(titleAlpha, 0, 0, 0));
+		_titleBackground = Frozen(Appearance.TitleShade(light, opacity, UsesGlass));
 		TitleBar.Background = _titleBackground;
-		Resources["FenceForeground"] = Frozen(light ? Color.FromRgb(0x1F, 0x1F, 0x1F) : Colors.White);
+		Resources["FenceForeground"] = Frozen(accessible ? SystemColors.WindowTextColor : light ? Color.FromRgb(0x1F, 0x1F, 0x1F) : Colors.White);
 		Resources["FenceHover"] = Frozen(light ? Color.FromArgb(0x14, 0, 0, 0) : Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF));
 		Resources["FenceSelected"] = Frozen(light ? Color.FromArgb(0x1E, 0, 0, 0) : Color.FromArgb(0x33, 0xFF, 0xFF, 0xFF));
 		Resources["FenceSelectedBorder"] = Frozen(light ? Color.FromArgb(0x40, 0, 0, 0) : Color.FromArgb(0x59, 0xFF, 0xFF, 0xFF));
+		ApplyGlassBrushes(light);
+		ApplyTabBackground();
 		Resources["TextShadow"] = Settings.TextShadow && !light ? TextShadowEffect : null;
 		// 图标和文字跟着背景一起变淡（设置「外观」里的开关），至少留 10%
 		double content = Settings.ContentFollowsOpacity ? Math.Max(0.1, opacity) : 1;
@@ -2159,12 +2344,7 @@ internal partial class FenceWindow : Window
 	/// </summary>
 	void UpdateBlur()
 	{
-		UpdateAcrylic();
-		// 用毛玻璃时让 WallpaperBlur 开始读壁纸，读好后会再刷新外观
-		if (UsesBlur)
-		{
-			_manager.Wallpaper.Enabled = true;
-		}
+		UpdateNativeBackdrop();
 		var image = _manager.Wallpaper.Image;
 		if (!UsesBlur || image == null)
 		{
@@ -2188,43 +2368,87 @@ internal partial class FenceWindow : Window
 		UpdateBlurViewbox();
 	}
 
-	BackgroundEffect BackgroundKind => Model.Background ?? Settings.DefaultBackground;
+	BackgroundEffect BackgroundKind => Model.Effect ?? Settings.DefaultEffect;
 
-	public bool UsesBlur => BackgroundKind == BackgroundEffect.Blur;
+	public bool UsesGlass => BackgroundKind == BackgroundEffect.LiquidGlass && Settings.HardwareAcceleration && !_glassFailed && !_manager.GlassSuppressed;
 
-	bool UsesAcrylic => BackgroundKind == BackgroundEffect.Acrylic;
+	public bool UsesBlur => BackgroundKind == BackgroundEffect.Blur || BackgroundKind == BackgroundEffect.Acrylic && _acrylicFailed
+			|| BackgroundKind == BackgroundEffect.LiquidGlass && !UsesGlass && !_manager.GlassSuppressed;
+
+	bool UsesAcrylic => BackgroundKind == BackgroundEffect.Acrylic && !_acrylicFailed;
 
 	/// <summary>
 	/// 分区的圆角。用系统亚克力时只能取 DWM 窗口圆角的三档：直角、小圆角 4、圆角 8，分区的背景、边框跟着取同样的值，和亚克力对齐。
 	/// </summary>
-	double Radius => !UsesAcrylic ? Settings.CornerRadius : Settings.CornerRadius <= 0 ? 0 : Settings.CornerRadius <= 4 ? 4 : 8;
+	double Radius => Appearance.Radius(Settings.CornerRadius, UsesAcrylic, UsesGlass ? Material.Radius : -1);
 
-	/// <summary>
-	/// 毛玻璃改用系统亚克力时，由 DWM 实时模糊分区后面的内容，动态壁纸也能透出来，分区的背景颜色叠在上面当作叠色。
-	/// 亚克力画在垫在分区下面的另一个窗口上（AcrylicBackdrop，原因见那里）。
-	/// </summary>
-	void UpdateAcrylic()
+	void UpdateNativeBackdrop()
 	{
 		if (_hwnd == IntPtr.Zero)
 		{
 			return;
 		}
-		if (!UsesAcrylic)
+		if (BackgroundKind != BackgroundEffect.Acrylic)
 		{
-			_backdrop?.Dispose();
-			_backdrop = null;
-			SyncExpandedZOrder();
-			return;
+			_acrylicFailed = false;
 		}
-		_backdrop ??= new AcrylicBackdrop();
-		_backdrop.SetCorner(Radius <= 0 ? DWMWCP_DONOTROUND : Radius <= 4 ? DWMWCP_ROUNDSMALL : DWMWCP_ROUND);
-		// 展开置顶时亚克力要跟着上去，先登记再摆位置，摆的时候才不会被按平时的规则拉回桌面层
+		if (BackgroundKind != BackgroundEffect.LiquidGlass || !Settings.HardwareAcceleration)
+		{
+			_glassFailed = false;
+			_glassRetries = 0;
+		}
+		if ((_backdrop is AcrylicBackdrop && !UsesAcrylic) || (_backdrop is GlassBackdrop && !UsesGlass))
+		{
+			StopGlassClock();
+			_backdrop.Dispose();
+			_backdrop = null;
+		}
+		if (UsesAcrylic)
+		{
+			try
+			{
+				_backdrop ??= new AcrylicBackdrop();
+				((AcrylicBackdrop)_backdrop).SetCorner(Radius <= 0 ? DWMWCP_DONOTROUND : Radius <= 4 ? DWMWCP_ROUNDSMALL : DWMWCP_ROUND);
+			}
+			catch (Exception ex)
+			{
+				Log.Warn("创建亚克力背景失败，改用毛玻璃", ex);
+				_acrylicFailed = true;
+				_backdrop?.Dispose();
+				_backdrop = null;
+				Frame.CornerRadius = new CornerRadius(Radius);
+			}
+		}
+		else if (UsesGlass && _backdrop == null)
+		{
+			try
+			{
+				_backdrop = new GlassBackdrop(_manager.Glass, GlassFailed);
+			}
+			catch (Exception ex)
+			{
+				Log.Warn("创建液态玻璃背景窗口失败，改用毛玻璃", ex);
+				_glassFailed = true;
+			}
+		}
+		_manager.Glass.SetContentWindow(_hwnd, !UsesGlass && !IsLockedAway);
 		SyncExpandedZOrder();
 		UpdateBackdrop();
 	}
 
+	void GlassFailed()
+	{
+		_glassFailed = true;
+		ApplyAppearance();
+		_manager.UpdateWallpaperUsage();
+		if (!_allowClose && _glassRetries < 2)
+		{
+			_ = RetryGlassAsync(++_glassRetries);
+		}
+	}
+
 	/// <summary>
-	/// 亚克力窗口跟着分区：摆在所有分区下面，范围是分区现在露出来的部分（卷起展开的动画期间按裁剪），整体透明度跟着分区的淡入淡出。
+	/// 背景跟随当前可见区域，卷起时以裁剪后的实际矩形计算新的曲面。
 	/// </summary>
 	void UpdateBackdrop()
 	{
@@ -2234,7 +2458,12 @@ internal partial class FenceWindow : Window
 		}
 		if (!IsVisible || _autoHidden)
 		{
+			StopGlassClock();
 			_backdrop.Hide();
+			return;
+		}
+		if (_deferTabGlass && _backdrop is GlassBackdrop)
+		{
 			return;
 		}
 		var bounds = GetBounds();
@@ -2245,6 +2474,14 @@ internal partial class FenceWindow : Window
 			double scale = ScaleFactor;
 			rect = new RECT(bounds.Left + (int)Math.Round(visible.Left * scale), bounds.Top + (int)Math.Round(visible.Top * scale),
 					bounds.Left + (int)Math.Round(visible.Right * scale), bounds.Top + (int)Math.Round(visible.Bottom * scale));
+		}
+		if (_backdrop is GlassBackdrop)
+		{
+			_glassPadding = PaddingForGlass();
+			rect = rect.Inflate(_glassPadding);
+			_glassRect = rect;
+			StartGlassClock();
+			RefreshGlass();
 		}
 		_backdrop.Show(rect, (byte)Math.Round(Math.Clamp(Opacity, 0, 1) * 255));
 	}
@@ -2672,12 +2909,15 @@ internal partial class FenceWindow : Window
 	/// </summary>
 	void SetDropHighlight(bool on)
 	{
+		_glassDrag = on;
+		RefreshGlass();
 		Frame.BorderBrush = on ? Frozen(Color.FromArgb(0xE6, 0x60, 0xA5, 0xFA)) : _fenceSelected ? Frozen(Color.FromArgb(0xCC, 0x60, 0xA5, 0xFA)) : _frameBorder;
 	}
 
 	protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
 	{
 		base.OnDpiChanged(oldDpi, newDpi);
+		RefreshGlass();
 		foreach (var item in _items)
 		{
 			RequestIcon(item);
@@ -2730,8 +2970,16 @@ internal partial class FenceWindow : Window
 	/// </summary>
 	void ApplyPrivacy()
 	{
+		ApplyTabBackground();
 		var state = Privacy.Current;
-		Privacy.Apply(this, state, Privacy.AreaOf(Model), false);
+		var area = Privacy.AreaOf(Model);
+		Privacy.Apply(this, state, area, false);
+		if (state.IconsBetween(PrivacyArea.DesktopIcons, area) && (_flights != default || _landings != default))
+		{
+			_flights = default;
+			_landings = default;
+			RefreshGlass();
+		}
 		// 标签不跟着整个标题栏露出，只露出鼠标指着的那个；每个标签按它所属分区的区域打码。都由模板里的触发器设，
 		// 这里只断开从标题栏继承来的值，不给标签写本地值（本地值会盖过鼠标指着时露出的触发器）
 		Privacy.SetTitlesHidden(TabStrip, false);
@@ -2817,6 +3065,17 @@ internal partial class FenceWindow : Window
 	protected override void OnMouseEnter(MouseEventArgs e)
 	{
 		base.OnMouseEnter(e);
+		_manager.ClickPointerChanged(this, true);
+		if (AnimateGlass)
+		{
+			if (Material.HoverSweep > 0 && !_deferTabGlass && Age(_tabAt, 1) > 0.35f)
+			{
+				_sweepAt = Now;
+			}
+			_pointer = NativeMethods.GetCursorPos();
+			RefreshGlass();
+			WakeGlass();
+		}
 		// 悬停时立即出现，移开后延迟消失
 		_buttonsTimer.Stop();
 		_collapseTimer.Stop();
@@ -2889,12 +3148,31 @@ internal partial class FenceWindow : Window
 	protected override void OnPreviewMouseDown(MouseButtonEventArgs e)
 	{
 		base.OnPreviewMouseDown(e);
+		_manager.RaiseOnClick(this);
+		if (e.ChangedButton == MouseButton.Left && AnimateGlass)
+		{
+			var point = PointToScreen(e.GetPosition(this));
+			GlassPulse(new POINT((int)Math.Round(point.X), (int)Math.Round(point.Y)), false);
+		}
 		_manager.BringToFront(this);
+	}
+
+	protected override void OnPreviewMouseMove(MouseEventArgs e)
+	{
+		base.OnPreviewMouseMove(e);
+		if (_backdrop is GlassBackdrop && (Material.Pointer != 0 || Material.Glow != 0))
+		{
+			_pointer = NativeMethods.GetCursorPos();
+			WakeGlass();
+			RefreshGlass();
+		}
 	}
 
 	protected override void OnMouseLeave(MouseEventArgs e)
 	{
 		base.OnMouseLeave(e);
+		_manager.ClickPointerChanged(this, false);
+		RefreshGlass();
 		SetTitlePeek(false);
 		if (_unlocked)
 		{
@@ -2930,29 +3208,38 @@ internal partial class FenceWindow : Window
 			return;
 		}
 		// 鼠标仍在窗口内、正在移动或调整大小（吸附时边框与鼠标会错开）、菜单打开、拖放或重命名进行中时保持展开，稍后再检查
-		if (GetBounds().Contains(NativeMethods.GetCursorPos()) || _inSizeMove || _menuOpen || _dragInside || IsEditing())
+		if (_manager.Preview.IsFrom(this) || GetBounds().Contains(NativeMethods.GetCursorPos()) || _inSizeMove || _menuOpen || _dragInside || IsEditing())
 		{
 			RestartTimer(_collapseTimer);
 			return;
 		}
 		_tempExpanded = false;
 		ApplyRollBounds();
+		_collapsingHover = _rollClip != null;
 		// 没有收起动画时这里就放回桌面层；有动画时等播完（见 ApplyRollBounds）
 		SyncExpandedZOrder();
 	}
 
+	public bool CanRaiseOnClick => IsVisible && !_autoHidden && !_preparingTab && !_allowClose;
+
+	public bool ProtectsOutsidePress => _inSizeMove || _dragInside || IsMouseCaptureWithin || DesktopDrag.Current != null || _verifyingLock;
+
+	public bool HoldsClickRaise => ProtectsOutsidePress || _menuOpen || _manager.Preview.IsFrom(this) || _clickRename.IsPending || IsEditing();
+
+	bool RaisedAboveApps => _tempExpanded || _manager.IsClickRaised(this);
+
 	/// <summary>
-	/// 悬停展开或拖放展开期间临时盖住普通应用；收起动画播完、隐藏或关闭后再回到桌面层。固定展开不置顶。
+	/// 点击和临时展开共用同一层级，最后一个原因消失时才放回桌面。隐藏和关闭始终撤销置顶。
 	/// </summary>
 	/// <param name="deferCollapse">收起动画还在播时先不放回去，让收起过程仍显示在应用上面。</param>
-	void SyncExpandedZOrder(bool deferCollapse = true)
+	public void SyncExpandedZOrder(bool deferCollapse = true)
 	{
 		if (_hwnd == IntPtr.Zero)
 		{
 			return;
 		}
-		bool raise = IsVisible && _tempExpanded;
-		if (deferCollapse && !raise && IsVisible && _rollClip != null)
+		bool raise = IsVisible && RaisedAboveApps;
+		if (deferCollapse && !raise && IsVisible && _collapsingHover)
 		{
 			return;
 		}
@@ -2967,7 +3254,7 @@ internal partial class FenceWindow : Window
 	}
 
 	/// <summary>
-	/// 切换标签或拆出标签时，新显示的分区接过悬停展开的置顶。窗口还没显示时先记下，显示时再摆。固定展开不置顶，不用接。
+	/// 切换标签或拆出标签时只复制悬停展开状态。点击置顶仅在同组切换完成时交接，拆分不复制。
 	/// </summary>
 	public void CopyExpandStateFrom(FenceWindow current)
 	{
@@ -3315,12 +3602,16 @@ internal partial class FenceWindow : Window
 	/// </summary>
 	public void ExpectArrivals(IEnumerable<string> keys) => _arriving.UnionWith(keys);
 
-	public void CompleteArrival(string key)
+	public void CompleteArrival(string key, FlightPath? path)
 	{
 		_arriving.Remove(key);
 		if (FindItem(key) is { } item)
 		{
 			item.IsInFlight = false;
+			if (path is { } flight && AnimateGlass && item.Icon is { } icon && GetIconRect(key) is RECT rect)
+			{
+				LandIcon(flight, icon, rect);
+			}
 		}
 	}
 
@@ -3634,6 +3925,9 @@ internal partial class FenceWindow : Window
 	/// </summary>
 	void ItemsList_SelectionChanged(object sender, SelectionChangedEventArgs e)
 	{
+		PreviewMediaClose.Interrupt();
+		_manager.Preview.SelectionChanged();
+		_manager.RefreshPreviewSelection();
 		_expandedName = ItemOps.ExpandSelectedName(ItemsList, e, _expandedName, CanExpandNames);
 		if (e.AddedItems.Count > 0 && !IsAdditive)
 		{
@@ -4000,9 +4294,12 @@ internal partial class FenceWindow : Window
 		if (_tabDetaching)
 		{
 			_detachPreview ??= DrawFrameWindow.CreateFrame();
-			_detachPreview.ShowAt(tab.Window.LayoutBoundsOf(tab.Window.DetachedBoundsAt(cursor)));
+			var preview = tab.Window.LayoutBoundsOf(tab.Window.DetachedBoundsAt(cursor));
+			_detachPreview.ShowAt(preview);
+			ConnectGlass(preview, true);
 			return;
 		}
+		BreakGlass();
 		_detachPreview?.Hide();
 		if (TabIndexAt(cursor) is int index and >= 0)
 		{
@@ -4054,6 +4351,7 @@ internal partial class FenceWindow : Window
 	{
 		_draggedTab = null;
 		_tabDetaching = false;
+		BreakGlass();
 		_detachPreview?.Hide();
 		if (TitleBar.IsMouseCaptured)
 		{
@@ -4418,12 +4716,35 @@ internal partial class FenceWindow : Window
 			}, Checked: Model.Opacity == null, Radio: true),
 		]));
 
+		bool hasLiveWallpaper = WallpaperBlur.HasLiveWallpaper();
 		var effects = Enum.GetValues<BackgroundEffect>()
-				.Select(effect => new ExtraMenuItem(effect.DisplayName(), () => SetBackground(effect), Checked: Model.Background == effect, Radio: true))
+				.Select(effect => new ExtraMenuItem(L.BackgroundEffectName(effect, hasLiveWallpaper), () => SetBackground(effect),
+						Checked: Model.Effect == effect, Radio: true, Enabled: WallpaperBlur.CanSelect(effect, hasLiveWallpaper)))
 				.ToList();
 		effects.Add(separator);
-		effects.Add(new(L.MenuFollowGlobal, () => SetBackground(null), Checked: Model.Background == null, Radio: true));
+		effects.Add(new(L.MenuFollowGlobal, () => SetBackground(null), Checked: Model.Effect == null, Radio: true));
 		appearance.Add(new(L.MenuBackgroundEffect, Children: effects));
+		if (BackgroundKind == BackgroundEffect.LiquidGlass)
+		{
+			appearance.Add(new(L.GlassEdit, () => GlassStudio.Open(_manager, this, null)));
+			if (_manager.Glass.Source != null || _manager.Glass.Pending || Settings.GlassAutoCapture)
+			{
+				appearance.Add(new(L.GlassStop, () => _manager.GlassCapture.SetAutomatic(false)));
+			}
+			else if (UsesGlass)
+			{
+				appearance.Add(new(L.GlassConnect, () => _manager.GlassCapture.SetAutomatic(true)));
+			}
+			if (Model.GlassMaterial != null)
+			{
+				appearance.Add(new(L.GlassDefaultMaterial, () =>
+				{
+					Model.GlassMaterial = null;
+					ApplyAppearance();
+					_manager.SaveSoon();
+				}));
+			}
+		}
 
 		appearance.Add(new(L.MenuBorder, Children:
 		[
@@ -4543,6 +4864,10 @@ internal partial class FenceWindow : Window
 			}
 			ItemOps.ShowContextMenu(_hwnd, items, desktop, point, extras, verb =>
 			{
+				if (string.Equals(verb, "open", StringComparison.OrdinalIgnoreCase) || string.Equals(verb, "runas", StringComparison.OrdinalIgnoreCase))
+				{
+					_manager.ReleaseClickRaise(this);
+				}
 				// Shell 自己不会处理重命名（需要视图配合），改为在分区内联编辑
 				if (!string.Equals(verb, "rename", StringComparison.OrdinalIgnoreCase))
 				{
@@ -4622,7 +4947,7 @@ internal partial class FenceWindow : Window
 		{
 			names.Add(L.MenuOpacity);
 		}
-		if (Model.Background != null)
+		if (Model.Effect != null)
 		{
 			names.Add(L.MenuBackgroundEffect);
 		}
@@ -4664,7 +4989,7 @@ internal partial class FenceWindow : Window
 		CloseOpacityDialog();
 		Model.Color = null;
 		Model.Opacity = null;
-		Model.Background = null;
+		Model.Effect = null;
 		Model.Border = null;
 		Model.IconSize = null;
 		Model.ShowIconNames = null;
@@ -4672,6 +4997,7 @@ internal partial class FenceWindow : Window
 		Model.AutoHide = null;
 		Log.Info($"分区「{Model.Title}」全部跟随全局设置：{string.Join("、", custom)}");
 		ApplyAppearance();
+		_manager.UpdateWallpaperUsage();
 		ApplyViewMode();
 		UpdateRollVisuals();
 		_manager.SyncGroup(this);
@@ -4728,7 +5054,11 @@ internal partial class FenceWindow : Window
 
 	void SetBackground(BackgroundEffect? background)
 	{
-		Model.Background = background;
+		if (background == BackgroundEffect.Blur && WallpaperBlur.HasLiveWallpaper())
+		{
+			return;
+		}
+		Model.Effect = background;
 		ApplyAppearance();
 		_manager.UpdateWallpaperUsage();
 		_manager.SaveSoon();
@@ -4759,8 +5089,17 @@ internal partial class FenceWindow : Window
 	void ApplyPasswordLock()
 	{
 		bool locked = IsLockedAway;
+		_manager.Glass.SetContentWindow(_hwnd, !UsesGlass && !locked);
+		ApplyTabBackground();
+		if (locked && UsesGlass)
+		{
+			_manager.Glass.Stop();
+			RefreshGlass();
+		}
 		if (locked)
 		{
+			PreviewMediaClose.Interrupt();
+			_manager.Preview.CloseFor(this);
 			_relockTimer.Stop();
 			ItemsList.UnselectAll();
 			if (IsLoaded)
@@ -5106,6 +5445,7 @@ internal partial class FenceWindow : Window
 			// 经资源管理器打开，遵守用户设置的文件夹默认打开方式（如 Files），也不继承 MyDesktop 的 Job 限制；
 			// 末尾补上分隔符，明确是目录
 			var folder = CurrentFolder;
+			_manager.ReleaseClickRaise(this);
 			ExplorerShell.Open(Path.EndsInDirectorySeparator(folder) ? folder : folder + Path.DirectorySeparatorChar, folder);
 		}
 		catch (Exception ex)
@@ -5135,10 +5475,13 @@ internal partial class FenceWindow : Window
 		ScheduleRefresh();
 	}
 
-	void DeleteItems(List<FenceItem> items, bool permanent)
+	async void DeleteItems(List<FenceItem> items, bool permanent)
 	{
-		ItemOps.Delete(_hwnd, items, permanent);
-		ScheduleRefresh();
+		await PreviewMediaClose.RunAsync(this, items, () => !IsLockedAway && _manager.CanResumeDelete(items), () =>
+		{
+			ItemOps.Delete(_hwnd, items, permanent);
+			ScheduleRefresh();
+		});
 	}
 
 	/// <summary>
@@ -5260,7 +5603,7 @@ internal partial class FenceWindow : Window
 		}
 	}
 
-	void CommitRename(FenceItem item)
+	async void CommitRename(FenceItem item)
 	{
 		if (!item.IsRenaming)
 		{
@@ -5268,22 +5611,27 @@ internal partial class FenceWindow : Window
 		}
 		item.IsRenaming = false;
 		var oldPath = item.FullPath;
-		if (ItemOps.Rename(_hwnd, item, item.RenameText) is not string newPath)
+		string input = item.RenameText;
+		await PreviewMediaClose.RunAsync(this, [item], () => !_manager.ShuttingDown && !IsLockedAway && !Settings.PrivacyMode
+				&& !item.IsRenaming && item.RenameText == input && _items.Contains(item) && ItemsList.SelectedItems.Contains(item), () =>
 		{
-			return;
-		}
-		if (IsDesktopFence)
-		{
-			// 成员和自定义顺序记的是完整路径，改名后同步更新，位置不变
-			_manager.OnItemRenamed(oldPath, newPath);
-		}
-		else if (_subFolder == null)
-		{
-			// 自定义顺序和自由摆放的格子按文件名记录（只记映射的文件夹本身），改名后同步更新，位置不变
-			Model.RenameKey(item.FileName, Path.GetFileName(newPath));
-			_manager.SaveSoon();
-		}
-		ScheduleRefresh();
+			if (ItemOps.Rename(_hwnd, item, input) is not string newPath)
+			{
+				return;
+			}
+			if (IsDesktopFence)
+			{
+				// 成员和自定义顺序记的是完整路径，改名后同步更新，位置不变
+				_manager.OnItemRenamed(oldPath, newPath);
+			}
+			else if (_subFolder == null)
+			{
+				// 自定义顺序和自由摆放的格子按文件名记录（只记映射的文件夹本身），改名后同步更新，位置不变
+				Model.RenameKey(item.FileName, Path.GetFileName(newPath));
+				_manager.SaveSoon();
+			}
+			ScheduleRefresh();
+		});
 	}
 
 	TextBox? FindRenameBox(FenceItem item)
@@ -5315,8 +5663,27 @@ internal partial class FenceWindow : Window
 	{
 		base.OnPreviewKeyDown(e);
 		_clickRename.Cancel();
+		if (e.Handled || e.OriginalSource is TextBox)
+		{
+			return;
+		}
+		if (e.Key == Key.Escape && _manager.IsClickRaised(this))
+		{
+			if (HoldsClickRaise)
+			{
+				return;
+			}
+			e.Handled = true;
+			// 筛选后按下方向键，焦点已经转到图标上，第一次 Esc 仍先退出筛选。
+			if (FilterHost.IsVisible)
+			{
+				CloseFilter(true);
+				return;
+			}
+			_manager.ReleaseClickRaise(this);
+		}
 		// 锁着时不响应粘贴、删除、全选等按键
-		if (e.Handled || e.OriginalSource is TextBox || IsLockedAway)
+		if (IsLockedAway)
 		{
 			return;
 		}
@@ -5329,9 +5696,8 @@ internal partial class FenceWindow : Window
 			case Key.Enter:
 				OpenSelected();
 				break;
-			case Key.Space when !ctrl && !shift && (modifiers & ModifierKeys.Alt) == 0:
-				var previewItems = SelectedItems.Count > 0 ? SelectedItems : _manager.AllSelectedItems();
-				if (!FilePreview.Preview(Settings, previewItems))
+			case Key.Space when modifiers == ModifierKeys.None:
+				if (e.IsRepeat ? Settings.PreviewTool == PreviewProvider.None || !HasSelection : !_manager.ToggleFilePreview(this))
 				{
 					return;
 				}
@@ -5408,6 +5774,7 @@ internal partial class FenceWindow : Window
 			}
 		}
 		e.Effects = ComputeEffect(e);
+		_glassDrag = e.Effects != DragDropEffects.None;
 		if (firstEnter)
 		{
 			_dropPreview.Enter(_hwnd, e);
@@ -5424,6 +5791,7 @@ internal partial class FenceWindow : Window
 		base.OnDragOver(e);
 		_dragVersion++;
 		e.Effects = ComputeEffect(e);
+		_glassDrag = e.Effects != DragDropEffects.None;
 		_dropPreview.Over(e);
 		HoverTab(e);
 		e.Handled = true;
@@ -5518,6 +5886,10 @@ internal partial class FenceWindow : Window
 		if (_forwarder.Drop(e) is DragDropEffects done)
 		{
 			// 图标自己完成了放置（移进文件夹、用程序打开、删除到回收站）
+			if (done != DragDropEffects.None)
+			{
+				GlassPulse(NativeMethods.GetCursorPos(), true);
+			}
 			_dropPreview.Drop(e, done);
 			EndDragInside(false);
 			e.Effects = done;
@@ -5541,6 +5913,10 @@ internal partial class FenceWindow : Window
 		var freeCell = UsesFreeLayout ? _freeDropCell : null;
 		// 从别处拖进来：放在松手的位置（见 InsertsAtDrop）
 		int dropIndex = !reorder && InsertsAtDrop(effect) ? insertIndex : -1;
+		if (reorder || effect != DragDropEffects.None)
+		{
+			GlassPulse(NativeMethods.GetCursorPos(), true);
+		}
 		_dropPreview.Drop(e, effect);
 		EndDragInside(false);
 		e.Handled = true;

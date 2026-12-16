@@ -40,6 +40,8 @@ internal partial class SettingsWindow : Window
 	/// </summary>
 	static HelpSection[] Help => _help ??= L.HelpSections().Select(s => new HelpSection(s.Title, s.Items)).ToArray();
 
+	static readonly BackgroundEffect[] BackgroundChoices = Enum.GetValues<BackgroundEffect>();
+
 	readonly FenceManager _manager;
 	readonly ObservableCollection<OrganizeRule> _rules;
 	bool _loading = true;
@@ -64,8 +66,25 @@ internal partial class SettingsWindow : Window
 		_rules.CollectionChanged += (_, _) => UpdateAddFallbackButton();
 		UpdateAddFallbackButton();
 		// 在记事本里改完分类表切回来时，按新的表重新判断各条规则的类别提示
-		Activated += (_, _) => RefreshCategoryHints();
+		Activated += (_, _) =>
+		{
+			RefreshCategoryHints();
+			// 打开设置后仍能通过分区菜单单独启用液态玻璃。
+			UpdateBlurControls();
+		};
 		OverlaySettings.Bind(manager);
+		manager.Glass.StatusChanged += UpdateGlassStatus;
+		manager.Wallpaper.Changed += UpdateBlurControls;
+		BackgroundBox.DropDownOpened += (_, _) => UpdateBlurControls();
+		PreviewBackgroundBox.DropDownOpened += (_, _) => UpdateBlurControls();
+		PreviewBackgroundBox.IsVisibleChanged += (_, _) => { if (PreviewBackgroundBox.IsVisible) UpdateBlurControls(); };
+		BackgroundBox.IsVisibleChanged += (_, _) => { if (BackgroundBox.IsVisible) UpdateBlurControls(); };
+		Closed += (_, _) =>
+		{
+			manager.Glass.StatusChanged -= UpdateGlassStatus;
+			manager.Wallpaper.Changed -= UpdateBlurControls;
+		};
+		UpdateGlassStatus();
 		LoadValues();
 		BlockComboBoxWheel();
 		_restartReasons = manager.RestartReasons();
@@ -89,7 +108,7 @@ internal partial class SettingsWindow : Window
 	void BlockComboBoxWheel()
 	{
 		foreach (var box in new[] { LanguageBox, DoubleClickTargetBox, StartupVisibilityBox, StartupHideTargetBox, TabAlignmentBox,
-				BackgroundBox, RadiusChoiceBox, IconSizeBox, FenceFontBox, DesktopFontBox, PrivacyRevealBox, OverlaySettings.ModeBox })
+				BackgroundBox, PreviewBackgroundBox, RadiusChoiceBox, IconSizeBox, FenceFontBox, DesktopFontBox, PrivacyRevealBox, OverlaySettings.ModeBox })
 		{
 			box.PreviewMouseWheel += ComboBox_PreviewMouseWheel;
 		}
@@ -171,6 +190,7 @@ internal partial class SettingsWindow : Window
 		DrawToCreateBox.IsChecked = Settings.DrawToCreate;
 		DesktopMenuBox.IsChecked = Settings.DesktopContextMenu;
 		ExpandOnHoverBox.IsChecked = Settings.ExpandOnHover;
+		RaiseFenceOnClickBox.IsChecked = Settings.RaiseFenceOnClick;
 		FenceSingleClickOpenBox.IsChecked = Settings.FenceSingleClickOpen;
 		DesktopSingleClickOpenBox.IsChecked = Settings.DesktopSingleClickOpen;
 		SnapBox.IsChecked = Settings.SnapToEdges;
@@ -183,8 +203,8 @@ internal partial class SettingsWindow : Window
 		StaffInTitleBarBox.IsChecked = Settings.StaffInTitleBar;
 		BarLinesBetweenTabsBox.IsChecked = Settings.BarLinesBetweenTabs;
 		StaffBehindIconsBox.IsChecked = Settings.StaffBehindIcons;
-		BackgroundBox.ItemsSource = Enum.GetValues<BackgroundEffect>().Select(b => b.DisplayName()).ToList();
-		BackgroundBox.SelectedIndex = (int)Settings.DefaultBackground;
+		BackgroundBox.ItemsSource = BackgroundChoices.Select(b => new ComboBoxItem { Content = b.DisplayName() }).ToList();
+		BackgroundBox.SelectedIndex = Array.IndexOf(BackgroundChoices, Settings.DefaultEffect);
 		BorderBox.IsChecked = Settings.DefaultBorder;
 		LoadFonts();
 		FenceFontSizeSlider.Value = Settings.FenceFontSize;
@@ -199,6 +219,11 @@ internal partial class SettingsWindow : Window
 		OpacitySlider.Value = Math.Round(Settings.DefaultOpacity * 100);
 		RadiusSlider.Value = Settings.CornerRadius;
 		RadiusChoiceBox.ItemsSource = RadiusChoices.Select(c => c.Name).ToList();
+		GlassRefractionSlider.Value = Settings.GlassMaterial.Refraction;
+		GlassSoftnessSlider.Value = Settings.GlassMaterial.Softness;
+		GlassDispersionSlider.Value = Settings.GlassMaterial.Dispersion;
+		GlassShineSlider.Value = Settings.GlassMaterial.Shine;
+		GlassPointerBox.IsChecked = Settings.GlassMaterial.Pointer > 0;
 		BlurRadiusSlider.Value = Settings.BlurRadius;
 		UpdateBlurControls();
 		SnapGapSlider.Value = Settings.SnapGap;
@@ -215,42 +240,128 @@ internal partial class SettingsWindow : Window
 		// 快捷键被其他程序占用时，打开设置就能看到提示
 		ApplyHotkey();
 		ApplyPrivacyHotkey();
-		LoadPreviewSettings(refresh: false);
+		LoadPreviewSettings();
 		_loading = false;
 	}
 
+	int _previewScan;
+
 	async Task RefreshPreviewToolsAsync()
 	{
-		var detected = await Task.Run(() => FilePreview.DetectAll(refresh: true));
-		ApplyPreviewToolStates(detected);
-		_manager.ApplyMouseHookSettings();
+		int scan = ++_previewScan;
+		try
+		{
+			var detected = await Task.Run(() => FilePreview.DetectAll(refresh: true));
+			if (scan == _previewScan && IsLoaded)
+			{
+				ApplyPreviewToolStates(detected);
+				_manager.ApplyMouseHookSettings();
+			}
+		}
+		catch (Exception ex)
+		{
+			Log.Warn("重新检测预览工具失败", ex);
+		}
 	}
 
-	void LoadPreviewSettings(bool refresh)
+	void LoadPreviewSettings()
 	{
-		var detected = FilePreview.DetectAll(refresh);
-		ApplyPreviewToolStates(detected);
+		if (IsLoaded)
+		{
+			_ = RefreshPreviewToolsAsync();
+		}
+		else
+		{
+			PreviewQuickLookRadio.IsEnabled = PreviewPeekRadio.IsEnabled = PreviewSeerRadio.IsEnabled = PreviewPulseRadio.IsEnabled = false;
+		}
 		bool prevLoading = _loading;
 		_loading = true;
 		PreviewNoneRadio.IsChecked = Settings.PreviewTool == PreviewProvider.None;
-		PreviewAutoRadio.IsChecked = Settings.PreviewTool == PreviewProvider.Auto;
+		PreviewFollowBox.IsChecked = Settings.PreviewFollowsAppearance;
+		LoadPreviewBackgrounds(PreviewBackgroundBox, Settings.PreviewBackground);
+		UpdatePreviewOptions();
+		PreviewBuiltInRadio.IsChecked = Settings.PreviewTool == PreviewProvider.BuiltIn;
 		PreviewQuickLookRadio.IsChecked = Settings.PreviewTool == PreviewProvider.QuickLook;
 		PreviewPeekRadio.IsChecked = Settings.PreviewTool == PreviewProvider.PowerToysPeek;
 		PreviewSeerRadio.IsChecked = Settings.PreviewTool == PreviewProvider.Seer;
+		PreviewPulseRadio.IsChecked = Settings.PreviewTool == PreviewProvider.Pulse;
 		PreviewCustomRadio.IsChecked = Settings.PreviewTool == PreviewProvider.Custom;
 		CustomPreviewPathBox.Text = Settings.CustomPreviewPath ?? string.Empty;
 		CustomPreviewArgsBox.Text = Settings.CustomPreviewArgs;
 		PreviewCustomPanel.Visibility = Settings.PreviewTool == PreviewProvider.Custom ? Visibility.Visible : Visibility.Collapsed;
+		UpdatePulseHint();
 		_loading = prevLoading;
 	}
 
 	void ApplyPreviewToolStates(IReadOnlyList<DetectedPreviewTool> detected)
 	{
-		var auto = FilePreview.ResolveAuto(detected);
-		PreviewAutoStatus.Text = auto != null ? L.PreviewAutoCurrent(auto.Name, auto.StatusText) : L.PreviewAutoNone;
 		ApplyToolRadioState(PreviewQuickLookRadio, PreviewQuickLookStatus, detected.First(t => t.Provider == PreviewProvider.QuickLook), PreviewProvider.QuickLook);
 		ApplyToolRadioState(PreviewPeekRadio, PreviewPeekStatus, detected.First(t => t.Provider == PreviewProvider.PowerToysPeek), PreviewProvider.PowerToysPeek);
 		ApplyToolRadioState(PreviewSeerRadio, PreviewSeerStatus, detected.First(t => t.Provider == PreviewProvider.Seer), PreviewProvider.Seer);
+		var pulse = detected.First(t => t.Provider == PreviewProvider.Pulse);
+		ApplyToolRadioState(PreviewPulseRadio, PreviewPulseStatus, pulse, PreviewProvider.Pulse);
+		_pulseTool = pulse;
+		PreviewPulseHint.Text = pulse.SetupHint ?? string.Empty;
+		UpdatePulseHint();
+	}
+
+	DetectedPreviewTool? _pulseTool;
+
+	void UpdatePulseHint()
+	{
+		bool show = Settings.PreviewTool == PreviewProvider.Pulse && PreviewPulseHint.Text.Length > 0;
+		PreviewPulsePanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+		InstallPulse.Visibility = _pulseTool?.Extension == PulseExtensionState.Installable ? Visibility.Visible : Visibility.Collapsed;
+		ExportPulse.Visibility = PulseExtension.Available && _pulseTool?.Extension is PulseExtensionState.Installable or PulseExtensionState.Manual
+				? Visibility.Visible : Visibility.Collapsed;
+	}
+
+	async void InstallPulse_Click(object sender, RoutedEventArgs e)
+	{
+		if (Settings.PreviewTool != PreviewProvider.Pulse || _pulseTool is not { Extension: PulseExtensionState.Installable, ExePath: string exe }
+				|| MessageDialog.Show(L.PreviewPulse, L.PulseConsent, L.PulseInstall, L.Cancel) != 0)
+		{
+			return;
+		}
+		InstallPulse.IsEnabled = false;
+		try
+		{
+			await Task.Run(() => PulseExtension.Install(exe));
+		}
+		catch (Exception ex)
+		{
+			Log.Warn("Pulse 插件安装失败", ex);
+			if (IsLoaded)
+			{
+				MessageDialog.Show(L.PreviewPulse, L.PulseFailed, L.Ok);
+			}
+		}
+		finally
+		{
+			if (IsLoaded)
+			{
+				InstallPulse.IsEnabled = true;
+				await RefreshPreviewToolsAsync();
+			}
+		}
+	}
+
+	void ExportPulse_Click(object sender, RoutedEventArgs e)
+	{
+		var dialog = new SaveFileDialog { FileName = PulseExtension.FileName, DefaultExt = ".pulse-ext", Title = L.PulseExport };
+		if (dialog.ShowDialog(this) == true)
+		{
+			try
+			{
+				PulseExtension.Export(dialog.FileName);
+				MessageDialog.Show(L.PreviewPulse, L.PulseExported, L.Ok);
+			}
+			catch (Exception ex)
+			{
+				Log.Warn("Pulse 插件导出失败", ex);
+				MessageDialog.Show(L.PreviewPulse, L.PulseFailed, L.Ok);
+			}
+		}
 	}
 
 	void ApplyToolRadioState(RadioButton radio, TextBlock status, DetectedPreviewTool tool, PreviewProvider provider)
@@ -259,6 +370,58 @@ internal partial class SettingsWindow : Window
 		bool enabled = tool.Installed || Settings.PreviewTool == provider;
 		radio.IsEnabled = enabled;
 		radio.Opacity = enabled ? 1 : 0.5;
+	}
+
+	void PreviewFollow_Click(object sender, RoutedEventArgs e)
+	{
+		Settings.PreviewFollowsAppearance = PreviewFollowBox.IsChecked == true;
+		ApplyPreviewOptions();
+	}
+
+	static int PreviewIndex(BackgroundEffect? effect) => effect.HasValue ? Array.IndexOf(BackgroundChoices, effect.Value) + 1 : 0;
+
+	internal static void LoadPreviewBackgrounds(ComboBox box, BackgroundEffect? selected)
+	{
+		box.ItemsSource = new[] { new ComboBoxItem { Content = L.PreviewDefault } }
+				.Concat(BackgroundChoices.Select(b => new ComboBoxItem { Content = b.DisplayName(), Tag = b })).ToList();
+		box.SelectedIndex = PreviewIndex(selected);
+	}
+
+	void PreviewBackground_SelectionChanged(object sender, SelectionChangedEventArgs e)
+	{
+		int index = PreviewBackgroundBox.SelectedIndex;
+		if (_loading || index < 0 || Settings.PreviewFollowsAppearance)
+		{
+			return;
+		}
+		var effect = (PreviewBackgroundBox.SelectedItem as ComboBoxItem)?.Tag as BackgroundEffect?;
+		if (effect == BackgroundEffect.Blur && WallpaperBlur.HasLiveWallpaper())
+		{
+			_loading = true;
+			PreviewBackgroundBox.SelectedIndex = PreviewIndex(Settings.PreviewBackground);
+			_loading = false;
+			UpdateBlurControls();
+			return;
+		}
+		Settings.PreviewBackground = effect;
+		ApplyPreviewOptions();
+	}
+
+	void UpdatePreviewOptions()
+	{
+		bool builtin = Settings.PreviewTool == PreviewProvider.BuiltIn;
+		PreviewFollowBox.Visibility = builtin ? Visibility.Visible : Visibility.Collapsed;
+		PreviewBackgroundPanel.Visibility = builtin && !Settings.PreviewFollowsAppearance ? Visibility.Visible : Visibility.Collapsed;
+		PreviewBackgroundHint.Visibility = Settings.UsesPreviewCapture() ? Visibility.Visible : Visibility.Collapsed;
+	}
+
+	void ApplyPreviewOptions()
+	{
+		UpdatePreviewOptions();
+		_manager.Preview.SettingsChanged(Settings);
+		_manager.Preview.RefreshAppearance();
+		UpdateGlassStatus();
+		_manager.SaveSoon();
 	}
 
 	void PreviewTool_Click(object sender, RoutedEventArgs e)
@@ -270,15 +433,19 @@ internal partial class SettingsWindow : Window
 		Settings.PreviewTool = sender switch
 		{
 			_ when ReferenceEquals(sender, PreviewNoneRadio) => PreviewProvider.None,
-			_ when ReferenceEquals(sender, PreviewAutoRadio) => PreviewProvider.Auto,
+			_ when ReferenceEquals(sender, PreviewBuiltInRadio) => PreviewProvider.BuiltIn,
 			_ when ReferenceEquals(sender, PreviewQuickLookRadio) => PreviewProvider.QuickLook,
 			_ when ReferenceEquals(sender, PreviewPeekRadio) => PreviewProvider.PowerToysPeek,
 			_ when ReferenceEquals(sender, PreviewSeerRadio) => PreviewProvider.Seer,
+			_ when ReferenceEquals(sender, PreviewPulseRadio) => PreviewProvider.Pulse,
 			_ when ReferenceEquals(sender, PreviewCustomRadio) => PreviewProvider.Custom,
 			_ => Settings.PreviewTool,
 		};
 		PreviewCustomPanel.Visibility = Settings.PreviewTool == PreviewProvider.Custom ? Visibility.Visible : Visibility.Collapsed;
+		UpdatePreviewOptions();
+		UpdatePulseHint();
 		_manager.ApplyMouseHookSettings();
+		UpdateGlassStatus();
 		_manager.SaveSoon();
 	}
 
@@ -339,6 +506,7 @@ internal partial class SettingsWindow : Window
 
 	protected override void OnClosed(EventArgs e)
 	{
+		_previewScan++;
 		SaveRules();
 		base.OnClosed(e);
 		if (_restart)
@@ -768,6 +936,7 @@ internal partial class SettingsWindow : Window
 		Settings.DoubleClickToHide = DoubleClickBox.IsChecked == true;
 		Settings.DrawToCreate = DrawToCreateBox.IsChecked == true;
 		Settings.ExpandOnHover = ExpandOnHoverBox.IsChecked == true;
+		Settings.RaiseFenceOnClick = RaiseFenceOnClickBox.IsChecked == true;
 		Settings.FenceSingleClickOpen = FenceSingleClickOpenBox.IsChecked == true;
 		Settings.DesktopSingleClickOpen = DesktopSingleClickOpenBox.IsChecked == true;
 		Settings.SnapToEdges = SnapBox.IsChecked == true;
@@ -806,6 +975,8 @@ internal partial class SettingsWindow : Window
 		if (hardwareChanged)
 		{
 			FenceManager.ApplyRenderMode(hardware);
+			_manager.RefreshAllAppearance();
+			UpdateBlurControls();
 		}
 		_manager.SaveSoon();
 	}
@@ -1165,13 +1336,94 @@ internal partial class SettingsWindow : Window
 		_manager.SaveSoon();
 	}
 
+	void UpdateGlassStatus()
+	{
+		var status = _manager.Glass.Status;
+		bool available = GlassCard.Visibility == Visibility.Visible;
+		bool preview = Settings.UsesPreviewCapture();
+		bool pending = _manager.Glass.Pending;
+		bool connected = pending || _manager.Glass.Source != null;
+		bool previewOnly = preview && _manager.Glass.VisibleAreas().Length == 0;
+		bool enabled = connected || Settings.GlassAutoCapture;
+		GlassStatusCard.Visibility = connected || preview || available
+				? Visibility.Visible : Visibility.Collapsed;
+		GlassStopButton.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+		GlassConnectButton.Visibility = enabled && _manager.Glass.CaptureFailure == null ? Visibility.Collapsed : Visibility.Visible;
+		GlassConnectButton.IsEnabled = Settings.HardwareAcceleration && !_manager.GlassSuppressed;
+		GlassConnectButton.Content = L.GlassConnect;
+		GlassFeedText.Text = _manager.GlassSuppressed ? L.GlassSystemOff
+				: pending ? L.GlassConsentPending
+				: _manager.Glass.CaptureFailure is { } failure ? L.GlassProblem(failure)
+				: preview && !connected && status == GlassFeedStatus.Unavailable ? L.GlassPreviewUnavailable
+				: previewOnly && !connected && Settings.GlassAutoCapture ? L.GlassPreviewSource
+				: L.GlassCaptureStatus(_manager.Glass, Settings.GlassAutoCapture);
+		if (preview && !pending && _manager.Glass.Source is { } source && (!source.Monitor || !source.Borderless))
+		{
+			GlassFeedText.Text += Environment.NewLine + L.GlassPreviewUnavailable;
+		}
+	}
+
+	void ConnectGlass(object sender, RoutedEventArgs e)
+	{
+		_manager.GlassCapture.SetAutomatic(true);
+		UpdateGlassStatus();
+	}
+
+	void StopGlass(object sender, RoutedEventArgs e)
+	{
+		_manager.GlassCapture.SetAutomatic(false);
+		UpdateGlassStatus();
+	}
+
+	void EditGlass(object sender, RoutedEventArgs e)
+	{
+		GlassStudio.Open(_manager, null, this);
+		_loading = true;
+		GlassRefractionSlider.Value = Settings.GlassMaterial.Refraction;
+		GlassSoftnessSlider.Value = Settings.GlassMaterial.Softness;
+		GlassDispersionSlider.Value = Settings.GlassMaterial.Dispersion;
+		GlassShineSlider.Value = Settings.GlassMaterial.Shine;
+		GlassPointerBox.IsChecked = Settings.GlassMaterial.Pointer > 0;
+		_loading = false;
+	}
+
+	void GlassChanged(object sender, RoutedEventArgs e)
+	{
+		if (_loading || GlassPointerBox == null)
+		{
+			return;
+		}
+		var material = Settings.GlassMaterial;
+		// 快捷项只更新本次操作的字段，避免滑块吸附改变预设中其他参数的精确值。
+		Settings.GlassMaterial = sender switch
+		{
+			Slider slider when slider == GlassRefractionSlider => material with { Refraction = (int)slider.Value },
+			Slider slider when slider == GlassSoftnessSlider => material with { Softness = (int)slider.Value },
+			Slider slider when slider == GlassDispersionSlider => material with { Dispersion = (int)slider.Value },
+			Slider slider when slider == GlassShineSlider => material with { Shine = (int)slider.Value },
+			CheckBox => material with { Pointer = GlassPointerBox.IsChecked == true ? 80 : 0 },
+			_ => material,
+		};
+		_manager.RefreshGlass();
+		_manager.SaveSoon();
+	}
+
 	void BackgroundBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
 	{
 		if (_loading || BackgroundBox.SelectedIndex < 0)
 		{
 			return;
 		}
-		Settings.DefaultBackground = (BackgroundEffect)BackgroundBox.SelectedIndex;
+		var effect = BackgroundChoices[BackgroundBox.SelectedIndex];
+		if (effect == BackgroundEffect.Blur && WallpaperBlur.HasLiveWallpaper())
+		{
+			_loading = true;
+			BackgroundBox.SelectedIndex = Array.IndexOf(BackgroundChoices, Settings.DefaultEffect);
+			_loading = false;
+			UpdateBlurControls();
+			return;
+		}
+		Settings.DefaultEffect = effect;
 		UpdateBlurControls();
 		_manager.RefreshAllAppearance();
 		_manager.SaveSoon();
@@ -1182,16 +1434,37 @@ internal partial class SettingsWindow : Window
 	/// </summary>
 	void UpdateBlurControls()
 	{
-		BackgroundHint.Text = L.BackgroundEffectHint(Settings.DefaultBackground);
-		bool acrylic = Settings.DefaultBackground == BackgroundEffect.Acrylic;
+		GlassCard.Visibility = Settings.DefaultEffect == BackgroundEffect.LiquidGlass || Settings.Fences.Any(f => f.Effect == BackgroundEffect.LiquidGlass)
+				? Visibility.Visible : Visibility.Collapsed;
+		GlassCard.IsEnabled = Settings.HardwareAcceleration;
+		UpdateGlassStatus();
+		bool live = WallpaperBlur.HasLiveWallpaper();
+		UpdatePreviewOptions();
+		UpdateBlurChoice(BackgroundBox, false, live);
+		UpdateBlurChoice(PreviewBackgroundBox, true, live);
+		string hint = L.BackgroundEffectHint(Settings.DefaultEffect);
+		BackgroundHint.Text = !live ? hint : Settings.DefaultEffect == BackgroundEffect.Blur ? L.BlurUnavailable : hint + "\n" + L.BlurUnavailable;
+		bool acrylic = Settings.DefaultEffect == BackgroundEffect.Acrylic;
 		RadiusSliderPanel.Visibility = acrylic ? Visibility.Collapsed : Visibility.Visible;
 		RadiusChoicePanel.Visibility = acrylic ? Visibility.Visible : Visibility.Collapsed;
 		bool loading = _loading;
 		_loading = true;
 		RadiusChoiceBox.SelectedIndex = Settings.CornerRadius <= 0 ? 0 : Settings.CornerRadius <= 4 ? 1 : 2;
 		_loading = loading;
-		BlurRadiusCard.IsEnabled = Settings.DefaultBackground == BackgroundEffect.Blur;
+		BlurRadiusCard.IsEnabled = !live && Settings.DefaultEffect == BackgroundEffect.Blur;
 		BlurRadiusHint.Visibility = acrylic ? Visibility.Visible : Visibility.Collapsed;
+	}
+
+	internal static void UpdateBlurChoice(ComboBox box, bool preview, bool live)
+	{
+		int blur = Array.IndexOf(BackgroundChoices, BackgroundEffect.Blur) + (preview ? 1 : 0);
+		if (box.Items.Count > blur && box.Items[blur] is ComboBoxItem choice)
+		{
+			choice.Content = L.BackgroundEffectName(BackgroundEffect.Blur, live);
+			choice.IsEnabled = WallpaperBlur.CanSelect(BackgroundEffect.Blur, live);
+			choice.ToolTip = live ? L.BlurUnavailable : null;
+			ToolTipService.SetShowOnDisabled(choice, true);
+		}
 	}
 
 	void SnapGapSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -1349,6 +1622,8 @@ internal partial class SettingsWindow : Window
 				Settings.PeekHotkey = defaults.PeekHotkey;
 				Settings.PeekShowSearch = defaults.PeekShowSearch;
 				Settings.PreviewTool = defaults.PreviewTool;
+				Settings.PreviewFollowsAppearance = defaults.PreviewFollowsAppearance;
+				Settings.PreviewBackground = defaults.PreviewBackground;
 				Settings.CustomPreviewPath = defaults.CustomPreviewPath;
 				Settings.CustomPreviewArgs = defaults.CustomPreviewArgs;
 				_manager.ApplyMouseHookSettings();
@@ -1356,6 +1631,7 @@ internal partial class SettingsWindow : Window
 				{
 					Settings.HardwareAcceleration = defaults.HardwareAcceleration;
 					FenceManager.ApplyRenderMode(defaults.HardwareAcceleration);
+					_manager.RefreshAllAppearance();
 				}
 				break;
 			case SettingsPage.Privacy:
@@ -1385,6 +1661,7 @@ internal partial class SettingsWindow : Window
 			case SettingsPage.Fences:
 				bool hiddenChanged = Settings.ShowHiddenFiles != defaults.ShowHiddenFiles;
 				Settings.ExpandOnHover = defaults.ExpandOnHover;
+				Settings.RaiseFenceOnClick = defaults.RaiseFenceOnClick;
 				Settings.FenceSingleClickOpen = defaults.FenceSingleClickOpen;
 				Settings.CollapseDelay = defaults.CollapseDelay;
 				Settings.ShowTitleBars = defaults.ShowTitleBars;
@@ -1401,6 +1678,7 @@ internal partial class SettingsWindow : Window
 				Settings.SnapGap = defaults.SnapGap;
 				Settings.ShowHiddenFiles = defaults.ShowHiddenFiles;
 				Settings.OpenPortalFoldersInExplorer = defaults.OpenPortalFoldersInExplorer;
+				_manager.ApplyMouseHookSettings();
 				_manager.ApplyCollapseDelay();
 				_manager.ApplyAutoHide();
 				_manager.RefreshAllTabs();
@@ -1416,7 +1694,10 @@ internal partial class SettingsWindow : Window
 				Settings.StaffInTitleBar = defaults.StaffInTitleBar;
 				Settings.BarLinesBetweenTabs = defaults.BarLinesBetweenTabs;
 				Settings.StaffBehindIcons = defaults.StaffBehindIcons;
-				Settings.DefaultBackground = defaults.DefaultBackground;
+				Settings.DefaultEffect = defaults.DefaultEffect;
+				Settings.GlassMaterial = defaults.GlassMaterial;
+				Settings.GlassQuality = defaults.GlassQuality;
+				_manager.GlassCapture.SetAutomatic(defaults.GlassAutoCapture);
 				Settings.BlurRadius = defaults.BlurRadius;
 				_manager.Wallpaper.BlurRadius = defaults.BlurRadius;
 				_manager.Wallpaper.Refresh();

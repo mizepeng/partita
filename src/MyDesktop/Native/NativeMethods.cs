@@ -50,6 +50,7 @@ internal static class NativeMethods
 	public const int WM_WINDOWPOSCHANGED = 0x0047;
 	public const int WM_DISPLAYCHANGE = 0x007E;
 	public const int WM_NCHITTEST = 0x0084;
+	public const int WM_NCLBUTTONDOWN = 0x00A1;
 	public const int WM_COMMAND = 0x0111;
 	public const int WM_SYSCOMMAND = 0x0112;
 	public const int WM_INITMENUPOPUP = 0x0117;
@@ -59,6 +60,8 @@ internal static class NativeMethods
 	public const int WM_LBUTTONUP = 0x0202;
 	public const int WM_RBUTTONDOWN = 0x0204;
 	public const int WM_RBUTTONUP = 0x0205;
+	public const int WM_MBUTTONDOWN = 0x0207;
+	public const int WM_XBUTTONDOWN = 0x020B;
 	public const int WM_SIZING = 0x0214;
 	public const int WM_MOVING = 0x0216;
 	public const int WM_ENTERSIZEMOVE = 0x0231;
@@ -302,6 +305,9 @@ internal static class NativeMethods
 	public static extern bool ShowWindowAsync(IntPtr hwnd, int cmdShow);
 
 	[DllImport("user32.dll")]
+	public static extern bool InvalidateRect(IntPtr hwnd, IntPtr rect, bool erase);
+
+	[DllImport("user32.dll")]
 	public static extern IntPtr GetWindow(IntPtr hwnd, uint command);
 
 	[DllImport("user32.dll")]
@@ -312,6 +318,9 @@ internal static class NativeMethods
 
 	[DllImport("user32.dll")]
 	public static extern IntPtr GetDesktopWindow();
+
+	[DllImport("user32.dll")]
+	public static extern IntPtr GetShellWindow();
 
 	[DllImport("user32.dll")]
 	public static extern bool AllowSetForegroundWindow(int processId);

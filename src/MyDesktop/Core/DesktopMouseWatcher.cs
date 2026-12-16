@@ -88,6 +88,7 @@ internal sealed class DesktopMouseWatcher : IDisposable
 	volatile bool _doubleClickEnabled;
 	volatile bool _createEnabled;
 	volatile bool _takeoverEnabled;
+	volatile bool _previewKeyDown;
 	volatile bool _menuOpen;
 	readonly Func<bool> _canPreview;
 
@@ -117,6 +118,9 @@ internal sealed class DesktopMouseWatcher : IDisposable
 	}
 
 	public event Action? DoubleClicked;
+
+	// 只在分区因点击浮起时观察按下。由界面线程判断命中的窗口是否属于这次交互。
+	public volatile Action<IntPtr, POINT>? PressObserved;
 
 	/// <summary>
 	/// 在桌面空白处按下鼠标（参数表示是否按着 Ctrl 或 Shift 追加选择），在界面线程上触发。
@@ -195,6 +199,7 @@ internal sealed class DesktopMouseWatcher : IDisposable
 		set
 		{
 			_takeoverEnabled = value;
+			_previewKeyDown = false;
 			_hookDispatcher?.BeginInvoke(UpdateKeyboardHook);
 		}
 	}
@@ -301,13 +306,27 @@ internal sealed class DesktopMouseWatcher : IDisposable
 				_uiDispatcher.BeginInvoke(() => MenuDismissRequested?.Invoke());
 				return new IntPtr(1);
 			}
+			const int keyUp = 0x0101;
+			const int systemKeyUp = 0x0105;
+			if (code >= 0 && _previewKeyDown && (int)wParam is keyUp or systemKeyUp && Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam).vkCode == VK_SPACE)
+			{
+				_previewKeyDown = false;
+			}
 			// 按着 Win 键的组合键（Win+E、Win+I、Win+D 等）属于系统，一律放行
 			if (code >= 0 && _takeoverEnabled && (int)wParam is WM_KEYDOWN or WM_SYSKEYDOWN && !IsPressed(VK_LWIN) && !IsPressed(VK_RWIN))
 			{
 				// 不排除注入的按键：屏幕键盘、触摸键盘和宏工具发出的 Delete 同样会作用到隐藏的图标上
 				var info = Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam);
-				if (MapKey(info.vkCode) is DesktopKey key && IsDesktopFocused() && (key != DesktopKey.Preview || _canPreview()))
+				if (MapKey(info.vkCode) is DesktopKey key && IsDesktopFocused() && (key != DesktopKey.Preview || (!_menuOpen && _canPreview())))
 				{
+					if (key == DesktopKey.Preview)
+					{
+						if (_previewKeyDown)
+						{
+							return new IntPtr(1);
+						}
+						_previewKeyDown = true;
+					}
 					bool shift = IsPressed(VK_SHIFT);
 					_uiDispatcher.BeginInvoke(() => KeyIntercepted?.Invoke(key, shift));
 					return new IntPtr(1);
@@ -409,6 +428,7 @@ internal sealed class DesktopMouseWatcher : IDisposable
 			{
 				WM_MOUSEMOVE => _leftDown || _rightDown,
 				WM_LBUTTONDOWN or WM_LBUTTONUP or WM_RBUTTONDOWN or WM_RBUTTONUP => true,
+				WM_MBUTTONDOWN or WM_XBUTTONDOWN => PressObserved != null,
 				_ => false,
 			};
 			if (code >= 0 && relevant && HandleMouse(message, Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam)))
@@ -423,11 +443,37 @@ internal sealed class DesktopMouseWatcher : IDisposable
 		return CallNextHookEx(_hook, code, wParam, lParam);
 	}
 
+	// 原生菜单可能在界面线程收到通知前就关闭，按下时先取出菜单所属窗口。钩子不等待界面线程。
+	void NotifyPress(IntPtr hit, POINT point, Action<IntPtr, POINT> notify)
+	{
+		if (hit != IntPtr.Zero && GetClassName(hit) == "#32768")
+		{
+			uint thread = GetWindowThreadProcessId(hit, out _);
+			var gui = new GUITHREADINFO { cbSize = Marshal.SizeOf<GUITHREADINFO>() };
+			if (thread != 0 && GetGUIThreadInfo(thread, ref gui) && gui.hwndMenuOwner != IntPtr.Zero)
+			{
+				hit = gui.hwndMenuOwner;
+			}
+		}
+		_uiDispatcher.BeginInvoke(() =>
+		{
+			// 点击另一分区后订阅已换，旧通知不能撤销新分区的置顶。
+			if (ReferenceEquals(PressObserved, notify))
+			{
+				notify(hit, point);
+			}
+		});
+	}
+
 	/// <summary>
 	/// 返回 true 表示吞掉该事件。
 	/// </summary>
 	bool HandleMouse(int message, MSLLHOOKSTRUCT info)
 	{
+		if (message is WM_LBUTTONDOWN or WM_RBUTTONDOWN or WM_MBUTTONDOWN or WM_XBUTTONDOWN && PressObserved is { } notify)
+		{
+			NotifyPress(GetAncestor(WindowFromPoint(info.pt), GA_ROOT), info.pt, notify);
+		}
 		// 菜单开着时按在菜单外面：关掉菜单，这次点击照常往下处理
 		if (_menuOpen && (message is WM_LBUTTONDOWN or WM_RBUTTONDOWN) && GetClassName(GetAncestor(WindowFromPoint(info.pt), GA_ROOT)) != "#32768")
 		{
