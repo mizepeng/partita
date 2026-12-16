@@ -51,6 +51,16 @@ internal sealed class PreviewController(FenceManager? manager = null)
 
 	public bool IsFrom(Window owner) => _source?.Owner == owner;
 
+	public bool IsPreviewWindow(Window source, IntPtr hit, IntPtr owner)
+	{
+		if (!IsFrom(source) || _window == null)
+		{
+			return false;
+		}
+		var handle = new WindowInteropHelper(_window).Handle;
+		return handle != IntPtr.Zero && (hit == handle || owner == handle);
+	}
+
 	public void CloseFor(Window owner)
 	{
 		if (IsFrom(owner))

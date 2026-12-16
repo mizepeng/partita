@@ -94,6 +94,7 @@ internal static partial class PreviewTests
 			try
 			{
 				Settings();
+				SizingChecks();
 				PulseInstallTest(report);
 				File.AppendAllText(report, "settings OK\n");
 				await Files(report);
@@ -530,7 +531,10 @@ internal static partial class PreviewTests
 		// 只实例化分区窗口，直接填充内存选区，不启动管理器或监视真实桌面。
 		var resources = new ResourceDictionary { Source = new Uri("pack://application:,,,/MyDesktop;component/Themes/FenceStyles.xaml") };
 		Application.Current.Resources.MergedDictionaries.Add(resources);
-		var settings = new AppSettings { PreviewTool = PreviewProvider.BuiltIn, RaiseFenceOnClick = true, GlassAutoCapture = false };
+		var settings = new AppSettings { PreviewTool = PreviewProvider.BuiltIn, GlassAutoCapture = false };
+#if PARTITA_CLICK_RAISE
+		settings.RaiseFenceOnClick = true;
+#endif
 		var manager = new FenceManager(settings);
 		settings.DefaultColor = "#16212B";
 		var model = new FenceSettings
@@ -548,7 +552,11 @@ internal static partial class PreviewTests
 		items.Add(next);
 		list.SelectedItem = test;
 		await Task.Delay(80);
+#if PARTITA_CLICK_RAISE
 		manager.RaiseOnClick(fence);
+#else
+		DesktopHost.RaiseExpanded(fence.Handle, fence.BackdropHandle);
+#endif
 		PreparePlainKey();
 		var key = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(fence), Environment.TickCount, Key.Space)
 		{
@@ -625,15 +633,28 @@ internal static partial class PreviewTests
 		await WaitFor(() => Find<TextBlock>("Body").Text.Length > 0, "text");
 		File.AppendAllText(report, $"active={window.IsActive} body={Find<TextBlock>("Body").Text.Length}\n");
 		Check(Find<TextBlock>("Body").Text.Contains("格律"), "display");
+		var textRect = WindowRect(window);
 		KeyDown(Key.Right);
 		await WaitFor(() => Find<Image>("Picture").Source != null, "picture");
 		Check(Find<Image>("Picture").Source != null, "next");
+		var imageRect = WindowRect(window);
+		var picture = Find<Image>("Picture");
+		double dpi = VisualTreeHelper.GetDpi(window).DpiScaleX;
+		File.AppendAllText(report, $"image size={imageRect.Width}x{imageRect.Height} dpi={dpi} pixels={picture.ActualWidth * dpi}x{picture.ActualHeight * dpi}\n");
+		Check(Math.Abs(picture.ActualWidth * dpi - 240) < 1.1 && Math.Abs(picture.ActualHeight * dpi - 160) < 1.1, "native image size");
+		Check(imageRect.Height < textRect.Height && Find<TextBlock>("Scale").Text.Contains("100"), "compact window and original scale");
+		Find<Button>("ZoomIn").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+		Check(WindowRect(window).Equals(imageRect), "zoom keeps the frame");
 		KeyDown(Key.Right);
 		await WaitFor(() => Find<TextBlock>("PageLabel").Text.Length > 0, "pdf");
 		Check(Find<TextBlock>("PageLabel").Text.Contains("1 / 2"), "first PDF page");
+		var pdfRect = WindowRect(window);
+		File.AppendAllText(report, $"PDF size={pdfRect.Width}x{pdfRect.Height} text size={textRect.Width}x{textRect.Height}\n");
+		Check(pdfRect.Height > imageRect.Height && pdfRect.Width > imageRect.Width, "PDF gets more reading space");
 		KeyDown(Key.PageDown);
 		await WaitFor(() => Find<TextBlock>("PageLabel").Text.Contains("2 / 2"), "page2");
 		Check(Find<TextBlock>("PageLabel").Text.Contains("2 / 2"), "second PDF page");
+		Check(WindowRect(window).Equals(pdfRect), "mixed PDF page orientations do not resize the window");
 		var sections = Find<ListBox>("Sections");
 		Check(sections.Items.Count == 2 && sections.SelectedIndex == 1, "PDF navigation");
 		ClickRow(sections, 0);
@@ -652,11 +673,19 @@ internal static partial class PreviewTests
 		KeyDown(Key.Left);
 		await WaitFor(() => Find<TextBlock>("Body").Text.Length > 0, "final");
 		Check(Find<TextBlock>("Body").Text.Contains("格律") && Find<Image>("Picture").Source == null, "latest wins");
+		Check(WindowRect(window).Width == textRect.Width && WindowRect(window).Height == textRect.Height, "latest item restores reading size");
+		ManualSize(window);
+		var manual = WindowRect(window);
+		Check(manual.Width < textRect.Width, "manual resize");
+		KeyDown(Key.Right);
+		await WaitFor(() => Find<Image>("Picture").Source != null, "manual-image");
+		Check(WindowRect(window).Equals(manual) && Find<Image>("Picture").Source != null, "navigation keeps manual bounds");
 		KeyDown(Key.Escape);
 		Check(!window.IsVisible && !controller.IsFrom(owner), "escape");
 		Check(controller.Start(settings, source), "reopen");
 		await Task.Delay(100);
 		window = Application.Current.Windows.OfType<FilePreviewWindow>().Single();
+		Check(WindowRect(window).Width == textRect.Width && WindowRect(window).Height == textRect.Height, "automatic sizing on reopen");
 		KeyDown(Key.Space);
 		await Task.Delay(300);
 		Check(!window.IsVisible && Find<TextBlock>("Body").Text == "", "space");

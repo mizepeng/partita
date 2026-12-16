@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
@@ -18,6 +19,56 @@ namespace MyDesktop.Tests;
 
 internal static partial class PreviewTests
 {
+	static void SizingChecks()
+	{
+		var work = new RECT(-2560, -80, 0, 1320);
+		foreach (double scale in new[] { 1.0, 1.25, 1.5, 2.0 })
+		{
+			RECT Size(PreviewKind kind, int w = 0, int h = 0) => new PreviewSizing(kind, w, h).Bounds(work, scale, 14, work);
+			var pdf = Size(PreviewKind.Pdf);
+			var photo = Size(PreviewKind.Image, 1000, 700);
+			Check(photo.Width >= 1000 && photo.Height >= 700 && photo.Height < pdf.Height, "original pixels at each DPI");
+			Check(pdf.Height > Size(PreviewKind.Folder).Height && Size(PreviewKind.Document).Height == pdf.Height, "taller reading window");
+			Check(Size(PreviewKind.Spreadsheet).Width >= pdf.Width && Size(PreviewKind.Slides).Width >= pdf.Width, "wide content");
+			Check(Size(PreviewKind.Audio).Height < Size(PreviewKind.Video).Height, "compact player");
+			var portrait = Size(PreviewKind.Image, 540, 2048);
+			var landscape = Size(PreviewKind.Image, 2048, 540);
+			Check(portrait.Height > landscape.Height && portrait.Width < landscape.Width, "photo orientation");
+			var corner = new RECT(-300, 900, 80, 1370);
+			foreach (var kind in Enum.GetValues<PreviewKind>())
+			{
+				var rect = new PreviewSizing(kind, 2048, 2048).Bounds(work, scale, 16, corner);
+				Check(rect.Left >= work.Left && rect.Top >= work.Top && rect.Right <= work.Right && rect.Bottom <= work.Bottom
+						&& rect.Width <= work.Width * 0.90 && rect.Height <= work.Height * 0.90, "clamp to current work area");
+			}
+		}
+	}
+
+	static RECT WindowRect(FilePreviewWindow window) => GetWindowRect(new WindowInteropHelper(window).Handle);
+
+	// 仅向测试桌面中的预览窗口发送尺寸消息。让 WPF 实际调整窗口，不操作系统鼠标。
+	static void ManualSize(FilePreviewWindow window)
+	{
+		var handle = new WindowInteropHelper(window).Handle;
+		void Send(int msg, nint w = 0, nint l = 0) => SendMessageTimeout(handle, msg, w, l, SMTO_ABORTIFHUNG, 500, out _);
+		var ptr = Marshal.AllocHGlobal(Marshal.SizeOf<RECT>());
+		try
+		{
+			Send(WM_ENTERSIZEMOVE);
+			var target = WindowRect(window);
+			target.Right = target.Left + (int)(target.Width * 0.82);
+			target.Bottom = target.Top + (int)(target.Height * 0.82);
+			Marshal.StructureToPtr(target, ptr, false);
+			Send(WM_SIZING, 8, ptr);
+			SetWindowPos(handle, 0, 0, 0, target.Width, target.Height, SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER);
+			Send(WM_EXITSIZEMOVE);
+		}
+		finally
+		{
+			Marshal.FreeHGlobal(ptr);
+		}
+	}
+
 	static async Task CheckPreviewOrder(FenceManager manager, FenceWindow fence, FilePreviewWindow preview, string report)
 	{
 		var handle = new WindowInteropHelper(preview).Handle;
@@ -37,9 +88,39 @@ internal static partial class PreviewTests
 		}
 		try
 		{
+			Check(manager.Preview.IsPreviewWindow(fence, handle, 0), "preview belongs to the source zone");
+			Check(manager.Preview.IsPreviewWindow(fence, 0, handle), "popup owned by the preview");
+			Check(!manager.Preview.IsPreviewWindow(preview, handle, 0), "a different source does not own this preview");
+			Check(!manager.Preview.IsPreviewWindow(fence, fence.Handle, 0), "the source handle is not the preview");
+#if PARTITA_CLICK_RAISE
 			Check(manager.IsClickRaised(fence), "preview opened from a click-raised zone");
 			Inspect("initial click", true);
-			manager.ReleaseClickRaise(fence);
+			// 旧版点击置顶只有手动释放入口。组合了外部按下检测时，只传入隔离窗口的句柄，不发送真实鼠标事件。
+			var press = typeof(FenceManager).GetMethod("OnClickRaisePress", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+			if (press != null)
+			{
+				var onPress = press.CreateDelegate<Action<IntPtr, POINT>>(manager);
+				onPress(handle, default);
+				Check(manager.IsClickRaised(fence), "linked preview keeps its source raised");
+				var other = new Window();
+				try
+				{
+					onPress(new WindowInteropHelper(other).EnsureHandle(), default);
+					Check(!manager.IsClickRaised(fence), "another window in the same process releases the zone immediately");
+				}
+				finally
+				{
+					other.Close();
+				}
+			}
+			else
+			{
+				manager.ReleaseClickRaise(fence);
+			}
+#else
+			Inspect("initial hover", true);
+			DesktopHost.LowerExpanded(fence.Handle);
+#endif
 			foreach (var effect in new[] { BackgroundEffect.Translucent, BackgroundEffect.Acrylic, BackgroundEffect.Blur, BackgroundEffect.LiquidGlass })
 			{
 				fence.Model.Effect = effect;
@@ -53,13 +134,19 @@ internal static partial class PreviewTests
 				{
 					DesktopHost.SetGlassFront(fence.BackdropHandle, fence.Handle, hiding: false);
 				}
+#if PARTITA_CLICK_RAISE
 				manager.RaiseOnClick(fence);
 				Inspect($"{effect} click", true);
+				manager.ReleaseClickRaise(fence);
+#else
+				DesktopHost.RaiseExpanded(fence.Handle, fence.BackdropHandle);
+				Inspect($"{effect} paired", true);
+				DesktopHost.LowerExpanded(fence.Handle);
+#endif
 				if (paired)
 				{
 					DesktopHost.SetGlassFront(fence.BackdropHandle, 0, hiding: true);
 				}
-				manager.ReleaseClickRaise(fence);
 				DesktopHost.RaiseExpanded(fence.Handle, fence.BackdropHandle);
 				Inspect($"{effect} expanded", true);
 				for (int i = 0; i < 8; i++)
@@ -83,7 +170,9 @@ internal static partial class PreviewTests
 		}
 		finally
 		{
+#if PARTITA_CLICK_RAISE
 			manager.ReleaseClickRaise(fence);
+#endif
 			DesktopHost.Unlift([fence.Handle]);
 			DesktopHost.LowerExpanded(fence.Handle);
 			fence.Model.Effect = original;
@@ -167,7 +256,8 @@ internal static partial class PreviewTests
 	{
 		File.WriteAllText(Local("guide.md"), "# Coastal journal\n\n## Sunrise\n> 06:00\n" + string.Concat(Enumerable.Repeat("Morning walk\n\n", 20))
 				+ "## Noon\n\n- [x] Checked\n\n| X | Y |\n| --- | --- |\n| A | B |\n\n~~~js\nlet n = 2;\n~~~\n" + string.Concat(Enumerable.Repeat("Sunset\n\n", 30)));
-		File.WriteAllText(Local("tail.md"), "Welcome\n====\n" + string.Concat(Enumerable.Repeat("Hello\n\n", 25)) + "End\n---\nEnd content\n");
+		// 文末跳转需要有足够的滚动距离，即使在大屏阅读尺寸下也应保留超过一屏的内容。
+		File.WriteAllText(Local("tail.md"), "Welcome\n====\n" + string.Concat(Enumerable.Repeat("Hello\n\n", 70)) + "End\n---\nEnd content\n");
 		File.WriteAllText(Local("readings.csv"), "Place,Value,Note\nBay,26,\"wind, low\"\nPier,18,\"two\nlines\"\n");
 		var owner = new Window { ShowInTaskbar = false, Width = 540, Height = 320 };
 		owner.Show();
@@ -222,6 +312,38 @@ internal static partial class PreviewTests
 			var list = Get<ListBox>("Sections");
 			await Until(() => list.Items.Count == count && Enumerable.Range(0, count).All(i =>
 					list.ItemContainerGenerator.ContainerFromIndex(i) is ListBoxItem box && ItemOps.FindDescendant<Image>(box)?.Source != null), "thumbnail pixels");
+		}
+
+		foreach (var (width, height) in new[] { (1280, 800), (3200, 720), (800, 2800) })
+		{
+			var path = Local($"image-{width}.png");
+			using (var file = File.Create(path))
+			{
+				var encoder = new PngBitmapEncoder();
+				var bitmap = BitmapSource.Create(width, height, 144, 144, PixelFormats.Bgr24, null, new byte[width * height * 3], width * 3);
+				encoder.Frames.Add(BitmapFrame.Create(bitmap));
+				encoder.Save(file);
+			}
+			await Open(path);
+			window.UpdateLayout();
+			var image = Get<Image>("Picture");
+			var rect = WindowRect(window);
+			var (work, dpi) = GetMonitorWorkArea(MonitorFromRect(ref rect, MONITOR_DEFAULTTONEAREST));
+			double w = image.ActualWidth * dpi;
+			double h = image.ActualHeight * dpi;
+			var zoom = Get<TextBlock>("Scale").Text;
+			File.AppendAllText(report, $"image {width}x{height} size={rect.Width}x{rect.Height} pixels={w:F1}x{h:F1} zoom={zoom}\n");
+			Check(rect.Left >= work.Left && rect.Top >= work.Top && rect.Right <= work.Right && rect.Bottom <= work.Bottom, "photo within work area");
+			Check(w > 0 && h > 0 && w <= width + 1 && h <= height + 1 && Math.Abs(w / width - h / height) < 0.003, "proportional photo");
+			Check(Get<ScrollViewer>("CanvasArea").ScrollableWidth < 1 && Get<ScrollViewer>("CanvasArea").ScrollableHeight < 1, "fit without scrolling");
+			if (width == 1280 && work.Width * 0.9 >= width + 50 * dpi && work.Height * 0.9 >= height + 170 * dpi)
+			{
+				Check(Math.Abs(w - width) < 1.1 && Math.Abs(h - height) < 1.1 && zoom.Contains("100"), "actual size ignores file DPI");
+			}
+			if (Math.Max(width, height) > PreviewProtocol.MaxEdge)
+			{
+				Check(!zoom.Contains("100") && Math.Max(w, h) <= PreviewProtocol.MaxEdge + 1, "downsampled image percentage and budget");
+			}
 		}
 
 		if (Environment.GetEnvironmentVariable("PARTITA_PREVIEW_SAMPLES") is string audioSamples)
@@ -279,6 +401,7 @@ internal static partial class PreviewTests
 		await Open(Local("tail.md"));
 		sections = Get<ListBox>("Sections");
 		Check(sections.Items.Count == 2, "setext headings");
+		Check(Get<ScrollViewer>("Reader").ScrollableHeight > 200, "long document has a scrollable tail");
 		ClickRow(sections, 1);
 		await Until(() => Get<ScrollViewer>("Reader").VerticalOffset > 200, "jump to end");
 		Check(sections.SelectedIndex == 1, "keep last heading selected");
@@ -506,6 +629,11 @@ internal static partial class PreviewTests
 				Snapshot("sample-" + extension);
 				if (extension is "docx" or "odt")
 				{
+					if (Get<ScrollViewer>("Reader").ScrollableHeight < 1)
+					{
+						window.Height = 460;
+						await Until(() => Get<ScrollViewer>("Reader").ScrollableHeight > 0, "short Word sample needs a smaller viewport to test scrolling");
+					}
 					ClickRow(nav, nav.Items.Count - 1);
 					await Until(() => Get<ScrollViewer>("Reader").VerticalOffset > 0, "Word heading click");
 					ClickRow(nav, 0);
