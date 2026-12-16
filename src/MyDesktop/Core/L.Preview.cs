@@ -23,7 +23,7 @@ internal static partial class L
 	public static string PreviewBackground => T("预览窗口外观", "Preview appearance");
 	public static string PreviewDefault => T("默认", "Default");
 	public static string PreviewFollowHint => T("毛玻璃和液态玻璃共用「外观」中的显示器取景设置。无法无边框取景时，预览使用系统亚克力。",
-			"Frosted and liquid glass use the display selected in Appearance. Preview falls back to system acrylic if borderless capture is unavailable.");
+			"Frosted and liquid glass follow the display capture settings in Appearance. Preview falls back to system acrylic if borderless capture is unavailable.");
 	public static string FilePreviewFit => T("适应", "Fit");
 	public static string FilePreviewIn => T("放大", "Zoom in");
 	public static string FilePreviewOut => T("缩小", "Zoom out");

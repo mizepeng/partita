@@ -174,6 +174,16 @@ internal sealed class DesktopOrganizer : IDisposable
 	{
 		var flights = new List<Task>();
 		var windows = _manager.Windows.Where(w => !w.Model.IsPortal).ToList();
+		var trace = _manager.Glass.Startup;
+		bool failed = false;
+		void MarkTakeoff()
+		{
+			if (flights.Count == 0)
+			{
+				Log.Info($"图标动画：首个图标起飞，实时取景状态={_manager.GlassCapture.StartupStatus()}");
+				trace?.BeginFlight();
+			}
+		}
 		// 交给飞行任务前由这里持有窗口，准备失败时也要在启动取景前关闭。
 		var preparing = new HashSet<FlyingIcon>();
 		// 飞进分区的图标的起点和起飞时刻，留在桌面上的图标要等落点上的图标飞走
@@ -198,6 +208,7 @@ internal sealed class DesktopOrganizer : IDisposable
 					preparing.Add(flying);
 					flying.Place(source, 1);
 					flying.Show();
+					MarkTakeoff();
 					flights.Add(FlyInAsync(window, item.FullPath, flying, source, delay));
 					preparing.Remove(flying);
 					departures.Add((source, delay));
@@ -210,7 +221,7 @@ internal sealed class DesktopOrganizer : IDisposable
 					groupDelay += GroupStagger;
 				}
 			}
-			Log.Info($"启动动画：{flights.Count} 个图标飞进分区");
+			int incoming = flights.Count;
 			// 留在桌面上的图标：先在原处放上飞行的图标，再让图标层按自动排列重排，免得图标消失一下
 			var settling = _manager.IconsAtExplorerPlaces();
 			var settlers = new List<(string Key, FlyingIcon Icon, RECT From)>();
@@ -228,6 +239,7 @@ internal sealed class DesktopOrganizer : IDisposable
 				if (moves.TryGetValue(key, out var move))
 				{
 					var to = new RECT(from.Left + move.X, from.Top + move.Y, from.Right + move.X, from.Bottom + move.Y);
+					MarkTakeoff();
 					flights.Add(SettleAsync(key, flying, from, to, departures));
 				}
 				else
@@ -237,6 +249,14 @@ internal sealed class DesktopOrganizer : IDisposable
 				}
 				preparing.Remove(flying);
 			}
+			if (flights.Count > 0)
+			{
+				Log.Info($"启动动画：{incoming} 个图标飞进分区，{flights.Count - incoming} 个散放图标重排，{FlyingIcon.StartupLayer()}");
+			}
+			else
+			{
+				Log.Info("启动动画：没有需要飞行的图标");
+			}
 			// 所有显示器的动画层已就位，图标起落只改变合成树，不再逐个增删取景排除窗口。
 			if (FlyingIcon.SharedLayerActive)
 			{
@@ -245,6 +265,7 @@ internal sealed class DesktopOrganizer : IDisposable
 		}
 		catch (Exception ex)
 		{
+			failed = true;
 			foreach (var flying in preparing)
 			{
 				flying.Close();
@@ -263,11 +284,19 @@ internal sealed class DesktopOrganizer : IDisposable
 		catch (Exception ex)
 		{
 			// 只是动画出错，飞行结束时图标都已显示出来
+			failed = true;
 			Log.Warn("启动动画出错", ex);
 		}
 		finally
 		{
+			bool submitted = trace?.EndFlight() == true;
 			_manager.EndStartupFlight();
+			if (flights.Count > 0 || failed)
+			{
+				string result = failed ? "异常收尾" : "全部落地";
+				string release = FlyingIcon.OpenWindows.Count == 0 ? "动画窗口已释放" : $"仍有 {FlyingIcon.OpenWindows.Count} 个动画窗口";
+				Log.Info($"启动动画：{result}，{release}，飞行期间提交实时取景新帧={(submitted ? "是" : "否")}，当前取景状态={_manager.GlassCapture.StartupStatus()}");
+			}
 		}
 		_manager.RevealHighlights();
 	}

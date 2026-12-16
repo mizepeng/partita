@@ -21,6 +21,13 @@ internal sealed partial class FlyingIcon
 	internal static bool DeferCapture => _failed || LegacyActive;
 	internal static bool SharedLayerActive => _scene != null && !DeferCapture;
 
+	internal static string StartupLayer()
+	{
+		string mode = SharedLayerActive ? "GPU 统一动画层" : LegacyActive ? "兼容分层窗口" : "动画层不可用";
+		int displays = SceneWindows.Count == 0 ? GetSystemMetrics(SM_CMONITORS) : SceneWindows.Count;
+		return $"{mode}，显示器 {displays} 个，动画窗口 {_openWindows.Count} 个（GPU {SceneWindows.Count}，兼容 {_legacy}）";
+	}
+
 	// 先让系统看到稳定的动画层，等待资源管理器图标期间即可启动取景。空批次由 EndStartupFlight 回收。
 	internal static bool PrepareStartup(nint insertAfter)
 	{

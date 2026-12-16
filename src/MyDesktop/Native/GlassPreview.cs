@@ -17,7 +17,7 @@ internal sealed unsafe partial class GlassDevice
 	// 仅用于合成样图与测试，实时来源从不允许回读。
 	public byte[] Readback(GlassFrame frame)
 	{
-		if (_live != null || frame.Ratio != 1)
+		if (_live != null || _displays.Count != 0 || frame.Panels != null || frame.Ratio != 1)
 		{
 			throw new InvalidOperationException("预览只允许原始比例的合成图像");
 		}

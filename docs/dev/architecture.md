@@ -14,6 +14,9 @@
 - `Views/ItemOps` 汇集分区和图标层共用的项目操作（打开、删除、剪贴板、改名、拖放）；单击已选中图标的名称、过了双击时间开始改名见 `Views/ClickToRename`。GDI 画法下鼠标命中 `TextShadow`，通过它的正文判断名称，打码时不触发。桌面分区里打开单个真实文件夹时，若同组恰有一个普通映射标签以它为根目录，`FenceWindow.TryOpenPortalTab` 让目标标签返回映射根目录并清空筛选，再切换标签，密码锁照常生效。单击打开图标分区和桌面分开设置（`AppSettings.FenceSingleClickOpen`、`DesktopSingleClickOpen`），1.7.2 及以前共用的 `SingleClickOpen` 只读不写，读到时两个都取它的值。
 - `Core/TrayIcon`：托盘图标，附带接收托盘回调和系统广播的隐藏窗口。`NIM_ADD` 失败（登录后任务栏还没就绪）时每 3 秒重试、最多 20 次，失败、重试成功、最终放弃都写日志；资源管理器重建任务栏（`TaskbarCreated`）时重新添加。
 - 启动日志：`App.OnStartup` 的第一行记下版本、数据目录、管理员权限、.NET 运行时版本（`Environment.Version`）和带内部版本号的 Windows 版本（UBR 从注册表 `CurrentVersion` 读），排查时不用再让用户自己查。
+	- `GlassStartupTrace` 在启动的第一分钟内只记录首次成功建立的分区取景会话和第一张通过来源、遮挡核验的可用画面。若首帧前发生会话重建，日志标出对应会话序号。文件预览的取景不参与。
+	- `DesktopOrganizer` 记录首个图标起飞时的取景状态、图标与动画窗口数量、实际渲染路径和落地清理。飞行期间只有带新取景画面的分区成功提交到交换链，才记为并行。重绘旧图、仅选源或者授权不计入，不逐帧写日志。
+	- 原有内存日志在启动完成约一分钟后采样。`DriverMemoryBytes` 统计写合并的进程私有内存，不能用它代替专用显存。
 - 图标与角标（`Native/ShellIconLoader`）：两个后台 STA 线程用 IShellItemImageFactory 取图标（扩展名在设置「显示缩略图的扩展名」里的优先取缩略图，默认是图片和视频；其他文件只取类型图标；列表变了清缓存全部重载），再叠资源管理器的角标（`IShellIconOverlay.GetOverlayIndex`）和管理员盾牌，结果按「尺寸 + 修改时间 + 图标位置 + 路径」缓存。
 	- 角标顺序（`Native/IconOverlayHandlers`，设置里的「角标」页，#18）：系统的角标管理器按 `ShellIconOverlayIdentifiers` 的注册表枚举顺序（按键名排序）加载处理程序，但角标位置有限，`GetOverlayInfo` 出错或返回 S_FALSE 的不占位置，所以排第几推不出是否加载；同一个图标按各处理程序报告的优先级（`GetPriority`，全局固定）逐个问 `IsMemberOf`，只显示第一个认领的。`AppSettings.OverlayMode` 默认「跟随系统」，只用系统给出的结果，不创建任何处理程序。「自定义顺序」时「系统角标」和处理程序排成一个列表（`AppSettings.CustomOverlayHandlers`，可拖动排序），本程序在每个加载线程上各建一套勾选的处理程序（`[ThreadStatic]`），按列表顺序取第一个认领的，角标图像用 `SHDefExtractIcon` 按 256 提取。「系统角标」是 Windows 内置的角标（`ShellIconLoader.SystemEntryOverlay`）：设置页里它是三态勾选框，下面固定列出快捷方式箭头（就是 `ShowShortcutArrows`，自定义顺序时那张单独的开关卡片隐藏）、共享（`ShowShareOverlay`）、其他系统角标（`ShowOtherSystemOverlays`）三项，跟着父项整组拖动。共享、快捷方式箭头按项目的 `SFGAO_SHARE`、`SFGAO_LINK` 自己判断；其余内置角标没法事先列全，用系统给出的角标，但系统给的序号分不出来自哪个处理程序，要问系统加载的处理程序有没有认领这个文件，有就跳过（由那个处理程序自己那一项决定），没有就照样显示，并记日志、在设置页这一项下面列出遇到过的（`IconOverlayHandlers.OtherOverlays`）。局限：同一个文件既有认不出来的内置角标、又被处理程序认领，而系统给了后者时，内置角标会漏掉，和资源管理器显示的一样。第一次切到自定义顺序时处理程序按系统的优先级排，「系统角标」在最后：Git 仓库里的快捷方式默认显示 Git 状态而不是箭头，也只有处理程序都不认领的图标才去问系统。设置窗口的「角标」页是单独的控件（`Views/OverlaySettingsPage`），在后台 STA 线程逐个创建处理程序，用 `SHGetIconOverlayIndex` 查它的角标图像有没有分到位置，标出「系统已加载 / 位置已满 / 自己不提供角标 / 无法加载」（`GetStatusAsync`，每个进程只查一次）。取消勾选只是不再问，已载入的扩展要重启程序才卸载；关闭设置窗口时，这次的改动留下了要重启才清掉的东西（这种扩展、关掉硬件加速后显卡驱动占着的内存，`FenceManager.RestartReasons`）就提示现在重启。TortoiseOverlays 的忽略、未版本控制、锁定、只读四种角标有自己的开关（`HKCU\Software\TortoiseOverlays` 的 `Show*Overlay`），关着时 `GetOverlayInfo` 返回 S_FALSE，怎样都不会显示。
 	- 角标及时更新（`Core/ShellChangeWatcher`）：缓存键带修改时间，git 提交、网盘同步完成这类只改状态不改文件的变化不会让缓存失效。角标软件状态变了会调 `SHChangeNotify`，本程序和资源管理器一样用 `SHChangeNotifyRegister` 在隐藏的消息窗口上接收：`SHCNE_UPDATEITEM` 作废该路径、`SHCNE_UPDATEDIR` 作废该目录本身和其下项目的缓存，`SHCNE_UPDATEIMAGE`、`SHCNE_ASSOCCHANGED` 整体清空；首条通知后 500 毫秒合并成一批，由 `FenceManager.OnShellChanged` 让分区和图标层重新请求符合的图标（加载完成前保留旧图标，不重新排版）。加载期间缓存被作废的结果不进缓存、重新加载，免得旧状态晚到把新图标盖回去。
@@ -58,10 +61,12 @@
 	- `FilePreviewWindow.Sizing` 复用解码器的扩展名分类预估窗口尺寸，解析完成后按真实类型和图片像素调整。使用当前屏幕的物理工作区和缩放率。翻页保留外框，手动拉伸后在本次预览内保留用户的尺寸。
 	- 预览前景置顶，原生背景紧贴前景，均不加入分区升降列表。`DesktopHost.PreviewFloor` 记录预览最下层的可见窗口。点击、悬停展开、整体置顶和图标动画都要排在它下面。隐藏、关闭或替换材质时撤销旧登记。
 	- `Models/Appearance` 共用叠色、边框、标题底色和圆角。半透明只叠色，系统亚克力共用 `AcrylicBackdrop`，正文底色单独绘制。
-	- `GlassLive.Choices` 只枚举显示器。`GlassCaptureController` 处理自动选择、手动指定及无边框授权。没有可见玻璃分区时，`PreviewReady` 仅保留本次运行中确认的显示器，等待预览按需创建帧池。托盘或外观中停止、进入隐私模式、锁屏或更换显示器均终止取景。
+	- `GlassCaptureController` 发布本次运行中允许使用的显示器。自动模式跟随分区和预览，手动模式只用勾选的显示器。无分区时 `PreviewReady` 只保留已获准的范围。显示器变化时核对句柄与几何，移除失效项。停止、进入隐私模式或锁屏时撤销全部取景。
+	- `GlassDisplayPlan` 按去除阴影的物理范围和移动方向判断逐屏需求。`GlassDisplaySet` 在同一个渲染线程按需调度，每屏一个 `GlassLive` 负责帧池、遮挡和可见区域。相邻屏幕先预热资源，实际进入并核实排除名单后才启动捕获。
+	- `GlassDevice` 按每屏的有效区域分别绑定纹理绘制，单个跨屏窗口仍只提交一次。没有合格画面的另一侧使用自己的静态或透明背景。屏幕暂不可用时单独降级，系统缺少接口或拒绝访问时等待重选或重新进入。
 	- `FilePreviewWindow.Capture` 在毛玻璃和液态玻璃下同步外观所选的显示器、HDR 及无边框许可。独立会话按 `RequireBorderless` 再次核实无边框设置，未生效时不启动预览取景。收起预览即释放预览帧池，不影响分区。
 	- `GlassOcclusion` 对预览只排除前景、合成层和亚克力底层，保留下方格律窗口。系统按显示器供帧，应用只复制获准的可见交集供 `LiquidGlass.ps` 折射或 `Frosted.ps` 高斯模糊。裁剪在每个采样点生效。
-	- 标题栏提示等临时窗口会改变分区取景排除名单。核验成功后等待新帧时，`GlassOcclusion.CanKeepPresentation` 允许保持已显示的合成结果最多 150 毫秒，不重采样旧纹理。来源、几何、遮挡范围或下层折射关系变化时立即放弃。
+	- 标题栏提示等临时窗口会改变分区取景排除名单。核验成功后等待新帧时，`GlassOcclusion.CanKeepPresentation` 允许保持已显示的合成结果最多 150 毫秒，不重采样旧纹理。跨屏时各侧均需通过核验。来源、几何、遮挡范围或下层折射关系变化时立即放弃。
 	- 未授权、被遮挡或无法验证排除名单时保留系统背景。预览不传静态壁纸。实时毛玻璃沿用 `WallpaperBlur.ScaleFor` 换算模糊半径。修改着色器后用 `Assets/Shaders/Compile-Shaders.ps1` 更新内嵌资源。
 	- `WallpaperBlur.HasLiveWallpaper` 检出动态壁纸时，设置和分区菜单通过 `CanSelect` 禁选毛玻璃，保留已存的选择。分区自己的取景范围不变。
 	- `Core/FilePreview` 继续通过 QuickLook 管道、Peek 多路径命令、Seer 单路径或自定义参数传递选区。`Core/PeekPreview` 只跟踪自己启动的实例，同选区再按关闭，慢启动保留最新请求。

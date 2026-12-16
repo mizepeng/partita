@@ -82,7 +82,9 @@ internal sealed unsafe partial class GlassDevice
 	// 仅接收单区或双区的进程内合成色块。与主程序的预览接口分离，后者仍拒绝一切实时来源。
 	byte[] SyntheticPixels(GlassFrame frame)
 	{
-		if (_live is not { Width: 160 or 320, Height: 120 } || frame.Width != 160 || frame.Height != 120)
+		bool syntheticPanels = frame.Panels is { Length: > 0 } panels && _live == null
+				&& panels.All(p => p.Image.Pixels.Length == 160 * 120 * 4 && _displays.ContainsKey(p.Image));
+		if (!syntheticPanels && _live is not { Width: 160 or 320, Height: 120 } || frame.Width != 160 || frame.Height != 120)
 		{
 			throw new InvalidOperationException();
 		}
@@ -177,7 +179,13 @@ internal sealed unsafe partial class GlassDevice
 			Check(result);
 			Check(((delegate* unmanaged[Stdcall]<nint, nint, nint*, int>)Slot(factory, 6))(factory, visual, &item));
 			using var device = new GlassDevice();
-			using var capture = new Capture(device, new GlassSource(0, false, 0, 0, 160, 120, 0, false), [], item);
+			using var capture = new Capture(device, new GlassSource(0, false, 0, 0, 160, 120, 0, false), [], item, prepareOnly: true);
+			if (capture.Ready || capture.FrameTime != 0 || device._live != null)
+			{
+				throw new InvalidDataException("预热阶段不应有取景帧");
+			}
+			capture.Start();
+			Console.WriteLine("通过 进程内合成画面预热后在同一帧池启动");
 			var sample = new GlassFrame(0, 0, 160, 120, 16, 1, 0.85f, 0, 0, 1, 0, 0, 0, []);
 			var colors = new HashSet<int>();
 			var outside = new HashSet<int>();

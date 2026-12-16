@@ -9,9 +9,47 @@ namespace MyDesktop.Tests;
 
 internal static partial class PreviewTests
 {
+	// 只注入取景状态，不创建系统捕获会话。
+	static void StartupTraceChecks()
+	{
+		var messages = new List<string>();
+		var trace = new GlassStartupTrace(messages.Add);
+		var display = new GlassSource(1, true, 0, 0, 3840, 2160, 0, false);
+		var ready = new GlassCoverage(4, 0, 0, 0);
+		var multi = new GlassStartupTrace(messages.Add);
+		multi.Opened(display);
+		multi.Opened(display with { Handle = display.Handle + 1 });
+		multi.FirstFrame(display, ready);
+		Check(messages.Count == 2 && messages[1].Contains("第 1 个会话"), "多屏首帧按实际显示器匹配会话");
+		messages.Clear();
+		trace.FirstFrame(display, ready);
+		Check(messages.Count == 0 && new GlassRenderer().Startup == null, "仅分区启动记录取景，选源不计作首帧");
+		trace.Opened(display);
+		trace.BeginFlight();
+		trace.FirstFrame(display, new GlassCoverage(4, 4, 0, 0));
+		trace.FirstFrame(display, new GlassCoverage(4, 0, 1, 3));
+		Check(messages.Count == 1 && !trace.EndFlight(), "全遮挡或等待安全帧时不能误报");
+		trace.Opened(display);
+		trace.FirstFrame(display, new GlassCoverage(4, 1, 1, 0));
+		Check(messages.Count == 2 && messages[1].Contains("第 2 个会话") && messages[1].Contains("2/4"), "重建后首张可用画面属于新会话");
+		trace.Presented();
+		trace.BeginFlight();
+		Check(!trace.EndFlight(), "飞入前提交的画面不算并行");
+		trace.BeginFlight();
+		for (int i = 0; i < 120; i++)
+		{
+			trace.FirstFrame(display, ready);
+			trace.Presented();
+		}
+		trace.Opened(display);
+		Check(trace.EndFlight() && messages.Count == 2, "飞行期间有新帧，连续帧和再次取景不重复写日志");
+	}
+
 	// 此测试只在预览测试的非输入桌面运行。枚举候选句柄，不启动显示器捕获或真实接管。
 	static async Task FlightLayerTest(string report)
 	{
+		StartupTraceChecks();
+		DisplayFeedChecks();
 		var image = BitmapSource.Create(32, 32, 96, 96, PixelFormats.Pbgra32, null, Enumerable.Repeat((byte)180, 32 * 32 * 4).ToArray(), 128);
 		image.Freeze();
 		Check(FlyingIcon.OpenWindows.Count == 0, "飞入测试前没有遗留窗口");

@@ -19,16 +19,7 @@ internal sealed unsafe partial class GlassDevice
 		var screen = new GlassSource(90, true, -320, -30, 320, 120, 0, false);
 		Require((screen with { Hdr = true, Borderless = true }).ForLookup() == screen && (screen with { Handle = 91 }).ForLookup() != screen,
 				"取景范围复核忽略会话选项，仍识别来源变化");
-		var adjacent = screen with { Left = 0, Handle = 92 };
-		var animated = screen with { Monitor = false, Process = 100, Handle = 93 };
-		GlassSource[] choices = [animated, adjacent, screen];
-		RECT[] zones = [new(-130, -10, 30, 80), new(120, 0, 160, 60)];
-		Require(GlassSource.BestSource(choices, zones, true) == screen && GlassSource.BestSource([adjacent, screen], zones, true) == screen,
-				"静态或动态壁纸均自动选择覆盖玻璃面积最大的显示器，支持副屏负坐标");
-		Require(GlassSource.BestSource(choices, [], true) == null && GlassSource.BestSource(choices, [new RECT(320, 0, 410, 60)], true) == null
-				&& GlassSource.BestSource([animated], zones, true) == null, "没有可见分区或相交显示器时不启动取景，不能误选壁纸窗口");
-		Require(GlassSource.BestSource(choices, zones, false) == animated && GlassSource.BestSource([screen], zones, false) == null,
-				"手动壁纸来源不扩大到显示器");
+		VerifyDisplays(Require);
 		var a = new GlassFrame(-320, -30, 160, 120, 14, 1, 1, 2, 0.05f, 1, 0, 0, 0, []) { Fence = 1, Margin = 12 };
 		var b = a with { Left = -160, Fence = 2 };
 		var view = new GlassOcclusion();

@@ -7,37 +7,12 @@ namespace MyDesktop.Native;
 /// </summary>
 internal sealed record GlassSource(nint Handle, bool Monitor, int Left, int Top, int Width, int Height, uint Process, bool Hdr)
 {
+	public RECT Bounds => new(Left, Top, Left + Width, Top + Height);
 	public bool Borderless { get; init; }
 	public bool RequireBorderless { get; init; }
 	public bool AllowsSession(bool applied) => !RequireBorderless || Borderless && applied;
 	public GlassSource ForLookup() => this with { Hdr = false, Borderless = false, RequireBorderless = false };
 
-	public static GlassSource? BestSource(IEnumerable<GlassSource> choices, IEnumerable<RECT> zones, bool monitor)
-	{
-		GlassSource? best = null;
-		long largest = 0;
-		var bounds = zones as RECT[] ?? zones.ToArray();
-		foreach (var source in choices)
-		{
-			if (source.Monitor != monitor)
-			{
-				continue;
-			}
-			long area = 0;
-			foreach (var r in bounds)
-			{
-				int width = Math.Min(source.Left + source.Width, r.Right) - Math.Max(source.Left, r.Left);
-				int height = Math.Min(source.Top + source.Height, r.Bottom) - Math.Max(source.Top, r.Top);
-				area += (long)Math.Max(0, width) * Math.Max(0, height);
-			}
-			if (area > largest)
-			{
-				best = source;
-				largest = area;
-			}
-		}
-		return best;
-	}
 }
 
 internal enum GlassCaptureStage
@@ -47,6 +22,8 @@ internal enum GlassCaptureStage
 
 internal sealed unsafe partial class GlassDevice
 {
+	// 每个显示器独占工作纹理。只有当前绘制批次才绑定到着色器，不能把上一屏的视图留给下一屏。
+	readonly Dictionary<GlassImage, (nint View, bool Hdr)> _displays = new(ReferenceEqualityComparer.Instance);
 	GlassImage? _live;
 	nint _liveView;
 	bool _liveHdr;
@@ -203,7 +180,7 @@ internal sealed unsafe partial class GlassDevice
 			}
 		}
 
-		public Capture(GlassDevice owner, GlassSource source, nint[] excluded, nint suppliedItem = 0)
+		public Capture(GlassDevice owner, GlassSource source, nint[] excluded, nint suppliedItem = 0, bool prepareOnly = false)
 		{
 			_owner = owner;
 			Source = source;
@@ -273,7 +250,10 @@ internal sealed unsafe partial class GlassDevice
 					// 不能隔离本会话时不启动屏幕捕获，也不修改窗口的全局录屏属性。
 					stage = GlassCaptureStage.Exclusion;
 					_display = Query(session, new("bb91f61b-218a-587d-8580-2701a74c0525"));
-					SetExclusions(excluded);
+					if (!prepareOnly)
+					{
+						SetExclusions(excluded);
+					}
 				}
 				stage = GlassCaptureStage.Texture;
 				var desc = new TextureDesc { Width = source.Width, Height = source.Height, Format = _format, Mips = 1, Layers = 1, Samples = 1, Bind = BindShaderResource };
@@ -281,8 +261,11 @@ internal sealed unsafe partial class GlassDevice
 				Check(((delegate* unmanaged[Stdcall]<nint, TextureDesc*, void*, nint*, int>)Slot(owner._device, 5))(owner._device, &desc, null, &texture));
 				_texture = texture;
 				_view = owner.CreateView(texture, 7);
-				stage = GlassCaptureStage.Start;
-				Check(((delegate* unmanaged[Stdcall]<nint, int>)Slot(session, 6))(session));
+				if (!prepareOnly)
+				{
+					stage = GlassCaptureStage.Start;
+					Start();
+				}
 			}
 			catch (Exception ex)
 			{
@@ -301,6 +284,16 @@ internal sealed unsafe partial class GlassDevice
 				Release(ref poolFactory);
 				Release(ref interop);
 			}
+		}
+
+		// 预热只准备帧池、会话和工作纹理。实际进入后核实排除名单，才允许系统开始供帧。
+		public void Start()
+		{
+			if (Source.Monitor && _excluded.Length == 0)
+			{
+				throw new InvalidOperationException("未核实取景窗口排除名单");
+			}
+			Check(((delegate* unmanaged[Stdcall]<nint, int>)Slot(_session, 6))(_session));
 		}
 
 		bool CheckSize(nint obj, int slot)
@@ -378,7 +371,7 @@ internal sealed unsafe partial class GlassDevice
 				_excluded = windows.ToArray();
 				FrameTime = 0;
 				Ready = false;
-				_owner.UseLive(null, 0, false);
+				_owner._displays.Remove(Image);
 			}
 			finally
 			{
@@ -462,7 +455,14 @@ internal sealed unsafe partial class GlassDevice
 					CopyFrame(texture, visible);
 					FrameTime = timestamp;
 					Ready = changed = true;
-					_owner.UseLive(Image, _view, Source.Hdr, Source.Monitor);
+					if (Source.Monitor)
+					{
+						_owner._displays[Image] = (_view, Source.Hdr);
+					}
+					else
+					{
+						_owner.UseLive(Image, _view, Source.Hdr);
+					}
 				}
 				finally
 				{
@@ -478,7 +478,11 @@ internal sealed unsafe partial class GlassDevice
 
 		public void Dispose()
 		{
-			_owner.UseLive(null, 0, false);
+			_owner._displays.Remove(Image);
+			if (ReferenceEquals(_owner._live, Image))
+			{
+				_owner.UseLive(null, 0, false);
+			}
 			bool releaseTexture = _texture != 0;
 			Release(ref _display);
 			Close(ref _session);

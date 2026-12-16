@@ -1,6 +1,7 @@
 using System.Windows.Threading;
 using MyDesktop.Core;
 using MyDesktop.Native;
+using MyDesktop.Views;
 
 namespace MyDesktop.Services;
 
@@ -20,6 +21,42 @@ internal sealed class GlassCaptureController
 		_manager = manager;
 		_renderer = manager.Glass;
 		_delay.Tick += (_, _) => Refresh();
+	}
+
+	// 供启动日志使用。等待授权、已选源和真正取得可用画面是不同阶段。
+	internal string StartupStatus()
+	{
+		if (!_manager.Settings.HardwareAcceleration)
+		{
+			return "硬件加速关闭";
+		}
+		if (_manager.Settings.PrivacyMode)
+		{
+			return "隐私模式暂停";
+		}
+		if (_renderer.Pending)
+		{
+			return "等待系统授权";
+		}
+		if (FlyingIcon.DeferCapture && (_manager.Settings.GlassAutoCapture || _renderer.Source != null))
+		{
+			return "动画降级，延后取景";
+		}
+		return _renderer.Status switch
+		{
+			GlassFeedStatus.Off when !_manager.Settings.GlassAutoCapture => "已关闭",
+			GlassFeedStatus.Off when !_started => "尚未启动",
+			GlassFeedStatus.Off => _delay.IsEnabled ? "等待自动取景" : "未连接",
+			GlassFeedStatus.Starting => "已选源，等待可用画面",
+			GlassFeedStatus.Running => "运行中",
+			GlassFeedStatus.Partial => "部分分区运行中",
+			GlassFeedStatus.Occluded => "全部遮挡",
+			GlassFeedStatus.Checking => "核验遮挡中",
+			GlassFeedStatus.Unavailable => "不可用",
+			GlassFeedStatus.Stopped => "已停止",
+			GlassFeedStatus.Paused => "已暂停",
+			GlassFeedStatus.PreviewReady => "仅预览待命",
+		};
 	}
 
 	public void Start()
@@ -55,28 +92,61 @@ internal sealed class GlassCaptureController
 			&& (_manager.Windows.Any(w => w.IsVisible && w.UsesGlass && !w.IsLockedAway) || allowPreview && _manager.Settings.UsesPreviewCapture())
 			&& !_manager.Windows.Any(w => w.IsVisible && w.UsesGlass && w.IsLockedAway) && SessionState.Query().IsActiveAndUnlocked;
 
-	// 已有来源仍覆盖分区时不随悬停、展开或临时的面积变化反复切屏。
-	public void Refresh()
+	// 只发布允许使用的范围。拖动时渲染线程直接根据窗口位置调度，不等待定时器或跨线程重新选屏。
+	public void Refresh() => Refresh(false);
+
+	public void RequestPreview()
+	{
+		if (_renderer.Source == null && _renderer.Status != GlassFeedStatus.Unavailable)
+		{
+			Refresh(true);
+		}
+	}
+
+	void Refresh(bool preview)
 	{
 		_delay.Stop();
-		if (!_started || !_manager.Settings.GlassAutoCapture || _renderer.Pending || _renderer.CaptureFailure is { Stage: not GlassCaptureStage.Source })
+		if (!_started || !_manager.Settings.GlassAutoCapture || _renderer.Pending)
 		{
 			return;
 		}
-		var areas = _renderer.VisibleAreas();
-		if (areas.Length == 0 || _renderer.Source is { } current && GlassLive.ScreenFor([current], areas) != null)
+		var current = _renderer.Sources;
+		if ((!preview && current.Length == 0 && _renderer.VisibleAreas().Length == 0) || !CanConnect(preview || current.Length > 0))
 		{
 			return;
 		}
-		if (!CanConnect())
+		var displays = GlassLive.Choices().ToArray();
+		if (current.Length == displays.Length && current.All(s => displays.Contains(s.ForLookup())))
 		{
 			return;
 		}
-		var display = GlassLive.ScreenFor(GlassLive.Choices(), areas);
-		if (display != null)
+		if (displays.Length == 0)
 		{
-			Connect(display, true);
+			_renderer.Stop();
+			return;
 		}
+		Connect(displays, true);
+	}
+
+	public void DisplaysChanged()
+	{
+		_renderer.EndConsent();
+		if (!_started)
+		{
+			return;
+		}
+		var current = _renderer.Sources;
+		if (current.Length > 0)
+		{
+			var choices = GlassLive.Choices();
+			var valid = current.Where(s => choices.Contains(s.ForLookup())).ToArray();
+			if (valid.Length != current.Length)
+			{
+				_renderer.SelectDisplays(valid, allowPreview: _manager.Settings.UsesPreviewCapture());
+				_manager.Preview.SyncCapture();
+			}
+		}
+		Schedule();
 	}
 
 	// 主动停止要跨重启保留。锁屏、断开连接、隐私和系统暂停只停止会话，不修改偏好。
@@ -95,22 +165,29 @@ internal sealed class GlassCaptureController
 		}
 	}
 
-	public bool SelectManual(GlassSource source)
+	public bool SelectManual(GlassSource[] sources)
 	{
-		if (!Valid(source, true))
+		if (!Valid(sources))
 		{
 			return false;
 		}
-		// 手动指定的显示器只用于本次运行。来源失效或重启后不改用其他显示器。
+		// 手动范围只用于本次运行。某台显示器失效时不替换为另一台。
 		SetAutomatic(false);
-		Connect(source, false);
+		Connect(sources, false);
 		return true;
 	}
 
-	bool Valid(GlassSource source, bool allowPreview) => source.Monitor && CanConnect(allowPreview)
-			&& GlassLive.Choices().Contains(source.ForLookup());
+	bool Valid(GlassSource[] sources)
+	{
+		if (sources.Length == 0 || !CanConnect(true) || sources.DistinctBy(s => s.Handle).Count() != sources.Length)
+		{
+			return false;
+		}
+		var displays = GlassLive.Choices();
+		return sources.All(s => s.Monitor && displays.Contains(s.ForLookup()));
+	}
 
-	async void Connect(GlassSource source, bool automatic)
+	async void Connect(GlassSource[] sources, bool automatic)
 	{
 		int version = _renderer.BeginConsent();
 		bool borderless = _borderless == true;
@@ -148,11 +225,12 @@ internal sealed class GlassCaptureController
 		{
 			return;
 		}
-		if (!Valid(source, !automatic) || automatic && (!_manager.Settings.GlassAutoCapture || GlassLive.ScreenFor([source], _renderer.VisibleAreas()) == null))
+		if (automatic != _manager.Settings.GlassAutoCapture || !Valid(sources))
 		{
 			_renderer.EndConsent(version);
 			return;
 		}
-		_renderer.Select(source with { Borderless = borderless }, version, allowPreview: !automatic && _manager.Settings.UsesPreviewCapture());
+		_renderer.SelectDisplays(sources.Select(s => s with { Borderless = borderless }).ToArray(), version,
+				allowPreview: _manager.Settings.UsesPreviewCapture());
 	}
 }

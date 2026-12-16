@@ -1344,18 +1344,18 @@ internal partial class SettingsWindow : Window
 		bool pending = _manager.Glass.Pending;
 		bool connected = pending || _manager.Glass.Source != null;
 		bool previewOnly = preview && _manager.Glass.VisibleAreas().Length == 0;
-		bool enabled = connected || Settings.GlassAutoCapture && !previewOnly;
+		bool enabled = connected || Settings.GlassAutoCapture;
 		GlassStatusCard.Visibility = connected || preview || available
 				? Visibility.Visible : Visibility.Collapsed;
 		GlassStopButton.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
 		GlassConnectButton.Visibility = enabled && _manager.Glass.CaptureFailure == null ? Visibility.Collapsed : Visibility.Visible;
 		GlassConnectButton.IsEnabled = Settings.HardwareAcceleration && !_manager.GlassSuppressed;
-		GlassConnectButton.Content = previewOnly ? L.GlassChooseSource : L.GlassConnect;
+		GlassConnectButton.Content = L.GlassConnect;
 		GlassFeedText.Text = _manager.GlassSuppressed ? L.GlassSystemOff
 				: pending ? L.GlassConsentPending
 				: _manager.Glass.CaptureFailure is { } failure ? L.GlassProblem(failure)
 				: preview && !connected && status == GlassFeedStatus.Unavailable ? L.GlassPreviewUnavailable
-				: previewOnly && !connected ? L.GlassPreviewSource
+				: previewOnly && !connected && Settings.GlassAutoCapture ? L.GlassPreviewSource
 				: L.GlassCaptureStatus(_manager.Glass, Settings.GlassAutoCapture);
 		if (preview && !pending && _manager.Glass.Source is { } source && (!source.Monitor || !source.Borderless))
 		{
@@ -1365,11 +1365,6 @@ internal partial class SettingsWindow : Window
 
 	void ConnectGlass(object sender, RoutedEventArgs e)
 	{
-		if (Settings.UsesPreviewCapture() && _manager.Glass.VisibleAreas().Length == 0)
-		{
-			GlassStudio.Open(_manager, null, this, true);
-			return;
-		}
 		_manager.GlassCapture.SetAutomatic(true);
 		UpdateGlassStatus();
 	}
