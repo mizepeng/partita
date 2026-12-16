@@ -5,11 +5,11 @@ using System.Runtime.InteropServices;
 using MyDesktop.Native;
 using static MyDesktop.Native.NativeMethods;
 
-sealed class Scenarios(Type host)
+sealed partial class Scenarios(Type host)
 {
 	const BindingFlags Static = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
 	const uint Transient = 0x080000A0;
-	readonly Type diagnostics = host.Assembly.GetType("MyDesktop.Core.DesktopDiagnostics", true)!;
+	Type diagnostics => host.Assembly.GetType("MyDesktop.Core.DesktopDiagnostics", true)!;
 	readonly int width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
 	readonly int height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
 	nint worker, view, list;
@@ -45,6 +45,17 @@ sealed class Scenarios(Type host)
 
 	nint Window(nint hwnd, uint message, nint wParam, nint lParam)
 	{
+		if (message == WM_APP + 42)
+		{
+			peerDrained?.Set();
+			return 0;
+		}
+		if (message == WM_COMMAND && (int)wParam is 0x701A or 0x701B or 0x7020)
+		{
+			received.Add((hwnd, (int)wParam));
+			peerCommand?.Set();
+			return 0;
+		}
 		if (hwnd == view && message == 15)
 		{
 			paints++;
@@ -241,12 +252,10 @@ sealed class Scenarios(Type host)
 		UpdateWindow(view);
 	}
 
-	public int Run(bool win10)
+	void Register()
 	{
-		// 禁用自动屏幕采样，避免访问私有桌面之外的像素。
-		Array.Fill((int[])diagnostics.GetField("ProbeDelays", Static)!.GetValue(null)!, 120000);
 		callback = Window;
-		foreach (string name in new[] { "Progman", "WorkerW", "SHELLDLL_DefView", "SysListView32", "CtrlNotifySink", "Chrome_WidgetWin_1", "Qt5QWindowIcon" })
+		foreach (string name in new[] { "Shell_TrayWnd", "Progman", "WorkerW", "SHELLDLL_DefView", "SysListView32", "CtrlNotifySink", "Chrome_WidgetWin_1", "Qt5QWindowIcon" })
 		{
 			var wc = new WNDCLASS { lpszClassName = name, hInstance = GetModuleHandle(null), lpfnWndProc = callback, hbrBackground = CreateSolidBrush(0xAA5500) };
 			if (RegisterClass(ref wc) == 0)
@@ -254,6 +263,15 @@ sealed class Scenarios(Type host)
 				throw new Win32Exception(Marshal.GetLastWin32Error(), name);
 			}
 		}
+	}
+
+	public int Run(bool win10, string desktop)
+	{
+		// 禁用自动屏幕采样，避免访问私有桌面之外的像素。
+		Array.Fill((int[])diagnostics.GetField("ProbeDelays", Static)!.GetValue(null)!, 120000);
+		Register();
+		CheckShell(desktop, win10);
+		Create("Shell_TrayWnd");
 		nint progman = Create("Progman");
 		nint lower = Create("WorkerW", exStyle: Transient);
 		worker = Create("WorkerW");

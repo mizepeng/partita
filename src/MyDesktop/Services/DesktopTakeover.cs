@@ -352,18 +352,13 @@ internal sealed class DesktopTakeover : IDisposable
 			return;
 		}
 		Items.CheckFolders();
-		var desktop = DesktopHost.FindDesktopWindow();
-		if (desktop != IntPtr.Zero)
+		if (DesktopHost.FindProgman(out uint process) != IntPtr.Zero && process != _explorerProcess)
 		{
-			GetWindowThreadProcessId(desktop, out uint process);
-			if (process != _explorerProcess)
-			{
-				// 资源管理器重启后重新读到的是全量，不算新文件，图标位置也不和重启前比
-				_seenKeys = null;
-				_lastSnapshot = null;
-				HookExplorer();
-				Items.RefreshSoon();
-			}
+			// 资源管理器重启后重新读到的是全量，不算新文件，图标位置也不和重启前比
+			_seenKeys = null;
+			_lastSnapshot = null;
+			HookExplorer();
+			Items.RefreshSoon();
 		}
 		if (!_active)
 		{
@@ -645,12 +640,11 @@ internal sealed class DesktopTakeover : IDisposable
 	void HookExplorer()
 	{
 		UnhookExplorer();
-		var desktop = DesktopHost.FindDesktopWindow();
-		if (desktop == IntPtr.Zero)
+		// 只挂已核实的 Explorer 进程。桌面刚好销毁时传入 PID 0 会变成全局监视。
+		if (DesktopHost.FindProgman(out _explorerProcess) == IntPtr.Zero)
 		{
 			return;
 		}
-		GetWindowThreadProcessId(desktop, out _explorerProcess);
 		_objectHook = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, IntPtr.Zero, _objectCallback, _explorerProcess, 0, WINEVENT_OUTOFCONTEXT);
 		_focusHook = SetWinEventHook(EVENT_OBJECT_FOCUS, EVENT_OBJECT_FOCUS, IntPtr.Zero, _objectCallback, _explorerProcess, 0, WINEVENT_OUTOFCONTEXT);
 		_menuEndHook = SetWinEventHook(EVENT_SYSTEM_MENUPOPUPEND, EVENT_SYSTEM_MENUPOPUPEND, IntPtr.Zero, _menuEndCallback, _explorerProcess, 0,

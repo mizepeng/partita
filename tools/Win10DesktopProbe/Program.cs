@@ -68,6 +68,10 @@ static class Program
 		using var deadline = new Timer(_ => Environment.Exit(3), null, 50000, Timeout.Infinite);
 		VerifyDesktop(name);
 		Task.Run(() => VerifyDesktop(name)).GetAwaiter().GetResult();
+		if (path == "peer")
+		{
+			return new Scenarios(typeof(Program)).RunPeer(name, version);
+		}
 		using var output = new StreamWriter(Report(name), false, Encoding.UTF8) { AutoFlush = true };
 		Console.SetOut(output);
 		try
@@ -93,7 +97,7 @@ static class Program
 				throw new InvalidOperationException("未进入指定系统分支");
 			}
 			Console.WriteLine($"Win{version} emulatedVersion={emulate}, private desktop, MVID={assembly.ManifestModule.ModuleVersionId}");
-			return new Scenarios(host).Run(win10);
+			return new Scenarios(host).Run(win10, name);
 		}
 		catch (Exception ex)
 		{
@@ -114,6 +118,58 @@ static class Program
 		}
 	}
 
+	static ProcessInfo StartChild(string path, string name, string version)
+	{
+		var startup = new StartupInfo { Size = Marshal.SizeOf<StartupInfo>(), Desktop = name };
+		string exe = Environment.ProcessPath!;
+		var cmd = new StringBuilder($"\"{exe}\"");
+		if (Path.GetFileName(exe).Equals("dotnet.exe", StringComparison.OrdinalIgnoreCase))
+		{
+			cmd.Append($" \"{typeof(Program).Assembly.Location}\"");
+		}
+		cmd.Append($" \"{path}\" {name} {version}");
+		if (!CreateProcess(exe, cmd, 0, 0, false, 0x08000000, 0, null, ref startup, out var child))
+		{
+			throw new Win32Exception();
+		}
+		return child;
+	}
+
+	internal static void WithPeer(string name, string mode, Action<uint, EventWaitHandle, Action<nint>> test)
+	{
+		using var ready = new EventWaitHandle(false, EventResetMode.ManualReset, name + "-ready");
+		using var finish = new EventWaitHandle(false, EventResetMode.ManualReset, name + "-finish");
+		using var command = new EventWaitHandle(false, EventResetMode.ManualReset, name + "-command");
+		using var drained = new EventWaitHandle(false, EventResetMode.AutoReset, name + "-drained");
+		var peer = StartChild("peer", name, mode);
+		try
+		{
+			if (!ready.WaitOne(4000))
+			{
+				throw new TimeoutException("私有桌面辅助进程未就绪");
+			}
+			// 用同一消息队列内的标记确认前面的命令已处理，避免固定等待造成误判。
+			test(peer.Pid, command, hwnd =>
+			{
+				if (GetWindowThreadProcessId(hwnd, out uint owner) == 0 || owner != peer.Pid || !PostMessage(hwnd, WM_APP + 42, 0, 0) || !drained.WaitOne(3000))
+				{
+					throw new TimeoutException("未收到私有桌面辅助进程的队列回执");
+				}
+			});
+		}
+		finally
+		{
+			finish.Set();
+			bool exited = WaitForSingleObject(peer.Process, 5000) == 0 && GetExitCodeProcess(peer.Process, out int code) && code == 0;
+			CloseHandle(peer.Thread);
+			CloseHandle(peer.Process);
+			if (!exited)
+			{
+				throw new InvalidOperationException("私有桌面辅助进程未正常退出");
+			}
+		}
+	}
+
 	static int Run(string path, string version)
 	{
 		string name = "Partita42-" + Guid.NewGuid().ToString("N");
@@ -125,18 +181,7 @@ static class Program
 		ProcessInfo child = default;
 		try
 		{
-			var startup = new StartupInfo { Size = Marshal.SizeOf<StartupInfo>(), Desktop = name };
-			string exe = Environment.ProcessPath!;
-			var cmd = new StringBuilder($"\"{exe}\"");
-			if (Path.GetFileName(exe).Equals("dotnet.exe", StringComparison.OrdinalIgnoreCase))
-			{
-				cmd.Append($" \"{typeof(Program).Assembly.Location}\"");
-			}
-			cmd.Append($" \"{path}\" {name} {version}");
-			if (!CreateProcess(exe, cmd, 0, 0, false, 0x08000000, 0, null, ref startup, out child))
-			{
-				throw new Win32Exception();
-			}
+			child = StartChild(path, name, version);
 			if (WaitForSingleObject(child.Process, 60000) != 0 || !GetExitCodeProcess(child.Process, out int status))
 			{
 				throw new TimeoutException("隔离测试进程未按期完成");

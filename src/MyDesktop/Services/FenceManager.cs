@@ -4329,10 +4329,20 @@ internal sealed partial class FenceManager
 		return null;
 	}
 
+	// 任务栏重建后 1.5 秒和常规 5 秒看门狗共用。Progman 迟到时补装，已有同一进程的钩子时不重装。
+	static bool CheckDesktop()
+	{
+		if (DesktopHost.IsWindows10)
+		{
+			DesktopDiagnostics.UpdateExplorerHook(retryFailed: false);
+		}
+		return DesktopHost.FindDesktopWindow() != IntPtr.Zero;
+	}
+
 	void Watchdog()
 	{
 		GlassCapture.Refresh();
-		if (DesktopHost.FindDesktopWindow() == IntPtr.Zero)
+		if (!CheckDesktop())
 		{
 			return;
 		}
