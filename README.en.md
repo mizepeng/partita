@@ -86,21 +86,9 @@ The installer also takes care of the following, with nothing else to do:
 - Start with Windows (you can untick this during setup, and turn it on or off later from the tray menu)
 ### 2.2 Uninstall
 In "Settings → Apps → Installed apps", find "Partita" (called 「格律」 on Chinese Windows) and click "Uninstall". The desktop goes back to how it was. You will be asked whether to also delete your zone settings and backups; they are kept by default, so you can pick up where you left off after reinstalling.
-## 3. Supporter edition
-If you like Partita, you can buy the supporter edition in Microsoft Store to help the author keep it going.
-
-<a href="https://apps.microsoft.com/detail/9NLXHNBQH3W9"><img src="site/assets/img/ms-store-badge-en-us.svg" alt="Get it from Microsoft" height="48"></a>
-
-- The same app as the free edition, with exactly the same features
-- Installed and updated automatically by Microsoft Store; on a new PC, sign in with the same Microsoft account to get it back
-- Signed by the Store, so "Windows protected your PC" doesn't appear when you install it
-- A special thank-you effect on the About page
-- Windows 11 only
-
-If the free edition is already installed, the supporter edition asks you to uninstall it first when you open it. Both editions share the same zones and settings: when the uninstaller asks at the end whether to delete them, choose "Keep", and the supporter edition picks them up as they are.
-## 4. Feedback and suggestions
+## 3. Feedback and suggestions
 Problems and ideas are welcome in [Issues](https://github.com/mizepeng/partita/issues/new/choose) (writing in English is fine). When reporting a problem, attach `app.log` from the data folder (Settings → About → Settings and log folder); it makes the cause much easier to find.
 
 The source code is public only so that it can be read. **This is not an open-source project and code contributions (pull requests) are not accepted**: pull requests will be closed without being merged. Please share good ideas through an issue; if adopted, the author implements them. The code is copyrighted by the author and may not be copied, modified or redistributed without permission.
-## 5. Credits
+## 4. Credits
 Thanks to everyone who reported problems, patiently helped track them down, or suggested good ideas. The list is in [THANKS.md](docs/THANKS.md) (in Chinese), and in the app under Settings → Credits.

@@ -827,6 +827,12 @@ kbd {
 	align-items: stretch;
 }
 
+/* 只有一张下载卡片时居中 */
+.editions-single {
+	grid-template-columns: minmax(0, 640px);
+	justify-content: center;
+}
+
 .edition {
 	position: relative;
 	display: flex;
@@ -963,24 +969,6 @@ kbd {
 .release-info .sha {
 	font-family: var(--mono);
 	font-size: 12px;
-}
-
-/* 微软商店官方徽章（Get it from Microsoft），图片自托管在 assets/img */
-.store-badge {
-	display: inline-block;
-	border-radius: 8px;
-	transition: transform 0.2s, filter 0.2s;
-}
-
-.store-badge img {
-	display: block;
-	height: 56px;
-	width: auto;
-}
-
-.store-badge:hover {
-	transform: translateY(-1px);
-	filter: brightness(1.15);
 }
 
 /* 赞助版卡片：流动的彩虹描边、扫光和闪烁的星点 */
@@ -1131,57 +1119,6 @@ kbd {
 		opacity: 1;
 		scale: 1.2;
 	}
-}
-
-/* 两个版本对比表 */
-.compare {
-	width: 100%;
-	margin-top: 40px;
-	border-collapse: separate;
-	border-spacing: 0;
-	border: 1px solid var(--border);
-	border-radius: var(--radius);
-	overflow: hidden;
-	font-size: 15px;
-	table-layout: fixed;
-}
-
-.compare th,
-.compare td {
-	padding: 14px 20px;
-	text-align: left;
-	border-bottom: 1px solid var(--border);
-}
-
-.compare tr:last-child th,
-.compare tr:last-child td {
-	border-bottom: none;
-}
-
-.compare thead th {
-	background: var(--surface-2);
-	font-weight: 600;
-}
-
-.compare tbody th {
-	font-weight: 500;
-	color: var(--text-2);
-}
-
-.compare th:first-child {
-	width: 24%;
-}
-
-.compare th:not(:first-child) {
-	width: 38%;
-}
-
-.compare td {
-	color: var(--text);
-}
-
-.compare-wrap {
-	overflow-x: auto;
 }
 
 /* 安装步骤 */
@@ -1842,11 +1779,6 @@ html:not(.js) .faq[open] summary::after {
 
 	.latest {
 		padding: 24px 20px;
-	}
-
-	.compare th,
-	.compare td {
-		padding: 12px 14px;
 	}
 }
 
