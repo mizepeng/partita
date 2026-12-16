@@ -317,6 +317,9 @@ internal static class NativeMethods
 	public static extern IntPtr GetDesktopWindow();
 
 	[DllImport("user32.dll")]
+	public static extern IntPtr GetShellWindow();
+
+	[DllImport("user32.dll")]
 	public static extern bool AllowSetForegroundWindow(int processId);
 
 	[DllImport("user32.dll", SetLastError = true)]

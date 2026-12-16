@@ -328,16 +328,19 @@ internal static class DesktopDiagnostics
 	}
 
 	/// <summary>
-	/// 在界面线程上给当前资源管理器进程装 WorkerW 事件钩子。任务栏重建时立即核对，桌面尚未就绪时由 CheckLayout 补装。
+	/// 在界面线程上给当前资源管理器进程装 WorkerW 事件钩子。任务栏重建时立即核对，桌面尚未就绪时由看门狗补装。
 	/// </summary>
-	internal static void HookExplorer()
+	internal static void HookExplorer() => UpdateExplorerHook(retryFailed: true);
+
+	// 看门狗只处理进程变化。同一进程挂钩失败，仍由原来的布局检查或任务栏重建重试。
+	internal static void UpdateExplorerHook(bool retryFailed)
 	{
 		if (_stopped)
 		{
 			return;
 		}
-		var progman = FindWindowEx(IntPtr.Zero, IntPtr.Zero, "Progman", null);
-		if (progman == IntPtr.Zero || GetWindowThreadProcessId(progman, out uint explorer) == 0 || (explorer == _hookedExplorer && _workerHook != IntPtr.Zero))
+		DesktopHost.FindProgman(out uint explorer);
+		if (explorer == _hookedExplorer && (!retryFailed || explorer == 0 || _workerHook != IntPtr.Zero))
 		{
 			return;
 		}
@@ -349,6 +352,12 @@ internal static class DesktopDiagnostics
 		Interlocked.Increment(ref _watchGeneration);
 		_specialWorkers.Clear();
 		_hookedExplorer = explorer;
+		// 任务栏重建有时早于 Progman。移除旧进程的监视，不能把 0 当作目标进程传给系统。
+		if (explorer == 0)
+		{
+			_workerHook = IntPtr.Zero;
+			return;
+		}
 		_workerHook = SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, IntPtr.Zero, WorkerEventCallback, explorer, 0, WINEVENT_OUTOFCONTEXT);
 		if (_workerHook == IntPtr.Zero)
 		{
@@ -802,8 +811,7 @@ internal static class DesktopDiagnostics
 		{
 			var layout = ReadLayout();
 			// 资源管理器重启或上次挂钩失败时，在界面线程上重装 WorkerW 事件钩子
-			var progman = FindWindowEx(IntPtr.Zero, IntPtr.Zero, "Progman", null);
-			if (GetWindowThreadProcessId(progman, out uint explorer) != 0 && (explorer != _hookedExplorer || _workerHook == IntPtr.Zero))
+			if (DesktopHost.FindProgman(out uint explorer) != IntPtr.Zero && (explorer != _hookedExplorer || _workerHook == IntPtr.Zero))
 			{
 				_dispatcher?.BeginInvoke(HookExplorer);
 			}
@@ -843,8 +851,8 @@ internal static class DesktopDiagnostics
 	/// </summary>
 	static Layout ReadLayout()
 	{
-		var progman = FindWindowEx(IntPtr.Zero, IntPtr.Zero, "Progman", null);
-		if (progman == IntPtr.Zero || GetWindowThreadProcessId(progman, out uint explorer) == 0)
+		var progman = DesktopHost.FindProgman(out uint explorer);
+		if (progman == IntPtr.Zero)
 		{
 			return new Layout(LayoutKind.Unknown, IntPtr.Zero, IntPtr.Zero);
 		}
