@@ -141,6 +141,12 @@ public sealed record GlassStyle
 	[GlassRange(0, 100, 5)]
 	public int Landing { get; init; } = 75;
 	[GlassRange(0, 100, 5)]
+	public int FlightLight { get; init; } = 70;
+	[GlassRange(0, 100, 5)]
+	public int ImpactShape { get; init; } = 60;
+	[GlassRange(0, 100, 5)]
+	public int VelocityResponse { get; init; } = 75;
+	[GlassRange(0, 100, 5)]
 	public int Fusion { get; init; } = 80;
 	[GlassRange(0, 100, 5)]
 	public int Tab { get; init; } = 80;

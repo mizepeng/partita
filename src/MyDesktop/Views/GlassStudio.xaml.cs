@@ -37,6 +37,7 @@ internal partial class GlassStudio : Window
 	bool _loading = true;
 	bool _busy, _closed, _previewing;
 	GlassRipples _clicks;
+	long _flightAt;
 	GlassHover _hover;
 	Vector2 _point;
 	string? _selected;
@@ -101,6 +102,10 @@ internal partial class GlassStudio : Window
 				if (!_loading)
 				{
 					_style = p.Change(_style, (int)slider.Value);
+					if (p.Name is nameof(GlassStyle.FlightLight) or nameof(GlassStyle.Landing) or nameof(GlassStyle.ImpactShape) or nameof(GlassStyle.VelocityResponse))
+					{
+						_flightAt = Stopwatch.GetTimestamp();
+					}
 					SetCustom();
 					QueuePreview();
 				}
@@ -508,6 +513,43 @@ internal partial class GlassStudio : Window
 		_timer.Start();
 	}
 
+	// 在样图内短暂演示两个交错落点，不创建飞行窗口，也不使用真实图标和取景画面。
+	bool PreviewFlights(long now, int left, GlassStyle style, ref GlassMotionFrame effects)
+	{
+		if (_flightAt == 0)
+		{
+			return false;
+		}
+		var flights = new GlassFlights();
+		var landings = new GlassRipples();
+		long duration = (long)(FlightPath.Duration.TotalSeconds * Stopwatch.Frequency);
+		void Trace(RECT start, RECT target, Vector3 color, long at)
+		{
+			if (now < at)
+			{
+				return;
+			}
+			var path = new FlightPath(start.Offset(left, 0), target.Offset(left, 0), at);
+			if (now < at + duration)
+			{
+				flights = flights.Add(path, color);
+				return;
+			}
+			float power = path.Energy(1, 2, style.VelocityResponse);
+			landings = landings.Press(FlightPath.Center(target), at + duration, style, _quality.Motion, 2, power);
+			flights = flights.Add(new FlightPath(target, target, at + duration), color, power);
+		}
+		Trace(new(-360, 232, -272, 320), new(214, 214, 302, 302), new(1, 0.45f, 0.12f), _flightAt);
+		Trace(new(484, 140, 572, 228), new(336, 214, 424, 302), new(0.2f, 0.74f, 1), _flightAt + Stopwatch.Frequency / 10);
+		if (!flights.Active(now) && !landings.Active(now, style))
+		{
+			_flightAt = 0;
+			return false;
+		}
+		effects = effects with { Flights = flights, Landings = landings, ClickTime = now };
+		return true;
+	}
+
 	async void DrawPreview(object? sender, EventArgs e)
 	{
 		if (_busy || _closed)
@@ -521,10 +563,12 @@ internal partial class GlassStudio : Window
 		bool wave = motion && _clicks.Apply(now, style, _quality.Motion, ref effects);
 		_hover = motion ? _hover.Move(_point != default, now, style) : default;
 		bool lifting = _hover.Apply(now, style, _quality.Motion, ref effects, out float hover);
-		_timer.Interval = TimeSpan.FromMilliseconds(wave || lifting ? 16 : 33);
 		int scene = Math.Max(0, Scenes.SelectedIndex);
 		bool moving = motion && scene == 3 && IsVisible && WindowState != WindowState.Minimized && IsActive;
-		if (!wave && !moving && !lifting)
+		int left = moving ? (int)(160 + 159 * Math.Sin(Environment.TickCount64 * 0.00085)) : 0;
+		bool flying = motion && PreviewFlights(now, left, style, ref effects);
+		_timer.Interval = TimeSpan.FromMilliseconds(wave || lifting || flying ? 16 : 33);
+		if (!wave && !moving && !lifting && !flying)
 		{
 			_timer.Stop();
 		}
@@ -547,7 +591,6 @@ internal partial class GlassStudio : Window
 			{
 				_gpu ??= new GlassDevice();
 				var image = _scenes[scene] ??= GlassDevice.SampleImage(scene);
-				int left = moving ? (int)(160 + 159 * Math.Sin(Environment.TickCount64 * 0.00085)) : 0;
 				var frame = SampleFrame(style, q, image, left, radius, pointer, hover, effects);
 				return _gpu.Preview(frame);
 			});

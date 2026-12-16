@@ -72,7 +72,8 @@ internal partial class FenceWindow
 	RECT _bridgeRect;
 	long _breakAt;
 	bool _previewBridge;
-	GlassRipples _clicks;
+	GlassRipples _clicks, _landings;
+	GlassFlights _flights;
 	long _landAt, _sweepAt, _birthAt, _rollAt, _tabAt;
 	Vector2 _landPoint, _pull, _velocity;
 	Vector4 _oldTab;
@@ -232,7 +233,8 @@ internal partial class FenceWindow
 		_hover = default;
 		_approach = 0;
 		_velocity = _pull = default;
-		_clicks = default;
+		_clicks = _landings = default;
+		_flights = default;
 		_landAt = _sweepAt = _rollAt = _birthAt = _tabAt = 0;
 		_previousGlass = null;
 	}
@@ -252,6 +254,47 @@ internal partial class FenceWindow
 			_birthAt = Now;
 			WakeGlass();
 		}
+	}
+
+	bool ShowFlight => AnimateGlass && IsVisible && !_autoHidden && !Settings.PrivacyMode && !IsLockedAway
+			&& !_preparingTab && !(_fullScreen && Quality.Fullscreen == 2);
+
+	static Vector3 FlightTint(ImageSource icon)
+	{
+		var tint = IconTintFor(icon);
+		var color = new Vector3(tint.R, tint.G, tint.B);
+		float peak = Math.Max(color.X, Math.Max(color.Y, color.Z));
+		return peak < 24 ? new Vector3(0.76f, 0.8f, 0.88f) : color / peak;
+	}
+
+	internal void BeginIconFlight(FlightPath path, ImageSource icon)
+	{
+		if (ShowFlight && Material.FlightLight > 0)
+		{
+			_flights = _flights.Add(path, FlightTint(icon));
+			RefreshGlass();
+		}
+	}
+
+	void LandIcon(FlightPath path, ImageSource icon, RECT rect)
+	{
+		if (!ShowFlight)
+		{
+			return;
+		}
+		var style = Material;
+		long now = Now;
+		float scale = (float)ScaleFactor;
+		float impact = path.Energy(1, scale, style.VelocityResponse);
+		// 落地前可能已重排或移过分区。波源用落地时的实际格子，飞行路径只决定力度。
+		rect = rect.Offset(-_glassRect.Left, -_glassRect.Top);
+		var local = FlightPath.Center(rect);
+		_landings = _landings.Press(local, now, style, Quality.Motion, scale, impact);
+		if (style.FlightLight > 0 || style.ImpactShape > 0)
+		{
+			_flights = _flights.Add(new FlightPath(rect, rect, now), style.FlightLight > 0 ? FlightTint(icon) : default, impact);
+		}
+		RefreshGlass();
 	}
 
 	void GlassPulse(POINT point, bool landing)
@@ -533,6 +576,14 @@ internal partial class FenceWindow
 		{
 			_previousGlass = null;
 		}
+		if (!ShowFlight || !_flights.Active(Now))
+		{
+			_flights = default;
+		}
+		if (!ShowFlight || !_landings.Active(Now, m))
+		{
+			_landings = default;
+		}
 		_hover = !AnimateGlass || Settings.PrivacyMode || IsLockedAway || _fullScreen && Quality.Fullscreen == 2
 				? default : _hover.Move(IsMouseOver, Now, m);
 		var from = _oldTab == default ? default : _oldTab - origin;
@@ -545,7 +596,10 @@ internal partial class FenceWindow
 			Backdrop = glass.Handle,
 			TabWindows = CaptureTabWindows(),
 			Overlay = ForegroundBelow(glass.Layers),
-			Transition = new GlassTransition(slide ? _tabAt : 0, from, IsVerticalRoll, _previousGlass, _sweepAt) { Clicks = _clicks, Hover = _hover },
+			Transition = new GlassTransition(slide ? _tabAt : 0, from, IsVerticalRoll, _previousGlass, _sweepAt)
+			{
+				Clicks = _clicks, Hover = _hover, Flights = _flights, Landings = _landings,
+			},
 		});
 	}
 

@@ -7,7 +7,7 @@ using MyDesktop.Models;
 
 namespace MyDesktop.Native;
 
-internal static class GlassChecks
+internal static partial class GlassChecks
 {
 	static void Require(bool passed, string check)
 	{
@@ -170,6 +170,7 @@ internal static class GlassChecks
 		}
 		Require(still.SequenceEqual(gpu.Readback(frame)), "撤销动效后恢复静止像素");
 		VerifyClickWaves(gpu);
+		VerifyFlights(gpu);
 		VerifyHover(gpu, frame with { Margin = 12, Style = GlassStyle.Standard });
 	}
 

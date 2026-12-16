@@ -410,7 +410,6 @@ internal sealed partial class FenceManager
 		WatchTextScale();
 		WatchShellChanges();
 		DesktopMenu.Apply(Settings.DesktopContextMenu);
-		GlassCapture.Start();
 		_watchdogTimer.Start();
 		// 启动这一阵子别的程序（比如刚装完点「完成」的安装程序）还在关闭、切换前台，稍后再校正一次层级
 		_zOrderTimer.Stop();
@@ -502,7 +501,13 @@ internal sealed partial class FenceManager
 		ApplyMouseHookSettings();
 		if (!_flyInAtStartup)
 		{
+			EndStartupFlight();
 			return;
+		}
+		if (Settings.HardwareAcceleration && Settings.GlassAutoCapture && !GlassSuppressed
+				&& _windows.Any(w => w.IsVisible && w.UsesGlass && !w.IsLockedAway) && FlyingIcon.PrepareStartup(FlightInsertAfter()))
+		{
+			GlassCapture.Start();
 		}
 		// 迟迟接管不了（读不到资源管理器的桌面视图）时不再等，分区里的图标直接显示
 		var timeout = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
@@ -567,6 +572,7 @@ internal sealed partial class FenceManager
 		_watchdogTimer.Stop();
 		Updater.Stop();
 		GlassCapture.Shutdown();
+		FlyingIcon.ReleaseIdleLayer();
 		Wallpaper.SetUsage(false, false);
 		Wallpaper.Changed -= RefreshAllAppearance;
 		_zOrderTimer.Stop();
@@ -937,11 +943,19 @@ internal sealed partial class FenceManager
 				continue;
 			}
 			var from = window.GetIconRect(item.FullPath);
-			var flying = new FlyingIcon(image, insertAfter, Privacy.Current.IconsBetween(Privacy.AreaOf(window.Model), PrivacyArea.DesktopIcons));
-			// 看不到的图标先藏在分区中央，起飞时淡入
-			flying.Place(from ?? FlyingIcon.CenteredIn(fence, 1, 1), from == null ? 0 : 1);
-			flying.Show();
-			icons.Add(new HomingIcon(item.FullPath, flying, from, fence));
+			var flying = new FlyingIcon(image, insertAfter, Privacy.Current.IconsBetween(Privacy.AreaOf(window.Model), PrivacyArea.DesktopIcons), Settings.HardwareAcceleration);
+			try
+			{
+				// 看不到的图标先藏在分区中央，起飞时淡入
+				flying.Place(from ?? FlyingIcon.CenteredIn(fence, 1, 1), from == null ? 0 : 1);
+				flying.Show();
+				icons.Add(new HomingIcon(item.FullPath, flying, from, fence));
+			}
+			catch (Exception ex) when (ex is not OutOfMemoryException)
+			{
+				flying.Close();
+				Log.Warn("飞回桌面前准备图标失败，跳过该图标的动画", ex);
+			}
 		}
 		_takeover?.ExpectArrivals(icons.Select(i => i.Key));
 		return icons;
@@ -1500,10 +1514,17 @@ internal sealed partial class FenceManager
 	/// </summary>
 	public void EndStartupFlight()
 	{
+		FlyingIcon.ReleaseIdleLayer();
+		if (_shutdown)
+		{
+			return;
+		}
 		if (_takeover != null)
 		{
 			_takeover.KeepExplorerPlaces = false;
 		}
+		// 兼容路径只在临时窗口全部关闭后开放取景。跳过动画、无图标和接管超时也从这里启动。
+		GlassCapture.Start();
 	}
 
 	/// <summary>

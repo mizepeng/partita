@@ -24,6 +24,10 @@ internal sealed class GlassCaptureController
 
 	public void Start()
 	{
+		if (_started || _manager.ShuttingDown)
+		{
+			return;
+		}
 		_started = true;
 		_renderer.ZonesChanged += Schedule;
 		Schedule();

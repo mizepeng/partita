@@ -246,7 +246,8 @@ internal sealed class GlassRenderer
 		bool saving = false;
 		bool invalidate = false;
 		int snapshotVersion = 0;
-		Func<bool> layoutChanged = () => snapshotVersion != Volatile.Read(ref _layoutVersion);
+		bool deferCapture = false;
+		Func<bool> layoutChanged = () => snapshotVersion != Volatile.Read(ref _layoutVersion) || deferCapture != FlyingIcon.DeferCapture;
 		try
 		{
 			while (true)
@@ -314,7 +315,9 @@ internal sealed class GlassRenderer
 				bool fresh;
 				try
 				{
-					var update = feed.Tick(source, snapshot.Values, pause, layoutChanged);
+					// 整理、删除或设备失败转到分层窗口时，同样避免把临时图标批量交给取景会话。
+					deferCapture = FlyingIcon.DeferCapture;
+					var update = feed.Tick(source, snapshot.Values, pause || deferCapture, layoutChanged);
 					if (!update.HasValue)
 					{
 						delay = 0;
