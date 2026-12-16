@@ -47,6 +47,31 @@ internal sealed unsafe partial class GlassDevice
 
 		Begin();
 		Require(End(1, 1).Active == 2, "独立分区计数排除其他屏幕和装饰层");
+		var shownA = a with { LiveAreas = view.Regions(1) };
+		var shownB = b with { LiveAreas = view.Regions(2) };
+		var waitingA = a with { PointerX = 55, Hover = 1 };
+		bool Keep(GlassFrame shown, GlassFrame next, long time, long elapsed) => view.CanKeepPresentation(screen, shown, next, time, elapsed);
+		Begin();
+		view.OwnWindow(33, true);
+		Require(End(2, 0).Waiting == 2 && view.Own.Contains(33) && Keep(shownA, waitingA, 1, 16)
+				&& Keep(shownB, b, 1, 16), "提示窗出现时等候新一轮取景，两区均保留已显示的画面");
+		Begin();
+		Require(End(3, 0).Waiting == 2 && !view.Own.Contains(33) && Keep(shownA, waitingA, 1, 64)
+				&& !Keep(shownA, waitingA, 0, 0) && !Keep(shownA, waitingA, 1, 151),
+				"提示窗退出不闪烁，冷启动和超过时限不保留");
+		Require(!Keep(shownA, waitingA with { Left = -319 }, 1, 1)
+				&& !Keep(shownA, waitingA with { Width = 150 }, 1, 1)
+				&& !Keep(shownA, waitingA with { Backdrop = 9 }, 1, 1), "移动、缩放或背景替换时撤下旧画面");
+		Begin();
+		view.Obstacle(34, 112, left, false, false);
+		End(4, 0);
+		Require(!Keep(shownA, waitingA, 1, 32) && Keep(shownB, b, 1, 32), "局部遮挡只撤下相交分区的旧画面");
+		Begin();
+		End(5, 0, valid: false);
+		Require(!Keep(shownB, b, 1, 32), "遍历不完整时不能保留旧画面");
+		view.Reset();
+		Begin();
+		End(1, 1);
 		using var gpu = new GlassDevice();
 		var frame = new GlassImage(-320, -30, 320, 120, new byte[320 * 120 * 4]);
 		(byte[] Left, byte[] Right) Draw(byte value, long timestamp, RECT masked = default)
@@ -309,16 +334,21 @@ internal sealed unsafe partial class GlassDevice
 		var area = plan.Slices[0].Area;
 		var layer = new GlassImage(area.Left, area.Top, 1, 1, [0, 0, 150, 150]);
 		var decorated = a with { Overlay = new(plan, area, layer) };
+		var layeredFrame = decorated with { LiveAreas = view.Regions(1) };
+		Require(Keep(layeredFrame, decorated, 60, 16) && !view.CanKeepPresentation(screen with { }, layeredFrame, decorated, 60, 16),
+				"同源且下层交集不变时保留已合成的分区，换源不保留");
 		var plain = TabPixels(a, 60, 60);
 		var result = TabPixels(decorated, 60, 60);
 		int outside = 4 * (160 * 60 + 36);
 		Require(result[center + 2] > plain[center + 2] + 100 && result[center] < plain[center]
 				&& result.AsSpan(outside, 4).SequenceEqual(plain.AsSpan(outside, 4)), "预乘前景仅在交集内进入真实着色器，保留下方透射色");
 		Stack(61, covered: true);
+		Require(!Keep(layeredFrame, decorated, 60, 32), "下层被部分遮挡时立即撤掉旧的图标折射");
 		var cut = view.Layers(screen, 1, 61, plan)!;
 		Require(!ReferenceEquals(cut, plan) && cut.Slices.Length == 2 && cut.Slices.All(x => x.Area.Right <= -245 || x.Area.Left >= -232),
 				"上下分区之间插入窗口时切掉被挡部分并作废旧图");
 		Stack(62, reverse: true);
+		Require(!Keep(layeredFrame, decorated, 60, 48), "上下分区交换时不能保留旧方向的折射");
 		Require(view.Layers(screen, 1, 62, plan) == null && view.Layers(screen, 2, 62, null) is { Slices: [{ Window: 1 }] },
 				"交换层级后立即清除旧方向，不产生双向递归");
 

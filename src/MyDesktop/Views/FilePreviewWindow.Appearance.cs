@@ -237,21 +237,38 @@ internal partial class FilePreviewWindow
 		}
 	}
 
+	nint _previewFloor;
+
+	void ClearPreviewFloor()
+	{
+		if (DesktopHost.PreviewFloor == _previewFloor)
+		{
+			DesktopHost.PreviewFloor = 0;
+		}
+		_previewFloor = 0;
+	}
+
 	void PositionBackdrop()
 	{
-		if (_closed || _placing || _backdrop == null)
+		if (_closed || _placing)
 		{
 			return;
 		}
 		if (!IsVisible || WindowState == WindowState.Minimized)
 		{
+			ClearPreviewFloor();
 			StopCapture();
 			_underlay?.Hide();
-			_backdrop.Hide();
+			_backdrop?.Hide();
 			return;
 		}
 		var hwnd = new WindowInteropHelper(this).Handle;
 		if (hwnd == 0)
+		{
+			return;
+		}
+		DesktopHost.PreviewFloor = _previewFloor = _underlay?.Handle ?? _backdrop?.Handle ?? hwnd;
+		if (_backdrop == null)
 		{
 			return;
 		}
@@ -322,6 +339,7 @@ internal partial class FilePreviewWindow
 	}
 	void ReleaseBackdrop()
 	{
+		ClearPreviewFloor();
 		StopCapture();
 		_clicks = default;
 		_underlay?.Dispose();

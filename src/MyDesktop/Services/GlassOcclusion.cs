@@ -487,6 +487,26 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 
 	public bool Allows(nint fence, long frameTime) =>
 			_zones.TryGetValue(fence, out var zone) && !zone.Held && frameTime >= zone.ResumeAfter && zone.Tiles.Visible.Length != 0;
+
+	// 提示窗显隐会让共享取景等待新版排除名单的首帧。短暂保留原地已显示的合成结果，不重新采样旧纹理。
+	// 只忽略指针和动效的进度。窗口、可见区域、几何或材质变化，或无法核实遮挡时立即回退。
+	internal bool CanKeepPresentation(GlassSource source, in GlassFrame previous, in GlassFrame next, long frameTime, long elapsedMs)
+	{
+		if (frameTime <= 0 || elapsedMs is < 0 or > 150 || previous.SuppressLive || next.SuppressLive || !Allows(next.Fence, frameTime))
+		{
+			return false;
+		}
+		// 已合成下层图标的分区还要核对叠放方向和每块交集，避免短暂留下已移开的内容。
+		if (previous.Overlay is { Layers: var layers } && !ReferenceEquals(layers, Layers(source, next.Fence, frameTime, layers)))
+		{
+			return false;
+		}
+		return previous == (next with
+		{
+			LiveAreas = Regions(next.Fence),
+			PointerX = previous.PointerX, PointerY = previous.PointerY, Hover = previous.Hover, Motion = previous.Motion,
+		});
+	}
 }
 
 /// <summary>

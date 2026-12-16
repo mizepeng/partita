@@ -52,10 +52,12 @@
 	- `Core/Preview` 通过同一可执行程序的 `--preview-worker` 模式解析文件，不启动桌面应用。按需启动并在会话结束时退出。命名管道传递受限的文本、清单和像素。媒体在普通权限主窗口内用 WPF 播放。系统归档工具只列目录。
 	- 预览窗口的 `Appearance`、`Navigation`、`Reading` 分别处理来源外观、目录与缩略图、阅读和表格。主图和缩略图复用解析进程，依次发送请求。Office 包内图片只在工作进程解码。压缩包清单由 `Entries` 按层级组织。
 	- `PreviewFollowsAppearance` 默认开启，关闭时读 `PreviewBackground`。空值是默认的纯色明暗外观，其他值使用所选材质。再次跟随仍保留独立选择。音视频共享当前预览窗口的音量和静音状态，不调系统音量。
-	- 原生背景只跟随预览 HWND，不加入分区层级。`Models/Appearance` 共用叠色、边框、标题底色和圆角。半透明只叠色，系统亚克力共用 `AcrylicBackdrop`，正文底色单独绘制。
-	- `GlassLive.Choices` 只枚举显示器。`GlassStudio.OfferDisplay` 统一处理取景授权。没有可见玻璃分区时，`PreviewReady` 仅保留本次运行中确认的显示器，等待预览按需创建帧池。托盘或外观中停止、进入隐私模式、锁屏或更换显示器均终止取景。
+	- 预览前景置顶，原生背景紧贴前景，均不加入分区升降列表。`DesktopHost.PreviewFloor` 记录预览最下层的可见窗口。点击、悬停展开、整体置顶和图标动画都要排在它下面。隐藏、关闭或替换材质时撤销旧登记。
+	- `Models/Appearance` 共用叠色、边框、标题底色和圆角。半透明只叠色，系统亚克力共用 `AcrylicBackdrop`，正文底色单独绘制。
+	- `GlassLive.Choices` 只枚举显示器。`GlassCaptureController` 处理自动选择、手动指定及无边框授权。没有可见玻璃分区时，`PreviewReady` 仅保留本次运行中确认的显示器，等待预览按需创建帧池。托盘或外观中停止、进入隐私模式、锁屏或更换显示器均终止取景。
 	- `FilePreviewWindow.Capture` 在毛玻璃和液态玻璃下同步外观所选的显示器、HDR 及无边框许可。独立会话按 `RequireBorderless` 再次核实无边框设置，未生效时不启动预览取景。收起预览即释放预览帧池，不影响分区。
 	- `GlassOcclusion` 对预览只排除前景、合成层和亚克力底层，保留下方格律窗口。系统按显示器供帧，应用只复制获准的可见交集供 `LiquidGlass.ps` 折射或 `Frosted.ps` 高斯模糊。裁剪在每个采样点生效。
+	- 标题栏提示等临时窗口会改变分区取景排除名单。核验成功后等待新帧时，`GlassOcclusion.CanKeepPresentation` 允许保持已显示的合成结果最多 150 毫秒，不重采样旧纹理。来源、几何、遮挡范围或下层折射关系变化时立即放弃。
 	- 未授权、被遮挡或无法验证排除名单时保留系统背景。预览不传静态壁纸。实时毛玻璃沿用 `WallpaperBlur.ScaleFor` 换算模糊半径。修改着色器后用 `Assets/Shaders/Compile-Shaders.ps1` 更新内嵌资源。
 	- `WallpaperBlur.HasLiveWallpaper` 检出动态壁纸时，设置和分区菜单通过 `CanSelect` 禁选毛玻璃，保留已存的选择。分区自己的取景范围不变。
 	- `Core/FilePreview` 继续通过 QuickLook 管道、Peek 多路径命令、Seer 单路径或自定义参数传递选区。`Core/PeekPreview` 只跟踪自己启动的实例，同选区再按关闭，慢启动保留最新请求。

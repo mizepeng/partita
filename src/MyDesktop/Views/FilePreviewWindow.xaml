@@ -3,7 +3,7 @@
 		xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
 		xmlns:core="clr-namespace:MyDesktop.Core"
 		xmlns:local="clr-namespace:MyDesktop.Views"
-		Title="{x:Static core:L.BuiltInPreview}" WindowStartupLocation="Manual" ShowInTaskbar="False"
+		Title="{x:Static core:L.BuiltInPreview}" WindowStartupLocation="Manual" ShowInTaskbar="False" Topmost="True"
 		Width="820" Height="560" MinWidth="380" MinHeight="282" WindowStyle="None" AllowsTransparency="True" ResizeMode="CanResize"
 		UseLayoutRounding="True" Background="Transparent" Foreground="{DynamicResource Ink}" TextOptions.TextFormattingMode="Display">
 	<WindowChrome.WindowChrome>

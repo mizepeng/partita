@@ -530,7 +530,7 @@ internal static partial class PreviewTests
 		// 只实例化分区窗口，直接填充内存选区，不启动管理器或监视真实桌面。
 		var resources = new ResourceDictionary { Source = new Uri("pack://application:,,,/MyDesktop;component/Themes/FenceStyles.xaml") };
 		Application.Current.Resources.MergedDictionaries.Add(resources);
-		var settings = new AppSettings { PreviewTool = PreviewProvider.BuiltIn };
+		var settings = new AppSettings { PreviewTool = PreviewProvider.BuiltIn, RaiseFenceOnClick = true, GlassAutoCapture = false };
 		var manager = new FenceManager(settings);
 		settings.DefaultColor = "#16212B";
 		var model = new FenceSettings
@@ -548,6 +548,7 @@ internal static partial class PreviewTests
 		items.Add(next);
 		list.SelectedItem = test;
 		await Task.Delay(80);
+		manager.RaiseOnClick(fence);
 		PreparePlainKey();
 		var key = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(fence), Environment.TickCount, Key.Space)
 		{
@@ -566,9 +567,11 @@ internal static partial class PreviewTests
 		Check(body.Text.Contains("格律") && list.SelectedItem == test, "zone content");
 		Check(preview.Backdrop == null && preview.Underlay == null, "zone overrides global material");
 		Check(SystemParameters.HighContrast || preview.Resources["Ink"] is SolidColorBrush ink && ink.Color.R < 90, "use zone appearance");
+		await CheckPreviewOrder(manager, fence, preview, report);
 		model.PasswordLocked = true;
 		await Task.Delay(350);
 		Check(!preview.IsVisible && !manager.ToggleFilePreview(fence), "locked zone");
+		Check(DesktopHost.PreviewFloor == 0, "closed preview releases the stacking constraint");
 		fence.CloseForReal();
 	}
 

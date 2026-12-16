@@ -373,6 +373,17 @@ internal sealed class GlassRenderer
 					{
 						// 使用权也是表面状态的一部分。即使取景没有新帧，被挡的分区也必须立刻撤掉旧图。
 						bool allowed = feed.Allows(requested);
+						var frame = requested.Resolve(renderTime, out bool running);
+						bool suspend = pause || frame.Motion.State.Z != 0 && frame.Quality?.Fullscreen == 2;
+						used.UnionWith(frame.Screens);
+						if (!fresh && !allowed && !suspend && surfaces.TryGetValue(window, out var shown) && feed.CanKeepPresentation(shown.Frame, frame))
+						{
+							if (shown.Frame.Overlay != null)
+							{
+								used.Add(shown.Frame.Overlay.Image);
+							}
+							continue;
+						}
 						var layers = allowed && source is { Monitor: true } ? feed.Layers(source, requested.Fence, window.Layers) : null;
 						window.Layers = layers;
 						var overlay = layers != null && ReferenceEquals(requested.Overlay?.Layers, layers) ? requested.Overlay : null;
@@ -380,20 +391,18 @@ internal sealed class GlassRenderer
 						{
 							used.Add(overlay.Image);
 						}
-						var frame = requested.Resolve(renderTime, out bool running) with
+						frame = frame with
 						{
 							SuppressLive = !allowed,
 							Overlay = overlay,
 							LiveAreas = allowed ? feed.Regions(requested.Fence) : null,
 						};
 						bool update = fresh && !frame.SuppressLive;
-						bool suspend = pause || frame.Motion.State.Z != 0 && frame.Quality?.Fullscreen == 2;
 						if (running && !suspend)
 						{
 							// 下一帧由合成时钟或下轮限帧控制，不等待界面线程唤醒。
 							delay = 0;
 						}
-						used.UnionWith(frame.Screens);
 						if (!update && suspend
 								&& surfaces.TryGetValue(window, out var frozen)
 								&& (frozen.Frame with { PointerX = frame.PointerX, PointerY = frame.PointerY, Hover = frame.Hover, Motion = frame.Motion }) == frame)

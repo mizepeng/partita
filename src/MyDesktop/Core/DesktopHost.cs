@@ -201,6 +201,11 @@ internal static class DesktopHost
 	/// </summary>
 	public static bool IsAdjustingZOrder => _lifting;
 
+	// 内置预览从上到下可能有内容、玻璃、亚克力三层。分区临时置顶时也要排在最后一层之后。
+	internal static IntPtr PreviewFloor { get; set; }
+
+	static IntPtr TopOfZones => IsTopmost(PreviewFloor) && IsWindowVisible(PreviewFloor) ? PreviewFloor : HWND_TOPMOST;
+
 	/// <summary>
 	/// 把图标层、亚克力窗口和分区临时置顶：按这个次序从下到上，分区仍压在最上面；分区之间按原来的上下次序。
 	/// 亚克力窗口不跟着置顶的话，这期间会被提上来的桌面盖住，分区先变透明再恢复（实测）。
@@ -208,7 +213,7 @@ internal static class DesktopHost
 	public static void Lift(IEnumerable<IntPtr> fences)
 	{
 		TraceZOrder("临时置顶");
-		SetZOrder(_layers.Windows.Concat(Backdrops).Concat(BottomToTop(fences)), HWND_TOPMOST);
+		SetZOrder(_layers.Windows.Concat(Backdrops).Concat(BottomToTop(fences)), TopOfZones);
 		_lifted = true;
 		_layersLowered = false;
 	}
@@ -424,7 +429,7 @@ internal static class DesktopHost
 			}
 		}
 		var moving = backdrops.Concat(fences).ToList();
-		var anchor = LowestForeignTopmost(moving);
+		var anchor = LowestTopmostAboveZones(moving);
 		TraceZOrder(onTop == IntPtr.Zero ? "展开置顶" : "展开的分区提到最前 {0}", onTop);
 		SetZOrder(moving, anchor == IntPtr.Zero ? HWND_TOPMOST : anchor);
 	}
@@ -489,10 +494,10 @@ internal static class DesktopHost
 	static IEnumerable<IntPtr> NonZero(params IntPtr[] handles) => handles.Where(h => h != IntPtr.Zero);
 
 	/// <summary>
-	/// 置顶层里最下面的、不属于本程序也不在 <paramref name="moving"/> 中的可见窗口。
+	/// 置顶层里最下面的其他程序窗口或内置预览底层，略过 <paramref name="moving"/> 中的窗口。
 	/// 插在它之后就进置顶层、紧挨在它下面。没有这样的窗口时返回 0。
 	/// </summary>
-	static IntPtr LowestForeignTopmost(IReadOnlyCollection<IntPtr> moving)
+	static IntPtr LowestTopmostAboveZones(IReadOnlyCollection<IntPtr> moving)
 	{
 		uint ownProcess = (uint)Environment.ProcessId;
 		var lowest = IntPtr.Zero;
@@ -504,7 +509,7 @@ internal static class DesktopHost
 			}
 			bool topmost = (GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0;
 			GetWindowThreadProcessId(hwnd, out uint process);
-			if (topmost && (process == ownProcess || IsIconic(hwnd) || IsCloaked(hwnd)))
+			if (topmost && ((process == ownProcess && hwnd != PreviewFloor) || IsIconic(hwnd) || IsCloaked(hwnd)))
 			{
 				return true;
 			}
@@ -594,7 +599,7 @@ internal static class DesktopHost
 		}
 		if ((GetWindowLongPtr(top, GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0)
 		{
-			return HWND_TOPMOST;
+			return TopOfZones;
 		}
 		var above = AnchorAbove(top, moving);
 		return above == IntPtr.Zero || (GetWindowLongPtr(above, GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0 ? HWND_NOTOPMOST : above;
@@ -956,12 +961,12 @@ internal static class DesktopHost
 	}
 
 	/// <summary>
-	/// 挡在本程序窗口上面的其他程序窗口：可见、不是鼠标穿透的。
+	/// 分区不能越过内置预览底层，也不能越过其他程序可见且不穿透鼠标的窗口。
 	/// </summary>
 	static bool IsBlocking(IntPtr hwnd)
 	{
 		GetWindowThreadProcessId(hwnd, out uint process);
-		return process != (uint)Environment.ProcessId && !IsIgnorable(hwnd);
+		return (hwnd == PreviewFloor || process != (uint)Environment.ProcessId) && !IsIgnorable(hwnd);
 	}
 
 	/// <summary>
