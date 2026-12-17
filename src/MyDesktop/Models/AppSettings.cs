@@ -549,7 +549,7 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 		if (GlassPresetRevision < 1)
 		{
 			// 仅迁移完全匹配旧冰晶预设的当前外观。保留微调、预设库和后续主动添加的蓝色。
-			var ice = GlassStyle.Presets[10];
+			var ice = GlassStyle.LegacyPresets[10];
 			var oldIce = ice with { Tint = 24, TintHue = 205 };
 			if (GlassMaterial == oldIce)
 			{

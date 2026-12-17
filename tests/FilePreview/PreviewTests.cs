@@ -588,6 +588,7 @@ internal static partial class PreviewTests
 		var resources = new ResourceDictionary { Source = new Uri("pack://application:,,,/MyDesktop;component/Themes/FenceStyles.xaml") };
 		Application.Current.Resources.MergedDictionaries.Add(resources);
 		await SelectionLightTest(report);
+		await GlassStudioChecks(report);
 		var settings = new AppSettings { PreviewTool = PreviewProvider.BuiltIn, GlassAutoCapture = false };
 #if PARTITA_CLICK_RAISE
 		settings.RaiseFenceOnClick = true;

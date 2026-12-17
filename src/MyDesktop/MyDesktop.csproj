@@ -41,6 +41,7 @@
 		<Resource Include="Assets\app.png" />
 		<!-- 文字描边的像素着色器（源码 TextOutline.fx，改了以后用同目录的 Compile-Shaders.ps1 重新生成） -->
 		<Resource Include="Assets\Shaders\TextOutline.ps" />
+		<Resource Include="Assets\Shaders\GlassSelection.ps" />
 		<EmbeddedResource Include="Assets\Shaders\LiquidGlass.vs" LogicalName="LiquidGlass.vs" />
 		<EmbeddedResource Include="Assets\Shaders\LiquidGlass.ps" LogicalName="LiquidGlass.ps" />
 		<EmbeddedResource Include="Assets\Shaders\Frosted.ps" LogicalName="Frosted.ps" />
