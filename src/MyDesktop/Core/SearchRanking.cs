@@ -32,8 +32,19 @@ internal static class SearchRanking
 		{
 			return 0;
 		}
+		string stem = regular && IgnoreCase.Equals(name, file) ? Path.GetFileNameWithoutExtension(name) : name;
+		return NameRank(name, stem, text) ?? PinyinMatcher.Rank(name, normalized) + 4;
+	}
+
+	static int? NameRank(string name, string stem, string text)
+	{
+		var positions = SearchInitials.Find(stem, text, out bool complete);
+		if (complete)
+		{
+			return 2;
+		}
 		int index = name.IndexOf(text, StringComparison.OrdinalIgnoreCase);
-		return index >= 0 ? index == 0 ? 2 : 3 : PinyinMatcher.Rank(name, normalized) + 2;
+		return index >= 0 ? index == 0 ? 3 : 4 : positions != null ? 5 : null;
 	}
 
 	public static List<SearchWindow.Entry> Desktop(IEnumerable<SearchWindow.Entry> entries, string text, string normalized) =>
@@ -56,14 +67,13 @@ internal static class SearchRanking
 		{
 			token.ThrowIfCancellationRequested();
 			string name = Path.GetFileName(file.Path);
-			int index = name.IndexOf(text, StringComparison.OrdinalIgnoreCase);
-			if (index < 0 || !seen.Add(file.Path) || !protection.Allows(file.Path))
+			string stem = Path.GetFileNameWithoutExtension(name);
+			int? rank = IgnoreCase.Equals(name, text) ? 0 : IgnoreCase.Equals(stem, text) ? 1 : NameRank(name, stem, text);
+			if (rank == null || !seen.Add(file.Path) || !protection.Allows(file.Path))
 			{
 				continue;
 			}
-			string stem = Path.GetFileNameWithoutExtension(name);
-			int rank = IgnoreCase.Equals(name, text) ? 0 : IgnoreCase.Equals(stem, text) ? 1 : index == 0 ? 2 : 3;
-			items.Add((file, name, stem, rank, FileSearchUsage.Get(file.Path, now)));
+			items.Add((file, name, stem, rank.Value, FileSearchUsage.Get(file.Path, now)));
 		}
 		// 整个同名同分组缺少任意一个时间就统一按路径排，避免逐对比较产生不传递的顺序。
 		return items.OrderBy(x => x.Rank).ThenByDescending(x => x.Score)

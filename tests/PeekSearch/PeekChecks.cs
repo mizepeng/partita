@@ -1,8 +1,5 @@
 using System.Diagnostics;
-using System.Net;
-using System.Net.Sockets;
 using System.Text;
-using System.Text.Json;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Controls;
@@ -75,11 +72,9 @@ internal sealed partial class FenceManager
 		var settings = new AppSettings { HardwareAcceleration = false, DoubleClickToHide = false, DrawToCreate = false };
 		typeof(AppSettings).GetProperty("GlassAutoCapture")?.SetValue(settings, false);
 		var manager = new FenceManager(settings);
-		Check(settings.FileSearchTool == FileSearch.Auto && FileSearch.Choices(FileSearch.Auto).SequenceEqual(["Everything", "Listary"]), "auto");
-		Check(FileSearch.Choices("unknown").Length == 0 && FileSearch.Choices(FileSearch.Desktop).Length == 0, "desktop only");
-		settings.FileSearchTool = FileSearch.Desktop;
 		manager.CheckSearch();
 		manager.CheckFiles();
+		manager.CheckInitials();
 	}
 
 	static void Check(bool ok, string label)
@@ -96,14 +91,20 @@ internal sealed partial class FenceManager
 		var file = Path.Combine(AppPaths.DataDir, "config.json");
 		File.WriteAllText(file, "{\"Fences\":[]}");
 		Check(!SettingsStore.ReadFrom(file).PeekSearchLockedZones && !Settings.PeekSearchLockedZones, "old config");
-		Check(SettingsStore.ReadFrom(file).FileSearchTool == FileSearch.Auto, "old settings use auto");
-		foreach (var choice in new[] { FileSearch.Everything, FileSearch.Listary, FileSearch.Desktop })
-		{
-			Settings.FileSearchTool = choice;
-			SettingsStore.SaveTo(Settings, file);
-			Check(SettingsStore.ReadFrom(file).FileSearchTool == choice && FileSearch.Choices(choice).Length <= 1, "manual selection");
-		}
+		Check(!SettingsStore.ReadFrom(file).FileSearchEnabled && !new AppSettings().FileSearchEnabled, "old settings keep desktop only");
+		File.WriteAllText(file, "{\"Fences\":[],\"FileSearchTool\":\"Auto\",\"StartEverythingOnSearch\":true}");
+		Check(!SettingsStore.ReadFrom(file).FileSearchEnabled, "old provider preference must not authorize the bundled copy");
+		Settings.FileSearchEnabled = true;
+		SettingsStore.SaveTo(Settings, file);
+		Check(SettingsStore.ReadFrom(file).FileSearchEnabled, "startup stored");
 		var panel = new SettingsWindow(this, true);
+		var start = (CheckBox)panel.FindName("FileSearchBox");
+		((CheckBox)panel.FindName("PeekSearchBox")).IsChecked = true;
+		panel.LoadSearchForCheck();
+		Check(start.IsChecked == true && start.IsEnabled, "file search setting");
+		Settings.FileSearchEnabled = false;
+		panel.LoadSearchForCheck();
+		Check(start.IsChecked == false, "reset startup off");
 		var toggle = (CheckBox)panel.FindName("PeekSearchLockedBox");
 		var master = (CheckBox)panel.FindName("PeekSearchBox");
 		master.IsChecked = false;
@@ -189,6 +190,129 @@ internal sealed partial class FenceManager
 		Check(openCount == 1, "intentional open callback");
 		_searchWindow.Close();
 	}
+	void CheckInitials()
+	{
+		const string title = "Internet Download Manager";
+		Check(SearchInitials.Find(title, "idm", out bool full)?.SequenceEqual([0, 9, 18]) == true && full, "IDM word initials");
+		Check(SearchInitials.Find("InternetDownloadManager", "IDM", out full) != null && full, "camel case");
+		Check(SearchInitials.Find("Visual-Studio_Code", "vsC", out full) != null && full, "separators");
+		Check(SearchInitials.Find("IndexDream", "idm", out _) == null && SearchInitials.Find("random", "rdm", out _) == null, "not a subsequence");
+		Check(SearchInitials.Find("Windows Media Player Legacy", "wmp", out full) != null && !full, "partial initials");
+		Reject(() => SearchInitials.ApplicationQuery("a|b"));
+		var command = BundledEverything.Command();
+		Check(command.FileName == BundledEverything.Executable && command.ArgumentList.Contains("-startup") && command.ArgumentList.Contains("-first-instance")
+				&& !command.UseShellExecute && command.CreateNoWindow && command.WindowStyle == ProcessWindowStyle.Hidden, "quiet startup");
+		Check(command.ArgumentList.Contains(BundledEverything.Instance) && command.ArgumentList.Contains(BundledEverything.Config)
+				&& BundledEverything.Config.StartsWith(AppPaths.DataDir) && BundledEverything.Instance.StartsWith("PartitaTest"), "private index and instance");
+		Check(EverythingIndexService.Inspect() == EverythingIndexService.State.Restricted, "cannot install services for custom test profiles");
+		Check(!EverythingIndexService.IsOurs("\"C:\\Other\\Everything.exe\" -svc"), "do not touch external service");
+		Check(EverythingIndexService.IsOurs("\"" + BundledEverything.Executable + "\" -svc -instance PartitaSearch"), "own service executable");
+		foreach (bool install in new[] { true, false })
+		{
+			var action = EverythingIndexService.Command(install);
+			Check(action.FileName == BundledEverything.Executable && action.Verb == "runas" && action.UseShellExecute
+					&& action.ArgumentList.SequenceEqual(["-instance", "PartitaSearch", install ? "-install-service" : "-uninstall-service"]), "service command only");
+		}
+		var ini = new List<string> { "[Everything]", "exclude_folders=keep", "auto_include_fixed_volumes=0", "ntfs_volume_includes=1,1", "folders=keep" };
+		EverythingIndexService.ApplyMode(ini, true);
+		Check(ini.Contains("auto_include_fixed_volumes=1") && ini.Contains("exclude_folders=keep"), "preserve exclusions");
+		EverythingIndexService.ApplyMode(ini, false);
+		Check(ini.Contains("auto_include_fixed_volumes=0") && ini.Contains("ntfs_volume_includes=0,0") && ini.Contains("folders=keep"), "restore folders");
+		BundledEverything.Initialize([Path.Combine(AppPaths.DataDir, "names")], false);
+		var originalIni = File.ReadAllText(BundledEverything.Config);
+		BundledEverything.Initialize([AppPaths.DataDir], false);
+		Check(File.ReadAllText(BundledEverything.Config) == originalIni && originalIni.Contains("show_tray_icon=0")
+				&& originalIni.Contains("auto_include_fixed_volumes=0"), "preserve managed settings");
+		SearchWindow.Entry Icon(string name)
+		{
+			var item = FenceItem.Create(new DesktopEntry("::" + name, name, false, false, default));
+			return new(item, L.SearchSourceDesktop, PrivacyArea.DesktopIcons);
+		}
+		var exact = Icon("IDM");
+		var similar = Icon("IDM installation");
+		var acronym = Icon(title);
+		var others = Icon("IndexDream");
+		var rows = SearchRanking.Desktop([others, similar, acronym, exact], "idm", "idm");
+		Check(rows.SequenceEqual([exact, acronym, similar]), "exact, acronym then prefix");
+		var caption = new SearchCaption { DataContext = new SearchWindow.Row { Entry = acronym, Query = "idm" } };
+		var runs = caption.Inlines.OfType<System.Windows.Documents.Run>().ToList();
+		string colored = string.Concat(runs.Where(r => r.FontWeight == FontWeights.SemiBold).Select(r => r.Text));
+		Check(string.Concat(runs.Select(r => r.Text)) == title && colored == "IDM", $"three highlighted letters: [{caption.Text}], [{colored}], {runs.Count}");
+		caption.DataContext = new SearchWindow.Row { Entry = exact, Query = "" };
+		Check(caption.Text == "IDM" && !caption.Inlines.OfType<System.Windows.Documents.Run>().Any(r => r.FontWeight == FontWeights.SemiBold), "no stale highlights");
+		string file = Sample("names", title + ".lnk");
+		var scope = SearchProtection.Create([], CancellationToken.None)!;
+		Check(SearchRanking.Files(new SearchBatch([new(file, null)]), "idm", [], scope, CancellationToken.None).Single().Path == file, "shortcut match");
+		Check(SearchRanking.Files(new SearchBatch([new(file, null)]), "idm", [file], scope, CancellationToken.None).Count == 0, "shortcut deduplication");
+
+		int starts = 0;
+		var startup = new EverythingStartup((_, _) => new ToolState("absent", Executable: "fixture"), (_, _) =>
+		{
+			Interlocked.Increment(ref starts);
+			return false;
+		});
+		var view = new SearchWindow(_ => throw new InvalidOperationException(), this, startup) { ShowActivated = false, Topmost = false };
+		_searchWindow = view;
+		view.Show();
+		view.RefreshEntries([acronym]);
+		var input = (TextBox)view.FindName("QueryBox");
+		var list = (ListBox)view.FindName("ResultsList");
+		input.Text = "idm";
+		Check((list.SelectedItem as SearchWindow.Row)?.Entry == acronym, "IDM desktop without file search");
+		view.PrepareColdStart();
+		input.Text = "IDM";
+		Pump(190);
+		Check(starts == 0, "off does not launch");
+		Settings.FileSearchEnabled = true;
+		input.Text = "";
+		input.Text = "i";
+		Pump(190);
+		input.Text = "id";
+		input.Text = "";
+		Pump(190);
+		Check(starts == 0, "empty, single letter, canceled");
+		Settings.PrivacyMode = true;
+		input.Text = "idm";
+		Pump(190);
+		Check(starts == 0, "privacy");
+		Settings.PrivacyMode = false;
+		input.Text = "id";
+		input.Text = "idm";
+		Until(() => !view.Waiting);
+		Check(starts == 1 && (list.SelectedItem as SearchWindow.Row)?.Entry == acronym, "one launch and local fallback");
+		input.Text = "idma";
+		Pump(190);
+		Check(starts == 1, "no repeated attempt");
+		view.Close();
+
+		// 用第一次探测失败模拟后台进程已启动、索引仍在准备中的情况。
+		int probes = 0;
+		var slow = new EverythingStartup((install, _) =>
+		{
+			if (install)
+			{
+				return new ToolState("installed", Executable: "fixture");
+			}
+			if (Interlocked.Increment(ref probes) == 1)
+			{
+				throw new IOException();
+			}
+			return new ToolState("not ready");
+		}, (_, _) => { Interlocked.Increment(ref starts); return true; });
+		var delayed = new SearchWindow(_ => throw new InvalidOperationException(), this, slow) { ShowActivated = false, Topmost = false };
+		_searchWindow = delayed;
+		delayed.Show();
+		delayed.PrepareColdStart();
+		var query = (TextBox)delayed.FindName("QueryBox");
+		query.Text = "id";
+		Until(() => !delayed.Waiting);
+		query.Text = "idm";
+		Until(() => !delayed.Waiting);
+		Check(starts == 2 && probes == 2, "slow index: check again without launching twice");
+		delayed.Close();
+		Settings.FileSearchEnabled = false;
+	}
+
 	static string Sample(string folder, string name)
 	{
 		var dir = Directory.CreateDirectory(Path.Combine(AppPaths.DataDir, folder));
@@ -270,74 +394,6 @@ internal sealed partial class FenceManager
 		throw new Exception("accepted invalid reply");
 	}
 
-	void CheckListary(string path)
-	{
-		using var timer = new CancellationTokenSource(4000);
-		var token = timer.Token;
-		using var listener = new TcpListener(IPAddress.Loopback, 0);
-		listener.Start();
-		int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-		using var process = Process.GetCurrentProcess();
-		var endpoint = new SearchEndpoint(FileSearch.Listary, process.Id, process.StartTime.ToFileTimeUtc(), 0, port);
-		Check(endpoint.Alive(), $"listener {port} vs {ListarySearch.ListeningPort(process.Id)}");
-		var server = Task.Run(async () =>
-		{
-			using var client = await listener.AcceptTcpClientAsync(token);
-			using var stream = client.GetStream();
-			var bytes = new List<byte>();
-			while (bytes.Count < 16384)
-			{
-				var value = stream.ReadByte();
-				if (value < 0)
-				{
-					throw new EndOfStreamException();
-				}
-				bytes.Add((byte)value);
-				if (bytes.TakeLast(4).SequenceEqual("\r\n\r\n"u8.ToArray()))
-				{
-					break;
-				}
-			}
-			var headers = Encoding.ASCII.GetString(bytes.ToArray());
-			int length = int.Parse(headers.Split("\r\n").Single(x => x.StartsWith("Content-Length:")).Split(':')[1]);
-			var content = new byte[length];
-			await stream.ReadExactlyAsync(content, token);
-			using var json = JsonDocument.Parse(content);
-			var body = json.RootElement;
-			bool matches = headers.StartsWith("POST /api/v1/search HTTP/1.1") && headers.Contains("Content-Type: application/json")
-					&& body.GetProperty("query").GetString() == "报告 甲" && body.GetProperty("limit").GetInt32() == 32 && body.GetProperty("types")[0].GetString() == "file";
-			var results = new[]
-			{
-				new { name = Path.GetFileName(path), path, type = "file", modified_at = "2026-12-01T09:00:00+08:00" },
-				new { name = "dir", path = "C:\\dir", type = "folder", modified_at = "" },
-			};
-			var reply = JsonSerializer.SerializeToUtf8Bytes(new { ok = true, data = new { query = "报告 甲", offset = 0, results, total = 5 } });
-			await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {reply.Length}\r\n\r\n"), token);
-			await stream.WriteAsync(reply, token);
-			return matches;
-		});
-		var view = new SearchWindow(_ => throw new InvalidOperationException(), this) { ShowActivated = false, Topmost = false };
-		_searchWindow = view;
-		view.Show();
-		view.RefreshEntries([]);
-		view.UseMock(endpoint);
-		var input = (TextBox)view.FindName("QueryBox");
-		var list = (ListBox)view.FindName("ResultsList");
-		input.Text = "报告 甲";
-		view.OpenForCheck();
-		Until(() => !view.Waiting);
-		var selected = (list.SelectedItem as SearchWindow.Row)?.File;
-		Check(server.GetAwaiter().GetResult() && selected?.Path == path && selected.Modified?.Hour == 1, "Listary POST and dates");
-		Check(list.Items.Count == 2 && list.Items[0] is SearchWindow.Row { Provider: FileSearch.Listary }, "only Listary files");
-		Check(((TextBlock)view.FindName("MoreText")).Visibility == Visibility.Visible, "truncation");
-		view.Dismiss();
-		view.Close();
-		listener.Stop();
-		Check(!endpoint.Alive(), "listener disappeared");
-		Reject(() => ListarySearch.Decode("{\"ok\":false}"u8.ToArray(), "test"));
-		Reject(() => ListarySearch.Decode("invalid"u8.ToArray(), "test"));
-	}
-
 	void CheckFiles()
 	{
 		Check(FileSearch.CanQuery("报告 甲") && !FileSearch.CanQuery("a ") && !FileSearch.CanQuery("*.doc") && !FileSearch.CanQuery("ab:") && !FileSearch.CanQuery("👋"), "literal");
@@ -377,22 +433,14 @@ internal sealed partial class FenceManager
 		Check(SearchRanking.Desktop(icons, "报告", "报告").First().Item.FullPath == exact, "desktop exact first");
 		var numeric = new SearchBatch([new(Sample("names", "报告10.txt"), null), new(Sample("names", "报告2.txt"), null)]);
 		Check(SearchRanking.Files(numeric, "报告", [], scope!, token)[0].Path.EndsWith("2.txt"), "natural order");
-		CheckListary(older);
 		CheckWindow(hidden);
-		if (Environment.GetEnvironmentVariable("PARTITA_SIGNED_FIXTURES") is { } dir)
-		{
-			foreach (string name in new[] { "Everything-1.4.1.1032", "Everything-1.5.0.1424b", "Listary-7.1.0.51" })
-			{
-				Check(FileSearch.Trusted(Path.Combine(dir, name + ".bin"), name.Split('-')[0], out var version) && version.Major > 0, "signature " + name);
-			}
-		}
 	}
 
 	void CheckWindow(string hidden)
 	{
 		using var process = Process.GetCurrentProcess();
 		using var mock = new HwndSource(new HwndSourceParameters("PeekCheck") { ParentWindow = -3, WindowStyle = 0 });
-		var endpoint = new SearchEndpoint(FileSearch.Everything, process.Id, process.StartTime.ToFileTimeUtc(), mock.Handle, 0);
+		var endpoint = new SearchEndpoint(process.Id, process.StartTime.ToFileTimeUtc(), mock.Handle);
 		string[] names = ["报告.pdf", "报告模板.docx", "报告摘要.txt", "报告附件.xlsx", "项目报告.pdf", "季度报告.docx", "需求报告.pdf", "回归报告.txt", "年度报告.xlsx", "调研报告.pdf", "设计报告.pdf"];
 		string[] folders = [@"工作文档\项目归档", @"文档\模板", @"工作文档\会议记录", @"财务\2026"];
 		var paths = names.Select((name, i) => Sample(folders[i % folders.Length], name)).ToArray();
@@ -508,8 +556,6 @@ internal sealed partial class FenceManager
 		Until(() => !view.Waiting);
 		view.TabForCheck();
 		Check((list.SelectedItem as SearchWindow.Row)?.File != null, "recovered");
-		Settings.FileSearchTool = FileSearch.Everything;
-		view.SelectMockForCheck();
 		Settings.PrivacyMode = true;
 		view.CheckSearchScope();
 		Check(Rows().All(r => r.File == null) && list.SelectedItem == null, "privacy clears selected file");
@@ -517,7 +563,6 @@ internal sealed partial class FenceManager
 		input.Text = "报告3";
 		Pump(190);
 		Check(calls == 3 && opens == 0, "no query or activation in privacy mode");
-		Settings.FileSearchTool = FileSearch.Desktop;
 		Settings.PrivacyMode = false;
 		view.UseMock(endpoint);
 		input.Text = "报告2";
@@ -525,6 +570,7 @@ internal sealed partial class FenceManager
 		Pump(220);
 		Check(calls == 3 && opens == 0 && list.Items.Count == 0, "dismiss");
 		view.Close();
+		Settings.FileSearchEnabled = false;
 	}
 
 }
@@ -533,6 +579,8 @@ namespace MyDesktop.Views
 {
 	internal partial class SettingsWindow
 	{
+		internal void LoadSearchForCheck() => LoadFileSearch();
+
 		internal SettingsWindow(MyDesktop.Services.FenceManager manager, bool isolated)
 		{
 			_manager = manager;
@@ -545,16 +593,25 @@ namespace MyDesktop.Views
 	{
 		internal void OpenForCheck() => OpenSelected();
 
+		internal void PrepareColdStart()
+		{
+			StopSession();
+			_enabled = true;
+			_session = new();
+			_paths = _manager.ProtectedSearchPaths();
+			_detection = Task.FromResult<SearchEndpoint?>(null);
+		}
+
 		internal void UseMock(SearchEndpoint endpoint)
 		{
 			StopSession();
-			_choice = FileSearch.Desktop;
+			_manager.Settings.FileSearchEnabled = true;
+			_enabled = true;
 			_session = new();
 			_paths = _manager.ProtectedSearchPaths();
 			_detection = Task.FromResult<SearchEndpoint?>(endpoint);
 		}
 
-		internal void SelectMockForCheck() => _choice = FileSearch.Everything;
 		internal void TabForCheck() => SwitchGroup();
 		internal void ExpandForCheck() => ExpandGroup_Click(new Button { DataContext = ResultsList.Items.Cast<Row>().First(r => r.IsFileGroup) }, new());
 		internal bool Waiting => _waiting;

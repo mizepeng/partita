@@ -45,6 +45,34 @@ internal sealed class EverythingSearch : IDisposable
 
 	public async Task<SearchBatch> QueryAsync(SearchEndpoint endpoint, string text, CancellationToken token)
 	{
+		if (!FileSearch.CanQuery(text))
+		{
+			throw new ArgumentException(nameof(text));
+		}
+		const int extra = 8;
+		bool initials = SearchInitials.Eligible(text);
+		int limit = initials ? FileSearch.Limit - extra : FileSearch.Limit;
+		var literal = await RequestAsync(endpoint, "file:\"" + text + "\"", limit, token);
+		if (!initials)
+		{
+			return literal;
+		}
+		// 两次查询复用同一个实例，总数仍不超过 32。补查失败不影响已返回的普通结果。
+		using var bounded = CancellationTokenSource.CreateLinkedTokenSource(token);
+		bounded.CancelAfter(160);
+		try
+		{
+			var apps = await RequestAsync(endpoint, SearchInitials.ApplicationQuery(text), extra, bounded.Token);
+			return new([.. literal.Files, .. apps.Files], literal.Truncated || apps.Truncated);
+		}
+		catch (Exception) when (!token.IsCancellationRequested)
+		{
+			return literal;
+		}
+	}
+
+	async Task<SearchBatch> RequestAsync(SearchEndpoint endpoint, string expression, int limit, CancellationToken token)
+	{
 		token.ThrowIfCancellationRequested();
 		if (_receiver == null)
 		{
@@ -59,10 +87,15 @@ internal sealed class EverythingSearch : IDisposable
 		_id = id;
 		try
 		{
-			var packet = Encode(text, receiver, id);
+			var packet = Encode(expression, receiver, id, limit);
 			await Task.Run(() => Send(endpoint, receiver, packet, token), token).WaitAsync(token);
 			var data = await reply.Task.WaitAsync(token);
-			return await Task.Run(() => Decode(data), token);
+			var batch = await Task.Run(() => Decode(data), token);
+			if (batch.Files.Count > limit)
+			{
+				throw new InvalidDataException();
+			}
+			return batch;
 		}
 		finally
 		{
@@ -73,14 +106,14 @@ internal sealed class EverythingSearch : IDisposable
 		}
 	}
 
-	internal static byte[] Encode(string text, nint receiver, int id)
+	static byte[] Encode(string expression, nint receiver, int id, int limit)
 	{
 		// 固定七个 DWORD，64 位系统的回复窗口句柄也只传低 32 位。
-		string query = "file:\"" + text + "\"\0";
+		string query = expression + "\0";
 		byte[] data = new byte[28 + Unicode.GetByteCount(query)];
 		BinaryPrimitives.WriteInt32LittleEndian(data, unchecked((int)receiver));
 		BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(4), id);
-		BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(16), FileSearch.Limit);
+		BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(16), limit);
 		BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(20), Fields);
 		BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(24), 1);
 		Unicode.GetBytes(query, data.AsSpan(28));

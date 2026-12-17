@@ -467,8 +467,8 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 	/// </summary>
 	public bool PeekSearchLockedZones { get; set; }
 
-	// 使用稳定标识。旧配置默认自动选择，未知标识按仅桌面处理。
-	public string FileSearchTool { get; set; } = FileSearch.Auto;
+	// 仅在用户启用内置索引后搜索文件。旧测试版的外部工具偏好不能授权新组件自动启动。
+	public bool FileSearchEnabled { get; set; }
 
 	/// <summary>
 	/// 1.11.0 及以前单独的「搜索桌面图标」快捷键：只读不写，搜索已并进速览，读到时沿用为速览快捷键。

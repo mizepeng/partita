@@ -75,6 +75,8 @@ Name: "chs"; MessagesFile: "ChineseSimplified.isl"
 ; 安装界面自己的文字，en、chs 两份的键要成对（tools\Check-I18n.ps1 会检查）；ProductName 与程序里的 L.ProductName 一致
 en.ProductName=Partita
 chs.ProductName=格律
+en.IndexServiceRemoveFailed=Partita could not remove its dedicated indexing service. Please check the service before reinstalling.
+chs.IndexServiceRemoveFailed=格律专属快速索引服务移除失败，请在重新安装前检查服务状态。
 en.AutoStartTask=Start automatically when I sign in
 chs.AutoStartTask=开机自动启动
 en.SendToMap=Partita - Folder zone
@@ -122,6 +124,10 @@ Source: "{#PublishDir}ThirdPartyNotices.txt"; DestDir: "{app}\licenses\dotnet"; 
 #endif
 Source: "{#PublishDir}MyDesktop.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PublishDir}MyDesktop.DesktopMenu.msix"; DestDir: "{app}"; Flags: ignoreversion
+; 仅释放专属便携组件，不运行安装器，不创建快捷方式、开机项或服务。
+Source: "{#PublishDir}Components\Everything\Everything.exe"; DestDir: "{app}\Components\Everything"; Flags: ignoreversion
+Source: "{#PublishDir}Components\Everything\Everything.lng"; DestDir: "{app}\Components\Everything"; Flags: ignoreversion
+Source: "{#PublishDir}Components\Everything\License.txt"; DestDir: "{app}\Components\Everything"; Flags: ignoreversion
 Source: "MyDesktop.cer"; DestDir: "{tmp}"; Flags: deleteafterinstall
 
 [InstallDelete]
@@ -164,6 +170,8 @@ Filename: "{sys}\certutil.exe"; Parameters: "-delstore TrustedPeople {#CertThumb
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -Command ""Get-ScheduledTask -TaskPath '\' -ErrorAction SilentlyContinue | Where-Object TaskName -like 'MyDesktop 开机启动*' | Unregister-ScheduledTask -Confirm:$false"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveAutoStartTask"
 
 [UninstallDelete]
+; 只删除格律自己的索引和配置，不接触用户单独安装的 Everything。
+Type: filesandordirs; Name: "{localappdata}\MyDesktop\Everything"
 ; 扩展包的注册记录，不删的话重装同一版本时程序会以为已经注册过
 Type: files; Name: "{localappdata}\MyDesktop\desktop-menu-package.txt"
 Type: dirifempty; Name: "{localappdata}\MyDesktop"
@@ -171,6 +179,22 @@ Type: dirifempty; Name: "{localappdata}\MyDesktop"
 Type: filesandordirs; Name: "{%TEMP}\MyDesktop-Update"
 
 [Code]
+function OwnSearchService: Boolean;
+var
+	Image, Expected, Binary: String;
+begin
+	Result := False;
+	Binary := ExpandConstant('{app}\Components\Everything\Everything.exe');
+	if not RegQueryStringValue(HKLM64, 'SYSTEM\CurrentControlSet\Services\Everything (PartitaSearch)', 'ImagePath', Image) then
+		exit;
+	Expected := '"' + Lowercase(Binary) + '" ';
+	if (Pos(Expected, Lowercase(Image)) <> 1) or (Pos(' -svc ', Lowercase(Image) + ' ') = 0) then
+		exit;
+	if not FileExists(Binary) then
+		exit;
+	Result := CompareText(GetSHA256OfFile(Binary), 'F191F756996A14A11E5445FA7103D302EFD510CF2FBF920E6C0C8ED51D512E36') = 0;
+end;
+
 var
 	DownloadPage: TDownloadWizardPage;
 
@@ -331,8 +355,24 @@ end;
 // 任务对话框默认选中第一个按钮，所以「保留」放在前面（IDYES），选「删除」（IDNO）才删
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-	DataDir: String;
+	DataDir, SearchProgram: String;
+	ExitCode: Integer;
 begin
+	// 服务可能是在安装后的任意时间启用，必须在卸载时检查归属并在移除文件之前处理。
+	if CurUninstallStep = usUninstall then
+	begin
+		if OwnSearchService then
+		begin
+			SearchProgram := ExpandConstant('{app}\Components\Everything\Everything.exe');
+			if not Exec(SearchProgram, '-instance PartitaSearch -uninstall-service', ExtractFileDir(SearchProgram),
+					SW_HIDE, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) or OwnSearchService then
+			begin
+				Log('Could not remove the PartitaSearch indexing service.');
+				SuppressibleMsgBox(CustomMessage('IndexServiceRemoveFailed'), mbError, MB_OK, IDOK);
+			end;
+		end;
+		exit;
+	end;
 	if CurUninstallStep <> usPostUninstall then
 		exit;
 	DataDir := ExpandConstant('{userappdata}\MyDesktop');

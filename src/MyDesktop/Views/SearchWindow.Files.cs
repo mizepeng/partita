@@ -10,42 +10,46 @@ internal partial class SearchWindow
 {
 	readonly FenceManager _manager;
 	readonly EverythingSearch _everything = new();
+	readonly EverythingStartup _startup;
 	CancellationTokenSource? _session;
 	CancellationTokenSource? _query;
 	Task<SearchEndpoint?>? _detection;
 	SearchEndpoint? _endpoint;
-	string _choice = FileSearch.Desktop;
+	bool _enabled;
 	string[] _paths = [];
 	List<Entry> _desktop = [];
 	List<SearchFile> _files = [];
+	bool _startupChecked;
 	bool _waiting, _composing, _truncated, _showDesktop, _showFiles, _opening;
 	FenceItem? _lastDesktop;
 	string? _lastFile;
 
-	string Choice => _manager.Settings.PrivacyMode || !_manager.Settings.PeekShowSearch
-			? FileSearch.Desktop : _manager.Settings.FileSearchTool;
+	bool Enabled => _manager.Settings.PeekShowSearch && _manager.Settings.FileSearchEnabled && !_manager.Settings.PrivacyMode;
+
+	bool MayStartEverything => Enabled && (!_startupChecked || _startup.Started);
 
 	void StartSession()
 	{
-		_choice = Choice;
+		_enabled = Enabled;
+		_startupChecked = false;
 		Placeholder.Text = L.SearchPlaceholder;
-		if (FileSearch.Choices(_choice).Length == 0)
+		if (!_enabled)
 		{
 			return;
 		}
 		_paths = _manager.ProtectedSearchPaths();
 		_session = new();
-		_detection = DetectAsync(_choice, _session.Token);
+		_detection = DetectAsync(_session.Token);
 	}
 
-	async Task<SearchEndpoint?> DetectAsync(string choice, CancellationToken session)
+	async Task<SearchEndpoint?> DetectAsync(CancellationToken session)
 	{
 		using var time = CancellationTokenSource.CreateLinkedTokenSource(session);
 		time.CancelAfter(FileSearch.Budget);
 		var token = time.Token;
 		try
 		{
-			var selected = await Task.Run(() => FileSearch.Select(choice, token), token).WaitAsync(token);
+			var selected = await Task.Run(() => _startup.Probe(token), token).WaitAsync(token);
 			if (selected != null && !session.IsCancellationRequested)
 			{
 				Placeholder.Text = L.FileSearchPlaceholder;
@@ -84,7 +88,7 @@ internal partial class SearchWindow
 
 	internal void CheckSearchScope()
 	{
-		if (IsVisible && (_choice != Choice || _session != null && !_paths.SequenceEqual(_manager.ProtectedSearchPaths(), StringComparer.OrdinalIgnoreCase)))
+		if (IsVisible && (_enabled != Enabled || _session != null && !_paths.SequenceEqual(_manager.ProtectedSearchPaths(), StringComparer.OrdinalIgnoreCase)))
 		{
 			_manager.RefreshPeekSearch();
 		}
@@ -122,10 +126,27 @@ internal partial class SearchWindow
 		});
 	}
 
+	async Task<SearchEndpoint?> StartForQueryAsync(CancellationToken token)
+	{
+		using var time = CancellationTokenSource.CreateLinkedTokenSource(token);
+		time.CancelAfter(EverythingStartup.Budget);
+		var bounded = time.Token;
+		try
+		{
+			return await Task.Run(() => _startup.EnsureAsync(bounded), bounded).WaitAsync(bounded);
+		}
+		catch (Exception) when (!token.IsCancellationRequested)
+		{
+			// 只在发送关键词前回退。启动失败不弹窗，不覆盖用户的选择。
+			return null;
+		}
+	}
+
 	async void BeginQuery()
 	{
 		var text = QueryBox.Text.Trim();
-		if (_session == null || _detection == null || !FileSearch.CanQuery(text) || _detection is { IsCompletedSuccessfully: true, Result: null })
+		if (_session == null || _detection == null || !FileSearch.CanQuery(text)
+				|| !MayStartEverything && _detection is { IsCompletedSuccessfully: true, Result: null })
 		{
 			return;
 		}
@@ -134,7 +155,7 @@ internal partial class SearchWindow
 		var token = current.Token;
 		var paths = _paths;
 		var detection = _detection;
-		bool Valid() => _query == current && !token.IsCancellationRequested && IsVisible && _choice == Choice && text == QueryBox.Text.Trim()
+		bool Valid() => _query == current && !token.IsCancellationRequested && IsVisible && _enabled == Enabled && text == QueryBox.Text.Trim()
 				&& paths.SequenceEqual(_manager.ProtectedSearchPaths(), StringComparer.OrdinalIgnoreCase);
 		try
 		{
@@ -146,11 +167,10 @@ internal partial class SearchWindow
 			await Task.Delay(150, token);
 			current.CancelAfter(FileSearch.Budget);
 			var endpoint = await detection.WaitAsync(token);
-			if (endpoint == null || !Valid())
+			if (!Valid() || endpoint == null && !MayStartEverything)
 			{
 				return;
 			}
-			_endpoint = endpoint;
 			if (!_waiting)
 			{
 				_waiting = true;
@@ -162,10 +182,34 @@ internal partial class SearchWindow
 			{
 				return;
 			}
-			// 每次速览固定使用一个实例。发送后无论超时还是零命中都不向另一款工具重发。
-			var batch = endpoint.Tool == FileSearch.Everything
-					? await _everything.QueryAsync(endpoint, text, token)
-					: await Task.Run(() => ListarySearch.QueryAsync(endpoint, text, token), token).WaitAsync(token);
+			if (MayStartEverything && _startupChecked && endpoint == null)
+			{
+				endpoint = await Task.Run(() => _startup.Probe(token), token).WaitAsync(token);
+				if (!Valid())
+				{
+					return;
+				}
+				_detection = Task.FromResult(endpoint);
+			}
+			else if (MayStartEverything && !_startupChecked && endpoint == null)
+			{
+				// 单独给冷启动留时间。用户改词、关闭速览或切换隐私时立即取消本次等待。
+				current.CancelAfter(Timeout.Infinite);
+				endpoint = await StartForQueryAsync(token);
+				if (!Valid())
+				{
+					return;
+				}
+				_startupChecked = true;
+				_detection = Task.FromResult(endpoint);
+				current.CancelAfter(FileSearch.Budget);
+			}
+			if (endpoint == null)
+			{
+				return;
+			}
+			_endpoint = endpoint;
+			var batch = await _everything.QueryAsync(endpoint, text, token);
 			if (!Valid())
 			{
 				return;
@@ -215,17 +259,18 @@ internal partial class SearchWindow
 		{
 			rows.Add(new Row { Header = L.SearchDesktopGroup, ExpandLabel = ExpandLabel(_desktop.Count - desktop, _showDesktop) });
 		}
-		rows.AddRange(_desktop.Take(_showDesktop ? _desktop.Count : desktop).Select(entry => new Row { Entry = entry }));
+		string text = QueryBox.Text.Trim();
+		rows.AddRange(_desktop.Take(_showDesktop ? _desktop.Count : desktop).Select(entry => new Row { Entry = entry, Query = text }));
 		if (_files.Count > 0)
 		{
 			rows.Add(new Row
 			{
 				Header = L.SearchFilesGroup,
-				Provider = _endpoint?.Tool,
+				Provider = L.BuiltInSearch,
 				IsFileGroup = true,
 				ExpandLabel = ExpandLabel(_files.Count - files, _showFiles),
 			});
-			rows.AddRange(_files.Take(_showFiles ? _files.Count : files).Select(file => new Row { File = file }));
+			rows.AddRange(_files.Take(_showFiles ? _files.Count : files).Select(file => new Row { File = file, Query = text }));
 		}
 	}
 
@@ -299,7 +344,7 @@ internal partial class SearchWindow
 			time.CancelAfter(FileSearch.Budget);
 			var token = time.Token;
 			bool allowed = await Task.Run(() => endpoint.Alive() && SearchProtection.Create(paths, token)?.Allows(file.Path) == true, token).WaitAsync(token);
-			if (_session != session || _files != files || !IsVisible || Choice != _choice)
+			if (_session != session || _files != files || !IsVisible || Enabled != _enabled)
 			{
 				return;
 			}

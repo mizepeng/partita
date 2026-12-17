@@ -129,6 +129,7 @@ if (-not (Test-Path $iscc)) { $iscc = Join-Path ([Environment]::GetFolderPath('P
 $output = if ($Test) { Join-Path $root 'dist\测试' } else { Join-Path $root 'dist\发布' }
 $suffix = if ($Label) { "-测试-$Label" } elseif ($Test) { '-测试' } else { '' }
 . (Join-Path $PSScriptRoot 'PreviewBundle.ps1')
+. (Join-Path $PSScriptRoot 'EverythingBundle.ps1')
 $previewBundle = New-PreviewBundle
 $staging = Join-Path $root "artifacts\installer-$([guid]::NewGuid())"
 New-Item -ItemType Directory $staging | Out-Null
@@ -136,6 +137,7 @@ try {
 	Copy-OfflineRuntime
 	dotnet publish $project -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:BundlePulsePreview=true @downloadOption -o $staging -nologo -v q
 	if ($LASTEXITCODE -ne 0) { throw '发布程序失败' }
+	Copy-EverythingBundle $staging
 	Assert-PreviewBundle (Join-Path $staging 'MyDesktop.exe') $previewBundle
 	$menu = Get-AuthenticodeSignature -LiteralPath (Join-Path $staging 'MyDesktop.DesktopMenu.msix')
 	if ($menu.Status -ne 'Valid' -or $menu.SignerCertificate.Thumbprint -ne $publisherThumbprint) { throw '右键菜单扩展包签名或证书不符' }
