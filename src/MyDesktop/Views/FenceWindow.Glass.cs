@@ -143,7 +143,50 @@ internal partial class FenceWindow
 		// 避免目标处的 WPF 选中底色提前跳过去。在底色过厚或不能绘制玻璃时保留普通选中提示。
 		bool animated = UsesGlass && !Settings.PrivacyMode && Material.Tab > 0 && Material.Shine > 0 && (Model.Opacity ?? Settings.DefaultOpacity) <= 0.7;
 		Resources["ActiveTabBackground"] = animated ? Brushes.Transparent : Resources["FenceSelected"];
-		Resources["GlassSelectionStrength"] = UsesGlass && !Settings.PrivacyMode && !IsLockedAway ? Material.Glow * 0.01 : 0.0;
+		Resources["GlassSelectionMaterial"] = UsesGlass && !Settings.PrivacyMode && !IsLockedAway ? Material : null;
+	}
+
+	// 每个分区只有一个布局监听。仅在选中冰晶图标时启用，滚动和换行只更新可见项的着色器坐标。
+	HashSet<GlassSelectionLight>? _iceLights;
+
+	internal void TrackIceLight(GlassSelectionLight light, bool add)
+	{
+		if (add)
+		{
+			_iceLights ??= [];
+			if (_iceLights.Add(light) && _iceLights.Count == 1)
+			{
+				LayoutUpdated += PositionIceLights;
+			}
+		}
+		else if (_iceLights?.Remove(light) == true && _iceLights.Count == 0)
+		{
+			LayoutUpdated -= PositionIceLights;
+			_iceLights = null;
+		}
+	}
+
+	void PositionIceLights(object? sender, EventArgs e)
+	{
+		if (_iceLights != null)
+		{
+			foreach (var light in _iceLights)
+			{
+				light.Position(this, false);
+			}
+		}
+	}
+
+	internal bool InIceViewport(ListBoxItem item)
+	{
+		_scroller ??= FindDescendant<ScrollViewer>(ItemsList);
+		if (_scroller is not { ScrollableHeight: > 0 } viewer)
+		{
+			return true;
+		}
+		// 四种布局的项目均直接排在内容面板中。按 DIP 剔除视口外的行，留出布局取整余量。
+		double y = VisualTreeHelper.GetOffset(item).Y - viewer.VerticalOffset;
+		return y < viewer.ViewportHeight + 1 && y + item.ActualHeight > -1;
 	}
 
 	void AdoptTabGlass(FenceWindow current)

@@ -219,11 +219,7 @@ internal partial class SettingsWindow : Window
 		OpacitySlider.Value = Math.Round(Settings.DefaultOpacity * 100);
 		RadiusSlider.Value = Settings.CornerRadius;
 		RadiusChoiceBox.ItemsSource = RadiusChoices.Select(c => c.Name).ToList();
-		GlassRefractionSlider.Value = Settings.GlassMaterial.Refraction;
-		GlassSoftnessSlider.Value = Settings.GlassMaterial.Softness;
-		GlassDispersionSlider.Value = Settings.GlassMaterial.Dispersion;
-		GlassShineSlider.Value = Settings.GlassMaterial.Shine;
-		GlassPointerBox.IsChecked = Settings.GlassMaterial.Pointer > 0;
+		LoadGlassMaterial();
 		BlurRadiusSlider.Value = Settings.BlurRadius;
 		UpdateBlurControls();
 		SnapGapSlider.Value = Settings.SnapGap;
@@ -974,6 +970,10 @@ internal partial class SettingsWindow : Window
 		}
 		if (hardwareChanged)
 		{
+			if (!hardware)
+			{
+				_manager.GlassEditor?.Close();
+			}
 			FenceManager.ApplyRenderMode(hardware);
 			_manager.RefreshAllAppearance();
 			UpdateBlurControls();
@@ -1377,14 +1377,34 @@ internal partial class SettingsWindow : Window
 
 	void EditGlass(object sender, RoutedEventArgs e)
 	{
-		GlassStudio.Open(_manager, null, this);
+		if (GlassStudio.Open(_manager, null, this) is not { } studio)
+		{
+			return;
+		}
+		// 快捷项直接写回同一份全局材质。调节期间只暂停这几项，其余设置仍可操作。
+		void EnableQuickSettings(bool enabled)
+		{
+			GlassRefractionSlider.IsEnabled = GlassSoftnessSlider.IsEnabled = GlassDispersionSlider.IsEnabled = enabled;
+			GlassShineSlider.IsEnabled = GlassPointerBox.IsEnabled = enabled;
+		}
+		EnableQuickSettings(false);
+		studio.Closed += (_, _) =>
+		{
+			EnableQuickSettings(true);
+			LoadGlassMaterial();
+		};
+	}
+
+	void LoadGlassMaterial()
+	{
+		bool loading = _loading;
 		_loading = true;
 		GlassRefractionSlider.Value = Settings.GlassMaterial.Refraction;
 		GlassSoftnessSlider.Value = Settings.GlassMaterial.Softness;
 		GlassDispersionSlider.Value = Settings.GlassMaterial.Dispersion;
 		GlassShineSlider.Value = Settings.GlassMaterial.Shine;
 		GlassPointerBox.IsChecked = Settings.GlassMaterial.Pointer > 0;
-		_loading = false;
+		_loading = loading;
 	}
 
 	void GlassChanged(object sender, RoutedEventArgs e)
@@ -1422,6 +1442,11 @@ internal partial class SettingsWindow : Window
 			_loading = false;
 			UpdateBlurControls();
 			return;
+		}
+		if (effect != BackgroundEffect.LiquidGlass && _manager.GlassEditor?.EditingZone is { Model.Effect: null })
+		{
+			// 跟随全局的分区已离开玻璃模式，旧编辑器不能再将它改回液态玻璃。
+			_manager.GlassEditor.Close();
 		}
 		Settings.DefaultEffect = effect;
 		UpdateBlurControls();
@@ -1688,6 +1713,7 @@ internal partial class SettingsWindow : Window
 				}
 				break;
 			case SettingsPage.Appearance:
+				_manager.GlassEditor?.Close();
 				Settings.DefaultColor = defaults.DefaultColor;
 				Settings.DefaultOpacity = defaults.DefaultOpacity;
 				Settings.ContentFollowsOpacity = defaults.ContentFollowsOpacity;

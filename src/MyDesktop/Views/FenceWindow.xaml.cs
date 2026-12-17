@@ -4739,6 +4739,7 @@ internal partial class FenceWindow : Window
 			{
 				appearance.Add(new(L.GlassDefaultMaterial, () =>
 				{
+					_manager.GlassEditor?.CancelFor(this);
 					Model.GlassMaterial = null;
 					ApplyAppearance();
 					_manager.SaveSoon();
@@ -4987,6 +4988,7 @@ internal partial class FenceWindow : Window
 			return;
 		}
 		CloseOpacityDialog();
+		_manager.GlassEditor?.CancelFor(this);
 		Model.Color = null;
 		Model.Opacity = null;
 		Model.Effect = null;
@@ -5058,6 +5060,10 @@ internal partial class FenceWindow : Window
 		{
 			return;
 		}
+		if (background != Model.Effect)
+		{
+			_manager.GlassEditor?.CancelFor(this);
+		}
 		Model.Effect = background;
 		ApplyAppearance();
 		_manager.UpdateWallpaperUsage();
@@ -5088,6 +5094,7 @@ internal partial class FenceWindow : Window
 	/// </summary>
 	void ApplyPasswordLock()
 	{
+		_manager.GlassEditor?.UpdateProtection();
 		bool locked = IsLockedAway;
 		_manager.Glass.SetContentWindow(_hwnd, !UsesGlass && !locked);
 		ApplyTabBackground();

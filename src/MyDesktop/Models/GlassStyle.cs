@@ -52,7 +52,7 @@ public sealed record GlassStyle
 	public int Dispersion { get; init; } = 8;
 	[GlassRange(-1, 64, 1)]
 	public int Radius { get; init; } = -1;
-	[GlassRange(0, 100, 5)]
+	[GlassRange(0, 100, 1)]
 	public int Continuity { get; init; } = 30;
 	[GlassRange(0, 16, 1)]
 	public int Softness { get; init; } = 2;
@@ -164,7 +164,76 @@ public sealed record GlassStyle
 
 	internal static readonly GlassStyle Standard = new();
 
+	// 日常材质保留原有参数，通透款尽量保留图像的线条和颜色，其余各款分别调整光学、表面和光源。
 	internal static readonly GlassStyle[] Presets =
+	[
+		Standard,
+		// 极致通透。薄镜片仅在一圈细边处偏折，中心不柔化、不染色。
+		new()
+		{
+			Softness = 0, Width = 6, Thickness = 50, Refraction = 45, Double = 0, Caustics = 0, Dispersion = 0, Radius = 5,
+			Saturation = 100, Brightness = 88, Iridescence = 0, Ambient = 8, Reflection = 10, Clarity = 100, Shine = 65, Shadow = 18, InnerLight = 10,
+		},
+		// 柔和磨砂。漫射压低底图反差，颗粒和宽高光保留细腻的表面。
+		new()
+		{
+			Softness = 16, EdgeBlur = 4, Grain = 24, Width = 20, Radius = 20, Refraction = 30, Double = 0, Caustics = 0, Dispersion = 0,
+			Saturation = 48, Brightness = 114, Contrast = 48, Shine = 60, ShineWidth = 88, Fresnel = 14, Reflection = 6, Clarity = 4, Readability = 90,
+		},
+		// 厚重水晶。琥珀色厚切面、多重倒影和锐利的内层聚光。
+		new()
+		{
+			Width = 42, Thickness = 180, Curve = 70, Refraction = 115, Compress = 50, Double = 44, Caustics = 108, Dispersion = 23, Radius = 12,
+			Softness = 1, Saturation = 80, Brightness = 84, Contrast = 108, Tint = 24, TintHue = 28, Shine = 140, ShineWidth = 12, LightColor = 46,
+			InnerLight = 124, InnerShadow = 72, Shadow = 58, Fresnel = 90, Reflection = 36, Clarity = 96, FillHue = 40, FillColor = 48, Readability = 66,
+		},
+		// 柔软凝胶。饱满的圆角和中央放大配合缓慢回弹。
+		new()
+		{
+			Width = 32, Thickness = 130, Curve = 40, Magnify = 25, CenterZoom = 90, Radius = 32, Continuity = 4, Dispersion = 1,
+			Softness = 4, EdgeBlur = 4, Saturation = 84, Contrast = 86, Tint = 26, TintHue = 336, Shine = 125, ShineWidth = 86, Fill = 70,
+			InnerLight = 10, InnerShadow = 56, ShadowSoftness = 18, Elevation = 10, Elasticity = 96, Deform = 85, Damping = 30, Inertia = 88, Ripple = 90,
+		},
+		// 霓虹虹彩。深紫底压住背景，给青紫双色光和薄膜反射留出亮度。
+		new()
+		{
+			Width = 36, Curve = 45, CenterZoom = -35, Radius = 32, Continuity = 80, Softness = 3, Saturation = 110, Brightness = 60, Contrast = 112,
+			Tint = 24, TintHue = 266, Iridescence = 96, Shine = 160, ShineWidth = 78, LightHue = 288, LightColor = 76, Fill = 90, FillHue = 172, FillColor = 88,
+			InnerLight = 100, Bloom = 100, Pointer = 135, Shadow = 44, Reflection = 20, Fresnel = 24,
+		},
+		// 深邃黑晶。低饱和暗面只保留清晰的银色双边和局部倒影。
+		new()
+		{
+			Brightness = 32, Contrast = 130, Saturation = 32, Softness = 6, Width = 16, Radius = 10, Dispersion = 0, Iridescence = 0,
+			Shine = 130, ShineWidth = 6, LightColor = 0, FillColor = 0, InnerLight = 118, InnerShadow = 72, Ambient = 8, Shadow = 68,
+		},
+		// 光学玻璃。清晰中央、连续曲面和冷暖双光，限制重影与色散，保留边缘的细节。
+		new()
+		{
+			Width = 29, Thickness = 105, Curve = 60, Refraction = 75, CenterZoom = 60, Compress = 25, Double = 0,
+			Caustics = 88, Dispersion = 2, Radius = 30, Continuity = 16, Softness = 0, EdgeBlur = 1, Saturation = 100, Brightness = 74, Contrast = 108,
+			Shine = 160, ShineWidth = 62, Angle = 232, LightHue = 188, LightColor = 36, Fill = 90, FillAngle = 60, FillHue = 38, FillColor = 44,
+			Fresnel = 48, Reflection = 26, Clarity = 96, InnerLight = 86, Ambient = 18, Bloom = 36, InnerShadow = 72, Shadow = 56, Elevation = 9,
+			Readability = 82, Deform = 68, Ripple = 80, Pointer = 110, Proximity = 85, Lift = 75, Tab = 95,
+		},
+		Standard,
+		// 染色玻璃。深海青色滤光，柔化高频细节。
+		new()
+		{
+			Tint = 44, TintHue = 186, Saturation = 80, Brightness = 62, Contrast = 112, Softness = 3, Width = 24, Radius = 16,
+			Shine = 95, LightHue = 174, LightColor = 62, FillHue = 198, FillColor = 42, Shadow = 44, Readability = 80,
+		},
+		// 冰晶玻璃。只用不规则折射和冷光勾出晶面，保留无染色的底图。
+		new()
+		{
+			Ice = 76, IceScale = 6, Grain = 8, Softness = 3, EdgeBlur = 4, Width = 20, Thickness = 95, Dispersion = 3, Double = 0,
+			Saturation = 46, Contrast = 78, Brightness = 86, Shine = 120, ShineWidth = 74, LightHue = 192, LightColor = 60, Radius = 18,
+			FillHue = 196, Fill = 80, FillColor = 64, Readability = 86,
+		},
+	];
+
+	// 设置保存的是参数副本。旧版配方仅用于辨认和原有冰晶迁移，明确重选时才套用新版。
+	internal static readonly GlassStyle[] LegacyPresets =
 	[
 		Standard,
 		new() { Softness = 0, Width = 10, Thickness = 62, Refraction = 55, Dispersion = 2, Ambient = 10, Shine = 75, Shadow = 16 },
@@ -214,7 +283,17 @@ public sealed record GlassStyle
 	public static int Match(GlassStyle style)
 	{
 		int index = Array.IndexOf(Presets, style);
+		if (index < 0)
+		{
+			index = Array.IndexOf(LegacyPresets, style);
+		}
 		return index < 0 ? 8 : index;
+	}
+
+	internal static bool IsLegacy(GlassStyle style)
+	{
+		int index = Match(style);
+		return index != 8 && Presets[index] != style;
 	}
 }
 

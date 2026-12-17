@@ -22,6 +22,7 @@ internal partial class GlassStudio : Window
 	readonly FenceManager _manager;
 	readonly FenceWindow? _zone;
 	readonly GlassStyle _original;
+	readonly GlassQuality _originalQuality;
 	readonly Dictionary<string, GlassStyle> _library;
 	readonly List<(GlassParameter Parameter, Slider Slider)> _controls = [];
 	readonly List<ComboBox> _qualityControls = [];
@@ -36,16 +37,49 @@ internal partial class GlassStudio : Window
 	List<GlassSource> _sources = [];
 	readonly List<(GlassSource Screen, CheckBox Include, CheckBox Hdr)> _choices = [];
 	bool _loading = true;
-	bool _busy, _closed, _previewing;
+	bool _busy, _previewing, _applied, _legacy;
+	volatile bool _closed;
 	GlassRipples _clicks;
 	long _flightAt;
 	GlassHover _hover;
 	Vector2 _point;
 	string? _selected;
 
-	public static void Open(FenceManager manager, FenceWindow? zone, Window? owner, bool sourcePage = false)
+	// 材质库、画质和分区预览由所有入口共用，每个管理器只保留一个编辑器。
+	// 只在新建时返回窗口，便于设置页在关闭后同步快捷项。
+	public static GlassStudio? Open(FenceManager manager, FenceWindow? zone, Window? owner, bool sourcePage = false)
 	{
-		var studio = new GlassStudio(manager, zone);
+		if (manager.ShuttingDown || zone != null && !manager.Windows.Contains(zone))
+		{
+			return null;
+		}
+		if (manager.GlassEditor is { } current)
+		{
+			if (current._zone == zone || current.HasDraft)
+			{
+				current.Scope.Text = current.ScopeLabel;
+				if (current._zone != zone)
+				{
+					current.Scope.Text += "  " + L.GlassDraftPending;
+				}
+				if (sourcePage)
+				{
+					current.SourcePage.IsSelected = true;
+				}
+				if (current.Owner is { WindowState: WindowState.Minimized } parent)
+				{
+					parent.WindowState = WindowState.Normal;
+				}
+				if (current.WindowState == WindowState.Minimized)
+				{
+					current.WindowState = WindowState.Normal;
+				}
+				current.Activate();
+				return null;
+			}
+			current.Close();
+		}
+		var studio = new GlassStudio(manager, zone) { ShowInTaskbar = owner == null };
 		if (sourcePage)
 		{
 			studio.SourcePage.IsSelected = true;
@@ -55,7 +89,31 @@ internal partial class GlassStudio : Window
 			studio.Owner = owner;
 			studio.WindowStartupLocation = WindowStartupLocation.CenterOwner;
 		}
-		studio.ShowDialog();
+		if (zone != null)
+		{
+			zone.Closed += studio.ZoneClosed;
+		}
+		manager.GlassEditor = studio;
+		studio.Show();
+		return studio;
+	}
+
+	public FenceWindow? EditingZone => _zone;
+	string ScopeLabel => _zone == null ? L.GlassGlobal : L.GlassLocal;
+	GlassStyle PreviewMaterial => Compare.IsChecked == true ? _original : _style;
+	GlassQuality PreviewQuality => Compare.IsChecked == true ? _originalQuality : _quality;
+	bool HasDraft => _style != _original || _quality != _originalQuality
+			|| !_library.SequenceEqual(_manager.Settings.GlassLibrary) || ProfileName.Text != (_selected ?? string.Empty);
+
+	void ZoneClosed(object? sender, EventArgs e) => Close();
+
+	// 使用右键菜单改换材质来源时，旧预览与旧草稿不能再覆盖新选择。
+	public void CancelFor(FenceWindow zone)
+	{
+		if (_zone == zone)
+		{
+			Close();
+		}
 	}
 
 	internal GlassStudio(FenceManager manager, FenceWindow? zone)
@@ -63,14 +121,15 @@ internal partial class GlassStudio : Window
 		_manager = manager;
 		_zone = zone;
 		_style = _original = _restore = zone?.Model.GlassMaterial ?? manager.Settings.GlassMaterial;
-		_quality = manager.Settings.GlassQuality;
+		_quality = _originalQuality = manager.Settings.GlassQuality;
 		_library = new(manager.Settings.GlassLibrary, StringComparer.OrdinalIgnoreCase);
-		if (GlassStyle.Match(_style) == 8)
+		if (GlassStyle.Match(_style) == 8 || GlassStyle.IsLegacy(_style))
 		{
 			_selected = _library.FirstOrDefault(p => p.Value == _style).Key;
 		}
 		InitializeComponent();
-		Scope.Text = zone == null ? L.GlassGlobal : L.GlassLocal;
+		Scope.Text = ScopeLabel;
+		UpdateProtection();
 		Scenes.ItemsSource = L.GlassScenes;
 		Scenes.SelectedIndex = 0;
 		foreach (var p in GlassStyle.Parameters)
@@ -182,20 +241,56 @@ internal partial class GlassStudio : Window
 		QueuePreview();
 	}
 
+	// 内置材质改名或切换语言后，已有的用户预设可能重名。只在列表里区分，保留原始名称和配方。
+	List<string> ProfileNames(int? legacy = null)
+	{
+		var names = L.GlassPresets.ToList();
+		if (legacy is int index)
+		{
+			names[8] = L.GlassLegacyPreset(names[index]);
+		}
+		foreach (string name in _library.Keys)
+		{
+			string label = name;
+			while (names.Contains(label, StringComparer.OrdinalIgnoreCase))
+			{
+				label = L.GlassCustomPreset(label);
+			}
+			names.Add(label);
+		}
+		return names;
+	}
+
 	void FillProfiles()
 	{
 		_loading = true;
-		var names = L.GlassPresets.Concat(_library.Keys).ToList();
-		Profiles.ItemsSource = names;
+		int index = _selected == null ? GlassStyle.Match(_style) : L.GlassPresets.Length + _library.Keys.ToList().IndexOf(_selected);
+		// 旧版占用自定义槽位，选择同名的新预设也会触发一次明确切换。
+		_legacy = _selected == null && GlassStyle.IsLegacy(_style);
+		Profiles.ItemsSource = ProfileNames(_legacy ? index : null);
 		ProfileName.Text = _selected ?? string.Empty;
-		Profiles.SelectedIndex = _selected == null ? GlassStyle.Match(_style) : L.GlassPresets.Length + _library.Keys.ToList().IndexOf(_selected);
+		Profiles.SelectedIndex = _legacy ? 8 : index;
 		RenameButton.IsEnabled = DeleteButton.IsEnabled = _selected != null;
 		UpdateMarkers();
 		_loading = false;
 	}
 
+	void ClearLegacyLabel()
+	{
+		if (_legacy)
+		{
+			_legacy = false;
+			_loading = true;
+			int index = Profiles.SelectedIndex;
+			Profiles.ItemsSource = ProfileNames();
+			Profiles.SelectedIndex = index;
+			_loading = false;
+		}
+	}
+
 	void SetCustom()
 	{
+		ClearLegacyLabel();
 		_loading = true;
 		Profiles.SelectedIndex = 8;
 		UpdateMarkers();
@@ -221,7 +316,13 @@ internal partial class GlassStudio : Window
 		{
 			return;
 		}
-		_selected = i < GlassStyle.Presets.Length ? null : (string)Profiles.SelectedItem;
+		SelectProfile(i);
+	}
+
+	void SelectProfile(int i)
+	{
+		ClearLegacyLabel();
+		_selected = i < GlassStyle.Presets.Length ? null : _library.Keys.ElementAt(i - GlassStyle.Presets.Length);
 		ProfileName.Text = _selected ?? string.Empty;
 		RenameButton.IsEnabled = DeleteButton.IsEnabled = _selected != null;
 		UpdateMarkers();
@@ -230,11 +331,6 @@ internal partial class GlassStudio : Window
 			return;
 		}
 		_restore = _style = _selected != null ? _library[_selected] : GlassStyle.Presets[i];
-		if (i == 7)
-		{
-			_quality = GlassQuality.Levels[3];
-			ShowQuality();
-		}
 		LoadStyle();
 		QueuePreview();
 	}
@@ -432,8 +528,7 @@ internal partial class GlassStudio : Window
 	void ClickPreview(object sender, MouseButtonEventArgs e)
 	{
 		PointPreview(sender, e);
-		var style = Compare.IsChecked == true ? _original : _style;
-		_clicks = _clicks.Press(_point, Stopwatch.GetTimestamp(), style, _quality.Motion, 2);
+		_clicks = _clicks.Press(_point, Stopwatch.GetTimestamp(), PreviewMaterial, PreviewQuality.Motion, 2);
 		_timer.Interval = TimeSpan.FromMilliseconds(16);
 	}
 
@@ -468,18 +563,23 @@ internal partial class GlassStudio : Window
 
 	async Task MakeThumbnails()
 	{
+		float defaultRadius = (float)_manager.Settings.CornerRadius;
 		var thumbs = await Task.Run(() =>
 		{
 			var image = _scenes[0] ??= GlassDevice.SampleImage();
 			var result = new List<(int Index, System.Windows.Media.Imaging.BitmapSource Bitmap)>();
 			for (int i = 0; i < GlassStyle.Presets.Length; i++)
 			{
+				if (_closed)
+				{
+					break;
+				}
 				if (i == 8)
 				{
 					continue;
 				}
 				var m = GlassStyle.Presets[i];
-				var sample = SampleFrame(m, GlassQuality.Standard, image, 0, m.Radius < 0 ? 16 : m.Radius, default, 0, default);
+				var sample = SampleFrame(m, GlassQuality.Standard, image, 0, m.Radius < 0 ? defaultRadius : m.Radius, default, 0, default);
 				var bitmap = _gpu!.Preview(sample);
 				var small = new System.Windows.Media.Imaging.TransformedBitmap(bitmap, new System.Windows.Media.ScaleTransform(0.2, 0.2));
 				small.Freeze();
@@ -487,6 +587,10 @@ internal partial class GlassStudio : Window
 			}
 			return result;
 		});
+		if (_closed)
+		{
+			return;
+		}
 		foreach (var (index, bitmap) in thumbs)
 		{
 			var name = L.GlassPresets[index];
@@ -496,7 +600,17 @@ internal partial class GlassStudio : Window
 				HorizontalContentAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(2), MinHeight = 0, MinWidth = 0,
 			};
 			System.Windows.Automation.AutomationProperties.SetName(button, name);
-			button.Click += (_, _) => Profiles.SelectedIndex = index;
+			button.Click += (_, _) =>
+			{
+				if (Profiles.SelectedIndex == index)
+				{
+					SelectProfile(index);
+				}
+				else
+				{
+					Profiles.SelectedIndex = index;
+				}
+			};
 			// 选中框与对勾覆盖在缩略图上方，悬停、键盘焦点和按钮主题均不会抹掉标记。
 			var tile = new Grid();
 			var outline = new Border { BorderThickness = new Thickness(2), CornerRadius = new CornerRadius(5), IsHitTestVisible = false };
@@ -520,6 +634,25 @@ internal partial class GlassStudio : Window
 		UpdateMarkers();
 	}
 
+	public void UpdateProtection()
+	{
+		LivePreview.IsEnabled = !_manager.Settings.PrivacyMode && _zone?.IsLockedAway != true;
+		if (!LivePreview.IsEnabled)
+		{
+			SuspendPreview();
+		}
+	}
+
+	public void SuspendPreview()
+	{
+		if (_previewing)
+		{
+			LivePreview.IsChecked = false;
+			QueuePreview();
+		}
+		_timer.Stop();
+	}
+
 	void QueuePreview(bool zones = true)
 	{
 		if (_closed)
@@ -530,8 +663,8 @@ internal partial class GlassStudio : Window
 		{
 			_previewing = LivePreview.IsChecked == true;
 			_manager.PreviewZone = _previewing ? _zone?.Model : null;
-			_manager.PreviewStyle = _previewing ? (Compare.IsChecked == true ? _original : _style) : null;
-			_manager.PreviewQuality = _previewing ? _quality : null;
+			_manager.PreviewStyle = _previewing ? PreviewMaterial : null;
+			_manager.PreviewQuality = _previewing ? PreviewQuality : null;
 			_manager.RefreshAllAppearance();
 		}
 		_timer.Start();
@@ -560,7 +693,7 @@ internal partial class GlassStudio : Window
 				return;
 			}
 			float power = path.Energy(1, 2, style.VelocityResponse);
-			landings = landings.Press(FlightPath.Center(target), at + duration, style, _quality.Motion, 2, power);
+			landings = landings.Press(FlightPath.Center(target), at + duration, style, PreviewQuality.Motion, 2, power);
 			flights = flights.Add(new FlightPath(target, target, at + duration), color, power);
 		}
 		Trace(new(-360, 232, -272, 320), new(214, 214, 302, 302), new(1, 0.45f, 0.12f), _flightAt);
@@ -580,13 +713,14 @@ internal partial class GlassStudio : Window
 		{
 			return;
 		}
-		var style = Compare.IsChecked == true ? _original : _style;
-		bool motion = SystemParameters.ClientAreaAnimation && _quality.Motion != 0;
+		var style = PreviewMaterial;
+		var q = PreviewQuality;
+		bool motion = SystemParameters.ClientAreaAnimation && q.Motion != 0;
 		var effects = new GlassMotionFrame();
 		long now = Stopwatch.GetTimestamp();
-		bool wave = motion && _clicks.Apply(now, style, _quality.Motion, ref effects);
+		bool wave = motion && _clicks.Apply(now, style, q.Motion, ref effects);
 		_hover = motion ? _hover.Move(_point != default, now, style) : default;
-		bool lifting = _hover.Apply(now, style, _quality.Motion, ref effects, out float hover);
+		bool lifting = _hover.Apply(now, style, q.Motion, ref effects, out float hover);
 		int scene = Math.Max(0, Scenes.SelectedIndex);
 		bool moving = motion && scene == 3 && IsVisible && WindowState != WindowState.Minimized && IsActive;
 		int left = moving ? (int)(160 + 159 * Math.Sin(Environment.TickCount64 * 0.00085)) : 0;
@@ -600,7 +734,6 @@ internal partial class GlassStudio : Window
 		{
 			_clicks = default;
 		}
-		var q = _quality with { Percent = 100 };
 		var pointer = _point;
 		float radius = (float)(style.Radius < 0 ? _manager.Settings.CornerRadius : style.Radius);
 		_busy = true;
@@ -608,18 +741,24 @@ internal partial class GlassStudio : Window
 		{
 			if (!_manager.Settings.HardwareAcceleration)
 			{
+				_timer.Stop();
 				PreviewFailure.Visibility = Visibility.Visible;
 				return;
 			}
-			Preview.Source = await Task.Run(() =>
+			var bitmap = await Task.Run(() =>
 			{
 				_gpu ??= new GlassDevice();
 				var image = _scenes[scene] ??= GlassDevice.SampleImage(scene);
 				var frame = SampleFrame(style, q, image, left, radius, pointer, hover, effects);
 				return _gpu.Preview(frame);
 			});
+			if (_closed)
+			{
+				return;
+			}
+			Preview.Source = bitmap;
 			PreviewFailure.Visibility = Visibility.Collapsed;
-			if (!_madeThumbnails && !_closed)
+			if (!_madeThumbnails)
 			{
 				await MakeThumbnails();
 			}
@@ -640,27 +779,42 @@ internal partial class GlassStudio : Window
 		}
 	}
 
+	void Cancel(object sender, RoutedEventArgs e) => Close();
+
 	void Apply(object sender, RoutedEventArgs e)
 	{
+		if (_closed || _manager.ShuttingDown || _zone != null && !_manager.Windows.Contains(_zone))
+		{
+			return;
+		}
 		if (_zone == null)
 		{
 			_manager.Settings.GlassMaterial = _style;
 		}
-		else if (_manager.Windows.Contains(_zone))
+		else
 		{
 			_zone.Model.Effect = BackgroundEffect.LiquidGlass;
 			_zone.Model.GlassMaterial = _style;
 		}
-		_manager.Settings.GlassQuality = _quality;
+		if (_quality != _originalQuality)
+		{
+			_manager.Settings.GlassQuality = _quality;
+		}
 		_manager.Settings.GlassLibrary = _library;
 		_manager.SaveSoon();
-		DialogResult = true;
+		_applied = true;
+		Close();
 	}
 
 	protected override void OnClosed(EventArgs e)
 	{
 		_closed = true;
 		_timer.Stop();
+		if (_zone != null)
+		{
+			_zone.Closed -= ZoneClosed;
+		}
+		_manager.GlassEditor = null;
 		_manager.Glass.StatusChanged -= StatusChanged;
 		if (!_busy)
 		{
@@ -669,7 +823,7 @@ internal partial class GlassStudio : Window
 		_manager.PreviewQuality = null;
 		_manager.PreviewStyle = null;
 		_manager.PreviewZone = null;
-		if (_previewing || DialogResult == true)
+		if ((_previewing || _applied) && !_manager.ShuttingDown)
 		{
 			_manager.RefreshAllAppearance();
 		}

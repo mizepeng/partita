@@ -220,7 +220,7 @@
 						</Canvas>
 						<!-- 首次展开名称时，等普通图标和展开图标都完成布局再取中心点。绘制顺序仍在选中底色下方。 -->
 						<local:GlassSelectionLight x:Name="SelectionLight" Panel.ZIndex="-1" IsHitTestVisible="False" Visibility="Collapsed"
-								Icon="{Binding Icon}" Strength="{DynamicResource GlassSelectionStrength}" />
+								Icon="{Binding Icon}" Material="{DynamicResource GlassSelectionMaterial}" />
 					</Grid>
 					<ControlTemplate.Triggers>
 						<Trigger Property="IsMouseOver" Value="True">
