@@ -55,7 +55,7 @@ internal static class ShortcutTargets
 		return target;
 	}
 
-	static string? ReadLink(string path)
+	internal static string? ReadLink(string path)
 	{
 		var link = (IShellLinkW)new ShellLink();
 		try

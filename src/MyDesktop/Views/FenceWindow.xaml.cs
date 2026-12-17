@@ -5085,7 +5085,7 @@ internal partial class FenceWindow : Window
 	}
 
 	/// <summary>
-	/// 上了密码锁、还没输对密码：内容藏起来，不接收拖放，不进速览的搜索。
+	/// 设有密码锁且当前没有解锁：分区内容藏起来，不接收拖放。速览的搜索范围由单独的设置决定。
 	/// </summary>
 	public bool IsLockedAway => Model.PasswordLocked && !_unlocked;
 
@@ -5184,6 +5184,7 @@ internal partial class FenceWindow : Window
 				Log.Info($"分区「{Model.Title}」取消了密码锁");
 			}
 			_unlocked = false;
+			_manager.RefreshPeekSearch();
 			ApplyPasswordLock();
 			_manager.SaveSoon();
 		}

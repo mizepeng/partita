@@ -271,6 +271,7 @@ internal sealed partial class FenceManager
 		_tray.SessionInterrupted += Preview.StopCapture;
 		_tray.SessionInterrupted += PreviewMediaClose.Interrupt;
 		_tray.SessionInterrupted += ReleaseClickRaise;
+		_tray.SessionInterrupted += () => EndPeek(false);
 		_tray.DisplayChanged += () => _dispatcher.InvokeAsync(() =>
 		{
 			ApplyDisplayLayout();
@@ -2900,12 +2901,14 @@ internal sealed partial class FenceManager
 
 	public void SaveSoon()
 	{
+		_searchWindow?.CheckSearchScope();
 		_saveTimer.Stop();
 		_saveTimer.Start();
 	}
 
 	public void SaveNow()
 	{
+		_searchWindow?.CheckSearchScope();
 		_saveTimer.Stop();
 		try
 		{
@@ -3102,6 +3105,7 @@ internal sealed partial class FenceManager
 			return;
 		}
 		Settings.PrivacyMode = on;
+		_searchWindow?.CheckSearchScope();
 		Log.Info(on ? "打开隐私模式" : "关掉隐私模式");
 		SaveSoon();
 		ApplyPrivacy();
@@ -3141,15 +3145,21 @@ internal sealed partial class FenceManager
 	}
 
 	/// <summary>
-	/// 验证分区密码锁：按设置用密码或 Windows Hello。
+	/// 验证分区密码锁：按设置用密码或 Windows Hello。设置中验证搜索权限时 requester 为空。
 	/// Windows Hello 用不了（没设 PIN、没有设备、被策略禁用、设备正忙）时说明原因：设了备用密码就改用密码，没设就验证不了。返回是否通过。
 	/// </summary>
-	public async Task<bool> VerifyFenceLockAsync(FenceWindow requester, string title, string message)
+	public async Task<bool> VerifyFenceLockAsync(FenceWindow? requester, string title, string message)
 	{
+		// 授予搜索权限和临时解锁分区是两个操作，不共用同一次验证。
+		if (_helloVerify != null && (requester == null || _verifyTarget == null))
+		{
+			FocusHelloDialog();
+			return false;
+		}
 		_verifyTarget = requester;
 		if (Settings.FenceLockMethod == FenceLockMethod.Password)
 		{
-			return PasswordDialog.Verify(title, message, Settings.FenceLockPassword!);
+			return Settings.FenceLockPassword is string stored && PasswordDialog.Verify(title, message, stored);
 		}
 		// 系统的 Hello 验证框没法由程序关掉（取消异步操作、关掉它所属的窗口都关不掉，实测），
 		// 所以开着时再点别的分区不再弹第二个，共用这一个；验证通过只解开最后点的那个分区。
@@ -3184,7 +3194,7 @@ internal sealed partial class FenceManager
 	/// </summary>
 	public void RetargetVerification(FenceWindow requester)
 	{
-		if (_helloVerify == null)
+		if (_helloVerify == null || _verifyTarget == null)
 		{
 			return;
 		}
@@ -3366,6 +3376,7 @@ internal sealed partial class FenceManager
 		{
 			window.RemovePasswordLock();
 		}
+		RefreshPeekSearch();
 		Log.Info("清除了分区密码锁的密码，取消了所有分区的密码锁");
 		SaveSoon();
 		return true;
@@ -3496,7 +3507,7 @@ internal sealed partial class FenceManager
 		}
 		if (search)
 		{
-			_searchWindow ??= new SearchWindow(OpenFromSearch);
+			_searchWindow ??= new SearchWindow(OpenFromSearch, this);
 			_searchWindow.Popup(SearchEntries());
 		}
 		Log.Info($"进入速览：{_windows.Count(w => w.IsVisible)} 个分区{(search ? "" : "，不弹搜索框")}");
@@ -3566,7 +3577,58 @@ internal sealed partial class FenceManager
 	/// </summary>
 	public void ShowNotice(string title, string text) => _tray?.ShowBalloon(title, text);
 
-	void OpenFromSearch(FenceItem item) => ItemOps.Open(_tray?.Handle ?? IntPtr.Zero, [item], true);
+	// 按是否设有密码锁判断，不随临时解锁、自动复锁改变搜索范围。
+	bool CanSearchZone(FenceWindow window) => !window.Model.IsPortal && (!window.Model.PasswordLocked || Settings.PeekSearchLockedZones);
+
+	void OpenFromSearch(FenceItem item)
+	{
+		// 搜索框持有弹出时的快照，打开前再次检查当前归属和密码锁。
+		if (_takeover?.LooseItems.Contains(item) != true && !_windows.Any(w => CanSearchZone(w) && w.Items.Contains(item)))
+		{
+			EndPeek(true);
+			return;
+		}
+		ItemOps.Open(_tray?.Handle ?? IntPtr.Zero, [item], true);
+	}
+
+	public void SetPeekSearchLockedZones(bool enabled)
+	{
+		if (Settings.PeekSearchLockedZones != enabled)
+		{
+			Settings.PeekSearchLockedZones = enabled;
+			RefreshPeekSearch();
+		}
+	}
+
+	// 覆盖所有标签，包括隐藏的分区。成员表和窗口中的新项目都要考虑。
+	internal string[] ProtectedSearchPaths()
+	{
+		var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		foreach (var model in Settings.Fences.Where(f => f.PasswordLocked))
+		{
+			if (model.IsPortal)
+			{
+				paths.Add(model.FolderPath);
+				continue;
+			}
+			paths.UnionWith(model.Members.Where(p => !p.StartsWith("::{", StringComparison.Ordinal)));
+			foreach (var window in _windows.Where(w => w.Model == model))
+			{
+				paths.UnionWith(window.Items.Where(i => !i.IsVirtual).Select(i => i.FullPath));
+			}
+		}
+		return paths.ToArray();
+	}
+
+	internal void FinishFileSearch() => EndPeek(false);
+
+	internal void RefreshPeekSearch()
+	{
+		if (_searchWindow is { IsVisible: true })
+		{
+			_searchWindow.RefreshEntries(SearchEntries());
+		}
+	}
 
 	/// <summary>
 	/// 可以搜索的图标：各桌面分区里的和桌面上散放的；映射分区显示的是文件夹内容，不算桌面图标。
@@ -3574,10 +3636,10 @@ internal sealed partial class FenceManager
 	List<SearchWindow.Entry> SearchEntries()
 	{
 		var entries = new List<SearchWindow.Entry>();
-		// 上了密码锁的分区里的图标不进搜索（解锁着也不进：速览不经过分区本身，没法跟着它重新锁上）
-		foreach (var window in _windows.Where(w => !w.Model.IsPortal && !w.Model.PasswordLocked))
+		foreach (var window in _windows.Where(CanSearchZone))
 		{
-			entries.AddRange(window.Items.Select(item => new SearchWindow.Entry(item, L.SearchSourceFence(window.Model.Title), PrivacyArea.DesktopFences)));
+			string location = L.SearchSourceFence(window.Model.Title);
+			entries.AddRange(window.Items.Select(item => new SearchWindow.Entry(item, location, PrivacyArea.DesktopFences, window.Model.PasswordLocked)));
 		}
 		if (_takeover != null)
 		{
