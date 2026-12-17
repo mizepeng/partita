@@ -95,6 +95,37 @@ internal static partial class PreviewTests
 					File.AppendAllText(report, $"selection view={view} names={names} pass={pass} colored={string.Join(',', counts)}\n");
 					Check(counts.All(count => count > 10), "first selection must paint a colored glow");
 				}
+				if (view == FenceView.Icons && names)
+				{
+					Check(last!.Effect == null, "ordinary selection uses no ice shader");
+					settings.GlassMaterial = GlassStyle.Presets[10];
+					window.ApplyAppearance();
+					await Task.Delay(70);
+					Check(last.Effect is GlassSelectionEffect, "selected ice uses the crystal shader");
+					window.Hide();
+					await Task.Delay(40);
+					window.Show();
+					await Task.Delay(70);
+					Check(last.Effect is GlassSelectionEffect, "selected ice survives hiding the zone");
+					list.Visibility = Visibility.Collapsed;
+					await Task.Delay(40);
+					list.Visibility = Visibility.Visible;
+					await Task.Delay(70);
+					Check(last.Effect is GlassSelectionEffect, "selected ice survives hiding the list");
+					list.SelectAll();
+					await Task.Delay(70);
+					for (int index = 0; index < 4; index++)
+					{
+						var box = (ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(index);
+						var light = (GlassSelectionLight)box.Template.FindName("SelectionLight", box);
+						Check(light.Effect is GlassSelectionEffect && !light.IsHitTestVisible, "each selected ice light is independent of hit testing");
+					}
+					list.SelectedIndex = 3;
+					settings.GlassMaterial = GlassStyle.Standard;
+					window.ApplyAppearance();
+					await Task.Delay(70);
+					Check(last.Effect == null, "ordinary glass restores the regular gradient");
+				}
 				var selected = (FenceItem)list.SelectedItem;
 				selected.IsInFlight = true;
 				await Task.Delay(70);
