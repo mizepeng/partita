@@ -215,6 +215,7 @@ internal sealed partial class FenceManager
 			RefreshAllAppearance();
 		}
 	}
+	public GlassStudio? GlassEditor { get; set; }
 	public GlassQuality? PreviewQuality { get; set; }
 	public GlassStyle? PreviewStyle { get; set; }
 	public FenceSettings? PreviewZone { get; set; }
@@ -265,6 +266,7 @@ internal sealed partial class FenceManager
 		CheckGlassEnvironment();
 		_tray.GlassEnvironmentChanged += () => _dispatcher.InvokeAsync(CheckGlassEnvironment, DispatcherPriority.Background);
 		_tray.SessionInterrupted += Glass.Stop;
+		_tray.SessionInterrupted += () => GlassEditor?.SuspendPreview();
 		_tray.DisplayChanged += GlassCapture.DisplaysChanged;
 		_tray.SessionInterrupted += Preview.StopCapture;
 		_tray.SessionInterrupted += PreviewMediaClose.Interrupt;
@@ -571,6 +573,7 @@ internal sealed partial class FenceManager
 		ReleaseClickRaise();
 		_watchdogTimer.Stop();
 		Updater.Stop();
+		GlassEditor?.Close();
 		GlassCapture.Shutdown();
 		FlyingIcon.ReleaseIdleLayer();
 		Wallpaper.SetUsage(false, false);
@@ -2708,6 +2711,10 @@ internal sealed partial class FenceManager
 		{
 			return;
 		}
+		if (GlassEditor?.EditingZone is { } edited && edited != source)
+		{
+			GlassEditor.Close();
+		}
 		foreach (var other in others)
 		{
 			(other.Color, other.Opacity, other.Effect, other.Border) = (model.Color, model.Opacity, model.Effect, model.Border);
@@ -2735,6 +2742,10 @@ internal sealed partial class FenceManager
 	public void ResetAllAppearance()
 	{
 		CloseOpacityDialogs();
+		if (GlassEditor?.EditingZone != null)
+		{
+			GlassEditor.Close();
+		}
 		foreach (var model in Settings.Fences)
 		{
 			model.Color = null;
@@ -3365,6 +3376,7 @@ internal sealed partial class FenceManager
 	/// </summary>
 	public void ApplyPrivacy()
 	{
+		GlassEditor?.UpdateProtection();
 		if (Settings.PrivacyMode)
 		{
 			Glass.Stop();

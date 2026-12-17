@@ -172,11 +172,30 @@ float3 hue(float degrees)
 	return saturate(abs(frac(degrees / 360 + float3(0, 0.666667, 0.333333)) * 6 - 3) - 1);
 }
 
-float hash(float2 p)
+#include "GlassIce.hlsli"
+
+float3 linearLight(float3 rgb)
 {
-	float3 p3 = frac(p.xyx * 0.1031);
-	p3 += dot(p3, p3.yzx + 33.33);
-	return frac((p3.x + p3.y) * p3.z);
+	return lerp(rgb / 12.92, pow((rgb + 0.055) / 1.055, 2.4), step(0.04045, rgb));
+}
+
+float3 displayLight(float3 rgb)
+{
+	return lerp(12.92 * rgb, 1.055 * pow(max(rgb, 0.000001), 1.0 / 2.4) - 0.055, step(0.0031308, rgb));
+}
+
+// 仅在局部光源附近检查最近的相邻面。两侧倾斜程度相近时不额外勾边。
+float iceRidge(float4 distances, float4 seeds, float2 at, float2 facet, float2 incident)
+{
+	float2 pair = min(distances.xy, distances.zw);
+	float best = min(pair.x, pair.y);
+	distances += step(distances, best) * 4;
+	pair = min(distances.xy, distances.zw);
+	float second = min(pair.x, pair.y);
+	float2 other = frac(dot(seeds, step(distances, second)) * float2(127, 173)) - 0.5;
+	float2 change = facet - other;
+	float glint = saturate(2 * dot(change, incident) * rsqrt(0.1 + dot(incident, incident)) - 0.3);
+	return glint * saturate(0.6 + dot(at, change.yx)) * saturate(1 - (second - best) * sIceScale * 0.65);
 }
 
 float2 wave(float2 p, float4 ripple)
@@ -383,11 +402,14 @@ float4 Pixel(float4 position : SV_Position) : SV_Target
 	float2 click = water.xy * rsqrt(1 + 0.58 * dot(water.xy, water.xy));
 	float height = water.z * rsqrt(1 + water.z * water.z);
 	float2 surface = direction * slope;
+	float2 at = 0, facet = 0;
+	float4 distances = 0, seeds = 0;
+	// 强制按材质分支，避免编译器把晶核搜索展开到不含冰晶的分区。
+	[branch]
 	if (sIce > 0)
 	{
-		float2 cell = floor((local + 0.32 * local.yx) / (sIceScale * scale));
-		float2 ice = float2(hash(cell), hash(cell + 29)) - 0.5;
-		surface += ice * sIce * 0.007;
+		facet = iceFacet(local / (sIceScale * scale), at, distances, seeds);
+		surface += facet * sIce * 0.007;
 	}
 	surface += landing * 0.26 + click * 0.37 + impact * rsqrt(1 + dot(impact, impact)) * 1.46;
 	float power = strength * sThickness * 0.01;
@@ -437,9 +459,22 @@ float4 Pixel(float4 position : SV_Position) : SV_Target
 	float light = (0.14 + 0.72 * key + 0.68 * fill) * rim + 0.22 * fresnel + 0.003 * inner * key * sInnerLight;
 	float shininess = 2 + 32 * (1 - sShineWidth * 0.01);
 	light += slope * (0.65 * pow(key, shininess) + 0.46 * pow(fill, 4));
+	float pointerLight = 0;
 	if (lighting > 0)
 	{
-		light += intensity * (slope * pow(spot, 4) + rim * 0.5);
+		// 聚光由坡度、光源方向与指针位置共同决定，平坦部分只接住少量有色光。
+		pointerLight = intensity * (slope * pow(spot, 4) + rim * 0.5);
+		float2 incident = cursor / 40;
+		float coverage = saturate(1 - dot(incident, incident) * 0.2);
+		float direct = 0.55 * smoothstep(12, 90, sLightColor);
+		[branch]
+		if (sIce > 0 && intensity * coverage > 0)
+		{
+			float response = iceLight(at, facet, incident, sIceScale);
+			pointerLight *= lerp(1, response, sIce * 0.01 * coverage);
+			direct = lerp(direct, (direct + 0.36) * response, sIce * 0.01);
+		}
+		pointerLight += intensity * direct * coverage * coverage;
 		light += length(landing) * 0.13;
 		// 朝向光源的坡面接光，背光面变暗；给平滑背景留一段柔和的反光，而非整圈描白。
 		float glint = dot(click, lightDir);
@@ -474,7 +509,8 @@ float4 Pixel(float4 position : SV_Position) : SV_Target
 		light += focus * sCaustics * 0.005 * slope * (0.2 + luminance);
 		float catchLight = saturate(0.3 + 1.8 * abs(dot(click, lightDir)));
 		light += convergence * sCaustics * 0.006 * saturate(dot(click, click) * 4) * catchLight;
-		light += sBloom * 0.0015 * slope * (key + intensity);
+		light += sBloom * 0.0015 * slope * key;
+		pointerLight += sBloom * 0.0015 * slope * intensity;
 	}
 	float reflection = saturate(sFresnel * 0.015 * fresnel + sReflection * 0.007 * slope);
 	color = lerp(color, environment, reflection);
@@ -512,6 +548,7 @@ float4 Pixel(float4 position : SV_Position) : SV_Target
 		color = lerp(color, flightLight.rgb / flightLight.a, amount);
 		alpha += (1 - alpha) * amount;
 	}
+	float3 iconLight = 0;
 	if (mIcon.z > 0 && mIcon.w > 0)
 	{
 		// 高亮环落在图标的可见外缘，宽光晕往外扩散。即使没有壁纸纹理也独立合成主色。
@@ -525,8 +562,31 @@ float4 Pixel(float4 position : SV_Position) : SV_Target
 		float peak = max(tint.r, max(tint.g, tint.b));
 		float low = min(tint.r, min(tint.g, tint.b));
 		tint = peak < 0.10 ? float3(0.76, 0.80, 0.88) : saturate((tint - low * 0.26) / max(0.10, peak - low * 0.26));
-		color = lerp(color, tint, opacity);
-		alpha += (1 - alpha) * opacity;
+		// 图标光在曲面的迎光侧更亮，靠近光源中心时收敛，保留白色图标的笔画。
+		float2 incident = toward - a;
+		float incidence = dot(normal.xy, incident) * rsqrt(0.16 + dot(incident, incident));
+		opacity *= 1 - slope * (0.22 - 0.22 * incidence);
+		[branch]
+		if (sIce > 0 && opacity > 0.001)
+		{
+			float response = iceLight(at, facet, incident, sIceScale);
+			opacity *= lerp(1, response + 0.42 * iceRidge(distances, seeds, at, facet, incident), sIce * 0.01);
+		}
+		float protect = smoothstep(0, 30, max(sIce, sTint));
+		iconLight = tint * opacity * lerp(1, 0.60 + 0.40 * smoothstep(0.02, 0.32, dot(a, a)), protect);
+	}
+	// 染色层吸收穿透光的互补色，表面仍反射一部分原色。两束光在线性空间相加，按剩余亮度压缩高光。
+	[branch]
+	if (any(iconLight > 0.001) || pointerLight * shine > 0.001)
+	{
+		float3 filter = lerp(1, hue(sTintHue), saturate(sTint * (0.01 + 0.004 * slope)));
+		float3 transmission = lerp(1, filter * filter, 0.88);
+		float3 lightRGB = linearLight(iconLight) + linearLight(saturate(specular * pointerLight * shine));
+		float3 energy = lightRGB * transmission;
+		float3 base = linearLight(saturate(color));
+		float3 glow = energy / (1 + 0.55 * energy);
+		color = displayLight(base + (1 - base) * glow);
+		alpha += (1 - alpha) * displayLight(max(glow.r, max(glow.g, glow.b)).xxx).x;
 	}
 	return float4(min(saturate(color), alpha), alpha) * mask;
 }

@@ -27,16 +27,16 @@ internal static partial class GlassChecks
 	public static void Gallery(GlassDevice gpu, string path)
 	{
 		var source = GlassDevice.SampleImage();
-		var frame = new GlassFrame(0, 0, 640, 480, 32, 2, 0.85f, 2, 0.08f, 1, 140, 80, 0, [source]) { Margin = 74 };
-		var sheet = new WriteableBitmap(1920, 1440, 96, 96, PixelFormats.Bgra32, null);
+		var frame = new GlassFrame(0, 0, 640, 480, 16, 2, 0.85f, 2, 0.08f, 1, 0, 0, 0, [source]) { Margin = 74 };
+		var sheet = new WriteableBitmap(3200, 960, 96, 96, PixelFormats.Bgra32, null);
 		int slot = 0;
-		foreach (int index in new[] { 1, 2, 3, 4, 5, 6, 9, 10, 7 })
+		foreach (int index in BuiltIn)
 		{
 			var sample = WithStyle(frame, GlassStyle.Presets[index]);
-			var bitmap = gpu.Preview(sample);
+			var bitmap = gpu.Preview(sample with { Quality = GlassQuality.Standard });
 			var bytes = new byte[640 * 480 * 4];
 			bitmap.CopyPixels(bytes, 640 * 4, 0);
-			sheet.WritePixels(new Int32Rect(slot % 3 * 640, slot / 3 * 480, 640, 480), bytes, 640 * 4, 0);
+			sheet.WritePixels(new Int32Rect(slot % 5 * 640, slot / 5 * 480, 640, 480), bytes, 640 * 4, 0);
 			slot++;
 		}
 		var encoder = new PngBitmapEncoder();
@@ -47,6 +47,8 @@ internal static partial class GlassChecks
 
 	public static void Verify(GlassDevice gpu, GlassFrame frame)
 	{
+		VerifyPresets(gpu);
+		VerifyLighting(gpu);
 		var moving = GlassDevice.SampleImage(3);
 		var scene = frame with { Left = 0, Top = 0, Width = 640, Height = 480, Margin = 74, Screens = [moving], Style = GlassStyle.Standard };
 		var leftScene = gpu.Readback(scene);

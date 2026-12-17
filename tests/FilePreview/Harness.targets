@@ -7,6 +7,8 @@
 	</PropertyGroup>
 	<ItemGroup>
 		<Compile Include="$(MSBuildThisFileDirectory)PreviewTests.cs" />
+		<Compile Include="$(MSBuildThisFileDirectory)GlassStudioChecks.cs" />
+		<Compile Include="$(MSBuildThisFileDirectory)GlassSettingsWindow.cs" />
 		<Compile Include="$(MSBuildThisFileDirectory)PreviewVisualChecks.cs" />
 		<Compile Include="$(MSBuildThisFileDirectory)FlightLayerChecks.cs" />
 		<Compile Include="$(MSBuildThisFileDirectory)DisplayFeedChecks.cs" />

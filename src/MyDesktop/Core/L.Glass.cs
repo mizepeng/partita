@@ -14,6 +14,9 @@ internal static partial class L
 	public static string GlassLocal => T("只调整这个分区的材质", "Material for this zone");
 	public static string GlassGlobal => T("调整跟随全局的液态玻璃分区", "Material for zones using global glass settings");
 	public static string GlassProfiles => T("材质预设", "Material presets");
+	public static string GlassDraftPending => T("请先应用或取消当前调节，再编辑其他分区或全局材质。", "Apply or cancel the current changes before editing another zone or the global material.");
+	public static string GlassLegacyPreset(string name) => T($"{name}（旧版）", $"{name} (legacy)");
+	public static string GlassCustomPreset(string name) => T($"自定义 · {name}", $"Custom · {name}");
 	public static string GlassOriginal => T("对比原设置", "Compare with original");
 	public static string GlassRestore => T("恢复预设", "Restore preset");
 	public static string GlassStyleName => T("预设名称", "Preset name");
@@ -42,8 +45,10 @@ internal static partial class L
 	public static string GlassLighting => T("动态光照", "Lighting");
 	public static string GlassMotion => T("流体动画", "Motion");
 	public static string GlassFullscreen => T("全屏应用运行时", "Full-screen apps");
-	public static string GlassDeviceHint => T("画质与取景针对本机上的所有玻璃分区，不随材质导出。高比例会增加显存占用。",
-			"Quality and source affect all glass zones on this PC. Exports contain material only. Higher scales use more GPU memory.");
+	public static string GlassDeviceHint => T("画质与取景适用于本机所有玻璃分区，不随材质导出。主预览按所选比例渲染，缩略图固定为 100%。"
+			+ "极致档为 150%，可手动调至 200%。比例越高，显存占用越大。",
+			"Quality and source apply to all glass zones on this PC and are excluded from exports. The main preview uses your render scale. Thumbnails use 100%. "
+			+ "Ultra uses 150%. You can set up to 200% manually. Higher scales use more GPU memory.");
 	public static string GlassSourceTitle => T("屏幕实时取景", "Live display capture");
 	public static string GlassOff => T("未启动屏幕取景", "Display capture off");
 	public static string GlassChooseSource => T("手动指定显示器", "Choose displays manually");
@@ -100,7 +105,8 @@ internal static partial class L
 	public static string GlassClose => T("关闭", "Close");
 	public static string GlassPick => T("请先选择要取景的显示器。", "Select a display to capture first.");
 	public static string GlassResetAll => T("恢复默认", "Reset");
-	public static string GlassPresetIntro => T("点击预设，或微调右侧参数。", "Choose a preset or adjust the controls.");
+	public static string GlassPresetIntro => T("预设只改材质。全局画质可在「画质」页单独设置。",
+			"Presets change the material only. Set global quality on the Quality tab.");
 	public static string GlassOnDesktop => T("在分区上预览", "Preview on zones");
 	public static string GlassDeviceCard => T("全局画质设置", "Global quality settings");
 	public static string GlassSpeedHint => T("滑块设为零可关闭相应特效。", "Set an effect to zero to turn it off.");
@@ -178,7 +184,7 @@ internal static partial class L
 		T("柔软凝胶", "Gel"),
 		T("霓虹虹彩", "Iridescent"),
 		T("深邃黑晶", "Obsidian"),
-		T("极致画质", "Ultra"),
+		T("光学玻璃", "Optical glass"),
 		T("自定义", "Custom"),
 		T("染色玻璃", "Tinted"),
 		T("冰晶玻璃", "Ice"),

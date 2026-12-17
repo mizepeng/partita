@@ -111,9 +111,12 @@
 			</TabControl>
 		</Grid>
 		<DockPanel Grid.Row="2" Margin="0,16,0,0">
-			<Button DockPanel.Dock="Right" Content="{x:Static core:L.Cancel}" IsCancel="True" MinWidth="90" Margin="10,0,0,0" />
+			<Button DockPanel.Dock="Right" Content="{x:Static core:L.Cancel}" IsCancel="True" Click="Cancel" MinWidth="90" Margin="10,0,0,0" />
 			<Button DockPanel.Dock="Right" Content="{x:Static core:L.Apply}" Click="Apply" MinWidth="90" />
-			<TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Text="{x:Static core:L.GlassSpeedHint}" />
+			<TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0">
+				<Run Text="{x:Static core:L.GlassPresetIntro}" />
+				<Run Text="{x:Static core:L.GlassSpeedHint}" />
+			</TextBlock>
 		</DockPanel>
 	</Grid>
 </Window>

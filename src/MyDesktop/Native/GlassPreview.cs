@@ -17,11 +17,21 @@ internal sealed unsafe partial class GlassDevice
 	// 仅用于合成样图与测试，实时来源从不允许回读。
 	public byte[] Readback(GlassFrame frame)
 	{
-		if (_live != null || _displays.Count != 0 || frame.Panels != null || frame.Ratio != 1)
+		if (frame.Ratio != 1)
 		{
-			throw new InvalidOperationException("预览只允许原始比例的合成图像");
+			throw new InvalidOperationException("原始像素回读仅限 100% 渲染比例");
 		}
-		var desc = new TextureDesc { Width = frame.Width, Height = frame.Height, Format = Bgra8, Mips = 1, Layers = 1, Samples = 1, Bind = 32 };
+		return RenderSample(frame);
+	}
+
+	byte[] RenderSample(GlassFrame frame)
+	{
+		if (_live != null || _displays.Count != 0 || frame.Panels != null)
+		{
+			throw new InvalidOperationException("仅允许回读合成图像");
+		}
+		int width = Scaled(frame.Width, frame.Ratio), height = Scaled(frame.Height, frame.Ratio);
+		var desc = new TextureDesc { Width = width, Height = height, Format = Bgra8, Mips = 1, Layers = 1, Samples = 1, Bind = 32 };
 		nint output = 0, view = 0, staging = 0;
 		try
 		{
@@ -40,6 +50,14 @@ internal sealed unsafe partial class GlassDevice
 			{
 				int stride = frame.Width * 4;
 				var pixels = new byte[stride * frame.Height];
+				if (width != frame.Width || height != frame.Height)
+				{
+					// 与分区一样先按选定比例渲染，只缩放预乘透明度的玻璃层，再叠回原尺寸的样图。
+					var glass = BitmapSource.Create(width, height, 96, 96, PixelFormats.Pbgra32, null, mapped.Data, mapped.Pitch * height, mapped.Pitch);
+					var scale = new ScaleTransform((double)frame.Width / width, (double)frame.Height / height);
+					new TransformedBitmap(glass, scale).CopyPixels(pixels, stride, 0);
+					return pixels;
+				}
 				for (int y = 0; y < frame.Height; y++)
 				{
 					Marshal.Copy(mapped.Data + y * mapped.Pitch, pixels, y * stride, stride);
@@ -69,17 +87,17 @@ internal sealed unsafe partial class GlassDevice
 		float distance = Vector2.Distance(new Vector2(x, y), new Vector2(418, 154));
 		var color = Vector3.Lerp(new Vector3(62, 64, 170), ink, Math.Clamp(wave / 430, 0, 1));
 		color = Vector3.Lerp(color, coral, MathF.Exp(-MathF.Pow((wave - 265) / 84, 2)));
-		color = Vector3.Lerp(color, gold, Math.Clamp(89 - distance, 0, 1));
-		if (wave > 316)
+		// 海天交界和日轮在生成样图时就按像素覆盖率混合，放大折射后也不会放大硬切的阶梯。
+		float sun = Math.Clamp(89 - distance, 0, 1);
+		color = Vector3.Lerp(color, gold, sun);
+		float sea = Math.Clamp((wave - 316) / 1.5f + 0.5f, 0, 1);
+		if (sea > 0)
 		{
-			color = Vector3.Lerp(turquoise, ink, 1 - MathF.Exp(-(wave - 316) / 88));
+			var water = Vector3.Lerp(turquoise, ink, 1 - MathF.Exp(-MathF.Max(0, wave - 316) / 88));
+			color = Vector3.Lerp(color, water, sea);
 		}
 		float line = MathF.Abs((wave + 2) % 22 - 11);
-		float intensity = Math.Clamp(1.3f - line, 0, 1) * (wave > 316 ? 0.66f : 0.26f);
-		if (distance < 88 && wave < 316)
-		{
-			intensity = 0;
-		}
+		float intensity = Math.Clamp(1.3f - line, 0, 1) * (0.26f * (1 - sun) * (1 - sea) + 0.66f * sea);
 		return Vector3.Lerp(color, new Vector3(255), intensity);
 	}
 
@@ -109,7 +127,7 @@ internal sealed unsafe partial class GlassDevice
 
 	public BitmapSource Preview(GlassFrame frame)
 	{
-		var pixels = Readback(frame);
+		var pixels = RenderSample(frame);
 		var source = frame.Screens[0];
 		var original = source.Pixels;
 		for (int i = 0; i < pixels.Length; i += 4)
