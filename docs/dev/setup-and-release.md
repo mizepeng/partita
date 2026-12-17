@@ -3,22 +3,23 @@
 在 Windows 11 x64 上从仓库根目录执行命令。客户端的安装、清单格式及回退逻辑见 [安装包与自动更新](architecture.md#安装包与自动更新)。
 版本号只改 [MyDesktop.csproj](../../src/MyDesktop/MyDesktop.csproj) 的 `<Version>`。以下 `X.Y.Z` 代表三段版本号，只有 GitHub 标签带 `v`。
 
+微软商店版（赞助版）已下架并停止维护。此后只发布免费版，保留历史文件和旧客户端兼容逻辑。免费版右键菜单扩展 `MyDesktop.DesktopMenu.msix` 仍须签名并核验。
+
 ## 开发环境
 
 | 任务 | 所需环境 |
 | --- | --- |
 | 编译和调试 | Git、.NET 10 SDK。可用 `winget install Git.Git` 和 `winget install Microsoft.DotNet.SDK.10` 安装。 |
-| 两个版本的预览插件 | PowerShell 7.4+（`pwsh.exe`）、Visual Studio x64 C++ 生成工具和 Windows SDK。普通调试构建可不带插件。 |
+| Pulse 预览插件 | PowerShell 7.4+（`pwsh.exe`）、Visual Studio x64 C++ 生成工具和 Windows SDK。普通调试构建可不带插件。 |
 | 免费版签名构建 | Windows PowerShell 5.1、`curl.exe`、Inno Setup 6 和原签名证书。`winget install JRSoftware.InnoSetup` 默认按用户安装。 |
 | 发布和离线演练 | PowerShell 7.4+（`pwsh`）。正式发布还需要已登录的 GitHub CLI（`gh`）和官方 ossutil v2。 |
-| 商店版打包 | Windows SDK 中的 makeappx、makepri、signtool。可用 `winget install Microsoft.WindowsSDK.10.0.26100` 安装。 |
 
 [构建脚本](../../installer/Build-Installer.ps1) 在 `%LOCALAPPDATA%\Programs\Inno Setup 6` 或 `Program Files (x86)\Inno Setup 6` 中找 `ISCC.exe`。
 免费版的右键菜单扩展调用系统接口打包、签名。构建随包分发的 Pulse 预览插件需要 Windows SDK。
 
 ### 随包分发的 Pulse 预览插件
 
-- 免费版和商店版构建脚本共用 [PreviewBundle.ps1](../../installer/PreviewBundle.ps1)。发布时传入 `-p:BundlePulsePreview=true`，打包前逐字节检查单文件程序或主程序集是否嵌入本次生成的扩展。安装格律不会修改 Pulse。
+- 构建脚本调用 [PreviewBundle.ps1](../../installer/PreviewBundle.ps1)。发布时传入 `-p:BundlePulsePreview=true`，打包前逐字节检查单文件程序是否嵌入本次生成的扩展。安装格律不会修改 Pulse。
 - [Build-PulsePreview.ps1](../../src/PulsePreview/Build-PulsePreview.ps1) 首次从固定提交下载 `abi.h` 和 `workbench.h` 到 `src/PulsePreview/obj/pulse`。每次核对各自的 SHA-256，缓存有效即可离线复用。
 - 运行 `pwsh -NoProfile -File src/PulsePreview/Build-PulsePreview.ps1 -Test` 验证模拟宿主，测试要求 PowerShell 7.6+ 和 .NET 10 SDK。
 - 生成的 `.pulse-ext` 位于 `artifacts/PulsePreview`，不提交二进制文件或 SDK 缓存。
@@ -44,7 +45,7 @@
 
 1. 比较本地和远端 `main`，核对差异，确定本轮使用的最新 `main` 提交。记录其完整 SHA、选定的需求分支名、各自完整提交 SHA 和指定合入顺序。可用 `git rev-parse --verify '<引用>^{commit}'` 获取完整 SHA。保留记录，不在候选树中写入验收结果。
 2. 逐项核对相对基线的提交历史和代码差异。发现未选中的功能或依赖时，先在需求分支拆分或解决。不能因需求分支名相同而忽略它实际包含的内容。
-3. 每轮新验收、范围调整或修复后复验，都要删除旧的本地 `test` 再重建。即使旧分支能快进也不沿用。复用完全匹配的通过记录、恢复同一批发布和单独补做发布后同步，均不算新一轮。
+3. 每轮新验收、范围调整或修复后复验，都要删除旧的本地 `test` 再重建。即使旧分支能快进也不沿用。复用完全匹配的通过记录、恢复同一批发布和单独补做发布后同步或清理，均不算新一轮。
 4. 有旧 `test` 时，先确认上轮结束，没有会话占用、未提交工作或未结束的 Git 操作。保存验收记录，核对 `git log main..test` 和差异。已用同一批 SHA 在 `main` 重现的合并可能只有提交号不同，可比较验收树与改发布元数据前的树。独有修复或冲突处理须先保留，无法确认就暂缓删除。
 5. 在主目录切到 `main`，核对 `git worktree list`。若旧 `test` 有上游，执行 `git branch --unset-upstream test`。
 	- 已被 `main` 包含时用 `git branch -d test` 删除旧本地分支。若有未合并的提交，用独立本地引用保留并核验旧提交，确认无遗漏后再删除旧 `test`。不得直接丢弃历史。
@@ -194,25 +195,39 @@ pwsh -NoProfile -File installer/Publish-FreeEdition.ps1 -Publish
 验收时区分 GitHub 发行版、OSS 更新清单和官网数据。核对 `vX.Y.Z` 指向发布提交、附件大小与哈希、清单签名和完整日志、官网链接。
 分别验证旧客户端走 GitHub、新客户端优先走 OSS，并模拟清单失败、下载失败和用户取消。可离屏完成下载和验签，实际安装升级另行在获准的隔离环境中验证。
 
-## 商店版（赞助版）
-
-在与免费版相同的发布提交使用 [Build-StorePackage.ps1](../../installer/Build-StorePackage.ps1)。商店版自带运行时，由 Microsoft Store 更新。
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File installer/Build-StorePackage.ps1 -Store
-```
-
-- 默认计划任务方案输出 `dist\商店版\MyDesktop-X.Y.Z-计划任务-商店上传.msix`。核对包标识 `A93170CA.MyDesktop`、商店 Publisher、x64、`X.Y.Z.0`、清单权限、资源和 SHA-256。
-- 上传包必须为 `NotSigned`，由商店签名。不能带免费版的右键菜单扩展包。不加 `-Store` 生成使用本机证书的旁加载测试包，不能拿它提交。
-- 双语「此版本中的新增功能」按商店实际覆盖范围撰写，考虑上版尚未提交或仍在审核的情况，不包含免费版独有变化。按约定只在主仓库根目录本地保留 `格律-X.Y.Z-商店新增内容.md`，不纳入版本控制。
-- 开发者本人在 Partner Center 上传并提交认证。制作上传包不代表已提交或已上架。
-
 ## 发布后同步
 
-每次正式发布成功（含成功续发），完成 GitHub、OSS、官网和更新核验以及本次适用的商店制品检查后，自动执行以下步骤。无需等待开发者在 Partner Center 操作。仅测试、演练、预检或未完成的发布不触发。
+每次正式发布或续发完成 GitHub、OSS、官网及更新核验后，自动盘点、同步并清理。仅测试、演练、预检或未完成的发布不触发。各项独立核验，遇阻保留现场，继续其他项。
 
-1. **固定来源。** 核对发布提交、标签、本地与远端 `main`。确认最新 `main` 包含发布提交，记录要同步的完整 SHA。本轮各目标使用同一 SHA。若发布后主线又有变化，先核实来源和范围。
-2. **列出目标。** 通过 `git worktree list`、分支记录及当前任务核实 `dev` 和所有仍在开发的需求。排除 `test`、历史备份、已废弃或暂停的实验。主目录切换前协调占用，在各需求自己的工作树操作。
-3. **逐个同步。** 先核对每个目标的分支、提交和工作区。已包含来源就跳过合并。能快进用 `git merge --ff-only <来源SHA>`，分叉时正常合并同一提交，保留原需求和冲突处理。不得把未提交的开发内容带入合并。工作树在用、改动无从安全保留或冲突无法确认时，记录该项并继续其余目标。
-4. **验证并按授权推送。** 用 `git merge-base --is-ancestor <来源SHA> HEAD` 验证包含关系，核对差异、原有进度并做相应编译与回归。核实 `origin/dev..dev` 全部提交和差异属本次允许范围后，按授权普通推送 `dev`，核对远端。不得强推、推送 `test` 或擅自推送需求分支。
-5. **分别汇报。** 列出来源 SHA、各目标同步前后的提交、验证、推送状态与遗留问题。同步或推送失败不改变已发布状态。补做时沿用已核实来源，已包含的分支只补未完成的验证或推送，不重复发布、升版或打标签。
+### 盘点本轮和历次需求
+
+1. 核对正式标签 `vX.Y.Z` 指向的**发布提交**和本地、远端 `main`。确认最新 `main` 包含发布提交，记录两者的完整 SHA。若主线又有变化，先核实来源和范围。同步统一用最新 `main`，判断是否已发布只用已核实的正式发布提交。
+2. 核对 `origin` 的读取和推送地址均指向 `mizepeng/partita`。用 `git worktree list --porcelain` 记录工作树绝对路径、分支及 HEAD。
+	- 用 `git for-each-ref --format='%(refname) %(objectname) %(upstream)' refs/heads` 和 `git ls-remote --heads origin` 记录精确引用、上游及各端完整 SHA。
+3. 包括无工作树的本地分支、仅远端分支及往期遗留。结合任务、验收和发布记录、会话占用及仓库全部开放 PR（含草稿、源分支和目标分支）区分**在用、已结束、待核实**。不能只凭命名、时间、与主线同头或已合入 `dev` 判定停用。
+4. `main`、`dev`、`test`、归档备份、明确保留的 WinUI 实验（`features/20261018_winui3-rewrite`）和标签不参与清理。`test` 仅按[验收步骤](#准备发布前验收)管理。仍在开发的需求（如 Everything）只参加同步。待核实项保留并说明。
+
+### 同步在用分支
+
+1. 逐项核对 `dev` 和所有在用需求的分支、提交及工作区。主目录切换前协调占用，在各需求自己的工作树操作。不得把在途修改带入合并，缺少工作树、存在占用或改动无法安全保留时单列待处理。
+2. 已包含来源就跳过合并。能快进用 `git merge --ff-only <来源SHA>`，分叉时正常合并同一提交，保留原需求和冲突处理。用 `git merge-base --is-ancestor <来源SHA> HEAD` 验证包含关系，复核差异和原有进度，做相应编译与回归。
+3. 核实 `origin/dev..dev` 全部提交和差异属本次允许范围后，按授权普通推送 `dev` 并核对远端。不得强推、推送 `test` 或擅自推送需求分支。
+
+### 清理已结束的需求
+
+用户已长期授权自动清理符合下列条件的需求工作树、本地分支及对应远端分支，无需逐次确认。授权仅限已确认停用、完整合入正式版且无新增或独有提交、在途改动、活跃占用或开放 PR 的需求。不得删除其他分支或标签。
+
+1. **核实已发布。** 对每个实际存在的本地、远端分支头分别运行 `git merge-base --is-ancestor <分支头完整SHA> <发布提交完整SHA>`，均须返回 0。缺少对象先取回核对。核实整个需求均已发布，排除部分合入、已回退和仍有后续工作的情况。任一端不确定就保留整项。
+2. **保护现场。** 对照工作树登记，核实规范化绝对路径、所属仓库、分支及 HEAD，排除主目录、锁定、会话占用及未完成的 Git 操作。检查 `git status --porcelain=v1 --untracked-files=all --ignored`，有暂存、未暂存或未跟踪改动就保留。
+	- 单独核对忽略文件。把验收记录、测试包和其他重要文件保存在工作树外并核验，记录位置。无法判定用途或无法安全保留时跳过。
+3. **逐项复查。** 操作前重查分支、SHA、工作树状态、占用和开放 PR。远端按仓库及完整 `refs/heads/<分支名>` 匹配，重查实际 SHA，禁止用本地跟踪引用替代。任何变化、查询失败或保护限制均跳过，保留完整引用、SHA 和路径供恢复。
+4. **先清理对应远端。** 仅在确认该远端分支存在时，用下列 PowerShell 命令限定期望旧 SHA。`$ref` 为核实的单个完整分支引用，`$old` 为该远端头的完整 SHA，两者不得为空。禁止无条件强推、批量删除或绕过保护。
+
+	```powershell
+	git push --no-follow-tags "--force-with-lease=${ref}:$old" origin ":$ref"
+	```
+
+	核对命令成功并重新查询远端，确认精确引用已消失。无权限、远端变化或删除失败时保留本地工作树和分支，单列原因。确认原本无对应远端时直接处理本地。
+5. **再清理本地。** 复核路径、状态和分支头后，依次用 `git worktree remove -- <已核实绝对路径>`、`git branch -d -- <精确分支名>` 处理实际存在的对象。无工作树时只处理分支。每步核对结果，不强删、不直接删目录。最后复查工作树及本地、远端引用。
+
+分别汇报发布与同步来源 SHA、各目标同步前后的提交、验证及推送结果，逐项列出清理、保留、失败及原因和制品保存位置。补做时复核来源及当前状态，只补未完成的同步、验证、推送或清理，不重新发布、升版或打标签。
