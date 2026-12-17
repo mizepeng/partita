@@ -145,6 +145,47 @@
 							</StackPanel>
 						</CheckBox>
 					</Border>
+					<Border Style="{StaticResource Card}" IsEnabled="{Binding IsChecked, ElementName=PeekSearchBox}">
+						<CheckBox x:Name="PeekSearchLockedBox" Click="PeekSearchLockedBox_Click">
+							<StackPanel>
+								<TextBlock Text="{x:Static core:L.PeekSearchLockedLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.PeekSearchLockedHint}" />
+							</StackPanel>
+						</CheckBox>
+					</Border>
+
+					<Border Style="{StaticResource Card}">
+						<StackPanel>
+							<DockPanel>
+								<Button DockPanel.Dock="Right" VerticalAlignment="Center" Content="{x:Static core:L.Redetect}" Click="RefreshFileSearch_Click" />
+								<StackPanel Margin="0,0,12,0">
+									<TextBlock Text="{x:Static core:L.FileSearchTitle}" />
+									<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.FileSearchHint}" />
+								</StackPanel>
+							</DockPanel>
+							<StackPanel Margin="0,12,0,0" IsEnabled="{Binding IsChecked, ElementName=PeekSearchBox}">
+								<RadioButton x:Name="SearchAutoRadio" Content="{x:Static core:L.FileSearchAuto}" GroupName="SearchTool" Click="SearchTool_Click" />
+								<RadioButton x:Name="SearchEverythingRadio" Margin="0,6,0,0" GroupName="SearchTool" Click="SearchTool_Click">
+									<StackPanel Orientation="Horizontal">
+										<TextBlock Text="{x:Static core:L.SearchEverything}" />
+										<TextBlock x:Name="SearchEverythingStatus" Margin="10,0,0,0" Style="{StaticResource Hint}" VerticalAlignment="Center" />
+									</StackPanel>
+								</RadioButton>
+								<RadioButton x:Name="SearchListaryRadio" Margin="0,6,0,0" GroupName="SearchTool" Click="SearchTool_Click">
+									<StackPanel Orientation="Horizontal">
+										<TextBlock Text="{x:Static core:L.SearchListary}" />
+										<TextBlock x:Name="SearchListaryStatus" Margin="10,0,0,0" Style="{StaticResource Hint}" VerticalAlignment="Center" />
+									</StackPanel>
+								</RadioButton>
+								<RadioButton x:Name="SearchDesktopRadio" Margin="0,6,0,0" Content="{x:Static core:L.FileSearchDesktop}" GroupName="SearchTool" Click="SearchTool_Click" />
+								<TextBlock x:Name="SearchActual" Style="{StaticResource Hint}" Margin="0,8,0,0" />
+							</StackPanel>
+							<DockPanel Margin="0,12,0,0">
+								<Button DockPanel.Dock="Right" Content="{x:Static core:L.ClearFileUsage}" Click="ClearFileUsage_Click" />
+								<TextBlock x:Name="FileUsageHint" Margin="0,0,12,0" Style="{StaticResource Hint}" Text="{x:Static core:L.FileUsageHint}" VerticalAlignment="Center" />
+							</DockPanel>
+						</StackPanel>
+					</Border>
 
 					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionPreview}" />
 					<Border Style="{StaticResource Card}">

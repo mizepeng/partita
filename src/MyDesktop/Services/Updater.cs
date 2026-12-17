@@ -959,7 +959,7 @@ internal sealed class Updater
 	/// <summary>
 	/// 调用 WinVerifyTrust 核对文件的 Authenticode 签名，不检查吊销（不联网）。
 	/// </summary>
-	static class WinTrust
+	internal static class WinTrust
 	{
 		static readonly Guid GenericVerifyV2 = new("00AAC56B-CD44-11D0-8CC2-00C04FC295EE");
 		const uint WTD_UI_NONE = 2;
