@@ -24,16 +24,18 @@
 		<SolidColorBrush x:Key="SearchSecondary" Color="#99FFFFFF" />
 		<SolidColorBrush x:Key="SearchHover" Color="#12FFFFFF" />
 		<SolidColorBrush x:Key="SearchSelected" Color="#24FFFFFF" />
+		<SolidColorBrush x:Key="SearchHit" Color="#FFFFBA70" />
 
 		<!-- 分类标题行（常用、全部）不能点也不能选 -->
 		<Style x:Key="ResultContainer" TargetType="ListBoxItem">
 			<Setter Property="FocusVisualStyle" Value="{x:Null}" />
-			<Setter Property="IsHitTestVisible" Value="{Binding IsSelectable}" />
+			<Setter Property="Focusable" Value="False" />
+			<Setter Property="HorizontalContentAlignment" Value="Stretch" />
 			<Setter Property="Template">
 				<Setter.Value>
 					<ControlTemplate TargetType="ListBoxItem">
 						<Border x:Name="Bd" Margin="6,1" Padding="12,6" CornerRadius="6" Background="Transparent">
-							<ContentPresenter />
+							<ContentPresenter HorizontalAlignment="Stretch" />
 						</Border>
 						<ControlTemplate.Triggers>
 							<Trigger Property="IsMouseOver" Value="True">
@@ -121,12 +123,31 @@
 							Focusable="False"
 							ItemContainerStyle="{StaticResource ResultContainer}"
 							ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-							ScrollViewer.VerticalScrollBarVisibility="Disabled"
+							ScrollViewer.VerticalScrollBarVisibility="Auto"
+							ScrollViewer.CanContentScroll="False"
+							PreviewMouseLeftButtonDown="ResultsList_PreviewMouseLeftButtonDown"
 							PreviewMouseLeftButtonUp="ResultsList_PreviewMouseLeftButtonUp">
 						<ListBox.ItemTemplate>
 							<DataTemplate>
 								<Grid>
-									<TextBlock x:Name="HeaderText" FontSize="12" Foreground="{DynamicResource SearchSecondary}" Text="{Binding Header}" Visibility="Collapsed" />
+									<DockPanel x:Name="HeaderText" Visibility="Collapsed" LastChildFill="False">
+										<TextBlock VerticalAlignment="Center" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource SearchSecondary}" Text="{Binding Header}" />
+										<Button DockPanel.Dock="Right" x:Name="ExpandGroup" Content="{Binding ExpandLabel}" Focusable="False" Click="ExpandGroup_Click"
+												Padding="8,2" Margin="12,0,0,0" FontSize="12" Background="Transparent" Foreground="{DynamicResource SearchForeground}" BorderThickness="0" />
+										<TextBlock DockPanel.Dock="Right" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource SearchSecondary}" Text="{Binding Provider}" />
+									</DockPanel>
+									<DockPanel x:Name="FileContent" Visibility="Collapsed">
+										<TextBlock Width="32" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="23" TextAlignment="Center"
+												VerticalAlignment="Center" Foreground="{DynamicResource SearchSecondary}" Text="&#xE8A5;" />
+										<Button DockPanel.Dock="Right" Click="Locate_Click" Focusable="False" Padding="9,6" ToolTip="{x:Static core:L.SearchLocate}"
+												AutomationProperties.Name="{x:Static core:L.SearchLocate}" Background="Transparent" Foreground="{DynamicResource SearchForeground}" BorderThickness="0">
+											<TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16" Text="&#xE838;" />
+										</Button>
+										<StackPanel Margin="12,0,10,0" VerticalAlignment="Center">
+											<local:SearchCaption Foreground="{DynamicResource SearchForeground}" TextTrimming="CharacterEllipsis" />
+											<TextBlock Margin="0,1,0,0" FontSize="12" Foreground="{DynamicResource SearchSecondary}" Text="{Binding Folder}" TextTrimming="CharacterEllipsis" />
+										</StackPanel>
+									</DockPanel>
 									<Grid x:Name="EntryContent">
 										<Grid.ColumnDefinitions>
 											<ColumnDefinition Width="Auto" />
@@ -136,7 +157,7 @@
 										<StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center">
 											<!-- 隐私模式下打码：名称按图标名称，所在位置（分区标题）按分区标题 -->
 											<local:TextShadow>
-												<TextBlock Foreground="{DynamicResource SearchForeground}" Text="{Binding Entry.Item.DisplayName}" TextTrimming="CharacterEllipsis" />
+												<local:SearchCaption Foreground="{DynamicResource SearchForeground}" TextTrimming="CharacterEllipsis" />
 											</local:TextShadow>
 											<local:TextShadow IsTitle="True">
 												<TextBlock Margin="0,1,0,0" FontSize="12" Foreground="{DynamicResource SearchSecondary}" Text="{Binding Entry.Location}" TextTrimming="CharacterEllipsis" />
@@ -145,8 +166,16 @@
 									</Grid>
 								</Grid>
 								<DataTemplate.Triggers>
+									<DataTrigger Binding="{Binding ExpandLabel}" Value="{x:Null}">
+										<Setter TargetName="ExpandGroup" Property="Visibility" Value="Collapsed" />
+									</DataTrigger>
+									<DataTrigger Binding="{Binding Entry}" Value="{x:Null}">
+										<Setter TargetName="EntryContent" Property="Visibility" Value="Collapsed" />
+										<Setter TargetName="FileContent" Property="Visibility" Value="Visible" />
+									</DataTrigger>
 									<DataTrigger Binding="{Binding IsSelectable}" Value="False">
 										<Setter TargetName="HeaderText" Property="Visibility" Value="Visible" />
+										<Setter TargetName="FileContent" Property="Visibility" Value="Collapsed" />
 										<Setter TargetName="EntryContent" Property="Visibility" Value="Collapsed" />
 									</DataTrigger>
 								</DataTemplate.Triggers>

@@ -1,0 +1,7 @@
+<Project>
+	<!-- 在隔离构建中替换入口，不注册全局快捷键，不调用桌面接管和打包。 -->
+	<Target Name="PackDesktopMenu" />
+	<ItemGroup>
+		<Compile Include="$(MSBuildThisFileDirectory)PeekChecks.cs" />
+	</ItemGroup>
+</Project>

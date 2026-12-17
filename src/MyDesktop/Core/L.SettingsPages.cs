@@ -28,6 +28,13 @@ internal static partial class L
 
 	public static string PeekSearchHint => T("关掉后速览只把分区和桌面图标浮上来，不弹出搜索框", "When off, Peek only brings zones and desktop icons to the front.");
 
+	public static string PeekSearchLockedLabel => T("在速览中搜索加锁分区的图标", "Search icons in locked zones in Peek");
+
+	public static string PeekSearchLockedHint => T("开启后，即使桌面分区仍有密码锁，输入关键词也能找到并打开里面的图标。未输入时仍隐藏。",
+			"When on, typing in Peek lets you find and open icons even in locked desktop zones. They stay hidden until you type.");
+
+	public static string PeekSearchLockedVerify => T("验证后允许在速览中搜索并打开加锁桌面分区的图标。", "Verify to allow Peek to find and open icons in locked desktop zones.");
+
 	public static string SectionPreview => T("文件预览", "File preview");
 
 	public static string Redetect => T("重新检测", "Detect again");
@@ -329,10 +336,10 @@ internal static partial class L
 
 	public static string PasswordLockLabel => T("分区密码锁", "Zone password lock");
 
-	public static string PasswordLockHint => T("在分区的右键菜单里勾选「密码锁」，这个分区要验证后才显示里面的图标，卷起或鼠标离开分区后自动重新锁上，速览也搜不到它里面的图标；所有分区共用一个密码，配置里只存校验值、不存密码。用密码解锁时，清除密码会取消所有分区的密码锁",
-			"Check Password lock in a zone's context menu to show its icons only after verification. It locks again when rolled up or when the pointer leaves, and Peek search "
-			+ "skips its icons. All zones share one password; settings store only a hash, never the password. When unlocking with a password, clearing it removes the lock from "
-			+ "all zones.");
+	public static string PasswordLockHint => T("在分区右键菜单勾选「密码锁」，验证后才显示图标。卷起或鼠标离开后自动重新锁上。默认不参与速览搜索，可在「常规」中允许搜索加锁桌面分区里的图标。所有分区共用一个密码，配置里只存校验值。用密码解锁时，清除密码会取消所有分区的密码锁。",
+			"Turn on Password lock in a zone's context menu to require verification. The zone locks again when rolled up or when the pointer leaves. "
+			+ "Peek skips protected zones by default. In General, you can include locked desktop zones. All zones share one password. Only its hash is stored. "
+			+ "When unlocking with a password, clearing it removes the lock from all zones.");
 
 	public static string RelockDelayLabel => T("鼠标离开后多久重新锁上", "Lock again after the pointer leaves for");
 

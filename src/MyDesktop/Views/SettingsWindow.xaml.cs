@@ -68,6 +68,10 @@ internal partial class SettingsWindow : Window
 		// 在记事本里改完分类表切回来时，按新的表重新判断各条规则的类别提示
 		Activated += (_, _) =>
 		{
+			if (IsLoaded && _fileAction == null)
+			{
+				RefreshFileSearch();
+			}
 			RefreshCategoryHints();
 			// 打开设置后仍能通过分区菜单单独启用液态玻璃。
 			UpdateBlurControls();
@@ -89,6 +93,12 @@ internal partial class SettingsWindow : Window
 		BlockComboBoxWheel();
 		_restartReasons = manager.RestartReasons();
 		Loaded += (_, _) => _ = RefreshPreviewToolsAsync();
+		Loaded += (_, _) => RefreshFileSearch();
+		Closed += (_, _) =>
+		{
+			_fileScan?.Cancel();
+			_fileAction?.Cancel();
+		};
 		if (StoreEdition.IsStore)
 		{
 			UpdateCard.Visibility = Visibility.Collapsed;
@@ -164,6 +174,8 @@ internal partial class SettingsWindow : Window
 		AutoStartBox.IsChecked = AutoStart.IsEnabled();
 		HotkeyBox.Text = HotkeyText();
 		PeekSearchBox.IsChecked = Settings.PeekShowSearch;
+		PeekSearchLockedBox.IsChecked = Settings.PeekSearchLockedZones;
+		LoadFileSearch();
 		LoadPrivacy();
 		DoubleClickBox.IsChecked = Settings.DoubleClickToHide;
 		DoubleClickTargetBox.ItemsSource = Enum.GetValues<HideTarget>().Select(t => t.DisplayName()).ToList();
@@ -786,6 +798,7 @@ internal partial class SettingsWindow : Window
 	/// </summary>
 	public void RefreshPrivacyMode()
 	{
+		RefreshFileSearch();
 		_loading = true;
 		PrivacyModeBox.IsChecked = Settings.PrivacyMode;
 		_loading = false;
@@ -896,6 +909,37 @@ internal partial class SettingsWindow : Window
 		PrivacyHotkeyStatus.Visibility = ok ? Visibility.Collapsed : Visibility.Visible;
 	}
 
+	async void PeekSearchLockedBox_Click(object sender, RoutedEventArgs e)
+	{
+		bool enabled = PeekSearchLockedBox.IsChecked == true;
+		if (enabled && Settings.Fences.Any(f => !f.IsPortal && f.PasswordLocked))
+		{
+			// 验证通过前保持关闭，避免只要能打开设置就能绕过已有密码锁。
+			PeekSearchLockedBox.IsChecked = false;
+			PeekSearchLockedBox.IsEnabled = false;
+			try
+			{
+				if (!await _manager.VerifyFenceLockAsync(null, L.PeekSearchLockedLabel, L.PeekSearchLockedVerify) || !IsLoaded)
+				{
+					return;
+				}
+				PeekSearchLockedBox.IsChecked = true;
+			}
+			catch (Exception ex)
+			{
+				Log.Error("验证加锁分区搜索权限失败", ex);
+				MessageDialog.Show(L.PasswordLockTitle, L.VerifyFailed(ex.Message), L.Ok);
+				return;
+			}
+			finally
+			{
+				PeekSearchLockedBox.IsEnabled = true;
+			}
+		}
+		_manager.SetPeekSearchLockedZones(enabled);
+		_manager.SaveSoon();
+	}
+
 	void Setting_Changed(object sender, RoutedEventArgs e)
 	{
 		if (_loading)
@@ -929,6 +973,15 @@ internal partial class SettingsWindow : Window
 		bool hardwareChanged = Settings.HardwareAcceleration != hardware;
 		Settings.FlightAnimation = FlightAnimationBox.IsChecked == true;
 		Settings.PeekShowSearch = PeekSearchBox.IsChecked == true;
+		if (sender == PeekSearchBox)
+		{
+			if (!Settings.PeekShowSearch)
+			{
+				BundledEverything.Stop();
+			}
+			_manager.RefreshPeekSearch();
+			RefreshFileSearch();
+		}
 		Settings.DoubleClickToHide = DoubleClickBox.IsChecked == true;
 		Settings.DrawToCreate = DrawToCreateBox.IsChecked == true;
 		Settings.ExpandOnHover = ExpandOnHoverBox.IsChecked == true;
@@ -1646,6 +1699,10 @@ internal partial class SettingsWindow : Window
 				_manager.SetAutoStart(true);
 				Settings.PeekHotkey = defaults.PeekHotkey;
 				Settings.PeekShowSearch = defaults.PeekShowSearch;
+				_manager.SetPeekSearchLockedZones(defaults.PeekSearchLockedZones);
+				Settings.FileSearchEnabled = defaults.FileSearchEnabled;
+				BundledEverything.Stop();
+				_manager.RefreshPeekSearch();
 				Settings.PreviewTool = defaults.PreviewTool;
 				Settings.PreviewFollowsAppearance = defaults.PreviewFollowsAppearance;
 				Settings.PreviewBackground = defaults.PreviewBackground;
