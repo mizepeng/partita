@@ -24,6 +24,7 @@
 		<SolidColorBrush x:Key="SearchSecondary" Color="#99FFFFFF" />
 		<SolidColorBrush x:Key="SearchHover" Color="#12FFFFFF" />
 		<SolidColorBrush x:Key="SearchSelected" Color="#24FFFFFF" />
+		<SolidColorBrush x:Key="SearchHit" Color="#FFFFBA70" />
 
 		<!-- 分类标题行（常用、全部）不能点也不能选 -->
 		<Style x:Key="ResultContainer" TargetType="ListBoxItem">
@@ -143,7 +144,7 @@
 											<TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16" Text="&#xE838;" />
 										</Button>
 										<StackPanel Margin="12,0,10,0" VerticalAlignment="Center">
-											<TextBlock Foreground="{DynamicResource SearchForeground}" Text="{Binding FileName}" TextTrimming="CharacterEllipsis" />
+											<local:SearchCaption Foreground="{DynamicResource SearchForeground}" TextTrimming="CharacterEllipsis" />
 											<TextBlock Margin="0,1,0,0" FontSize="12" Foreground="{DynamicResource SearchSecondary}" Text="{Binding Folder}" TextTrimming="CharacterEllipsis" />
 										</StackPanel>
 									</DockPanel>
@@ -156,7 +157,7 @@
 										<StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center">
 											<!-- 隐私模式下打码：名称按图标名称，所在位置（分区标题）按分区标题 -->
 											<local:TextShadow>
-												<TextBlock Foreground="{DynamicResource SearchForeground}" Text="{Binding Entry.Item.DisplayName}" TextTrimming="CharacterEllipsis" />
+												<local:SearchCaption Foreground="{DynamicResource SearchForeground}" TextTrimming="CharacterEllipsis" />
 											</local:TextShadow>
 											<local:TextShadow IsTitle="True">
 												<TextBlock Margin="0,1,0,0" FontSize="12" Foreground="{DynamicResource SearchSecondary}" Text="{Binding Entry.Location}" TextTrimming="CharacterEllipsis" />

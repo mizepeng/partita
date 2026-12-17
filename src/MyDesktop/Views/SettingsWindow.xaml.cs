@@ -68,6 +68,10 @@ internal partial class SettingsWindow : Window
 		// 在记事本里改完分类表切回来时，按新的表重新判断各条规则的类别提示
 		Activated += (_, _) =>
 		{
+			if (IsLoaded && _fileAction == null)
+			{
+				RefreshFileSearch();
+			}
 			RefreshCategoryHints();
 			// 打开设置后仍能通过分区菜单单独启用液态玻璃。
 			UpdateBlurControls();
@@ -90,7 +94,11 @@ internal partial class SettingsWindow : Window
 		_restartReasons = manager.RestartReasons();
 		Loaded += (_, _) => _ = RefreshPreviewToolsAsync();
 		Loaded += (_, _) => RefreshFileSearch();
-		Closed += (_, _) => _fileScan?.Cancel();
+		Closed += (_, _) =>
+		{
+			_fileScan?.Cancel();
+			_fileAction?.Cancel();
+		};
 		if (StoreEdition.IsStore)
 		{
 			UpdateCard.Visibility = Visibility.Collapsed;
@@ -967,6 +975,10 @@ internal partial class SettingsWindow : Window
 		Settings.PeekShowSearch = PeekSearchBox.IsChecked == true;
 		if (sender == PeekSearchBox)
 		{
+			if (!Settings.PeekShowSearch)
+			{
+				BundledEverything.Stop();
+			}
 			_manager.RefreshPeekSearch();
 			RefreshFileSearch();
 		}
@@ -1688,7 +1700,9 @@ internal partial class SettingsWindow : Window
 				Settings.PeekHotkey = defaults.PeekHotkey;
 				Settings.PeekShowSearch = defaults.PeekShowSearch;
 				_manager.SetPeekSearchLockedZones(defaults.PeekSearchLockedZones);
-				Settings.FileSearchTool = defaults.FileSearchTool;
+				Settings.FileSearchEnabled = defaults.FileSearchEnabled;
+				BundledEverything.Stop();
+				_manager.RefreshPeekSearch();
 				Settings.PreviewTool = defaults.PreviewTool;
 				Settings.PreviewFollowsAppearance = defaults.PreviewFollowsAppearance;
 				Settings.PreviewBackground = defaults.PreviewBackground;

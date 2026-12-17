@@ -1,7 +1,5 @@
 using System.Diagnostics;
-using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
-using Microsoft.Win32;
 using MyDesktop.Services;
 using static MyDesktop.Native.NativeMethods;
 
@@ -11,23 +9,15 @@ internal sealed record SearchFile(string Path, DateTime? Modified);
 
 internal sealed record SearchBatch(List<SearchFile> Files, bool Truncated = false);
 
-internal sealed record SearchEndpoint(string Tool, int Pid, long Started, nint Window, int Port)
+internal sealed record SearchEndpoint(int Pid, long Started, nint Window)
 {
 	public bool Alive()
 	{
 		try
 		{
 			using var process = Process.GetProcessById(Pid);
-			if (process.StartTime.ToFileTimeUtc() != Started || process.HasExited)
-			{
-				return false;
-			}
-			if (Window == 0)
-			{
-				return ListarySearch.ListeningPort(Pid) == Port;
-			}
 			GetWindowThreadProcessId(Window, out uint owner);
-			return owner == Pid;
+			return owner == Pid && process.StartTime.ToFileTimeUtc() == Started && !process.HasExited;
 		}
 		catch
 		{
@@ -36,17 +26,10 @@ internal sealed record SearchEndpoint(string Tool, int Pid, long Started, nint W
 	}
 }
 
-internal sealed record ToolState(string Status, SearchEndpoint? Endpoint = null);
+internal sealed record ToolState(string Status, SearchEndpoint? Endpoint = null, string? Executable = null, SearchEndpoint? Control = null);
 
-/// <summary>
-/// 探测只检查已运行的同用户客户端和接口。设置中的安装状态单独检测，查询路径不扫描安装目录。
-/// </summary>
 internal static class FileSearch
 {
-	public const string Auto = "Auto";
-	public const string Desktop = "Desktop";
-	public const string Everything = "Everything";
-	public const string Listary = "Listary";
 	public const int Limit = 32;
 	public const int Budget = 500;
 	public const int MaxBytes = 1024 * 1024;
@@ -55,65 +38,24 @@ internal static class FileSearch
 			&& query.EnumerateRunes().Count(r => !System.Text.Rune.IsWhiteSpace(r)) >= 2
 			&& query.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 && !query.Any(char.IsControl) && !query.Contains('$');
 
-	public static string[] Choices(string? choice) => choice switch
-	{
-		Auto => [Everything, Listary],
-		Everything => [Everything],
-		Listary => [Listary],
-		_ => [],
-	};
-
-	public static SearchEndpoint? Select(string choice, CancellationToken token)
-	{
-		foreach (string tool in Choices(choice))
-		{
-			token.ThrowIfCancellationRequested();
-			if (Detect(tool, false, token).Endpoint is { } endpoint)
-			{
-				return endpoint;
-			}
-		}
-		return null;
-	}
-
-	public static ToolState Detect(string tool, bool checkInstall, CancellationToken token)
+	// 只在专属窗口类中查找，不探测外部程序、注册表安装位置或其他搜索工具。
+	public static ToolState Detect(bool checkInstall, CancellationToken token)
 	{
 		try
 		{
-			if (tool == Everything)
+			token.ThrowIfCancellationRequested();
+			nint window = FindWindowEx(0, 0, BundledEverything.WindowClass, null);
+			if (window == 0)
 			{
-				foreach (var name in new[] { "EVERYTHING_TASKBAR_NOTIFICATION", "EVERYTHING_TASKBAR_NOTIFICATION_(1.5a)" })
+				if (!checkInstall || !BundledEverything.Available())
 				{
-					nint window = FindWindowEx(0, 0, name, null);
-					if (window != 0)
-					{
-						GetWindowThreadProcessId(window, out uint owner);
-						using var process = Process.GetProcessById(checked((int)owner));
-						return Inspect(tool, process, window, token);
-					}
+					return new(L.SearchComponentMissing);
 				}
+				return new(L.SearchReadyToStart, Executable: BundledEverything.Executable);
 			}
-			var processes = Process.GetProcessesByName(tool);
-			try
-			{
-				using var current = Process.GetCurrentProcess();
-				foreach (var process in processes)
-				{
-					token.ThrowIfCancellationRequested();
-					if (process.SessionId == current.SessionId)
-					{
-						return Inspect(tool, process, 0, token);
-					}
-				}
-			}
-			finally
-			{
-				foreach (var process in processes)
-				{
-					process.Dispose();
-				}
-			}
-			return new(checkInstall && Installed(tool) ? L.PreviewToolInstalledNotRunning : L.PreviewToolNotFound);
+			GetWindowThreadProcessId(window, out uint owner);
+			using var process = Process.GetProcessById(checked((int)owner));
+			return Inspect(process, window, token);
 		}
 		catch (Exception) when (!token.IsCancellationRequested)
 		{
@@ -121,7 +63,7 @@ internal static class FileSearch
 		}
 	}
 
-	static ToolState Inspect(string tool, Process process, nint window, CancellationToken token)
+	static ToolState Inspect(Process process, nint window, CancellationToken token)
 	{
 		using var current = Process.GetCurrentProcess();
 		if (process.SessionId != current.SessionId)
@@ -144,88 +86,18 @@ internal static class FileSearch
 		}
 		var path = new System.Text.StringBuilder(32768);
 		int length = path.Capacity;
-		if (!QueryFullProcessImageName(handle, 0, path, ref length) || !Trusted(path.ToString(), tool, out var version))
+		if (!QueryFullProcessImageName(handle, 0, path, ref length)
+				|| !string.Equals(path.ToString(), BundledEverything.Executable, StringComparison.OrdinalIgnoreCase)
+				|| !BundledEverything.Available())
 		{
 			return new(L.SearchRestricted);
 		}
-		token.ThrowIfCancellationRequested();
-		int port = 0;
-		if (tool == Everything)
+		var endpoint = new SearchEndpoint(process.Id, process.StartTime.ToFileTimeUtc(), window);
+		if (!endpoint.Alive())
 		{
-			if (window == 0 || !EverythingSearch.Ready(window, token))
-			{
-				return new(L.SearchEverythingUnavailable);
-			}
+			return new(L.SearchRestricted);
 		}
-		else
-		{
-			if (version < new Version(7, 1, 0, 43))
-			{
-				return new(L.SearchListaryVersion);
-			}
-			port = ListarySearch.ListeningPort(process.Id);
-			if (port == 0)
-			{
-				return new(L.SearchListaryApi);
-			}
-		}
-		var endpoint = new SearchEndpoint(tool, process.Id, process.StartTime.ToFileTimeUtc(), window, port);
-		return endpoint.Alive() ? new(L.PreviewToolRunning, endpoint) : new(L.SearchRestricted);
-	}
-
-	internal static bool Trusted(string path, string tool, out Version version)
-	{
-		var info = FileVersionInfo.GetVersionInfo(path);
-		version = new Version(info.FileMajorPart, info.FileMinorPart, info.FileBuildPart, info.FilePrivatePart);
-		if (!string.Equals(info.OriginalFilename, tool + ".exe", StringComparison.OrdinalIgnoreCase) || Updater.WinTrust.Verify(path) != 0)
-		{
-			return false;
-		}
-		// 文件签名已由系统在本地验证，再检查签名者，避免把同名进程当成搜索客户端。
-#pragma warning disable SYSLIB0057
-		using var signed = X509Certificate.CreateFromSignedFile(path);
-#pragma warning restore SYSLIB0057
-		using var cert = X509CertificateLoader.LoadCertificate(signed.GetRawCertData());
-		string publisher = cert.GetNameInfo(X509NameType.SimpleName, false);
-		return tool == Everything ? publisher is "voidtools PTY LTD" or "voidtools" or "David Carpenter"
-				: publisher == "Beijing Xiaozhuo Technology Co., Ltd.";
-	}
-
-	static bool Installed(string tool)
-	{
-		string exe = tool + ".exe";
-		var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-		foreach (var dir in new[] { Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86, Environment.SpecialFolder.LocalApplicationData })
-		{
-			string root = Environment.GetFolderPath(dir);
-			paths.Add(Path.Combine(root, tool, exe));
-			paths.Add(Path.Combine(root, "Programs", tool, exe));
-			if (tool == Everything)
-			{
-				paths.Add(Path.Combine(root, "Everything 1.5a", exe));
-			}
-		}
-		foreach (var hive in new[] { Registry.CurrentUser, Registry.LocalMachine })
-		{
-			foreach (string root in new[] { @"Software\Microsoft\Windows\CurrentVersion\", @"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\" })
-			{
-				using var app = hive.OpenSubKey(root + @"App Paths\" + exe);
-				if (app?.GetValue(null) is string file)
-				{
-					paths.Add(file.Trim('"'));
-				}
-				using var uninstall = hive.OpenSubKey(root + "Uninstall");
-				foreach (string key in uninstall?.GetSubKeyNames() ?? [])
-				{
-					using var item = uninstall!.OpenSubKey(key);
-					if (item?.GetValue("DisplayName") is string name && name.StartsWith(tool, StringComparison.OrdinalIgnoreCase)
-							&& item.GetValue("InstallLocation") is string folder)
-					{
-						paths.Add(Path.Combine(folder.Trim('"'), exe));
-					}
-				}
-			}
-		}
-		return paths.Any(p => SearchProtection.Local(p) && File.Exists(p) && Trusted(p, tool, out _));
+		return EverythingSearch.Ready(window, token) ? new(L.PreviewToolRunning, endpoint, Control: endpoint)
+				: new(L.SearchEverythingUnavailable, Control: endpoint);
 	}
 }

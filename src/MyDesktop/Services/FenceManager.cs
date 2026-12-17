@@ -601,6 +601,7 @@ internal sealed partial class FenceManager
 		EndPeek(false);
 		_peekBackdrop?.Dispose();
 		_searchWindow?.Close();
+		BundledEverything.Stop();
 		// 不透明度对话框里没点确定的预览值不保存
 		CloseOpacityDialogs();
 		SaveNow();

@@ -1,4 +1,5 @@
 using System.Windows;
+using Microsoft.Win32;
 using MyDesktop.Core;
 using MyDesktop.Services;
 
@@ -7,30 +8,150 @@ namespace MyDesktop.Views;
 internal partial class SettingsWindow
 {
 	CancellationTokenSource? _fileScan;
+	CancellationTokenSource? _fileAction;
+	EverythingIndexService.State _serviceState = EverythingIndexService.State.Restricted;
 
 	void LoadFileSearch()
 	{
-		SearchAutoRadio.IsChecked = Settings.FileSearchTool == FileSearch.Auto;
-		SearchEverythingRadio.IsChecked = Settings.FileSearchTool == FileSearch.Everything;
-		SearchListaryRadio.IsChecked = Settings.FileSearchTool == FileSearch.Listary;
-		SearchDesktopRadio.IsChecked = FileSearch.Choices(Settings.FileSearchTool).Length == 0;
+		FileSearchBox.IsChecked = Settings.FileSearchEnabled;
+		SearchOptionsButton.IsEnabled = SearchServiceButton.IsEnabled = false;
 		if (IsLoaded)
 		{
 			RefreshFileSearch();
 		}
 	}
 
-	void SearchTool_Click(object sender, RoutedEventArgs e)
+	void ApplyFileSearch(bool enabled)
 	{
-		Settings.FileSearchTool = sender == SearchAutoRadio ? FileSearch.Auto
-				: sender == SearchEverythingRadio ? FileSearch.Everything
-				: sender == SearchListaryRadio ? FileSearch.Listary : FileSearch.Desktop;
+		Settings.FileSearchEnabled = enabled;
+		FileSearchBox.IsChecked = enabled;
 		_manager.RefreshPeekSearch();
 		_manager.SaveSoon();
-		RefreshFileSearch();
 	}
 
-	void RefreshFileSearch_Click(object sender, RoutedEventArgs e) => RefreshFileSearch();
+	async void FileSearch_Click(object sender, RoutedEventArgs e)
+	{
+		bool enabled = FileSearchBox.IsChecked == true;
+		FileSearchBox.IsChecked = Settings.FileSearchEnabled;
+		if (!enabled)
+		{
+			ApplyFileSearch(false);
+			await RunSearchActionAsync(_ => Task.Run(() =>
+			{
+				if (!BundledEverything.Stop())
+				{
+					throw new IOException();
+				}
+				return true;
+			}));
+			return;
+		}
+		await EnableFolderSearchAsync();
+	}
+
+	async Task<bool> EnableFolderSearchAsync()
+	{
+		string[] folders = [];
+		if (!File.Exists(BundledEverything.Config))
+		{
+			var picker = new OpenFolderDialog { Title = L.SearchPickFolders, Multiselect = true };
+			if (picker.ShowDialog(this) != true)
+			{
+				return false;
+			}
+			folders = picker.FolderNames;
+		}
+		if (await RunSearchActionAsync(token => Task.Run(() =>
+		{
+			if (!BundledEverything.Available())
+			{
+				throw new IOException();
+			}
+			token.ThrowIfCancellationRequested();
+			BundledEverything.Initialize(folders, false);
+			return true;
+		}, token)))
+		{
+			ApplyFileSearch(true);
+			RefreshFileSearch();
+			return true;
+		}
+		return false;
+	}
+
+	async void SearchOptions_Click(object sender, RoutedEventArgs e)
+	{
+		if (Settings.FileSearchEnabled && !Settings.PrivacyMode)
+		{
+			if (!File.Exists(BundledEverything.Config) && !await EnableFolderSearchAsync())
+			{
+				return;
+			}
+			await RunSearchActionAsync(token => Task.Run(async () =>
+			{
+				if (!await BundledEverything.OpenOptionsAsync(token))
+				{
+					throw new IOException();
+				}
+				return true;
+			}, token));
+		}
+	}
+
+	async void SearchService_Click(object sender, RoutedEventArgs e)
+	{
+		if (_serviceState == EverythingIndexService.State.Restricted)
+		{
+			return;
+		}
+		bool install = _serviceState == EverythingIndexService.State.Absent;
+		if (MessageDialog.Show(L.BuiltInSearch, install ? L.SearchFastConsent : L.SearchFastRemoveConsent,
+				install ? L.SearchInstallService : L.SearchRemoveService, L.Cancel) != 0)
+		{
+			return;
+		}
+		if (await RunSearchActionAsync(token => Task.Run(() => EverythingIndexService.ChangeAsync(install, token), token)) && install)
+		{
+			ApplyFileSearch(true);
+			RefreshFileSearch();
+		}
+	}
+
+	async Task<bool> RunSearchActionAsync(Func<CancellationToken, Task<bool>> action)
+	{
+		if (_fileAction != null)
+		{
+			return false;
+		}
+		using var source = new CancellationTokenSource();
+		_fileAction = source;
+		FileSearchPanel.IsEnabled = false;
+		try
+		{
+			return await action(source.Token) && IsLoaded;
+		}
+		catch (OperationCanceledException)
+		{
+			return false;
+		}
+		catch
+		{
+			if (IsLoaded)
+			{
+				MessageDialog.Show(L.BuiltInSearch, L.SearchControlFailed, L.Ok);
+			}
+			return false;
+		}
+		finally
+		{
+			_fileAction = null;
+			FileSearchPanel.IsEnabled = true;
+			if (IsLoaded)
+			{
+				RefreshFileSearch();
+			}
+		}
+	}
 
 	internal async void RefreshFileSearch()
 	{
@@ -38,30 +159,39 @@ internal partial class SettingsWindow
 		using var scan = new CancellationTokenSource(TimeSpan.FromSeconds(5));
 		_fileScan = scan;
 		var token = scan.Token;
-		SearchActual.Text = "";
+		SearchOptionsButton.IsEnabled = SearchServiceButton.IsEnabled = false;
 		try
 		{
 			var paths = _manager.ProtectedSearchPaths();
-			var states = await Task.Run(() => (Everything: FileSearch.Detect(FileSearch.Everything, true, token),
-					Listary: FileSearch.Detect(FileSearch.Listary, true, token), Safe: SearchProtection.Create(paths, token) != null), token).WaitAsync(token);
+			bool checkPaths = Settings.FileSearchEnabled && Settings.PeekShowSearch && !Settings.PrivacyMode;
+			var state = await Task.Run(() => (Client: FileSearch.Detect(true, token), Available: BundledEverything.Available(),
+					Service: EverythingIndexService.Inspect(), Safe: !checkPaths || SearchProtection.Create(paths, token) != null), token).WaitAsync(token);
 			if (_fileScan != scan || !IsLoaded)
 			{
 				return;
 			}
-			SearchEverythingStatus.Text = states.Everything.Status;
-			SearchListaryStatus.Text = states.Listary.Status;
-			var selected = FileSearch.Choices(Settings.FileSearchTool).Select(tool => tool == FileSearch.Everything ? states.Everything : states.Listary)
-					.FirstOrDefault(state => state.Endpoint != null)?.Endpoint;
-			SearchActual.Text = FileSearch.Choices(Settings.FileSearchTool).Length == 0 ? L.SearchDesktopFallback
-					: Settings.PrivacyMode ? L.SearchPrivacyPaused : !states.Safe ? L.SearchScopePaused
-					: selected == null ? L.SearchDesktopFallback : L.SearchCurrent(selected.Tool);
+			_serviceState = state.Service;
+			bool installed = state.Service == EverythingIndexService.State.Installed;
+			SearchOptionsButton.IsEnabled = state.Available && checkPaths;
+			SearchServiceButton.Content = installed ? L.SearchFastDisable : L.SearchFastEnable;
+			SearchServiceButton.IsEnabled = state.Available && state.Service != EverythingIndexService.State.Restricted
+					&& (installed || Settings.PeekShowSearch && !Settings.PrivacyMode);
+			string mode = state.Service switch
+			{
+				EverythingIndexService.State.Installed => L.SearchFastStatus,
+				EverythingIndexService.State.Absent => L.SearchNormalStatus,
+				EverythingIndexService.State.Restricted => L.SearchServiceRestricted,
+			};
+			string status = !state.Available ? L.SearchComponentMissing
+					: !Settings.FileSearchEnabled || !Settings.PeekShowSearch ? L.SearchDesktopFallback
+					: Settings.PrivacyMode ? L.SearchPrivacyPaused : !state.Safe ? L.SearchScopePaused : state.Client.Status;
+			SearchActual.Text = mode + " · " + status;
 		}
 		catch
 		{
 			if (_fileScan == scan && IsLoaded)
 			{
-				SearchEverythingStatus.Text = SearchListaryStatus.Text = L.SearchRestricted;
-				SearchActual.Text = L.SearchDesktopFallback;
+				SearchActual.Text = L.SearchRestricted;
 			}
 		}
 		finally

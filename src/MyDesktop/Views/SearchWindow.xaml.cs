@@ -44,6 +44,8 @@ internal partial class SearchWindow : Window
 
 		public SearchFile? File { get; init; }
 
+		public string Query { get; init; } = "";
+
 		public bool IsFileGroup { get; init; }
 
 		public string? ExpandLabel { get; init; }
@@ -101,10 +103,11 @@ internal partial class SearchWindow : Window
 	RECT _workArea;
 	int _preferredTop;
 
-	public SearchWindow(Action<FenceItem> open, FenceManager manager)
+	public SearchWindow(Action<FenceItem> open, FenceManager manager, EverythingStartup? startup = null)
 	{
 		_open = open;
 		_manager = manager;
+		_startup = startup ?? new();
 		InitializeComponent();
 		TextCompositionManager.AddPreviewTextInputStartHandler(QueryBox, BeginComposition);
 		TextCompositionManager.AddPreviewTextInputUpdateHandler(QueryBox, BeginComposition);
@@ -229,6 +232,7 @@ internal partial class SearchWindow : Window
 		SetBrush("SearchSecondary", dark ? 0x99FFFFFFu : 0x8A000000u);
 		SetBrush("SearchHover", dark ? 0x12FFFFFFu : 0x0A000000u);
 		SetBrush("SearchSelected", dark ? 0x24FFFFFFu : 0x14000000u);
+		SetBrush("SearchHit", dark ? 0xFFFFBA70u : 0xFF9B4000u);
 	}
 
 	void SetBrush(string key, uint argb)
