@@ -28,6 +28,12 @@ internal partial class FilePreviewWindow : Window
 	int _page;
 	int _pages;
 	double _zoom = 1;
+	// 翻页后新页停在页底，用于往上滚过页顶时接着看上一页的末尾。
+	bool _landAtEnd;
+	// 一串滚轮消息里最后一次的时间、是否已翻过页或滚到页边，以及在页边累计的滚动量。
+	int _wheelTime;
+	bool _wheelLocked;
+	int _wheelPush;
 	Point? _drag;
 	MediaElement? _media;
 	bool _playing;
@@ -60,6 +66,8 @@ internal partial class FilePreviewWindow : Window
 			UpdateSidebar();
 		};
 		Entries.AddHandler(Mouse.MouseUpEvent, new MouseButtonEventHandler(EntryClick), true);
+		Entries.MouseDoubleClick += EntryDoubleClick;
+		FolderBack.Click += (_, _) => LeaveFolder();
 		SortName.Click += (_, _) => SortEntries(false);
 		SortSize.Click += (_, _) => SortEntries(true);
 		Formatted.Click += (_, _) => SwitchRaw(false);
@@ -195,7 +203,8 @@ internal partial class FilePreviewWindow : Window
 		{
 			SyncCapture();
 		}
-		if (_modified != _item.Modified || _size != _item.Size)
+		// 进入子文件夹期间不因最初那个文件夹变化而跳回顶层。退回顶层后再比对，内容变了就重新读取。
+		if ((_modified != _item.Modified || _size != _item.Size) && _trail.Count == 0)
 		{
 			_modified = _item.Modified;
 			_size = _item.Size;
@@ -238,6 +247,8 @@ internal partial class FilePreviewWindow : Window
 		if (!paging)
 		{
 			ResetNavigation();
+			ResetFolders();
+			_landAtEnd = false;
 			_rawMode = false;
 			ClearContent();
 		}
@@ -292,7 +303,7 @@ internal partial class FilePreviewWindow : Window
 			{
 				ResizeForContent(PreviewSizing.For(_item, result));
 			}
-			ShowResult(_item, result, image);
+			ShowResult(_item, result, image, paging);
 			UpdateLayoutMode();
 		}
 		catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -316,7 +327,7 @@ internal partial class FilePreviewWindow : Window
 		}
 	}
 
-	void ShowResult(FenceItem item, PreviewResult result, BitmapSource? image)
+	void ShowResult(FenceItem item, PreviewResult result, BitmapSource? image, bool paging)
 	{
 		string note = L.FilePreviewMessage(result.Status);
 		KindGlyph.Text = Glyph(result.Kind);
@@ -340,13 +351,18 @@ internal partial class FilePreviewWindow : Window
 							result.Status == PreviewStatus.Partial ? L.FilePreviewFrame : null,
 							result.SourceWidth > result.Width || result.SourceHeight > result.Height ? L.FilePreviewReduced : null);
 				}
-				FitImage();
+				if (paging && result.Kind != PreviewKind.Image)
+				{
+					ShowTurnedPage();
+				}
+				else
+				{
+					FitImage();
+				}
 				break;
 			case PreviewKind.Archive:
 			case PreviewKind.Folder:
-				var rows = result.Entries ?? [];
-				ShowEntries(rows);
-				Status.Text = Join(L.FilePreviewCount(Entries.Items.Count), note);
+				ShowEntries(result.Entries ?? [], note);
 				break;
 			case PreviewKind.Document:
 			case PreviewKind.Spreadsheet:
@@ -568,15 +584,36 @@ internal partial class FilePreviewWindow : Window
 		Body.Text = Mark.Text = Details.Text = Message.Text = PageLabel.Text = "";
 	}
 
-	void TurnPage(int step)
+	void TurnPage(int step, bool landAtEnd = false)
 	{
 		if (step != 0 && _page + step >= 0 && _page + step < _pages)
 		{
 			_page += step;
+			_landAtEnd = landAtEnd;
 			SelectSection(_page - _sideStart);
 			LoadCurrent(paging: true);
 		}
 	}
+
+	// 翻页沿用当前缩放。新页从顶部开始，往上滚过页顶时停在页底。滚动命令在下次排版时按新页的大小执行。
+	void ShowTurnedPage()
+	{
+		UpdateScale();
+		if (_landAtEnd)
+		{
+			CanvasArea.ScrollToBottom();
+		}
+		else
+		{
+			CanvasArea.ScrollToTop();
+		}
+		_landAtEnd = false;
+	}
+
+	// 页面还没到顶或底时返回 false。整页都在视口里时两端都算到了。
+	bool AtPageEdge(bool down) => down
+			? CanvasArea.VerticalOffset >= CanvasArea.ScrollableHeight - 1
+			: CanvasArea.VerticalOffset <= 1;
 
 	void UpdateScale()
 	{
@@ -623,10 +660,77 @@ internal partial class FilePreviewWindow : Window
 		CanvasArea.ScrollToVerticalOffset(Math.Max(0, local.Y * _zoom / before - point.Y));
 	}
 
+	// 两串滚轮消息之间至少停顿这么久才算新的一次滚动。触摸板惯性的消息间隔远小于它。
+	const int WheelPause = 200;
+
+	// 单张图片沿用滚轮缩放。分页文档滚轮上下滚动、Shift 加滚轮左右滚动、Ctrl 加滚轮按光标缩放。
+	// 页面放得下或已滚到顶、底时继续滚就翻页。翻页或滚到页边后锁定，等这一串滚轮停下来才能再翻。
 	void Wheel(object sender, MouseWheelEventArgs e)
 	{
-		ChangeZoom(e.Delta > 0 ? 1.15 : 1 / 1.15, e.GetPosition(CanvasArea));
 		e.Handled = true;
+		var modifiers = Keyboard.Modifiers;
+		if (_pages == 0 || _kind is not (PreviewKind.Pdf or PreviewKind.Slides) || (modifiers & ModifierKeys.Control) != 0)
+		{
+			ChangeZoom(e.Delta > 0 ? 1.15 : 1 / 1.15, e.GetPosition(CanvasArea));
+			return;
+		}
+		if (unchecked(e.Timestamp - _wheelTime) >= WheelPause)
+		{
+			_wheelLocked = false;
+			_wheelPush = 0;
+		}
+		_wheelTime = e.Timestamp;
+		if ((modifiers & ModifierKeys.Shift) != 0)
+		{
+			CanvasArea.ScrollToHorizontalOffset(CanvasArea.HorizontalOffset - Math.Sign(e.Delta) * WheelStep(e.Delta, CanvasArea.ViewportWidth));
+			return;
+		}
+		if (_renderingPage || Picture.Source == null)
+		{
+			return;
+		}
+		bool down = e.Delta < 0;
+		if (!AtPageEdge(down))
+		{
+			double room = down ? CanvasArea.ScrollableHeight - CanvasArea.VerticalOffset : CanvasArea.VerticalOffset;
+			double step = WheelStep(e.Delta, CanvasArea.ViewportHeight);
+			CanvasArea.ScrollToVerticalOffset(CanvasArea.VerticalOffset + (down ? 1 : -1) * Math.Min(room, step));
+			_wheelPush = 0;
+			if (room - step < 1)
+			{
+				_wheelLocked = true;
+			}
+			return;
+		}
+		if (_wheelLocked)
+		{
+			return;
+		}
+		// 触摸板每条消息的滚动量很小，在页边累计满一格才翻页，避免轻碰就翻走。
+		if (Math.Sign(_wheelPush) != Math.Sign(e.Delta))
+		{
+			_wheelPush = 0;
+		}
+		_wheelPush += e.Delta;
+		if (Math.Abs(_wheelPush) < Mouse.MouseWheelDeltaForOneLine)
+		{
+			return;
+		}
+		_wheelPush = 0;
+		int target = _page + (down ? 1 : -1);
+		if (target >= 0 && target < _pages)
+		{
+			_wheelLocked = true;
+			TurnPage(down ? 1 : -1, !down);
+		}
+	}
+
+	// 与系统设定的滚动行数一致：每 120 单位滚动设定的行数，每行 16 DIP。设为一次滚一屏时按视口长度。
+	static double WheelStep(int delta, double viewport)
+	{
+		int lines = SystemParameters.WheelScrollLines;
+		double notch = lines < 0 ? viewport : lines * 16.0;
+		return Math.Abs(delta) * notch / Mouse.MouseWheelDeltaForOneLine;
 	}
 
 	void StartPan(object sender, MouseButtonEventArgs e)
@@ -664,9 +768,24 @@ internal partial class FilePreviewWindow : Window
 		CanvasArea.Cursor = null;
 	}
 
+	protected override void OnPreviewMouseUp(MouseButtonEventArgs e)
+	{
+		base.OnPreviewMouseUp(e);
+		// 鼠标侧键「后退」和分区一样退回上一层文件夹。
+		if (e.ChangedButton == MouseButton.XButton1 && LeaveFolder())
+		{
+			e.Handled = true;
+		}
+	}
+
 	protected override void OnPreviewKeyDown(KeyEventArgs e)
 	{
 		base.OnPreviewKeyDown(e);
+		if ((e.Key == Key.System ? e.SystemKey : e.Key) == Key.Left && Keyboard.Modifiers == ModifierKeys.Alt)
+		{
+			e.Handled = LeaveFolder();
+			return;
+		}
 		if (Keyboard.Modifiers != ModifierKeys.None)
 		{
 			return;
@@ -680,7 +799,7 @@ internal partial class FilePreviewWindow : Window
 		{
 			if (!e.IsRepeat)
 			{
-				ToggleEntry(entry);
+				ActivateEntry(entry);
 			}
 			return;
 		}
@@ -713,8 +832,12 @@ internal partial class FilePreviewWindow : Window
 			case Key.PageUp when _pages > 0:
 				TurnPage(e.Key == Key.PageUp ? -1 : 1);
 				break;
-			case Key.Up or Key.Down when _pages > 0 && CanvasArea.ScrollableHeight < 1:
-				TurnPage(e.Key == Key.Up ? -1 : 1);
+			case Key.Back:
+				e.Handled = LeaveFolder();
+				break;
+			// 与滚轮一致：页面放得下或已到顶、底时上下键翻页，放大后往上翻停在上一页底部。
+			case Key.Up or Key.Down when _pages > 0 && AtPageEdge(e.Key == Key.Down):
+				TurnPage(e.Key == Key.Up ? -1 : 1, e.Key == Key.Up && CanvasArea.ScrollableHeight >= 1);
 				break;
 			case Key.Home or Key.End when _pages > 0:
 				TurnPage((e.Key == Key.Home ? 0 : _pages - 1) - _page);
@@ -741,6 +864,7 @@ internal partial class FilePreviewWindow : Window
 		_request?.Cancel();
 		_request?.Dispose();
 		ResetNavigation();
+		_trail.Clear();
 		_worker.Dispose();
 		ClearContent();
 		FileTitle.Text = Counter.Text = Status.Text = KindGlyph.Text = "";

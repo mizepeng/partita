@@ -38,6 +38,8 @@ internal static partial class L
 	public static string FilePreviewHelp => T("空格或 Esc 收起", "Space or Esc to close");
 	public static string FilePreviewEmpty => T("没有可显示的内容", "Nothing to display");
 	public static string FilePreviewFolder => T("文件夹", "Folder");
+	public static string FilePreviewBack(string name) => T($"返回「{name}」（Backspace）", $"Back to \"{name}\" (Backspace)");
+	public static string FilePreviewFolderBlocked(string name) => T($"无法打开「{name}」", $"Couldn't open \"{name}\"");
 	public static string FilePreviewDocument => T("正文摘录", "Document text");
 	public static string FilePreviewCells => T("单元格内容", "Cell values");
 	public static string FilePreviewFrame => T("仅显示首帧", "First frame only");

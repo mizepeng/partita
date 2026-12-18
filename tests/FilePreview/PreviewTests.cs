@@ -103,6 +103,7 @@ internal static partial class PreviewTests
 				await FlightLayerTest(report);
 				await FenceTest(report);
 				await VisualTest(report);
+				await ScrollFolderTest(report);
 				if (Environment.GetEnvironmentVariable("PARTITA_PREVIEW_BENCH") == "1" && L.Current == UiLanguage.Chinese)
 				{
 					await Measure(report);
