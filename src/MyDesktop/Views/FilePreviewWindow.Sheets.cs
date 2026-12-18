@@ -100,15 +100,16 @@ internal partial class FilePreviewWindow
 		Picture.Visibility = Visibility.Visible;
 	}
 
-	// 适应时整段里最宽、最高的页都能完整放进视口。所有页按同一比例缩放，保持页与页之间原有的大小关系。
+	// 适应宽度：整段里最宽的页撑满视口宽度，所有页按同一比例缩放，保持页与页之间原有的大小关系。
+	// 多减 1 DIP 吸收分数缩放下的取整误差，避免适应时出现横向滚动条。
 	void LayoutSheets()
 	{
-		if (!_continuous || Viewport.ActualWidth < 1)
+		double width = CanvasArea.ActualWidth > 0 ? CanvasArea.ActualWidth : Viewport.ActualWidth;
+		if (!_continuous || width < 1)
 		{
 			return;
 		}
-		double tallest = _sheetSizes.Max(s => s.Height);
-		double fit = Math.Min((Viewport.ActualWidth - 2 * SheetMargin - SheetBar) / _sheetWidest, (Viewport.ActualHeight - 2 * SheetMargin) / tallest);
+		double fit = (width - 2 * SheetMargin - SheetBar - 1) / _sheetWidest;
 		_sheetFactor = Math.Max(0.001, fit) * _zoom;
 		_sheetTops = new double[_sheetSizes.Length];
 		double y = SheetMargin;

@@ -28,8 +28,6 @@ internal partial class FilePreviewWindow : Window
 	int _page;
 	int _pages;
 	double _zoom = 1;
-	// 翻页后新页停在页底，用于往上滚过页顶时接着看上一页的末尾。
-	bool _landAtEnd;
 	// 一串滚轮消息里最后一次的时间、是否刚翻过页或滚到页边及其时间，以及在页边累计的滚动量。
 	int _wheelTime;
 	bool _wheelLocked;
@@ -260,7 +258,6 @@ internal partial class FilePreviewWindow : Window
 		{
 			ResetNavigation();
 			ResetFolders();
-			_landAtEnd = false;
 			_rawMode = false;
 			ClearContent();
 		}
@@ -370,14 +367,8 @@ internal partial class FilePreviewWindow : Window
 				{
 					break;
 				}
-				if (paging && result.Kind != PreviewKind.Image)
-				{
-					ShowTurnedPage();
-				}
-				else
-				{
-					FitImage();
-				}
+				// 幻灯片和逐页显示的 PDF 每翻一页都回到「适应」。
+				FitImage();
 				break;
 			case PreviewKind.Archive:
 			case PreviewKind.Folder:
@@ -604,7 +595,7 @@ internal partial class FilePreviewWindow : Window
 		Body.Text = Mark.Text = Details.Text = Message.Text = PageLabel.Text = "";
 	}
 
-	void TurnPage(int step, bool landAtEnd = false)
+	void TurnPage(int step)
 	{
 		int target = _page + step;
 		if (_continuous && step != 0 && target >= _sideStart && target < _sideStart + _sheetSizes.Length)
@@ -615,25 +606,9 @@ internal partial class FilePreviewWindow : Window
 		if (step != 0 && target >= 0 && target < _pages)
 		{
 			_page = target;
-			_landAtEnd = landAtEnd;
 			SelectSection(_page - _sideStart);
 			LoadCurrent(paging: true);
 		}
-	}
-
-	// 翻页沿用当前缩放。新页从顶部开始，往上滚过页顶时停在页底。滚动命令在下次排版时按新页的大小执行。
-	void ShowTurnedPage()
-	{
-		UpdateScale();
-		if (_landAtEnd)
-		{
-			CanvasArea.ScrollToBottom();
-		}
-		else
-		{
-			CanvasArea.ScrollToTop();
-		}
-		_landAtEnd = false;
 	}
 
 	// 页面还没到顶或底时返回 false。整页都在视口里时两端都算到了。
@@ -785,7 +760,7 @@ internal partial class FilePreviewWindow : Window
 		if (target >= 0 && target < _pages)
 		{
 			HoldWheel(e.Timestamp);
-			TurnPage(down ? 1 : -1, !down);
+			TurnPage(down ? 1 : -1);
 		}
 	}
 
@@ -906,9 +881,9 @@ internal partial class FilePreviewWindow : Window
 			case Key.Back:
 				e.Handled = LeaveFolder();
 				break;
-			// 与滚轮一致：幻灯片放得下或已到顶、底时上下键翻页，放大后往上翻停在上一张底部。PDF 连续滚动，不在这里翻页。
+			// 与滚轮一致：幻灯片放得下或已到顶、底时上下键翻页。PDF 连续滚动，不在这里翻页。
 			case Key.Up or Key.Down when _pages > 0 && !_continuous && AtPageEdge(e.Key == Key.Down):
-				TurnPage(e.Key == Key.Up ? -1 : 1, e.Key == Key.Up && CanvasArea.ScrollableHeight >= 1);
+				TurnPage(e.Key == Key.Up ? -1 : 1);
 				break;
 			case Key.Home or Key.End when _pages > 0:
 				GoToPage(e.Key == Key.Home ? 0 : _pages - 1);

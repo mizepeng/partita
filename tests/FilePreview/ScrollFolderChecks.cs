@@ -299,7 +299,10 @@ internal static partial class PreviewTests
 		Check(RightPages(0), "middle pages show their own content");
 		Check(Press(Key.End), "long end");
 		await Page(1200, 1200, "end crosses to the last segment");
-		Check(sections.Items.Count == 200 && canvas.VerticalOffset >= canvas.ScrollableHeight - 1, "last segment shows its last page");
+		// 用最后一页实际的位置核对，按页高累乘会叠加分数缩放下的取整误差。
+		double lastTop = sheets.Children.OfType<Border>().Max(Canvas.GetTop);
+		File.AppendAllText(report, $"long end offset={canvas.VerticalOffset:0.##} scrollable={canvas.ScrollableHeight:0.##} last top={lastTop:0.##}\n");
+		Check(sections.Items.Count == 200 && Math.Abs(canvas.VerticalOffset - Math.Min(canvas.ScrollableHeight, lastTop - 8)) < 1, "last segment shows the top of its last page");
 		await Until(Painted, "last segment painted");
 		Check(RightPages(PreviewProtocol.LayoutSpan), "last segment pages show their own content");
 		Check(Press(Key.Home), "long home");
@@ -387,27 +390,33 @@ internal static partial class PreviewTests
 			Wheel(-120, 16);
 		}
 		Check(sections.SelectedIndex == 1, "continuous scrolling turns after resting at the bottom");
+		// 翻到的新幻灯片回到「适应」，不沿用上一张的缩放。
 		await Page(2, 5, "zoomed slide 2");
-		Check(canvas.VerticalOffset < 1 && scale.Text == zoomed && canvas.ScrollableHeight > 50, "next slide starts at the top with the same zoom");
+		Check(scale.Text == fit && canvas.ScrollableHeight < 1, "next slide resets to fit");
 		Wheel(120, 400);
-		Check(sections.SelectedIndex == 0, "wheel up at the top turns back");
-		await Page(1, 5, "zoomed slide 1 again");
-		Check(canvas.ScrollableHeight > 50 && canvas.VerticalOffset >= canvas.ScrollableHeight - 1, "previous slide lands at the bottom");
-		Snapshot("wheel-previous-bottom");
-		Check(Press(Key.Down) && sections.SelectedIndex == 1, "down key at the bottom turns the slide");
+		Check(sections.SelectedIndex == 0, "wheel up at the edge turns back");
+		await Page(1, 5, "slide 1 again");
+		Check(scale.Text == fit && canvas.ScrollableHeight < 1, "turning back also resets to fit");
+		Check(Press(Key.Down) && sections.SelectedIndex == 1, "down key at the edge turns the slide");
 		await Page(2, 5, "key slide 2");
-		Check(canvas.VerticalOffset < 1, "down key lands at the top");
-		Check(Press(Key.Down), "down key inside the slide");
+		Check(scale.Text == fit, "key turn resets to fit");
+		for (int i = 0; i < 6; i++)
+		{
+			Wheel(120, 400, ModifierKeys.Control);
+		}
+		canvas.ScrollToTop();
 		window.UpdateLayout();
-		Check(sections.SelectedIndex == 1 && canvas.VerticalOffset > 1, "down key scrolls inside the slide");
+		Check(Press(Key.Down), "down key inside the zoomed slide");
+		window.UpdateLayout();
+		Check(sections.SelectedIndex == 1 && canvas.VerticalOffset > 1, "down key scrolls inside the zoomed slide");
 		canvas.ScrollToTop();
 		window.UpdateLayout();
 		Check(Press(Key.Up) && sections.SelectedIndex == 0, "up key at the top turns back");
 		await Page(1, 5, "key slide 1");
-		Check(canvas.VerticalOffset >= canvas.ScrollableHeight - 1, "up key lands at the bottom");
+		Check(scale.Text == fit && canvas.ScrollableHeight < 1, "up key turn resets to fit");
 		Check(Press(Key.PageDown) && sections.SelectedIndex == 1, "page down still turns");
 		await Page(2, 5, "page down");
-		Check(canvas.VerticalOffset < 1 && scale.Text == zoomed, "page down keeps zoom and starts at the top");
+		Check(scale.Text == fit, "page down resets to fit");
 		Check(Press(Key.End), "slides end");
 		await Page(5, 5, "end goes to the last slide");
 		Get<Button>("Fit").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
