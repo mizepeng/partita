@@ -24,6 +24,9 @@ internal static partial class PreviewTests
 
 	static bool HasPicture(RichTextBox box) => box.Document.Blocks.OfType<BlockUIContainer>().Any(block => block.Child is Image);
 
+	// 连续阅读的每页是 Border 里叠着页面图像和选区层。
+	static Image PageImage(Border sheet) => ((Grid)sheet.Child).Children.OfType<Image>().Single();
+
 	static void HoldModifiers(ModifierKeys keys)
 	{
 		var state = new byte[256];
@@ -208,11 +211,11 @@ internal static partial class PreviewTests
 					.Where(b => b.TranslatePoint(new Point(), canvas).Y is var y && y < canvas.ViewportHeight && y + b.ActualHeight > 0).ToArray();
 		}
 		// 视口里的每一页都已经拿到像素。
-		bool Painted() => Shown() is { Length: > 0 } shown && shown.All(b => ((Image)b.Child).Source != null);
+		bool Painted() => Shown() is { Length: > 0 } shown && shown.All(b => PageImage(b).Source != null);
 		// 按位置推算页码，取图中心像素核对灰度，确认每个位置显示的就是那一页。各页同样大小。
 		bool RightPages(int start) => Shown().All(b =>
 		{
-			var image = (BitmapSource)((Image)b.Child).Source;
+			var image = (BitmapSource)PageImage(b).Source;
 			int index = start + (int)Math.Round((Canvas.GetTop(b) - 8) / (b.ActualHeight + 12));
 			var pixel = new byte[4];
 			image.CopyPixels(new Int32Rect(image.PixelWidth / 2, image.PixelHeight / 2, 1, 1), pixel, 4, 0);
@@ -271,7 +274,7 @@ internal static partial class PreviewTests
 		}
 		Check(scale.Text != fit && canvas.ScrollableWidth > 10, "ctrl wheel zooms the whole column");
 		double dpi = VisualTreeHelper.GetDpi(window).DpiScaleY;
-		await Until(() => Painted() && Shown().All(b => ((BitmapSource)((Image)b.Child).Source).PixelHeight >= 0.8 * Math.Min(2048, b.ActualHeight * dpi)),
+		await Until(() => Painted() && Shown().All(b => ((BitmapSource)PageImage(b).Source).PixelHeight >= 0.8 * Math.Min(2048, b.ActualHeight * dpi)),
 				"zoomed pages render sharper");
 		string zoomed = scale.Text;
 		canvas.ScrollToLeftEnd();
@@ -313,6 +316,10 @@ internal static partial class PreviewTests
 		Check(Press(Key.Home), "long home");
 		await Page(1, 1200, "home returns to the first segment");
 		Check(sections.Items.Count == PreviewProtocol.LayoutSpan && canvas.VerticalOffset < 1, "first segment at the top");
+
+		// PDF 文字层：text.pdf 由文件读取测试生成，三页 Helvetica 文字。
+		await Open([new FileInfo(Local("text.pdf"))]);
+		await PdfSelectionChecks(window, Get<ScrollViewer>("CanvasArea"), Get<Canvas>("Sheets"), Until, Press);
 
 		// 幻灯片逐张显示：放得下时一格翻一张，连续滚动（含触摸板惯性）每 0.3 秒最多翻一张，停顿后立即可翻。
 		await Open([new FileInfo(Local("five.pptx"))]);

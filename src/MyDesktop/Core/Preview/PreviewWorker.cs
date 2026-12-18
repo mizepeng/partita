@@ -71,7 +71,8 @@ internal static class PreviewWorker
 		{
 			using var idle = new CancellationTokenSource(TimeSpan.FromSeconds(12));
 			var request = await PreviewProtocol.ReceiveAsync<PreviewRequest>(pipe, idle.Token);
-			if (request.Id <= previous || request.Edge is < 1 or > PreviewProtocol.MaxEdge || request.Page < 0 || request.Path.Length > 32767)
+			if (request.Id <= previous || request.Edge is < 1 or > PreviewProtocol.MaxEdge || request.Page < 0 || request.Path.Length > 32767
+					|| request.TextPages is < 0 or > 100000)
 			{
 				return;
 			}

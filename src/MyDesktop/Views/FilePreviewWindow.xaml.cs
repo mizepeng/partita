@@ -57,6 +57,7 @@ internal partial class FilePreviewWindow : Window
 		_showHidden = settings.ShowHiddenFiles;
 		InitializeComponent();
 		SetUpTextMenu();
+		SetUpSheetMenu();
 		ApplyAppearance();
 		LocationChanged += (_, _) => PositionBackdrop();
 		IsVisibleChanged += (_, _) => PositionBackdrop();
@@ -90,7 +91,11 @@ internal partial class FilePreviewWindow : Window
 		CanvasArea.ScrollChanged += SheetsScrolled;
 		CanvasArea.PreviewMouseLeftButtonDown += StartPan;
 		CanvasArea.PreviewMouseLeftButtonUp += (_, _) => EndPan();
-		CanvasArea.LostMouseCapture += (_, _) => _drag = null;
+		CanvasArea.LostMouseCapture += (_, _) =>
+		{
+			_drag = null;
+			StopSelecting();
+		};
 		CanvasArea.MouseMove += Pan;
 		Mute.Click += (_, _) => Volume.Value = Volume.Value > 0 ? 0 : _lastVolume;
 		Volume.ValueChanged += (_, _) => UpdateVolume();
@@ -786,6 +791,12 @@ internal partial class FilePreviewWindow : Window
 			return;
 		}
 		ReleaseSheetTarget();
+		// 连续阅读的 PDF 从文字上按下是选择文字，双击选词、三击选行。
+		if (_continuous && StartSelecting(e))
+		{
+			e.Handled = true;
+			return;
+		}
 		if (e.ClickCount == 2)
 		{
 			FitImage();
@@ -798,8 +809,13 @@ internal partial class FilePreviewWindow : Window
 
 	void Pan(object sender, MouseEventArgs e)
 	{
+		if (ExtendSelection(e))
+		{
+			return;
+		}
 		if (_drag is not Point origin)
 		{
+			UpdateTextPointer(e);
 			return;
 		}
 		var current = e.GetPosition(CanvasArea);
@@ -810,6 +826,7 @@ internal partial class FilePreviewWindow : Window
 
 	void EndPan()
 	{
+		StopSelecting();
 		_drag = null;
 		CanvasArea.ReleaseMouseCapture();
 		CanvasArea.Cursor = null;
@@ -831,6 +848,20 @@ internal partial class FilePreviewWindow : Window
 		if ((e.Key == Key.System ? e.SystemKey : e.Key) == Key.Left && Keyboard.Modifiers == ModifierKeys.Alt)
 		{
 			e.Handled = LeaveFolder();
+			return;
+		}
+		// 连续阅读的 PDF：Ctrl+A 选中全部页的文字，Ctrl+C 复制选区。
+		if (Keyboard.Modifiers == ModifierKeys.Control && e.Key is Key.A or Key.C && _continuous && Sheets.IsVisible && !_textOff)
+		{
+			if (e.Key == Key.A)
+			{
+				SelectAllSheets();
+			}
+			else if (!e.IsRepeat)
+			{
+				_ = CopySheetSelectionAsync();
+			}
+			e.Handled = true;
 			return;
 		}
 		// 正文没有焦点时，Ctrl+A、Ctrl+C 也作用于正文。

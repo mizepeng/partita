@@ -25,13 +25,17 @@ internal partial class FilePreviewWindow
 			Index = index;
 			Picture = new Image { Stretch = Stretch.Fill, Tag = this };
 			RenderOptions.SetBitmapScalingMode(Picture, BitmapScalingMode.HighQuality);
+			var stack = new Grid();
+			stack.Children.Add(Picture);
+			stack.Children.Add(Layer);
 			// PDF 页面按白底渲染，占位也用白色，像素到达时不闪色。
-			View = new Border { Child = Picture, Tag = this, Background = Brushes.White };
+			View = new Border { Child = stack, Tag = this, Background = Brushes.White };
 		}
 
 		public int Index { get; }
 		public Border View { get; }
 		public Image Picture { get; }
+		public SelectionLayer Layer { get; } = new();
 		public int Edge { get; private set; }
 		// 已经请求过的长边像素，失败后不会对同一尺寸反复请求。
 		public int Requested { get; set; }
@@ -96,6 +100,7 @@ internal partial class FilePreviewWindow
 		_sheetTarget = -1;
 		_sheetPending = double.NaN;
 		_continuous = false;
+		ClearSheetText();
 		Sheets.Visibility = Visibility.Collapsed;
 		Picture.Visibility = Visibility.Visible;
 	}
@@ -145,6 +150,7 @@ internal partial class FilePreviewWindow
 			_sheets[index] = sheet;
 			PlaceSheet(sheet);
 			Sheets.Children.Add(sheet.View);
+			UpdateSelectionLayer(sheet);
 		}
 		return sheet;
 	}
@@ -346,7 +352,7 @@ internal partial class FilePreviewWindow
 
 	void RequestSheets()
 	{
-		if (!_continuous || _fetchingSheet || _renderingPage || _closed || _sheetSeries == null || NextSheet() == null)
+		if (!_continuous || _fetchingSheet || _renderingPage || _closed || _sheetSeries == null || NextSheet() == null && NextText() == null)
 		{
 			return;
 		}
@@ -359,12 +365,20 @@ internal partial class FilePreviewWindow
 		var series = _sheetSeries;
 		try
 		{
-			if (series == null || _renderingPage || _closed || _pagePath == null || NextSheet() is not var (sheet, edge))
+			if (series == null || _renderingPage || _closed || _pagePath == null)
 			{
 				return;
 			}
-			sheet.Requested = edge;
 			var token = series.Token;
+			if (NextSheet() is not var (sheet, edge))
+			{
+				if (NextText() is { } reading)
+				{
+					await FetchTextAsync(reading, token);
+				}
+				return;
+			}
+			sheet.Requested = edge;
 			var result = await _worker.ReadAsync(new(0, _pagePath, _showHidden, edge, _sideStart + sheet.Index), token);
 			token.ThrowIfCancellationRequested();
 			if (result.Pixels is { } pixels && result.Kind == PreviewKind.Pdf && result.ModifiedUtc == _version && result.Pages == _pages)
@@ -394,7 +408,7 @@ internal partial class FilePreviewWindow
 			_fetchingSheet = false;
 			if (series == _sheetSeries && !_closed)
 			{
-				if (NextSheet() != null)
+				if (NextSheet() != null || NextText() != null)
 				{
 					RequestSheets();
 				}

@@ -425,6 +425,7 @@ internal static partial class PreviewTests
 		ImageFiles();
 		MoreArchives();
 		Pdf();
+		PdfParserChecks();
 		await MediaSamples();
 		Archive("tree.zip", ("中文/子目录/a.txt", "test"), ("中文/", ""), ("中文/子目录/b.txt", "more text"), ("照片\\img.jpg", "photo"), ("z.txt", "end"));
 		Archive("names.zip", ("中文/abc.txt", "test"), ("../outside.txt", "must stay in zip"));
@@ -497,6 +498,7 @@ internal static partial class PreviewTests
 		var tail = await worker.ReadAsync(new(++id, Local("long.pdf"), false, 600, 1100, Layout: true), CancellationToken.None);
 		File.AppendAllText(report, $"long pdf layout {headTime} ms, tail {watch.ElapsedMilliseconds - headTime} ms\n");
 		Check(head.Pages == 1200 && head.PageSizes?.Length == 2000 && tail.PageSizes?.Length == 400, "long PDF layout segments");
+		await PdfWorkerChecks(worker, () => ++id);
 		Check((await Read("names.zip")).Entries?.Length == 2 && !File.Exists(Local("outside.txt")), "archive");
 		var article = await Read("doc.docx");
 		Check(article.Text?.Contains("## 格律正文") == true && article.Illustrations is [{ Line: 1 }] && article.Pixels != null, "docx image and heading");
