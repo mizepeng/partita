@@ -72,8 +72,9 @@ internal sealed class Updater
 	const string DownloadBase = $"https://github.com/{Repo}/releases/download/";
 	const string ChangelogAtTag = $"https://raw.githubusercontent.com/{Repo}/{{0}}/docs/CHANGELOG.md";
 	/// <summary>
-	/// 安装包文件名的前缀，按优先顺序找。1.17.0 及以前的版本只有 MyDesktop-Setup-；之后的版本叫 Partita-Setup-，
-	/// 过渡期内（见 InstallerFiles.ps1 的 $legacyNameUntil）每版另发一份内容相同的 MyDesktop-Setup-，给只认这个名字的旧版本自动更新，过渡期后不再发。
+	/// 安装包文件名的前缀，按优先顺序找。1.17.0 及以前的版本只有 MyDesktop-Setup-；之后的版本叫 Partita-Setup-。
+	/// 之后曾每版另发一份内容相同的 MyDesktop-Setup- 给只认这个名字的旧版本自动更新，2026-12-18 起停发。
+	/// 保留旧前缀，读 1.17.0 及以前的发行版时仍要用到。
 	/// </summary>
 	static readonly string[] InstallerPrefixes = ["Partita-Setup-", "MyDesktop-Setup-"];
 	const int CERT_E_UNTRUSTEDROOT = unchecked((int)0x800B0109);

@@ -75,7 +75,7 @@ Windows 11 桌面整理工具（Windows 10 可自行试用），原名 MyDesktop
 ### 2.1 安装
 支持 Windows 11（64 位）。Windows 10 上可以自行安装试用，但没有经过测试，不保证兼容。
 1. 从[官网](https://mizepeng.github.io/partita/#download)或 [GitHub](https://github.com/mizepeng/partita/releases/latest) 下载安装包，任选一种。
-   在线包 `Partita-Setup-版本号.exe` 体积较小，离线包 `Partita-Offline-版本号.exe` 在内网或断网时也能安装。`MyDesktop-Setup-版本号.exe` 是供旧版本自动更新的在线包副本。
+   在线包 `Partita-Setup-版本号.exe` 体积较小，离线包 `Partita-Offline-版本号.exe` 在内网或断网时也能安装。
 2. 双击安装包，按提示完成安装。如果出现「Windows 已保护你的电脑」，点「更多信息」→「仍要运行」；如果提示「安装程序无法创建目录」，右键安装包选「以管理员身份运行」，仍然不行的话先暂时放行安全软件（如 360、火绒）对安装包的拦截再试
 3. 点「完成」后格律会自动启动，首次启动时会询问是否一键整理桌面。之后在任务栏右下角的通知区域能找到它的图标（可能收在「^」里），右键图标可以新建分区、打开设置或退出
 

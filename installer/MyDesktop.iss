@@ -32,7 +32,7 @@
 [Setup]
 AppId={{26C2B19F-E49A-4CA1-B523-E8932B5A74F6}
 ; 产品显示名 2026-12-06 由「MyDesktop 桌面分区」改为英文 Partita、中文「格律」（见 [CustomMessages] 的 ProductName）；
-; 程序文件名、AppId、数据目录都不变；安装包叫 Partita-Setup-，过渡期内另发内容相同的 MyDesktop-Setup-（旧版本自动更新只认后者，见 Build-Installer.ps1）
+; 程序文件名、AppId、数据目录都不变；安装包叫 Partita-Setup-。原先另发的旧名副本 MyDesktop-Setup- 已于 2026-12-18 停发（见 InstallerFiles.ps1）
 AppName={cm:ProductName}
 AppVersion={#AppVersion}
 VersionInfoVersion={#AppVersion}
@@ -77,6 +77,10 @@ en.ProductName=Partita
 chs.ProductName=格律
 en.IndexServiceRemoveFailed=Partita could not remove its dedicated indexing service. Please check the service before reinstalling.
 chs.IndexServiceRemoveFailed=格律专属快速索引服务移除失败，请在重新安装前检查服务状态。
+en.IndexServiceStopFailed=Setup couldn't stop Partita's dedicated indexing service "Everything (PartitaSearch)", so its files can't be updated. Stop the service in Services (services.msc), then run Setup again.
+chs.IndexServiceStopFailed=无法停止格律专属快速索引服务「Everything (PartitaSearch)」，它的文件无法更新。请在「服务」(services.msc) 里停止该服务，然后重新运行安装程序。
+en.IndexServiceStartFailed=Partita's dedicated indexing service "Everything (PartitaSearch)" couldn't be restarted after setup. Start it in Services (services.msc), or restart your PC.
+chs.IndexServiceStartFailed=安装后没能重新启动格律专属快速索引服务「Everything (PartitaSearch)」。请在「服务」(services.msc) 里启动它，或重启电脑。
 en.AutoStartTask=Start automatically when I sign in
 chs.AutoStartTask=开机自动启动
 en.SendToMap=Partita - Folder zone
@@ -179,24 +183,234 @@ Type: dirifempty; Name: "{localappdata}\MyDesktop"
 Type: filesandordirs; Name: "{%TEMP}\MyDesktop-Update"
 
 [Code]
-function OwnSearchService: Boolean;
-var
-	Image, Expected, Binary: String;
-begin
-	Result := False;
-	Binary := ExpandConstant('{app}\Components\Everything\Everything.exe');
-	if not RegQueryStringValue(HKLM64, 'SYSTEM\CurrentControlSet\Services\Everything (PartitaSearch)', 'ImagePath', Image) then
-		exit;
-	Expected := '"' + Lowercase(Binary) + '" ';
-	if (Pos(Expected, Lowercase(Image)) <> 1) or (Pos(' -svc ', Lowercase(Image) + ' ') = 0) then
-		exit;
-	if not FileExists(Binary) then
-		exit;
-	Result := CompareText(GetSHA256OfFile(Binary), 'F191F756996A14A11E5445FA7103D302EFD510CF2FBF920E6C0C8ED51D512E36') = 0;
-end;
+const
+	SearchServiceName = 'Everything (PartitaSearch)';
+	SC_MANAGER_CONNECT = $0001;
+	SERVICE_QUERY_STATUS = $0004;
+	SERVICE_START = $0010;
+	SERVICE_STOP = $0020;
+	SERVICE_CONTROL_STOP = 1;
+	SERVICE_STOPPED = 1;
+	SERVICE_STOP_PENDING = 3;
+	SERVICE_RUNNING = 4;
+	SC_STATUS_PROCESS_INFO = 0;
+	SYNCHRONIZE = $00100000;
+	ERROR_SERVICE_ALREADY_RUNNING = 1056;
+	// 停止或启动快速索引服务最多等这么多轮，每轮 250 毫秒
+	SearchServiceWaitRounds = 120;
+
+type
+	// SERVICE_STATUS_PROCESS；ControlService 只填前 7 个字段（SERVICE_STATUS），共用这一个结构
+	TServiceStatusProcess = record
+		ServiceType: Longword;
+		CurrentState: Longword;
+		ControlsAccepted: Longword;
+		Win32ExitCode: Longword;
+		ServiceSpecificExitCode: Longword;
+		CheckPoint: Longword;
+		WaitHint: Longword;
+		ProcessId: Longword;
+		ServiceFlags: Longword;
+	end;
+
+function OpenSCManager(MachineName, DatabaseName: String; Access: Longword): THandle;
+	external 'OpenSCManagerW@advapi32.dll stdcall';
+function OpenService(Manager: THandle; ServiceName: String; Access: Longword): THandle;
+	external 'OpenServiceW@advapi32.dll stdcall';
+function CloseServiceHandle(Handle: THandle): Integer;
+	external 'CloseServiceHandle@advapi32.dll stdcall';
+function QueryServiceStatusEx(Service: THandle; InfoLevel: Integer; var Status: TServiceStatusProcess; Size: Longword; var Needed: Longword): Integer;
+	external 'QueryServiceStatusEx@advapi32.dll stdcall';
+function ControlService(Service: THandle; Control: Longword; var Status: TServiceStatusProcess): Integer;
+	external 'ControlService@advapi32.dll stdcall';
+function StartService(Service: THandle; ArgCount: Longword; Args: Longword): Integer;
+	external 'StartServiceW@advapi32.dll stdcall';
+function OpenProcess(Access: Longword; InheritHandle: Integer; ProcessId: Longword): THandle;
+	external 'OpenProcess@kernel32.dll stdcall';
+function WaitForSingleObject(Handle: THandle; Milliseconds: Longword): Longword;
+	external 'WaitForSingleObject@kernel32.dll stdcall';
+function CloseHandle(Handle: THandle): Integer;
+	external 'CloseHandle@kernel32.dll stdcall';
 
 var
 	DownloadPage: TDownloadWizardPage;
+	// 安装前快速索引服务在运行、由本安装程序停下：装完（或安装中途退出时）要重新启动它
+	SearchServiceWasRunning: Boolean;
+
+function SearchProgram: String;
+begin
+	Result := ExpandConstant('{app}\Components\Everything\Everything.exe');
+end;
+
+// 服务 ImagePath 指向本安装目录里的便携 Everything、以 -svc 运行，才是格律自己的快速索引服务（见 EverythingIndexService.IsOurs）。
+// 用户自己装的 Everything、别的实例和别的目录都不碰
+function SearchServiceImageIsOurs: Boolean;
+var
+	Image: String;
+begin
+	Result := False;
+	if not RegQueryStringValue(HKLM64, 'SYSTEM\CurrentControlSet\Services\' + SearchServiceName, 'ImagePath', Image) then
+		exit;
+	Result := (Pos('"' + Lowercase(SearchProgram) + '" ', Lowercase(Image)) = 1) and (Pos(' -svc ', Lowercase(Image) + ' ') > 0);
+end;
+
+// 卸载时要以管理员身份运行 Everything.exe 移除服务，除了 ImagePath 还要核对文件就是随包分发的那一份。
+// 升级前停服务只经服务控制管理器操作、不运行它，不核对摘要：新版换了 Everything 时，已装的旧文件摘要本来就对不上
+function OwnSearchService: Boolean;
+begin
+	Result := False;
+	if not SearchServiceImageIsOurs or not FileExists(SearchProgram) then
+		exit;
+	Result := CompareText(GetSHA256OfFile(SearchProgram), 'F191F756996A14A11E5445FA7103D302EFD510CF2FBF920E6C0C8ED51D512E36') = 0;
+end;
+
+function QuerySearchService(Service: THandle; var Status: TServiceStatusProcess): Boolean;
+var
+	Needed: Longword;
+begin
+	Result := QueryServiceStatusEx(Service, SC_STATUS_PROCESS_INFO, Status, 36, Needed) <> 0;
+end;
+
+// 升级会覆盖 Everything.exe，服务开着时文件被占用，Restart Manager 也关不掉服务（1.23.0 手动安装停在「关闭应用程序」）。
+// 在 PrepareToInstall 里先经服务控制管理器停掉格律自己的快速索引服务，等到 STOPPED、服务进程退出，Restart Manager 随后检查时就不再占用。
+// 服务不存在、不是格律的或本来就停着时什么都不做；停不下来返回 False
+function StopSearchService: Boolean;
+var
+	Manager, Service, Process: THandle;
+	Status: TServiceStatusProcess;
+	ProcessId: Longword;
+	I: Integer;
+begin
+	Result := True;
+	if not SearchServiceImageIsOurs then
+		exit;
+	Result := False;
+	Manager := OpenSCManager('', 'ServicesActive', SC_MANAGER_CONNECT);
+	if Manager = 0 then
+	begin
+		Log(Format('停止快速索引服务：连不上服务控制管理器，错误 %d', [DLLGetLastError]));
+		exit;
+	end;
+	try
+		Service := OpenService(Manager, SearchServiceName, SERVICE_QUERY_STATUS or SERVICE_STOP);
+		if Service = 0 then
+		begin
+			Log(Format('停止快速索引服务：打不开服务，错误 %d', [DLLGetLastError]));
+			exit;
+		end;
+		try
+			if not QuerySearchService(Service, Status) then
+			begin
+				Log(Format('停止快速索引服务：查询状态失败，错误 %d', [DLLGetLastError]));
+				exit;
+			end;
+			if Status.CurrentState = SERVICE_STOPPED then
+			begin
+				Log('快速索引服务没有运行，不用停止');
+				Result := True;
+				exit;
+			end;
+			// 原本就在停止中的不算在运行，装完不重新启动
+			SearchServiceWasRunning := Status.CurrentState <> SERVICE_STOP_PENDING;
+			ProcessId := Status.ProcessId;
+			Log(Format('停止快速索引服务：当前状态 %d，进程 %d', [Status.CurrentState, ProcessId]));
+			for I := 1 to SearchServiceWaitRounds do
+			begin
+				if Status.CurrentState = SERVICE_STOPPED then
+					break;
+				// 启动中的服务暂时不接受停止命令，下一轮再发
+				if Status.CurrentState <> SERVICE_STOP_PENDING then
+					ControlService(Service, SERVICE_CONTROL_STOP, Status);
+				Sleep(250);
+				if not QuerySearchService(Service, Status) then
+					break;
+			end;
+			if Status.CurrentState <> SERVICE_STOPPED then
+			begin
+				Log(Format('停止快速索引服务：%d 秒内没有停下，状态 %d，错误 %d', [SearchServiceWaitRounds div 4, Status.CurrentState, DLLGetLastError]));
+				exit;
+			end;
+			// 服务报告 STOPPED 后进程可能还没退出、仍占着 Everything.exe，等它退出再让 Restart Manager 检查
+			if ProcessId <> 0 then
+			begin
+				Process := OpenProcess(SYNCHRONIZE, 0, ProcessId);
+				if Process <> 0 then
+				begin
+					try
+						if WaitForSingleObject(Process, 10000) <> 0 then
+						begin
+							Log(Format('停止快速索引服务：服务已停止，进程 %d 10 秒内没有退出', [ProcessId]));
+							exit;
+						end;
+					finally
+						CloseHandle(Process);
+					end;
+				end;
+			end;
+			Log('快速索引服务已停止');
+			Result := True;
+		finally
+			CloseServiceHandle(Service);
+		end;
+	finally
+		CloseServiceHandle(Manager);
+	end;
+end;
+
+// 安装前由本安装程序停下的快速索引服务，装完或安装中途退出时重新启动；本来就停着或没有安装的保持原样
+procedure RestartSearchService;
+var
+	Manager, Service: THandle;
+	Status: TServiceStatusProcess;
+	I: Integer;
+	Started: Boolean;
+begin
+	if not SearchServiceWasRunning then
+		exit;
+	SearchServiceWasRunning := False;
+	Started := False;
+	Manager := OpenSCManager('', 'ServicesActive', SC_MANAGER_CONNECT);
+	if Manager <> 0 then
+	begin
+		try
+			Service := OpenService(Manager, SearchServiceName, SERVICE_QUERY_STATUS or SERVICE_START);
+			if Service <> 0 then
+			begin
+				try
+					if (StartService(Service, 0, 0) <> 0) or (DLLGetLastError = ERROR_SERVICE_ALREADY_RUNNING) then
+					begin
+						for I := 1 to SearchServiceWaitRounds do
+						begin
+							if not QuerySearchService(Service, Status) then
+								break;
+							Started := Status.CurrentState = SERVICE_RUNNING;
+							if Started or (Status.CurrentState = SERVICE_STOPPED) then
+								break;
+							Sleep(250);
+						end;
+					end
+					else
+						Log(Format('重新启动快速索引服务失败，错误 %d', [DLLGetLastError]));
+				finally
+					CloseServiceHandle(Service);
+				end;
+			end
+			else
+				Log(Format('重新启动快速索引服务：打不开服务，错误 %d', [DLLGetLastError]));
+		finally
+			CloseServiceHandle(Manager);
+		end;
+	end
+	else
+		Log(Format('重新启动快速索引服务：连不上服务控制管理器，错误 %d', [DLLGetLastError]));
+	if Started then
+		Log('快速索引服务已重新启动')
+	else
+	begin
+		Log('快速索引服务没能重新启动');
+		SuppressibleMsgBox(CustomMessage('IndexServiceStartFailed'), mbError, MB_OK, IDOK);
+	end;
+end;
 
 // 由程序的自动更新启动（命令行带 /autoupdate=1）
 function IsAutoUpdate: Boolean;
@@ -340,7 +554,9 @@ begin
 	end;
 end;
 
-// 覆盖安装或升级前，用新版程序让正在运行的 MyDesktop 正常退出并恢复桌面图标，不论它是从哪里启动的
+// 覆盖安装或升级前，用新版程序让正在运行的 MyDesktop 正常退出并恢复桌面图标，不论它是从哪里启动的；
+// 它退出时会关掉自己启动的 Everything 客户端。随后停掉格律自己的快速索引服务。
+// 本函数在 Restart Manager 检查文件占用之前调用，两者都停掉后不会再出现「关闭应用程序」页
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
 	ResultCode: Integer;
@@ -348,6 +564,25 @@ begin
 	ExtractTemporaryFile('MyDesktop.exe');
 	Exec(ExpandConstant('{tmp}\MyDesktop.exe'), '--command exit', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 	Result := '';
+	if not StopSearchService then
+	begin
+		Result := CustomMessage('IndexServiceStopFailed');
+		// 中止的自动更新不会走到 [Run]，把刚退出的程序以原用户身份重新打开，旧版文件都还在
+		if IsAutoUpdate then
+			ExecAsOriginalUser(ExpandConstant('{app}\MyDesktop.exe'), '', '', SW_SHOWNORMAL, ewNoWait, ResultCode);
+	end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+	if CurStep = ssPostInstall then
+		RestartSearchService;
+end;
+
+// 停了服务但没装完（取消、出错、停服务超时）也要恢复安装前的状态
+procedure DeinitializeSetup;
+begin
+	RestartSearchService;
 end;
 
 // 卸载完成后询问是否一并删除分区设置、日志和备份，默认保留（重新安装后可以接着用）；静默卸载时一律保留。
@@ -355,7 +590,7 @@ end;
 // 任务对话框默认选中第一个按钮，所以「保留」放在前面（IDYES），选「删除」（IDNO）才删
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-	DataDir, SearchProgram: String;
+	DataDir: String;
 	ExitCode: Integer;
 begin
 	// 服务可能是在安装后的任意时间启用，必须在卸载时检查归属并在移除文件之前处理。
@@ -363,7 +598,6 @@ begin
 	begin
 		if OwnSearchService then
 		begin
-			SearchProgram := ExpandConstant('{app}\Components\Everything\Everything.exe');
 			if not Exec(SearchProgram, '-instance PartitaSearch -uninstall-service', ExtractFileDir(SearchProgram),
 					SW_HIDE, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) or OwnSearchService then
 			begin

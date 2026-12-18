@@ -92,7 +92,7 @@
 | 官网 `data/release.json` | 中英文页面的下载区 | Pages 构建时从 GitHub 最新正式发行版生成 |
 
 `Partita-Setup-` 与 `Partita-Offline-` 使用相同产品标识，安装后运行同一程序。1.17.0 及以前的客户端只认 `MyDesktop-Setup-`。
-过渡期内将已签名在线包原样复制为旧名，只上传 GitHub。是否生成由 `$legacyNameUntil` 决定。重试时按首次构建记录恢复这一组文件。
+原先每版另附在线包的旧名副本，只上传 GitHub。2026-12-18 起停发，这些旧客户端从此收不到自动更新。停发前构建的批次只能在其发布提交上续发。
 
 版本目录中的对象禁止覆盖。清单独立更新，旧清单在新版制品就绪前继续生效。GitHub 公开、OSS 切换和 Pages 部署分开完成，可能暂时显示不同版本。
 [site.yml](../../.github/workflows/site.yml) 将发布事件转到 main 部署。[Build-Site.ps1](../../site/Build-Site.ps1) 从附件取大小和摘要，从正文匹配同版文件的国内地址和 GitHub 地址。刚上传的网站包可能要等一会儿才查得到，工作流会自动重试部署。
@@ -109,6 +109,7 @@
 - 运行时低于 `FenceManager.MinimumRuntime` 时，程序按 `RuntimeNoticeDate` 每天最多提示一次。点击通知经资源管理器用默认浏览器下载。
 - 升级运行时时同步核对 `RuntimeVersion`、`RuntimeSha256`、许可归档的 `NoticesSha512` 及 `FenceManager` 中的 `MinimumRuntime` 和 `RuntimeDownloadUrl`。构建缓存的下载与校验见开发环境文档。
 - 安装和卸载前先让运行中的实例正常退出。卸载会注销扩展包、清理证书和开机自启，并询问是否删除配置。默认及静默卸载都保留配置。
+- 升级会覆盖 `Components\Everything\Everything.exe`，快速索引服务 `Everything (PartitaSearch)` 开着时文件被占用，Restart Manager 停不掉它（1.23.0 手动安装停在「关闭应用程序」页）。`PrepareToInstall` 在 Restart Manager 检查之前核对服务 `ImagePath` 指向本安装目录且带 `-svc`，经服务控制管理器停止并等服务进程退出，最多约 30 秒。停不下来时中止安装并提示，自动更新会重新打开原程序。装完或中途退出时，只重新启动安装前在运行的服务。用户自己的 Everything 和其他实例不受影响。
 
 ### 客户端如何选源
 
@@ -147,7 +148,7 @@ Partita/updates/v1
 
 ### GitHub 回退、下载与安装
 
-- `FetchLatestFromPageAsync` 先通过 `/releases/latest` 的 HEAD 跳转取得标签，再按 `InstallerPrefixes` 优先检查 `Partita-Setup-`，找不到时检查 `MyDesktop-Setup-`。文件名带对应版本。
+- `FetchLatestFromPageAsync` 先通过 `/releases/latest` 的 HEAD 跳转取得标签，再按 `InstallerPrefixes` 优先检查 `Partita-Setup-`，找不到时检查 `MyDesktop-Setup-`（读 1.17.0 及以前的发行版仍要用到）。文件名带对应版本。
 - 页面路径失败时调用 `FetchLatestFromApiAsync`。中文说明缺失或手动检查时页面版本不比本机新，也尝试 API 补查。两个有效结果取较高版本，补查失败仍可用页面结果。
 - 页面路径的发行说明来自标签下的 `docs/CHANGELOG.md`。API 路径读取 Release 正文的「本版更新」，必要时补取历次发行版。`FormatNotes` 对每个版本取前 12 个非空行。
 - `PrepareInstallerAsync` 先复核临时目录 `MyDesktop-Update` 中的缓存。无有效缓存时写入 `.part`，验证接收长度后移到目标文件。等待响应头及单次读取分别按来源限时，OSS 为 15 秒，GitHub 为 60 秒。
