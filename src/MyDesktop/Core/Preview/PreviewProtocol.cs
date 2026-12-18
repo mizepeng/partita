@@ -13,7 +13,12 @@ internal enum PreviewStatus
 	Complete, Partial, Unsupported, Unavailable, NotLocal, TooLarge, Invalid, UnknownEncoding, Timeout, WorkerFailed, Protected,
 }
 
-internal sealed record PreviewRequest(long Id, string Path, bool ShowHidden, int Edge, int Page = 0);
+/// <summary>
+/// Layout 为真时，PDF 结果另附 Page 所在分段（每段 PreviewProtocol.LayoutSpan 页）各页的尺寸，供连续阅读排版。
+/// TextPages 大于 0 时不渲染，改为读取 PDF 文字层：为 1 时返回 Page 这一页的文字和每个字的位置，
+/// 大于 1 时从 Page 起最多这么多页的纯文字（供复制），工作进程按时间预算可能少给几页。
+/// </summary>
+internal sealed record PreviewRequest(long Id, string Path, bool ShowHidden, int Edge, int Page = 0, bool Layout = false, int TextPages = 0);
 internal sealed record PreviewPicture(int Line, int Y, int Width, int Height);
 internal sealed record PreviewEntry(string Name, bool Folder, long? Size);
 internal sealed record PreviewResult(PreviewKind Kind, PreviewStatus Status = PreviewStatus.Complete, string? Text = null, string? Encoding = null)
@@ -29,6 +34,13 @@ internal sealed record PreviewResult(PreviewKind Kind, PreviewStatus Status = Pr
 	public PreviewEntry[]? Entries { get; init; }
 	public long Length { get; init; }
 	public long ModifiedUtc { get; init; }
+	// 分段内各页的宽、高交替排列，单位 DIP，已计入页面旋转。
+	public float[]? PageSizes { get; init; }
+	// PDF 文字层：实际返回的页数、字符数，以及是否附带每个字的位置。
+	// 数据跟在 Pixels 里：先是 UTF-16 文字，有位置时再跟每字四个 ushort（左、上、右、下，按 65535 归一化）。多页之间用换页符分隔。
+	public int TextPages { get; init; }
+	public int TextLength { get; init; }
+	public bool TextBoxes { get; init; }
 
 	[JsonIgnore]
 	public byte[]? Pixels { get; set; }
@@ -48,6 +60,20 @@ internal sealed record PreviewResult(PreviewKind Kind, PreviewStatus Status = Pr
 				(Pages is < 1 or > 100000 || Kind == PreviewKind.Spreadsheet && SheetNames?.Length != Pages))
 		{
 			throw new InvalidDataException();
+		}
+		if (PageSizes is { } sizes && (Kind != PreviewKind.Pdf || sizes.Length is 0 or > 2 * PreviewProtocol.LayoutSpan || sizes.Length % 2 != 0 ||
+				sizes.Any(s => !float.IsFinite(s) || s is <= 0 or > 1_000_000)))
+		{
+			throw new InvalidDataException();
+		}
+		if (TextPages != 0 || TextLength != 0 || TextBoxes)
+		{
+			if (Kind != PreviewKind.Pdf || TextPages < 1 || TextLength is < 0 or > PreviewProtocol.MaxPdfText || TextBoxes && TextPages != 1
+					|| Width != 0 || Height != 0 || PageSizes != null)
+			{
+				throw new InvalidDataException();
+			}
+			return TextLength * (TextBoxes ? 10 : 2);
 		}
 		if (Kind == PreviewKind.Document && Illustrations is { Length: > 0 } images)
 		{
@@ -73,6 +99,10 @@ internal static class PreviewProtocol
 	public const int MaxEdge = 2048;
 	public const int MaxText = 32000;
 	public const int MaxRows = 200;
+	// 一次返回的 PDF 文字上限（字符）。单页带位置时远小于这个数，见 PdfText.MaxPageText。
+	public const int MaxPdfText = 2_000_000;
+	// PDF 连续阅读和页面目录按这么多页分段，极长文档不会一次排版或分配全部页面。
+	public const int LayoutSpan = 1000;
 
 	// 仅用扩展名预估窗口布局和选择解码器。文件内容仍由工作进程核验。
 	public static PreviewKind KindForExtension(string ext) => ext switch

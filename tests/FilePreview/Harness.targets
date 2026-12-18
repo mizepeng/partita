@@ -14,5 +14,7 @@
 		<Compile Include="$(MSBuildThisFileDirectory)DisplayFeedChecks.cs" />
 		<Compile Include="$(MSBuildThisFileDirectory)PreviewDeviceChecks.cs" />
 		<Compile Include="$(MSBuildThisFileDirectory)PendingCommandChecks.cs" />
+		<Compile Include="$(MSBuildThisFileDirectory)ScrollFolderChecks.cs" />
+		<Compile Include="$(MSBuildThisFileDirectory)PdfTextChecks.cs" />
 	</ItemGroup>
 </Project>

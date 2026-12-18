@@ -135,6 +135,7 @@ internal static class PreviewDecoder
 			PreviewKind.Video or PreviewKind.Audio => Media(file, ext, kind),
 			PreviewKind.Image when ext == ".ico" => Icon(file),
 			PreviewKind.Image => file.Length > MaxFileSize ? PreviewResult.Info(PreviewStatus.TooLarge) : await ImageAsync(file, request),
+			PreviewKind.Pdf when request.TextPages > 0 => file.Length > MaxFileSize ? PreviewResult.Info(PreviewStatus.TooLarge) : PdfText.Respond(file, request),
 			PreviewKind.Pdf => file.Length > MaxFileSize ? PreviewResult.Info(PreviewStatus.TooLarge) : await PdfAsync(file, request),
 			PreviewKind.Archive when ext is not (".zip" or ".jar" or ".apk" or ".cbz") => await PreviewArchive.SystemListAsync(file, ext),
 			PreviewKind.Archive or PreviewKind.Document or PreviewKind.Spreadsheet or PreviewKind.Slides => PreviewArchive.Read(file, ext, request),
@@ -330,9 +331,22 @@ internal static class PreviewDecoder
 		};
 		var data = await image.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied, target,
 				ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
+		float[]? sizes = null;
+		if (request.Layout)
+		{
+			int start = request.Page / PreviewProtocol.LayoutSpan * PreviewProtocol.LayoutSpan;
+			int count = (int)Math.Min(PreviewProtocol.LayoutSpan, pdf.PageCount - start);
+			sizes = new float[count * 2];
+			for (int i = 0; i < count; i++)
+			{
+				using var each = pdf.GetPage((uint)(start + i));
+				sizes[2 * i] = (float)each.Size.Width;
+				sizes[2 * i + 1] = (float)each.Size.Height;
+			}
+		}
 		return new PreviewResult(PreviewKind.Pdf)
 		{
-			Pages = checked((int)pdf.PageCount), Width = (int)target.ScaledWidth, Height = (int)target.ScaledHeight, Pixels = data.DetachPixelData(),
+			Pages = checked((int)pdf.PageCount), Width = (int)target.ScaledWidth, Height = (int)target.ScaledHeight, Pixels = data.DetachPixelData(), PageSizes = sizes,
 		};
 	}
 }

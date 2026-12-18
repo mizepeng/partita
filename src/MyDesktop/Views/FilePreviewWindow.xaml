@@ -169,29 +169,32 @@
 				<Grid x:Name="Header" Margin="5,0,0,0" MinHeight="72">
 					<Grid.ColumnDefinitions>
 						<ColumnDefinition Width="Auto" />
+						<ColumnDefinition Width="Auto" />
 						<ColumnDefinition Width="*" />
 						<ColumnDefinition Width="Auto" />
 						<ColumnDefinition Width="Auto" />
 					</Grid.ColumnDefinitions>
-					<Border x:Name="Badge" Width="42" Height="42" Background="{DynamicResource BadgeFill}" CornerRadius="{DynamicResource GroupRadius}">
+					<Button x:Name="FolderBack" Style="{StaticResource Glyph}" Content="&#xE72B;" Margin="0,0,8,0" Visibility="Collapsed"
+							WindowChrome.IsHitTestVisibleInChrome="True" />
+					<Border Grid.Column="1" x:Name="Badge" Width="42" Height="42" Background="{DynamicResource BadgeFill}" CornerRadius="{DynamicResource GroupRadius}">
 						<TextBlock x:Name="KindGlyph" FontFamily="Segoe MDL2 Assets" FontSize="21" Foreground="{DynamicResource Accent}"
 								HorizontalAlignment="Center" VerticalAlignment="Center" />
 					</Border>
-					<DockPanel Grid.Column="1" Margin="12,6,14,6" VerticalAlignment="Center">
+					<DockPanel Grid.Column="2" Margin="12,6,14,6" VerticalAlignment="Center">
 						<StackPanel VerticalAlignment="Center" DockPanel.Dock="Left">
 							<TextBlock x:Name="FileTitle" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
 							<TextBlock x:Name="Status" Margin="0,2,0,0" Foreground="{DynamicResource Quiet}" TextTrimming="CharacterEllipsis" />
 						</StackPanel>
 						<local:StaffLines x:Name="Staff" Margin="12,0,0,0" local:StaffDecoration.Brush="{DynamicResource Ink}" />
 					</DockPanel>
-					<Button Grid.Column="2" x:Name="Launch" WindowChrome.IsHitTestVisibleInChrome="True" ToolTip="{x:Static core:L.FilePreviewOpen}"
+					<Button Grid.Column="3" x:Name="Launch" WindowChrome.IsHitTestVisibleInChrome="True" ToolTip="{x:Static core:L.FilePreviewOpen}"
 							Background="{DynamicResource Accent}" Foreground="{DynamicResource OnAccent}" FontWeight="SemiBold" Padding="14,5">
 						<StackPanel Orientation="Horizontal">
 							<TextBlock Text="&#xE8A7;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" />
 							<TextBlock x:Name="OpenLabel" Text="{x:Static core:L.FilePreviewOpen}" Margin="7,0,0,0" />
 						</StackPanel>
 					</Button>
-					<Button Grid.Column="3" x:Name="ClosePreview" Style="{StaticResource Glyph}" Content="&#xE8BB;" Margin="10,0,0,0"
+					<Button Grid.Column="4" x:Name="ClosePreview" Style="{StaticResource Glyph}" Content="&#xE8BB;" Margin="10,0,0,0"
 							ToolTip="{x:Static core:L.FilePreviewClose}" WindowChrome.IsHitTestVisibleInChrome="True" />
 				</Grid>
 				<Border x:Name="Paper" Grid.Row="1" CornerRadius="{DynamicResource GroupRadius}"
@@ -285,9 +288,12 @@
 									ScrollChanged="ReadingScrolled" VerticalScrollBarVisibility="Auto">
 								<Grid x:Name="TextSurface">
 									<Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-									<TextBlock x:Name="LineNumbers" Foreground="{DynamicResource CommentInk}" TextAlignment="Right" Margin="0,0,22,0" />
-									<TextBlock Grid.Column="1" x:Name="Body" Foreground="{DynamicResource BodyInk}" />
-									<StackPanel Grid.Column="1" x:Name="Article" Visibility="Collapsed" MaxWidth="860" />
+									<TextBlock x:Name="LineNumbers" Foreground="{DynamicResource CommentInk}" TextAlignment="Right" Margin="0,0,22,0"
+											LineStackingStrategy="BlockLineHeight" />
+									<RichTextBox Grid.Column="1" x:Name="Body" IsReadOnly="True" IsUndoEnabled="False" IsInactiveSelectionHighlightEnabled="True"
+											BorderThickness="0" Padding="0" Margin="-5,0,-5,0" Background="Transparent" Foreground="{DynamicResource BodyInk}"
+											SelectionBrush="{DynamicResource Accent}" FocusVisualStyle="{x:Null}" VerticalScrollBarVisibility="Disabled"
+											HorizontalScrollBarVisibility="Disabled" />
 								</Grid>
 							</ScrollViewer>
 							<ListBox x:Name="Entries" Visibility="Collapsed" BorderThickness="0" Background="Transparent"
@@ -329,7 +335,10 @@
 							</ListBox>
 							<ScrollViewer x:Name="CanvasArea" Visibility="Collapsed" HorizontalScrollBarVisibility="Auto"
 									VerticalScrollBarVisibility="Auto" Background="Transparent" PanningMode="Both">
-								<Image x:Name="Picture" Stretch="Fill" RenderOptions.BitmapScalingMode="HighQuality" HorizontalAlignment="Center" VerticalAlignment="Center" />
+								<Grid>
+									<Image x:Name="Picture" Stretch="Fill" RenderOptions.BitmapScalingMode="HighQuality" HorizontalAlignment="Center" VerticalAlignment="Center" />
+									<Canvas x:Name="Sheets" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center" />
+								</Grid>
 							</ScrollViewer>
 							<Grid x:Name="PlayerHost" />
 							<Grid x:Name="Notice" VerticalAlignment="Center" Margin="20,8">
