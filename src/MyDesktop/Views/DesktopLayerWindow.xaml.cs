@@ -975,7 +975,8 @@ internal partial class DesktopLayerWindow : Window
 	/// </summary>
 	DragDropEffects ComputeEffect(DragEventArgs e)
 	{
-		if (_forwarder.Over(_hwnd, DropItemAt(e), true, e) is DragDropEffects forwarded)
+		var effect = _takeover.GetLayerDropEffect(e);
+		if (_forwarder.Over(_hwnd, DropItemAt(e, effect), true, e) is DragDropEffects forwarded)
 		{
 			return forwarded;
 		}
@@ -983,14 +984,15 @@ internal partial class DesktopLayerWindow : Window
 		{
 			_dropPreview.HideDropImage(e);
 		}
-		return _takeover.GetLayerDropEffect(e);
+		return effect;
 	}
 
 	/// <summary>
-	/// 拖动经过的图标；正被拖动的图标自身不算。在桌面上挪图标（包括从桌面分区拖出）时只有拖到图标图像上才算，
-	/// 落在名称、空隙处仍是挪位置，和分区里调整顺序一样（见 FenceWindow.DropItemAt），免得挪图标时误把文件交给程序打开（用户反馈）。
+	/// 拖动经过的图标；正被拖动的图标自身不算。图标层自己接收这次拖动时（own 不为 None：在桌面上挪图标、从分区拖到桌面）
+	/// 只有拖到图标图像上才算，落在名称、空隙处仍是放到松手的位置，和分区里一样（见 FenceWindow.DropItemAt），免得挪图标时误把文件交给程序打开（用户反馈）。
+	/// 图标层自己不接收时（从资源管理器等别的程序拖来）整个图标都算，和系统桌面一样拖到名称上也能放进文件夹。
 	/// </summary>
-	FenceItem? DropItemAt(DragEventArgs e)
+	FenceItem? DropItemAt(DragEventArgs e, DragDropEffects own)
 	{
 		var element = InputHitTest(e.GetPosition(this));
 		var item = ItemFromSource(element);
@@ -999,7 +1001,7 @@ internal partial class DesktopLayerWindow : Window
 		{
 			return null;
 		}
-		return drag?.FromDesktop == true && !ItemOps.IsInside<Image>(element) ? null : item;
+		return own != DragDropEffects.None && !ItemOps.IsInside<Image>(element) ? null : item;
 	}
 
 	protected override void OnDragEnter(DragEventArgs e)

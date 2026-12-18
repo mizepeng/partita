@@ -5839,13 +5839,13 @@ internal partial class FenceWindow : Window
 			_insertIndex = -1;
 			return DragDropEffects.None;
 		}
-		if (_forwarder.Over(_hwnd, DropItemAt(e), IsDesktopFence, e) is DragDropEffects forwarded)
+		var effect = ComputeDropEffect(e);
+		if (_forwarder.Over(_hwnd, DropItemAt(e, effect), IsDesktopFence, e) is DragDropEffects forwarded)
 		{
 			InsertMarker.Visibility = Visibility.Collapsed;
 			_insertIndex = -1;
 			return forwarded;
 		}
-		var effect = ComputeDropEffect(e);
 		TrackReorder(e, effect);
 		// 调整顺序、桌面图标归入桌面分区都不动文件，和在桌面上挪图标一样不画放置说明的图标；每次经过都写，
 		// 停在图标上时它自己的放置目标改写过说明（加号等），离开时改回默认，不重写的话回到空白处会出现默认的箭头（用户反馈）
@@ -5857,10 +5857,12 @@ internal partial class FenceWindow : Window
 	}
 
 	/// <summary>
-	/// 拖动经过的图标；正被拖动的图标自身不算。在本分区内调整顺序时只有拖到图标图像上才算，
-	/// 落在名称、空隙处仍是调整顺序，免得拖过快捷方式时误把文件交给程序打开。
+	/// 拖动经过的图标；正被拖动的图标自身不算。分区自己接收这次拖动时（own 不为 None：调整顺序、从桌面或别处拖进来），
+	/// 只有拖到图标图像上（见 IsOnIcon）才交给图标，落在名称、空隙处按分区的规则显示插入标记或格子：
+	/// 分区里多是会接收拖放的快捷方式，整格都算的话插入标记只在图标间很窄的缝里出现，从外面拖进来很难找到落点（用户反馈），
+	/// 也免得拖过快捷方式时误把文件交给程序打开。分区自己不接收时（映射分区的子文件夹里原地拖动、拖的不是文件等）整个图标都算。
 	/// </summary>
-	FenceItem? DropItemAt(DragEventArgs e)
+	FenceItem? DropItemAt(DragEventArgs e, DragDropEffects own)
 	{
 		if (ContentHost.InputHitTest(e.GetPosition(ContentHost)) is not DependencyObject element
 				|| ItemFromSource(element) is not FenceItem item
@@ -5868,7 +5870,29 @@ internal partial class FenceWindow : Window
 		{
 			return null;
 		}
-		return IsReorderDrag() && !IsInside<Image>(element) ? null : item;
+		return own == DragDropEffects.None || IsOnIcon(element, e) ? item : null;
+	}
+
+	/// <summary>
+	/// 拖动是否落在图标图像上。列表和详细信息视图的图像只有 20 DIP，这一行里名称左边、图像所在的那一栏整行高度都算，
+	/// 上下不用对准图像；名称和后面的列仍按分区的规则插入。图标视图只认图像本身。
+	/// </summary>
+	bool IsOnIcon(DependencyObject element, DragEventArgs e)
+	{
+		if (IsInside<Image>(element))
+		{
+			return true;
+		}
+		if (Model.View == FenceView.Icons
+				|| ItemsControl.ContainerFromElement(ItemsList, element) is not ListBoxItem container
+				|| ItemOps.FindChild<Image>(container, "IconImage") is not { IsVisible: true } image)
+		{
+			return false;
+		}
+		var point = e.GetPosition(container);
+		double right = image.TranslatePoint(new Point(image.ActualWidth + image.Margin.Right, 0), container).X;
+		// 只算这一行自己：选中后展开的完整名称会盖到下面几行上，那里不算
+		return point.X < right && point.Y >= 0 && point.Y <= container.ActualHeight;
 	}
 
 	protected override void OnDragLeave(DragEventArgs e)
