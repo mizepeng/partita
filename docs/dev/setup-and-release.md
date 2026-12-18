@@ -54,7 +54,7 @@
 
 按清单顺序逐项运行 `git merge --no-ff <固定需求SHA>`，合并说明写明分支名及提交。核对实际差异、合并顺序和冲突处理。分支头前移时仍用原 SHA。需要新内容时更新清单，从干净起点重新验收。
 
-在 `test` 上按下节编译、核对双语并使用 `-Test` 打签名包。核实版本、原证书签名、下载基址和包摘要，按选定范围做功能与组合验证。记录以下内容，未验证的场景单列。
+在 `test` 上按下节编译、核对双语并使用 `-Test` 打签名包。平常只打在线包，本轮改了离线包相关内容或要验收离线包时加 `-IncludeOffline`。核实版本、原证书签名、下载基址和包摘要，按选定范围做功能与组合验证。记录以下内容，未验证的场景单列。
 
 | 记录项 | 内容 |
 | --- | --- |
@@ -66,17 +66,19 @@
 
 ### 本地构建和演练
 
-日常开发包可以在 `dev` 上打。发布前的验收与演练在 `test` 上进行。打包前按下文配置 `PARTITA_DOWNLOAD_BASE`，使公开下载基址与正式构建一致。只做验收时建议加唯一的 `-Label <场景>`。下面的无标签示例用于离线演练，执行前先保存 `dist\测试` 里的其他测试包。
+日常开发包可以在 `dev` 上打。发布前的验收与演练在 `test` 上进行。打包前按下文配置 `PARTITA_DOWNLOAD_BASE`，使公开下载基址与正式构建一致。只做验收时建议加唯一的 `-Label <场景>`。
+`-Test` 平常只打在线包，不准备运行时，离线包只在正式发布时需要。改了离线包相关内容（运行时打包、离线安装逻辑等）、要单独测离线包或做离线演练时，才加 `-IncludeOffline` 打出两个包。正式构建不受影响，总是打两个包。
+下面的无标签示例用于离线演练，执行前先保存 `dist\测试` 里的其他测试包。
 
 ```powershell
 dotnet build src/MyDesktop/MyDesktop.csproj -c Release
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Check-I18n.ps1
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File installer/Build-Installer.ps1 -Test
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File installer/Build-Installer.ps1 -Test -IncludeOffline
 pwsh -NoProfile -File tools/Test-FreeEditionRelease.ps1
 ```
 
 每步成功后再继续。测试打包与正式构建共用签名检查。`-Test` 输出到 `dist\测试`，文件名加 `-测试`，不改 `dist\发布`。
-普通测试构建会清理同目录的旧测试包。要保留多个场景时加 `-Label <场景>`。离线演练使用不带场景名的测试包。
+普通测试构建会清理同目录的旧测试包，带 `-Label <场景>` 时只清理同一场景名的。只打在线包时，同名的旧离线包也会删掉。离线演练使用不带场景名、带 `-IncludeOffline` 打的两个测试包。
 
 [演练脚本](../../tools/Test-FreeEditionRelease.ps1) 用原证书签本地模拟清单，用模拟服务验证草稿、上传、校验、清单切换、异常重试及官网历史版本兼容。
 产物在 `artifacts/rehearsal-*/`，不访问真实 GitHub 或 OSS，不验证远端权限。可将演练目录的 `release.json` 传给 `site/Build-Site.ps1 -ReleaseFile` 预览。

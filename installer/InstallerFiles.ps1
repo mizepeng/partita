@@ -10,9 +10,11 @@ function Get-InstallerVersion {
 	return $version
 }
 
-function Get-InstallerFiles([string]$Directory, [string]$Version, [string]$Suffix = '') {
+# 正式构建和发布总是在线包、离线包两个；-OnlineOnly 只用于默认只打在线包的测试构建。
+function Get-InstallerFiles([string]$Directory, [string]$Version, [string]$Suffix = '', [switch]$OnlineOnly) {
 	$onlineHash = $null
-	foreach ($prefix in 'Partita-Setup', 'Partita-Offline') {
+	$prefixes = if ($OnlineOnly) { @('Partita-Setup') } else { @('Partita-Setup', 'Partita-Offline') }
+	foreach ($prefix in $prefixes) {
 		$file = Get-Item -LiteralPath (Join-Path $Directory "$prefix-$Version$Suffix.exe")
 		$signature = Get-AuthenticodeSignature -LiteralPath $file.FullName
 		if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $publisherThumbprint) {

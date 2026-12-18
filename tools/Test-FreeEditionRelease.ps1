@@ -1,13 +1,16 @@
 ﻿#requires -Version 7.4
 <#
 .SYNOPSIS
-	在 Build-Installer.ps1 -Test 之后离线演练免费版发布。用原证书签名本地演练清单，不访问 OSS 凭据、网络、Git 或正式包目录。
+	在 Build-Installer.ps1 -Test -IncludeOffline 之后离线演练免费版发布（发布要两个包，-Test 默认只打在线包）。用原证书签名本地演练清单，不访问 OSS 凭据、网络、Git 或正式包目录。
 #>
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../installer/Publish-FreeEdition.ps1') -Publish
 $directory = Join-Path $root "artifacts/rehearsal-$([guid]::NewGuid())"
 $receipt = Join-Path $directory 'build.json'
 New-Item -ItemType Directory $directory | Out-Null
+if (-not (Test-Path -LiteralPath (Join-Path $root "dist/测试/Partita-Offline-$version-测试.exe"))) {
+	throw '离线演练需要在线包和离线包，请先运行 Build-Installer.ps1 -Test -IncludeOffline'
+}
 $testFiles = Get-InstallerFiles (Join-Path $root 'dist/测试') $version '-测试'
 foreach ($file in $testFiles) {
 	Copy-Item -LiteralPath $file.Path -Destination (Join-Path $directory $file.Name.Replace('-测试', ''))

@@ -1,9 +1,11 @@
 ﻿<#
 .SYNOPSIS
-	按同一个版本打签名的免费版在线包和离线包。
+	按同一个版本打签名的免费版在线包和离线包；测试构建默认只打在线包。
 .DESCRIPTION
 	powershell -NoProfile -ExecutionPolicy Bypass -File installer\Build-Installer.ps1 -Test
 	测试包在 dist\测试，文件名加 -测试；-Label <场景> 再加场景名，并保留其他测试包。不加 -Test 则输出到 dist\发布。
+	-Test 平常只打在线包，不准备运行时。改了离线包相关内容（运行时打包、离线安装逻辑等）、要单独测离线包或做离线演练时加 -IncludeOffline，
+	两个包都打。正式构建（不加 -Test）总是打两个包。
 	Partita-Setup-X.Y.Z.exe 仍供自动更新，Partita-Offline-X.Y.Z.exe 内置原版微软 Windows x64 .NET Desktop Runtime。
 	2026-12-18 起不再附带 MyDesktop-Setup-X.Y.Z.exe 旧名副本，1.17.0 及以前版本收不到自动更新（见 InstallerFiles.ps1）。
 	首次下载微软安装程序和同版许可归档，缓存到 artifacts\runtime，后续每次校验。固定版本、哈希见 MyDesktop.iss。
@@ -32,6 +34,7 @@ param(
 	[switch]$Test,
 	[ValidatePattern('^[^\\/:*?"<>|\x00-\x1F]+$')]
 	[string]$Label,
+	[switch]$IncludeOffline,
 	[string]$DownloadBase = $env:PARTITA_DOWNLOAD_BASE
 )
 $ErrorActionPreference = 'Stop'
@@ -112,6 +115,8 @@ function Copy-OfflineRuntime {
 }
 
 if ($Label -and -not $Test) { throw '-Label 只适用于测试包' }
+if ($IncludeOffline -and -not $Test) { throw '-IncludeOffline 只适用于测试包，正式构建总是打两个包' }
+$onlineOnly = $Test -and -not $IncludeOffline
 $downloadOption = @()
 if ($DownloadBase) {
 	$DownloadBase = $DownloadBase.TrimEnd('/')
@@ -134,7 +139,7 @@ $previewBundle = New-PreviewBundle
 $staging = Join-Path $root "artifacts\installer-$([guid]::NewGuid())"
 New-Item -ItemType Directory $staging | Out-Null
 try {
-	Copy-OfflineRuntime
+	if (-not $onlineOnly) { Copy-OfflineRuntime }
 	dotnet publish $project -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:BundlePulsePreview=true @downloadOption -o $staging -nologo -v q
 	if ($LASTEXITCODE -ne 0) { throw '发布程序失败' }
 	Copy-EverythingBundle $staging
@@ -144,7 +149,8 @@ try {
 	$exe = Get-Item (Join-Path $staging 'MyDesktop.exe')
 	if (([version]$exe.VersionInfo.FileVersion).ToString(3) -ne $version) { throw '程序版本不符' }
 
-	foreach ($kind in 'Setup', 'Offline') {
+	$kinds = if ($onlineOnly) { @('Setup') } else { @('Setup', 'Offline') }
+	foreach ($kind in $kinds) {
 		$name = "Partita-$kind-$version$suffix"
 		$options = @('/Q', "/DPublishFrom=$staging", "/O$staging", "/F$name")
 		if ($kind -eq 'Offline') { $options += '/DOffline=1' }
@@ -152,18 +158,18 @@ try {
 		if ($LASTEXITCODE -ne 0) { throw "编译安装包失败：$name" }
 		Set-AuthenticodeSignature -LiteralPath (Join-Path $staging "$name.exe") -Certificate $cert -HashAlgorithm SHA256 | Out-Null
 	}
-	$files = Get-InstallerFiles $staging $version $suffix
+	$files = Get-InstallerFiles $staging $version $suffix -OnlineOnly:$onlineOnly
 	New-Item -ItemType Directory -Force $output | Out-Null
 	foreach ($file in $files) {
 		Copy-Item -LiteralPath $file.Path -Destination $output -Force
 		Write-Host "$($file.Name)  SHA-256 $($file.Hash)"
 	}
-	if (-not $Label) {
-		# 仍匹配 MyDesktop-Setup-，顺带清掉停发前留在输出目录的旧名副本
-		Get-ChildItem -LiteralPath $output -File | Where-Object {
-			$_.Name -match '^(Partita-(Setup|Offline)|MyDesktop-Setup)-[\d.]+(-测试.*)?\.exe$' -and $_.Name -notin $files.Name
-		} | Remove-Item
-	}
+	# 不带场景名时清掉同目录的旧测试包；带场景名时只清同一场景名的。只打在线包时，同名的旧离线包也一并清掉，免得被当成这次的产物。
+	# 仍匹配 MyDesktop-Setup-，顺带清掉停发前留在输出目录的旧名副本
+	Get-ChildItem -LiteralPath $output -File | Where-Object {
+		$_.Name -match '^(Partita-(Setup|Offline)|MyDesktop-Setup)-[\d.]+(-测试.*)?\.exe$' -and $_.Name -notin $files.Name -and
+				(-not $Label -or $_.Name -match ('^[A-Za-z-]+-[\d.]+' + [regex]::Escape($suffix) + '\.exe$'))
+	} | Remove-Item
 	Write-Host "输出目录：$output，签名证书：$publisherThumbprint"
 }
 finally {
