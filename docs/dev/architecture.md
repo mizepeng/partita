@@ -92,7 +92,7 @@
 | 官网 `data/release.json` | 中英文页面的下载区 | Pages 构建时从 GitHub 最新正式发行版生成 |
 
 `Partita-Setup-` 与 `Partita-Offline-` 使用相同产品标识，安装后运行同一程序。1.17.0 及以前的客户端只认 `MyDesktop-Setup-`。
-过渡期内将已签名在线包原样复制为旧名，只上传 GitHub。是否生成由 `$legacyNameUntil` 决定。重试时按首次构建记录恢复这一组文件。
+原先每版另附在线包的旧名副本，只上传 GitHub。2026-12-18 起停发，这些旧客户端从此收不到自动更新。停发前构建的批次只能在其发布提交上续发。
 
 版本目录中的对象禁止覆盖。清单独立更新，旧清单在新版制品就绪前继续生效。GitHub 公开、OSS 切换和 Pages 部署分开完成，可能暂时显示不同版本。
 [site.yml](../../.github/workflows/site.yml) 将发布事件转到 main 部署。[Build-Site.ps1](../../site/Build-Site.ps1) 从附件取大小和摘要，从正文匹配同版文件的国内地址和 GitHub 地址。刚上传的网站包可能要等一会儿才查得到，工作流会自动重试部署。
@@ -148,7 +148,7 @@ Partita/updates/v1
 
 ### GitHub 回退、下载与安装
 
-- `FetchLatestFromPageAsync` 先通过 `/releases/latest` 的 HEAD 跳转取得标签，再按 `InstallerPrefixes` 优先检查 `Partita-Setup-`，找不到时检查 `MyDesktop-Setup-`。文件名带对应版本。
+- `FetchLatestFromPageAsync` 先通过 `/releases/latest` 的 HEAD 跳转取得标签，再按 `InstallerPrefixes` 优先检查 `Partita-Setup-`，找不到时检查 `MyDesktop-Setup-`（读 1.17.0 及以前的发行版仍要用到）。文件名带对应版本。
 - 页面路径失败时调用 `FetchLatestFromApiAsync`。中文说明缺失或手动检查时页面版本不比本机新，也尝试 API 补查。两个有效结果取较高版本，补查失败仍可用页面结果。
 - 页面路径的发行说明来自标签下的 `docs/CHANGELOG.md`。API 路径读取 Release 正文的「本版更新」，必要时补取历次发行版。`FormatNotes` 对每个版本取前 12 个非空行。
 - `PrepareInstallerAsync` 先复核临时目录 `MyDesktop-Update` 中的缓存。无有效缓存时写入 `.part`，验证接收长度后移到目标文件。等待响应头及单次读取分别按来源限时，OSS 为 15 秒，GitHub 为 60 秒。

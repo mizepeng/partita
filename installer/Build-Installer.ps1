@@ -1,11 +1,11 @@
 ﻿<#
 .SYNOPSIS
-	按同一个版本打签名的免费版在线包、离线包和过渡期旧名副本。
+	按同一个版本打签名的免费版在线包和离线包。
 .DESCRIPTION
 	powershell -NoProfile -ExecutionPolicy Bypass -File installer\Build-Installer.ps1 -Test
 	测试包在 dist\测试，文件名加 -测试；-Label <场景> 再加场景名，并保留其他测试包。不加 -Test 则输出到 dist\发布。
 	Partita-Setup-X.Y.Z.exe 仍供自动更新，Partita-Offline-X.Y.Z.exe 内置原版微软 Windows x64 .NET Desktop Runtime。
-	过渡期内（截止日见 InstallerFiles.ps1 的 $legacyNameUntil）另附与在线包逐字节相同的 MyDesktop-Setup-X.Y.Z.exe，供 1.17.0 及以前版本自动更新。旧名只传 GitHub。
+	2026-12-18 起不再附带 MyDesktop-Setup-X.Y.Z.exe 旧名副本，1.17.0 及以前版本收不到自动更新（见 InstallerFiles.ps1）。
 	首次下载微软安装程序和同版许可归档，缓存到 artifacts\runtime，后续每次校验。固定版本、哈希见 MyDesktop.iss。
 	微软运行时随应用分发，保留安装程序、许可和第三方声明。离线包静默安装须先阅读并接受许可，加 /AcceptDotNetLicense=1。
 	https://github.com/dotnet/core/blob/main/license-information-windows.md
@@ -152,9 +152,6 @@ try {
 		if ($LASTEXITCODE -ne 0) { throw "编译安装包失败：$name" }
 		Set-AuthenticodeSignature -LiteralPath (Join-Path $staging "$name.exe") -Certificate $cert -HashAlgorithm SHA256 | Out-Null
 	}
-	if ($withLegacy) {
-		Copy-Item (Join-Path $staging "Partita-Setup-$version$suffix.exe") (Join-Path $staging "MyDesktop-Setup-$version$suffix.exe")
-	}
 	$files = Get-InstallerFiles $staging $version $suffix
 	New-Item -ItemType Directory -Force $output | Out-Null
 	foreach ($file in $files) {
@@ -162,6 +159,7 @@ try {
 		Write-Host "$($file.Name)  SHA-256 $($file.Hash)"
 	}
 	if (-not $Label) {
+		# 仍匹配 MyDesktop-Setup-，顺带清掉停发前留在输出目录的旧名副本
 		Get-ChildItem -LiteralPath $output -File | Where-Object {
 			$_.Name -match '^(Partita-(Setup|Offline)|MyDesktop-Setup)-[\d.]+(-测试.*)?\.exe$' -and $_.Name -notin $files.Name
 		} | Remove-Item

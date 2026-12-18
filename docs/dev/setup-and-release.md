@@ -92,10 +92,10 @@ pwsh -NoProfile -File tools/Test-FreeEditionRelease.ps1
 | --- | --- | --- | --- |
 | `Partita-Setup-X.Y.Z.exe` | 在线包，按需从微软下载运行时，供自动更新 | 是 | 是 |
 | `Partita-Offline-X.Y.Z.exe` | 离线包，内置微软原版安装程序和许可声明 | 是 | 是 |
-| `MyDesktop-Setup-X.Y.Z.exe` | 在线包签名后的原样副本，兼容只认旧名前缀的客户端 | 过渡期内 | 否 |
 
-[InstallerFiles.ps1](../../installer/InstallerFiles.ps1) 统一决定版本、证书和旧名规则。`$legacyNameUntil` 暂定为 2027-03-01，包含当天，按首次构建日期判断。
-1.17.0 及以前的客户端只认旧名前缀，且只看最新版。重试沿用 `build.json` 的 `legacy` 值，不能因跨过截止日省略附件。
+[InstallerFiles.ps1](../../installer/InstallerFiles.ps1) 统一决定版本、证书和安装包清单。
+原先每版另附的 `MyDesktop-Setup-X.Y.Z.exe` 旧名副本于 2026-12-18 停发，原定截止日为 2027-03-01。1.17.0 及以前的客户端只认旧名前缀且只看最新版，从此收不到自动更新。
+停发前构建的批次在 `build.json` 中记有 `legacy: true`，当前脚本拒绝续发，只能在其发布提交上用当时的脚本处理。
 
 ### 发布机一次性准备
 
@@ -182,7 +182,7 @@ pwsh -NoProfile -File installer/Publish-FreeEdition.ps1 -Publish
 
 ### 中断恢复和验收
 
-保留 `artifacts/releases/X.Y.Z/` 整个目录。`build.json` 绑定提交、下载基址、附件摘要和旧名状态。随流程产生的签名包、`notes.md`、`update-manifest.json`、`draft.id` 和锁文件也在其中。
+保留 `artifacts/releases/X.Y.Z/` 整个目录。`build.json` 绑定提交、下载基址和附件摘要。随流程产生的签名包、`notes.md`、`update-manifest.json`、`draft.id` 和锁文件也在其中。
 不要多机并发发布。不要用测试制品补正式版本。
 
 | 情况 | 处理 |

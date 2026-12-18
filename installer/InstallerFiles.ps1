@@ -1,8 +1,8 @@
-﻿# 构建、重试、发布前共用相同的版本、签名者和旧名前缀规则。
+﻿# 构建、重试、发布前共用相同的版本、签名者和安装包清单规则。
+# 每版只发在线包和离线包。原先过渡期内另附的 MyDesktop-Setup- 旧名副本（供 1.17.0 及以前版本自动更新）2026-12-18 起停发，
+# 那些旧版本从此收不到自动更新（Max 定）。
 $project = Join-Path $PSScriptRoot '..\src\MyDesktop\MyDesktop.csproj'
 $publisherThumbprint = (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'MyDesktop.cer') -Algorithm SHA1).Hash
-$legacyNameUntil = [datetime]'2027-03-01'
-$withLegacy = (Get-Date).Date -le $legacyNameUntil
 
 function Get-InstallerVersion {
 	$version = ([xml][IO.File]::ReadAllText($project)).Project.PropertyGroup.Version
@@ -11,10 +11,8 @@ function Get-InstallerVersion {
 }
 
 function Get-InstallerFiles([string]$Directory, [string]$Version, [string]$Suffix = '') {
-	$prefixes = @('Partita-Setup', 'Partita-Offline')
-	if ($withLegacy) { $prefixes += 'MyDesktop-Setup' }
 	$onlineHash = $null
-	foreach ($prefix in $prefixes) {
+	foreach ($prefix in 'Partita-Setup', 'Partita-Offline') {
 		$file = Get-Item -LiteralPath (Join-Path $Directory "$prefix-$Version$Suffix.exe")
 		$signature = Get-AuthenticodeSignature -LiteralPath $file.FullName
 		if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $publisherThumbprint) {
@@ -24,8 +22,7 @@ function Get-InstallerFiles([string]$Directory, [string]$Version, [string]$Suffi
 		$hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
 		if ($prefix -eq 'Partita-Setup') { $onlineHash = $hash }
 		if ($prefix -eq 'Partita-Offline' -and $hash -eq $onlineHash) { throw '离线包与在线包相同' }
-		if ($prefix -eq 'MyDesktop-Setup' -and $hash -ne $onlineHash) { throw '旧名包与在线包不一致' }
-		[pscustomobject]@{ Name = $file.Name; Path = $file.FullName; Hash = $hash; Size = $file.Length; Mirror = $prefix -ne 'MyDesktop-Setup' }
+		[pscustomobject]@{ Name = $file.Name; Path = $file.FullName; Hash = $hash; Size = $file.Length }
 	}
 }
 
