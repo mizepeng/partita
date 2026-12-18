@@ -332,7 +332,10 @@
 							</ListBox>
 							<ScrollViewer x:Name="CanvasArea" Visibility="Collapsed" HorizontalScrollBarVisibility="Auto"
 									VerticalScrollBarVisibility="Auto" Background="Transparent" PanningMode="Both">
-								<Image x:Name="Picture" Stretch="Fill" RenderOptions.BitmapScalingMode="HighQuality" HorizontalAlignment="Center" VerticalAlignment="Center" />
+								<Grid>
+									<Image x:Name="Picture" Stretch="Fill" RenderOptions.BitmapScalingMode="HighQuality" HorizontalAlignment="Center" VerticalAlignment="Center" />
+									<Canvas x:Name="Sheets" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center" />
+								</Grid>
 							</ScrollViewer>
 							<Grid x:Name="PlayerHost" />
 							<Grid x:Name="Notice" VerticalAlignment="Center" Margin="20,8">

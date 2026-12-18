@@ -88,6 +88,7 @@ internal partial class FilePreviewWindow : Window
 		ZoomOut.Click += (_, _) => ChangeZoom(0.8);
 		Fit.Click += (_, _) => FitImage();
 		CanvasArea.PreviewMouseWheel += Wheel;
+		CanvasArea.ScrollChanged += SheetsScrolled;
 		CanvasArea.PreviewMouseLeftButtonDown += StartPan;
 		CanvasArea.PreviewMouseLeftButtonUp += (_, _) => EndPan();
 		CanvasArea.LostMouseCapture += (_, _) => _drag = null;
@@ -118,11 +119,16 @@ internal partial class FilePreviewWindow : Window
 		DpiChanged += (_, e) =>
 		{
 			// Image 换图也会冒泡 DPI 事件，只有实际窗口跨屏时才重新请求像素。
-			if (ReferenceEquals(e.OriginalSource, this) && !e.OldDpi.Equals(e.NewDpi) && Picture.Source != null && !_closed)
+			if (ReferenceEquals(e.OriginalSource, this) && !e.OldDpi.Equals(e.NewDpi) && (Picture.Source != null || _continuous) && !_closed)
 			{
 				Dispatcher.BeginInvoke(() =>
 				{
-					if (!_closed && Picture.Source != null)
+					// 连续阅读的各页按新 DPI 需要的尺寸补渲染，不重新排版。
+					if (!_closed && _continuous)
+					{
+						RequestSheets();
+					}
+					else if (!_closed && Picture.Source != null)
 					{
 						LoadCurrent(paging: true);
 					}
@@ -261,7 +267,7 @@ internal partial class FilePreviewWindow : Window
 		_renderingPage = true;
 		Status.Text = Join(_item.SizeText, _item.ModifiedText);
 		Launch.IsEnabled = false;
-		var request = new PreviewRequest(++_generation, _item.FullPath, _showHidden, DecodeEdge(_item), _page);
+		var request = new PreviewRequest(++_generation, _item.FullPath, _showHidden, DecodeEdge(_item), _page, Layout: true);
 		_ = ReadAsync(request, _request.Token, paging);
 	}
 
@@ -345,6 +351,8 @@ internal partial class FilePreviewWindow : Window
 			case PreviewKind.Slides:
 			case PreviewKind.Image:
 				_sourceEdge = result.Kind == PreviewKind.Image ? Math.Max(result.SourceWidth, result.SourceHeight) : 0;
+				// 先撤掉旧段的连续排版。重建目录时列表会同步排版并触发尺寸变化，不能让旧段的跳转目标套到新段上。
+				ClearSheets();
 				Picture.Source = image;
 				CanvasArea.Visibility = Tools.Visibility = Zoom.Visibility = Visibility.Visible;
 				if (result.Kind is PreviewKind.Pdf or PreviewKind.Slides)
@@ -356,6 +364,11 @@ internal partial class FilePreviewWindow : Window
 					Status.Text = Join($"{result.SourceWidth} × {result.SourceHeight}", item.SizeText,
 							result.Status == PreviewStatus.Partial ? L.FilePreviewFrame : null,
 							result.SourceWidth > result.Width || result.SourceHeight > result.Height ? L.FilePreviewReduced : null);
+				}
+				// PDF 各页连成一列连续滚动。拿不到页面尺寸时退回逐页显示。
+				if (result.Kind == PreviewKind.Pdf && ShowSheets(result, image, paging))
+				{
+					break;
 				}
 				if (paging && result.Kind != PreviewKind.Image)
 				{
@@ -574,6 +587,7 @@ internal partial class FilePreviewWindow : Window
 	{
 		StopMedia();
 		EndPan();
+		ClearSheets();
 		Tools.Visibility = Zoom.Visibility = Pages.Visibility = TextModes.Visibility = CanvasArea.Visibility = Reader.Visibility = Notice.Visibility = Visibility.Collapsed;
 		_entries = [];
 		Sorting.Visibility = Visibility.Collapsed;
@@ -592,9 +606,15 @@ internal partial class FilePreviewWindow : Window
 
 	void TurnPage(int step, bool landAtEnd = false)
 	{
-		if (step != 0 && _page + step >= 0 && _page + step < _pages)
+		int target = _page + step;
+		if (_continuous && step != 0 && target >= _sideStart && target < _sideStart + _sheetSizes.Length)
 		{
-			_page += step;
+			ScrollToSheet(target - _sideStart);
+			return;
+		}
+		if (step != 0 && target >= 0 && target < _pages)
+		{
+			_page = target;
 			_landAtEnd = landAtEnd;
 			SelectSection(_page - _sideStart);
 			LoadCurrent(paging: true);
@@ -623,6 +643,11 @@ internal partial class FilePreviewWindow : Window
 
 	void UpdateScale()
 	{
+		if (_continuous)
+		{
+			RelayoutSheets(_zoom, new Point());
+			return;
+		}
 		if (Picture.Source is not BitmapSource image || Viewport.ActualWidth < 1)
 		{
 			return;
@@ -646,6 +671,15 @@ internal partial class FilePreviewWindow : Window
 
 	void FitImage()
 	{
+		if (_continuous)
+		{
+			int index = _page - _sideStart;
+			_zoom = 1;
+			LayoutSheets();
+			CanvasArea.ScrollToLeftEnd();
+			ScrollToSheet(index);
+			return;
+		}
 		_zoom = 1;
 		UpdateScale();
 		CanvasArea.ScrollToHome();
@@ -653,6 +687,12 @@ internal partial class FilePreviewWindow : Window
 
 	void ChangeZoom(double factor, Point? anchor = null)
 	{
+		if (_continuous)
+		{
+			ReleaseSheetTarget();
+			RelayoutSheets(Math.Clamp(_zoom * factor, 0.25, 8), anchor ?? new Point(CanvasArea.ViewportWidth / 2, CanvasArea.ViewportHeight / 2));
+			return;
+		}
 		if (Picture.Source == null)
 		{
 			return;
@@ -672,13 +712,26 @@ internal partial class FilePreviewWindow : Window
 	// 连续滚动时翻页的最短间隔：一直滚就按这个节奏一页页翻下去，触摸板惯性最多多翻一两页。
 	const int WheelRepeat = 300;
 
-	// 单张图片沿用滚轮缩放。分页文档滚轮上下滚动、Shift 加滚轮左右滚动、Ctrl 加滚轮按光标缩放。
-	// 页面放得下或已滚到顶、底时继续滚就翻页。翻页或滚到页边后暂停翻页，滚轮停顿后立即恢复，
-	// 一直连续滚动时等满 WheelRepeat 再翻下一页。
+	// 单张图片沿用滚轮缩放。PDF 和幻灯片滚轮上下滚动、Shift 加滚轮左右滚动、Ctrl 加滚轮按光标缩放。
+	// PDF 各页连成一列，直接滚动。幻灯片逐张显示，放得下或已滚到顶、底时继续滚就翻页。
+	// 翻页或滚到页边后暂停翻页，滚轮停顿后立即恢复，一直连续滚动时等满 WheelRepeat 再翻下一页。
 	void Wheel(object sender, MouseWheelEventArgs e)
 	{
 		e.Handled = true;
 		var modifiers = Keyboard.Modifiers;
+		if (_continuous && (modifiers & ModifierKeys.Control) == 0)
+		{
+			ReleaseSheetTarget();
+			if ((modifiers & ModifierKeys.Shift) != 0)
+			{
+				CanvasArea.ScrollToHorizontalOffset(CanvasArea.HorizontalOffset - Math.Sign(e.Delta) * WheelStep(e.Delta, CanvasArea.ViewportWidth));
+			}
+			else
+			{
+				CanvasArea.ScrollToVerticalOffset(CanvasArea.VerticalOffset - Math.Sign(e.Delta) * WheelStep(e.Delta, CanvasArea.ViewportHeight));
+			}
+			return;
+		}
 		if (_pages == 0 || _kind is not (PreviewKind.Pdf or PreviewKind.Slides) || (modifiers & ModifierKeys.Control) != 0)
 		{
 			ChangeZoom(e.Delta > 0 ? 1.15 : 1 / 1.15, e.GetPosition(CanvasArea));
@@ -752,10 +805,11 @@ internal partial class FilePreviewWindow : Window
 
 	void StartPan(object sender, MouseButtonEventArgs e)
 	{
-		if (e.OriginalSource != Picture)
+		if (e.OriginalSource != Picture && e.OriginalSource is not FrameworkElement { Tag: Sheet })
 		{
 			return;
 		}
+		ReleaseSheetTarget();
 		if (e.ClickCount == 2)
 		{
 			FitImage();
@@ -852,15 +906,21 @@ internal partial class FilePreviewWindow : Window
 			case Key.Back:
 				e.Handled = LeaveFolder();
 				break;
-			// 与滚轮一致：页面放得下或已到顶、底时上下键翻页，放大后往上翻停在上一页底部。
-			case Key.Up or Key.Down when _pages > 0 && AtPageEdge(e.Key == Key.Down):
+			// 与滚轮一致：幻灯片放得下或已到顶、底时上下键翻页，放大后往上翻停在上一张底部。PDF 连续滚动，不在这里翻页。
+			case Key.Up or Key.Down when _pages > 0 && !_continuous && AtPageEdge(e.Key == Key.Down):
 				TurnPage(e.Key == Key.Up ? -1 : 1, e.Key == Key.Up && CanvasArea.ScrollableHeight >= 1);
 				break;
 			case Key.Home or Key.End when _pages > 0:
-				TurnPage((e.Key == Key.Home ? 0 : _pages - 1) - _page);
+				GoToPage(e.Key == Key.Home ? 0 : _pages - 1);
 				break;
-			case Key.Up when CanvasArea.IsVisible: CanvasArea.LineUp(); break;
-			case Key.Down when CanvasArea.IsVisible: CanvasArea.LineDown(); break;
+			case Key.Up when CanvasArea.IsVisible:
+				ReleaseSheetTarget();
+				CanvasArea.LineUp();
+				break;
+			case Key.Down when CanvasArea.IsVisible:
+				ReleaseSheetTarget();
+				CanvasArea.LineDown();
+				break;
 			case Key.Up: Reader.LineUp(); break;
 			case Key.Down: Reader.LineDown(); break;
 			case Key.PageUp: Reader.PageUp(); break;

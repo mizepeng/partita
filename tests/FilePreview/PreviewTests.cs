@@ -486,6 +486,17 @@ internal static partial class PreviewTests
 		var one = await Read("two.pdf");
 		var two = await Read("two.pdf", 1);
 		Check(one.Pages == 2 && one.Height > one.Width && two.Width > two.Height, "pdf");
+		// 连续阅读的排版信息只在请求时附带，按分段列出每页尺寸，横竖页各自保留。
+		Check(one.PageSizes == null, "PDF sizes only on request");
+		var layout = await worker.ReadAsync(new(++id, Local("two.pdf"), false, 600, 1, Layout: true), CancellationToken.None);
+		Check(layout.PageSizes is [var w0, var h0, var w1, var h1] && h0 > w0 && w1 > h1 && layout.Width > layout.Height, "PDF layout sizes");
+		PagedPdf("long.pdf", 1200);
+		var watch = Stopwatch.StartNew();
+		var head = await worker.ReadAsync(new(++id, Local("long.pdf"), false, 600, 0, Layout: true), CancellationToken.None);
+		long headTime = watch.ElapsedMilliseconds;
+		var tail = await worker.ReadAsync(new(++id, Local("long.pdf"), false, 600, 1100, Layout: true), CancellationToken.None);
+		File.AppendAllText(report, $"long pdf layout {headTime} ms, tail {watch.ElapsedMilliseconds - headTime} ms\n");
+		Check(head.Pages == 1200 && head.PageSizes?.Length == 2000 && tail.PageSizes?.Length == 400, "long PDF layout segments");
 		Check((await Read("names.zip")).Entries?.Length == 2 && !File.Exists(Local("outside.txt")), "archive");
 		var article = await Read("doc.docx");
 		Check(article.Text?.Contains("## 格律正文") == true && article.Illustrations is [{ Line: 1 }] && article.Pixels != null, "docx image and heading");
@@ -718,7 +729,7 @@ internal static partial class PreviewTests
 		Check(sections.Items.Count == 2 && sections.SelectedIndex == 1, "PDF navigation");
 		ClickRow(sections, 0);
 		await WaitFor(() => Find<TextBlock>("PageLabel").Text.Contains("1 / 2"), "pdf-back");
-		Check(Find<TextBlock>("PageLabel").Text.Contains("1 / 2") && Find<Image>("Picture").Source != null, "PDF thumbnail");
+		Check(Find<TextBlock>("PageLabel").Text.Contains("1 / 2") && Find<Canvas>("Sheets").Children.Count == 2, "PDF thumbnail");
 		Find<Button>("ToggleSide").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 		Check(!sections.IsVisible, "hide sidebar");
 		Find<Button>("ToggleSide").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

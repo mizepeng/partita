@@ -40,7 +40,7 @@ internal static partial class PreviewTests
 		}
 	}
 
-	// 页面都是竖版，放大后既能上下滚动，也能左右滚动。
+	// 页面都是竖版，放大后既能上下滚动，也能左右滚动。第 i 页中间填 (i % 7) / 7 的灰度，用来核对每个位置显示的是哪一页。
 	static void PagedPdf(string name, int pages)
 	{
 		using var file = File.Create(Local(name));
@@ -56,7 +56,12 @@ internal static partial class PreviewTests
 		Obj($"<< /Type /Pages /Count {pages} /Kids [{string.Join(' ', Enumerable.Range(3, pages).Select(i => $"{i} 0 R"))}] >>");
 		for (int i = 0; i < pages; i++)
 		{
-			Obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 340] /Resources << >> >>");
+			Obj($"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 340] /Contents {3 + pages + i} 0 R /Resources << >> >>");
+		}
+		for (int i = 0; i < pages; i++)
+		{
+			string paint = $"{i % 7 / 7.0:0.000} g 20 20 200 300 re f";
+			Obj($"<< /Length {paint.Length} >>\nstream\n{paint}\nendstream");
 		}
 		var position = file.Position;
 		Add($"xref\n0 {offsets.Count + 1}\n0000000000 65535 f ");
@@ -113,7 +118,7 @@ internal static partial class PreviewTests
 	static async Task ScrollFolderTest(string report)
 	{
 		PagedPdf("four.pdf", 4);
-		PagedDeck("three.pptx", "224466", "663322", "336644");
+		PagedDeck("five.pptx", "224466", "663322", "336644", "446622", "662244");
 		string tree = FolderTree();
 		File.WriteAllText(Local("next to tree.txt"), "neighbour");
 		var owner = new Window { ShowInTaskbar = false, Width = 540, Height = 320 };
@@ -182,27 +187,145 @@ internal static partial class PreviewTests
 			window.UpdateLayout();
 		}
 
-		// PDF：页面放得下时一格翻一页。连续滚动（含触摸板惯性）每 0.3 秒最多翻一页，停顿后立即可翻。
+		// PDF：各页连成一列，滚轮直接连续滚动，不按页节流。目录跟随当前页，点目录、翻页按钮和按键跳到那一页的顶端。
 		await Open([new FileInfo(Local("four.pdf"))]);
 		var canvas = Get<ScrollViewer>("CanvasArea");
 		var sections = Get<ListBox>("Sections");
 		var pageLabel = Get<TextBlock>("PageLabel");
 		var scale = Get<TextBlock>("Scale");
-		async Task Page(int page, int total, string tag) => await Until(() => pageLabel.Text.Contains($"{page} / {total}") && sections.SelectedIndex == page - 1, tag);
+		var sheets = Get<Canvas>("Sheets");
+		async Task Page(int page, int total, string tag) =>
+				await Until(() => pageLabel.Text.Contains($"{page} / {total}") && sections.SelectedIndex == (page - 1) % PreviewProtocol.LayoutSpan, tag);
+		Border[] Shown()
+		{
+			window.UpdateLayout();
+			return sheets.Children.OfType<Border>()
+					.Where(b => b.TranslatePoint(new Point(), canvas).Y is var y && y < canvas.ViewportHeight && y + b.ActualHeight > 0).ToArray();
+		}
+		// 视口里的每一页都已经拿到像素。
+		bool Painted() => Shown() is { Length: > 0 } shown && shown.All(b => ((Image)b.Child).Source != null);
+		// 按位置推算页码，取图中心像素核对灰度，确认每个位置显示的就是那一页。各页同样大小。
+		bool RightPages(int start) => Shown().All(b =>
+		{
+			var image = (BitmapSource)((Image)b.Child).Source;
+			int index = start + (int)Math.Round((Canvas.GetTop(b) - 8) / (b.ActualHeight + 12));
+			var pixel = new byte[4];
+			image.CopyPixels(new Int32Rect(image.PixelWidth / 2, image.PixelHeight / 2, 1, 1), pixel, 4, 0);
+			return Math.Abs(pixel[0] - index % 7 / 7.0 * 255) <= 10;
+		});
+		// four.pdf 各页同样大小，相邻两页顶端相距一页高加页间距。
+		double Stride() => sheets.Children.OfType<Border>().First().ActualHeight + 12;
 		await Page(1, 4, "PDF first page");
-		Check(canvas.ScrollableHeight < 1 && sections.Items.Count == 4, "PDF page fits");
+		Check(sheets.IsVisible && !Get<Image>("Picture").IsVisible && sections.Items.Count == 4, "PDF pages form one column");
+		Check(canvas.ScrollableHeight > canvas.ViewportHeight * 2 && canvas.ScrollableWidth < 1, "four pages scroll as one document");
+		await Until(Painted, "PDF visible pages painted");
+		Check(RightPages(0), "first pages show their own content");
 		string fit = scale.Text;
 		Wheel(-120, 1000);
-		Check(sections.SelectedIndex == 1, "wheel down turns to the next page");
+		Check(canvas.VerticalOffset > 1 && sections.SelectedIndex == 0, "wheel scrolls within the first page");
+		for (int i = 0; i < 400 && canvas.VerticalOffset < canvas.ScrollableHeight - 1; i++)
+		{
+			Wheel(-120, 16);
+		}
+		Check(canvas.VerticalOffset >= canvas.ScrollableHeight - 1 && scale.Text == fit, "fast continuous wheel runs through to the end");
+		await Page(4, 4, "label and contents follow to the last page");
+		await Until(Painted, "PDF last page painted");
+		Check(RightPages(0), "last pages show their own content");
+		Snapshot("pdf-continuous-end");
+		for (int i = 0; i < 400 && !pageLabel.Text.Contains("3 / 4"); i++)
+		{
+			Wheel(120, 16);
+		}
+		await Page(3, 4, "scrolling up selects the page in view");
+		sections.SelectedIndex = 1;
+		await Page(2, 4, "contents jump to page 2");
+		Check(Math.Abs(canvas.VerticalOffset - Stride()) < 1, "page 2 starts at the top");
+		await Until(Painted, "PDF page 2 painted");
+		Check(Press(Key.PageDown), "page down");
+		await Page(3, 4, "page down goes to page 3");
+		Check(Math.Abs(canvas.VerticalOffset - 2 * Stride()) < 1, "page 3 starts at the top");
+		Check(Press(Key.PageUp), "page up");
+		await Page(2, 4, "page up goes to page 2");
+		Check(Press(Key.Down), "down key");
+		window.UpdateLayout();
+		Check(canvas.VerticalOffset > Stride() + 1 && sections.SelectedIndex == 1, "down key scrolls without turning");
+		Check(Press(Key.End), "end key");
+		await Page(4, 4, "end goes to the last page");
+		Check(Press(Key.Home), "home key");
+		await Page(1, 4, "home goes to the first page");
+		Check(canvas.VerticalOffset < 1, "home scrolls to the top");
+		Get<Button>("ForwardPage").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+		await Page(2, 4, "next page button");
+		Get<Button>("BackPage").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+		await Page(1, 4, "previous page button");
+
+		// Ctrl+滚轮按光标缩放整列，放大后按新尺寸重新渲染；滚轮上下滚动，Shift+滚轮左右滚动，适应回到原样。
+		for (int i = 0; i < 6; i++)
+		{
+			Wheel(120, 400, ModifierKeys.Control);
+		}
+		Check(scale.Text != fit && canvas.ScrollableWidth > 10, "ctrl wheel zooms the whole column");
+		double dpi = VisualTreeHelper.GetDpi(window).DpiScaleY;
+		await Until(() => Painted() && Shown().All(b => ((BitmapSource)((Image)b.Child).Source).PixelHeight >= 0.8 * Math.Min(2048, b.ActualHeight * dpi)),
+				"zoomed pages render sharper");
+		string zoomed = scale.Text;
+		canvas.ScrollToLeftEnd();
+		window.UpdateLayout();
+		double vertical = canvas.VerticalOffset;
+		Wheel(-120, 400, ModifierKeys.Shift);
+		Check(canvas.HorizontalOffset > 1 && Math.Abs(canvas.VerticalOffset - vertical) < 0.5 && scale.Text == zoomed, "shift wheel scrolls sideways");
+		Wheel(-120, 400);
+		Check(canvas.VerticalOffset > vertical + 1 && scale.Text == zoomed, "wheel scrolls the zoomed column");
+		Snapshot("pdf-continuous-zoomed");
+		int before = sections.SelectedIndex;
+		Get<Button>("Fit").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+		window.UpdateLayout();
+		Check(scale.Text == fit && canvas.ScrollableWidth < 1 && sections.SelectedIndex == before, "fit keeps the current page");
+		Check(Math.Abs(canvas.VerticalOffset - Math.Min(canvas.ScrollableHeight, before * Stride())) < 1, "fit puts the current page at the top");
+
+		// 极长文档按分段连续排版，只给视口附近的页面保留控件；跨段时重新读取那一段。
+		PagedPdf("long.pdf", 1200);
+		await Open([new FileInfo(Local("long.pdf"))]);
+		canvas = Get<ScrollViewer>("CanvasArea");
+		sections = Get<ListBox>("Sections");
+		pageLabel = Get<TextBlock>("PageLabel");
+		sheets = Get<Canvas>("Sheets");
+		await Page(1, 1200, "long PDF first page");
+		Check(sections.Items.Count == PreviewProtocol.LayoutSpan && canvas.ScrollableHeight > 900 * canvas.ViewportHeight, "long PDF lays out one segment");
+		canvas.ScrollToVerticalOffset(canvas.ScrollableHeight / 2);
+		window.UpdateLayout();
+		await Until(() => Painted() && sections.SelectedIndex > 400 && sections.SelectedIndex < 600, "middle of a long PDF");
+		Check(sheets.Children.Count <= 5, "only pages near the viewport keep controls");
+		Check(RightPages(0), "middle pages show their own content");
+		Check(Press(Key.End), "long end");
+		await Page(1200, 1200, "end crosses to the last segment");
+		Check(sections.Items.Count == 200 && canvas.VerticalOffset >= canvas.ScrollableHeight - 1, "last segment shows its last page");
+		await Until(Painted, "last segment painted");
+		Check(RightPages(PreviewProtocol.LayoutSpan), "last segment pages show their own content");
+		Check(Press(Key.Home), "long home");
+		await Page(1, 1200, "home returns to the first segment");
+		Check(sections.Items.Count == PreviewProtocol.LayoutSpan && canvas.VerticalOffset < 1, "first segment at the top");
+
+		// 幻灯片逐张显示：放得下时一格翻一张，连续滚动（含触摸板惯性）每 0.3 秒最多翻一张，停顿后立即可翻。
+		await Open([new FileInfo(Local("five.pptx"))]);
+		canvas = Get<ScrollViewer>("CanvasArea");
+		sections = Get<ListBox>("Sections");
+		pageLabel = Get<TextBlock>("PageLabel");
+		scale = Get<TextBlock>("Scale");
+		await Page(1, 5, "slides first");
+		Check(canvas.ScrollableHeight < 1 && sections.Items.Count == 5 && !Get<Canvas>("Sheets").IsVisible, "slide fits");
+		fit = scale.Text;
+		Wheel(-120, 1000);
+		Check(sections.SelectedIndex == 1, "wheel down turns to the next slide");
 		for (int i = 0; i < 40; i++)
 		{
 			Wheel(-120, 12);
 		}
-		Check(sections.SelectedIndex == 1, "wheel burst while loading turns only one page");
-		await Page(2, 4, "PDF page 2");
+		Check(sections.SelectedIndex == 1, "wheel burst while loading turns only one slide");
+		await Page(2, 5, "slide 2");
 		Wheel(-120, 400);
 		Check(sections.SelectedIndex == 2, "pause then wheel turns again");
-		await Page(3, 4, "PDF page 3");
+		await Page(3, 5, "slide 3");
 		for (int i = 0; i < 5; i++)
 		{
 			Wheel(-40, 50);
@@ -213,7 +336,7 @@ internal static partial class PreviewTests
 		Check(sections.SelectedIndex == 2, "continuous small deltas accumulate after the interval");
 		Wheel(-40, 50);
 		Check(sections.SelectedIndex == 3, "continuous scrolling turns again after the interval");
-		await Page(4, 4, "PDF page 4");
+		await Page(4, 5, "slide 4");
 		for (int i = 0; i < 3; i++)
 		{
 			Wheel(30, i == 0 ? 400 : 10);
@@ -221,38 +344,38 @@ internal static partial class PreviewTests
 		Check(sections.SelectedIndex == 3, "small touchpad deltas accumulate before turning");
 		Wheel(30, 10);
 		Check(sections.SelectedIndex == 2, "accumulated touchpad delta turns back once");
-		await Page(3, 4, "PDF back to page 3");
+		await Page(3, 5, "back to slide 3");
 		Wheel(120, 400);
-		await Page(2, 4, "PDF back to page 2");
+		await Page(2, 5, "back to slide 2");
 		Wheel(120, 400);
-		await Page(1, 4, "PDF back to page 1");
+		await Page(1, 5, "back to slide 1");
 		Wheel(120, 400);
-		Check(sections.SelectedIndex == 0, "no turn before the first page");
+		Check(sections.SelectedIndex == 0, "no turn before the first slide");
 		Get<Button>("Fit").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 
-		// Ctrl+滚轮按光标缩放且不翻页，缩放后滚轮上下滚动，Shift+滚轮左右滚动。
+		// 幻灯片 Ctrl+滚轮按光标缩放且不翻页，缩放后滚轮上下滚动，Shift+滚轮左右滚动，滚到边再翻页。
 		for (int i = 0; i < 6; i++)
 		{
 			Wheel(120, 400, ModifierKeys.Control);
 		}
 		Check(sections.SelectedIndex == 0 && scale.Text != fit, "ctrl wheel zooms without turning");
-		Check(canvas.ScrollableHeight > 50 && canvas.ScrollableWidth > 10, "zoomed page can scroll both ways");
-		string zoomed = scale.Text;
+		Check(canvas.ScrollableHeight > 50 && canvas.ScrollableWidth > 10, "zoomed slide can scroll both ways");
+		zoomed = scale.Text;
 		canvas.ScrollToTop();
 		canvas.ScrollToLeftEnd();
 		window.UpdateLayout();
 		Wheel(-120, 400);
-		Check(canvas.VerticalOffset > 1 && sections.SelectedIndex == 0, "wheel scrolls the zoomed page");
-		double vertical = canvas.VerticalOffset;
+		Check(canvas.VerticalOffset > 1 && sections.SelectedIndex == 0, "wheel scrolls the zoomed slide");
+		vertical = canvas.VerticalOffset;
 		Wheel(-120, 400, ModifierKeys.Shift);
-		Check(canvas.HorizontalOffset > 1 && Math.Abs(canvas.VerticalOffset - vertical) < 0.5 && scale.Text == zoomed, "shift wheel scrolls sideways");
+		Check(canvas.HorizontalOffset > 1 && Math.Abs(canvas.VerticalOffset - vertical) < 0.5 && scale.Text == zoomed, "slide shift wheel scrolls sideways");
 		Wheel(120, 400, ModifierKeys.Shift);
-		Check(canvas.HorizontalOffset < 1, "shift wheel scrolls back");
+		Check(canvas.HorizontalOffset < 1, "slide shift wheel scrolls back");
 		for (int i = 0; i < 400 && canvas.VerticalOffset < canvas.ScrollableHeight - 1; i++)
 		{
 			Wheel(-120, 16);
 		}
-		Check(canvas.VerticalOffset >= canvas.ScrollableHeight - 1 && sections.SelectedIndex == 0, "reach the page bottom without turning");
+		Check(canvas.VerticalOffset >= canvas.ScrollableHeight - 1 && sections.SelectedIndex == 0, "reach the slide bottom without turning");
 		for (int i = 0; i < 15; i++)
 		{
 			Wheel(-120, 16);
@@ -264,49 +387,34 @@ internal static partial class PreviewTests
 			Wheel(-120, 16);
 		}
 		Check(sections.SelectedIndex == 1, "continuous scrolling turns after resting at the bottom");
-		await Page(2, 4, "zoomed page 2");
-		Check(canvas.VerticalOffset < 1 && scale.Text == zoomed && canvas.ScrollableHeight > 50, "next page starts at the top with the same zoom");
+		await Page(2, 5, "zoomed slide 2");
+		Check(canvas.VerticalOffset < 1 && scale.Text == zoomed && canvas.ScrollableHeight > 50, "next slide starts at the top with the same zoom");
 		Wheel(120, 400);
 		Check(sections.SelectedIndex == 0, "wheel up at the top turns back");
-		await Page(1, 4, "zoomed page 1 again");
-		Check(canvas.ScrollableHeight > 50 && canvas.VerticalOffset >= canvas.ScrollableHeight - 1, "previous page lands at the bottom");
+		await Page(1, 5, "zoomed slide 1 again");
+		Check(canvas.ScrollableHeight > 50 && canvas.VerticalOffset >= canvas.ScrollableHeight - 1, "previous slide lands at the bottom");
 		Snapshot("wheel-previous-bottom");
-		Check(Press(Key.Down) && sections.SelectedIndex == 1, "down key at the bottom turns the page");
-		await Page(2, 4, "key page 2");
+		Check(Press(Key.Down) && sections.SelectedIndex == 1, "down key at the bottom turns the slide");
+		await Page(2, 5, "key slide 2");
 		Check(canvas.VerticalOffset < 1, "down key lands at the top");
-		Check(Press(Key.Down), "down key inside the page");
+		Check(Press(Key.Down), "down key inside the slide");
 		window.UpdateLayout();
-		Check(sections.SelectedIndex == 1 && canvas.VerticalOffset > 1, "down key scrolls inside the page");
+		Check(sections.SelectedIndex == 1 && canvas.VerticalOffset > 1, "down key scrolls inside the slide");
 		canvas.ScrollToTop();
 		window.UpdateLayout();
 		Check(Press(Key.Up) && sections.SelectedIndex == 0, "up key at the top turns back");
-		await Page(1, 4, "key page 1");
+		await Page(1, 5, "key slide 1");
 		Check(canvas.VerticalOffset >= canvas.ScrollableHeight - 1, "up key lands at the bottom");
 		Check(Press(Key.PageDown) && sections.SelectedIndex == 1, "page down still turns");
-		await Page(2, 4, "page down");
+		await Page(2, 5, "page down");
 		Check(canvas.VerticalOffset < 1 && scale.Text == zoomed, "page down keeps zoom and starts at the top");
-
-		// 幻灯片同样上下滚动和翻页。
-		await Open([new FileInfo(Local("three.pptx"))]);
-		canvas = Get<ScrollViewer>("CanvasArea");
-		sections = Get<ListBox>("Sections");
-		pageLabel = Get<TextBlock>("PageLabel");
-		scale = Get<TextBlock>("Scale");
-		await Page(1, 3, "slides first");
-		fit = scale.Text;
-		Wheel(-120, 1000);
-		await Page(2, 3, "wheel next slide");
-		for (int i = 0; i < 25; i++)
-		{
-			Wheel(-60, 10);
-		}
-		Check(sections.SelectedIndex == 1, "slide inertia within the interval stays on one slide");
+		Check(Press(Key.End), "slides end");
+		await Page(5, 5, "end goes to the last slide");
+		Get<Button>("Fit").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 		Wheel(-120, 400);
-		await Page(3, 3, "wheel last slide");
-		Wheel(-120, 400);
-		Check(sections.SelectedIndex == 2 && scale.Text == fit, "no turn after the last slide");
+		Check(sections.SelectedIndex == 4 && scale.Text == fit, "no turn after the last slide");
 		Wheel(120, 400);
-		await Page(2, 3, "wheel previous slide");
+		await Page(4, 5, "wheel previous slide");
 		Snapshot("wheel-slides");
 
 		// 单张图片沿用滚轮缩放和拖动平移。

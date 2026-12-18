@@ -330,9 +330,22 @@ internal static class PreviewDecoder
 		};
 		var data = await image.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied, target,
 				ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
+		float[]? sizes = null;
+		if (request.Layout)
+		{
+			int start = request.Page / PreviewProtocol.LayoutSpan * PreviewProtocol.LayoutSpan;
+			int count = (int)Math.Min(PreviewProtocol.LayoutSpan, pdf.PageCount - start);
+			sizes = new float[count * 2];
+			for (int i = 0; i < count; i++)
+			{
+				using var each = pdf.GetPage((uint)(start + i));
+				sizes[2 * i] = (float)each.Size.Width;
+				sizes[2 * i + 1] = (float)each.Size.Height;
+			}
+		}
 		return new PreviewResult(PreviewKind.Pdf)
 		{
-			Pages = checked((int)pdf.PageCount), Width = (int)target.ScaledWidth, Height = (int)target.ScaledHeight, Pixels = data.DetachPixelData(),
+			Pages = checked((int)pdf.PageCount), Width = (int)target.ScaledWidth, Height = (int)target.ScaledHeight, Pixels = data.DetachPixelData(), PageSizes = sizes,
 		};
 	}
 }

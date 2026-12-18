@@ -13,7 +13,10 @@ internal enum PreviewStatus
 	Complete, Partial, Unsupported, Unavailable, NotLocal, TooLarge, Invalid, UnknownEncoding, Timeout, WorkerFailed, Protected,
 }
 
-internal sealed record PreviewRequest(long Id, string Path, bool ShowHidden, int Edge, int Page = 0);
+/// <summary>
+/// Layout 为真时，PDF 结果另附 Page 所在分段（每段 PreviewProtocol.LayoutSpan 页）各页的尺寸，供连续阅读排版。
+/// </summary>
+internal sealed record PreviewRequest(long Id, string Path, bool ShowHidden, int Edge, int Page = 0, bool Layout = false);
 internal sealed record PreviewPicture(int Line, int Y, int Width, int Height);
 internal sealed record PreviewEntry(string Name, bool Folder, long? Size);
 internal sealed record PreviewResult(PreviewKind Kind, PreviewStatus Status = PreviewStatus.Complete, string? Text = null, string? Encoding = null)
@@ -29,6 +32,8 @@ internal sealed record PreviewResult(PreviewKind Kind, PreviewStatus Status = Pr
 	public PreviewEntry[]? Entries { get; init; }
 	public long Length { get; init; }
 	public long ModifiedUtc { get; init; }
+	// 分段内各页的宽、高交替排列，单位 DIP，已计入页面旋转。
+	public float[]? PageSizes { get; init; }
 
 	[JsonIgnore]
 	public byte[]? Pixels { get; set; }
@@ -46,6 +51,11 @@ internal sealed record PreviewResult(PreviewKind Kind, PreviewStatus Status = Pr
 		}
 		if (Kind is PreviewKind.Pdf or PreviewKind.Slides or PreviewKind.Spreadsheet &&
 				(Pages is < 1 or > 100000 || Kind == PreviewKind.Spreadsheet && SheetNames?.Length != Pages))
+		{
+			throw new InvalidDataException();
+		}
+		if (PageSizes is { } sizes && (Kind != PreviewKind.Pdf || sizes.Length is 0 or > 2 * PreviewProtocol.LayoutSpan || sizes.Length % 2 != 0 ||
+				sizes.Any(s => !float.IsFinite(s) || s is <= 0 or > 1_000_000)))
 		{
 			throw new InvalidDataException();
 		}
@@ -73,6 +83,8 @@ internal static class PreviewProtocol
 	public const int MaxEdge = 2048;
 	public const int MaxText = 32000;
 	public const int MaxRows = 200;
+	// PDF 连续阅读和页面目录按这么多页分段，极长文档不会一次排版或分配全部页面。
+	public const int LayoutSpan = 1000;
 
 	// 仅用扩展名预估窗口布局和选择解码器。文件内容仍由工作进程核验。
 	public static PreviewKind KindForExtension(string ext) => ext switch

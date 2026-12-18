@@ -167,8 +167,8 @@ internal partial class FilePreviewWindow
 			_version = result.ModifiedUtc;
 			_tiles = new CancellationTokenSource();
 			// 极长文档的目录分段创建，避免按文件声明的总页数分配图片。
-			_sideStart = _page / 1000 * 1000;
-			var items = Enumerable.Range(_sideStart, Math.Min(_pages - _sideStart, 1000))
+			_sideStart = _page / PreviewProtocol.LayoutSpan * PreviewProtocol.LayoutSpan;
+			var items = Enumerable.Range(_sideStart, Math.Min(_pages - _sideStart, PreviewProtocol.LayoutSpan))
 					.Select(i => new Section((i + 1).ToString(), slides ? 69 : 144)).ToArray();
 			SetSections(slides ? L.FilePreviewDeck : L.FilePreviewPages, items, _page - _sideStart);
 		}
@@ -186,6 +186,12 @@ internal partial class FilePreviewWindow
 
 	void RequestTiles()
 	{
+		// 主视图里缺像素的 PDF 页面优先，补齐后再生成目录缩略图。
+		if (_continuous && (_fetchingSheet || NextSheet() != null))
+		{
+			RequestSheets();
+			return;
+		}
 		if (_tiles == null || _fetchingTile || _renderingPage || _closed || Sidebar.Visibility != Visibility.Visible)
 		{
 			return;
