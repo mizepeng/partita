@@ -1,12 +1,16 @@
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Documents;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using MyDesktop.Core;
+using DocumentSection = System.Windows.Documents.Section;
+using DocumentTable = System.Windows.Documents.Table;
 
 namespace MyDesktop.Views;
 
@@ -16,6 +20,11 @@ internal partial class FilePreviewWindow
 	PreviewResult? _reading;
 	BitmapSource? _pictures;
 	bool _rawMode;
+	// 正文按 Markdown 或 Word 排版显示，目录跟随标题。
+	bool _article;
+	// 纯文本和代码的行高，行号列按同一行高对齐。
+	double _lineHeight = 24;
+	double _articleSize = 16;
 
 	static string Glyph(PreviewKind kind) => kind switch
 	{
@@ -51,12 +60,10 @@ internal partial class FilePreviewWindow
 		bool data = ext is ".csv" or ".tsv";
 		bool sheet = result.Kind == PreviewKind.Spreadsheet;
 		bool document = result.Kind == PreviewKind.Document;
-		Notice.Visibility = Article.Visibility = Body.Visibility = Reader.Visibility = Table.Visibility = Visibility.Collapsed;
+		Notice.Visibility = Body.Visibility = Reader.Visibility = Table.Visibility = Visibility.Collapsed;
 		LineNumbers.Text = "";
 		LineNumbers.Visibility = Visibility.Collapsed;
-		Body.Text = "";
-		Article.Children.Clear();
-		_anchors.Clear();
+		ClearBody();
 		Table.ItemsSource = null;
 		Table.Columns.Clear();
 		if (string.IsNullOrWhiteSpace(text) && !sheet && _pictures == null)
@@ -91,36 +98,127 @@ internal partial class FilePreviewWindow
 			ShowGrid(text, sheet || ext == ".tsv" ? '\t' : ',', sheet);
 			return;
 		}
-		Reader.Visibility = Visibility.Visible;
+		Reader.Visibility = Body.Visibility = Visibility.Visible;
 		Reader.ScrollToHome();
 		if (!_rawMode && (markdown || document))
 		{
-			Article.Visibility = Visibility.Visible;
+			_article = true;
 			Reader.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
-			TextElement.SetFontSize(Article, Body.FontSize + 1);
+			Body.MaxWidth = 870;
+			Body.MinWidth = 0;
+			_articleSize = Body.FontSize + 1;
 			ShowArticle(text);
 			return;
 		}
 		bool code = ext is not ("" or ".txt" or ".text" or ".srt" or ".vtt");
-		Body.Visibility = Visibility.Visible;
-		Body.FontFamily = code ? CodeFamily : FontFamily;
-		Body.TextWrapping = code ? TextWrapping.NoWrap : TextWrapping.Wrap;
+		text = text.TrimEnd('\r', '\n');
+		Body.MaxWidth = double.PositiveInfinity;
 		Reader.HorizontalScrollBarVisibility = code ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
 		if (code)
 		{
 			LineNumbers.Visibility = Visibility.Visible;
 			LineNumbers.FontFamily = CodeFamily;
-			LineNumbers.Text = string.Join('\n', Enumerable.Range(1, text.TrimEnd('\n').Count(c => c == '\n') + 1));
+			LineNumbers.Text = string.Join('\n', Enumerable.Range(1, text.Count(c => c == '\n') + 1));
 		}
+		var paragraph = new Paragraph { Margin = new Thickness(0) };
 		if (ext is ".cs" or ".c" or ".cpp" or ".h" or ".java" or ".py" or ".js" or ".jsx" or ".tsx" or ".ts" or ".go" or ".rs"
 				or ".json" or ".ps1" or ".sh" or ".rb" or ".php" or ".yaml" or ".yml" or ".toml")
 		{
-			ShowCode(text, ext is ".py" or ".ps1" or ".sh" or ".rb" or ".yaml" or ".yml" or ".toml");
+			AddCode(paragraph.Inlines, text, ext is ".py" or ".ps1" or ".sh" or ".rb" or ".yaml" or ".yml" or ".toml");
 		}
 		else
 		{
-			Body.Text = text;
+			AddLines(paragraph.Inlines, text);
 		}
+		var plain = NewDocument(paragraph);
+		plain.FontFamily = code ? CodeFamily : FontFamily;
+		plain.LineHeight = _lineHeight;
+		plain.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+		// 正文控件在横向不限宽时不会按页宽报出所需宽度，要显式撑开，阅读区才会出现横向滚动条。
+		Body.MinWidth = code ? plain.PageWidth = WidestLine(text) : 0;
+		ShowDocument(plain);
+	}
+
+	/// <summary>
+	/// 阅读视图都放在只读 RichTextBox 里，文字可以拖选、全选和复制。
+	/// 页边距归零，行距、字号和段距由各视图自己设定。
+	/// </summary>
+	static FlowDocument NewDocument(params Block[] blocks)
+	{
+		var document = new FlowDocument { TextAlignment = TextAlignment.Left };
+		document.Blocks.AddRange(blocks);
+		return document;
+	}
+
+	// RichTextBox 会把文档页边距固定成左右各 5，改不掉。控件本身左右各缩进 5 抵消，正文和原来一样贴齐左边。
+	void ShowDocument(FlowDocument document) => Body.Document = document;
+
+	void ClearBody()
+	{
+		_article = false;
+		_anchors.Clear();
+		ShowDocument(NewDocument());
+	}
+
+	// 代码不折行，按最长的一行定页宽。制表符按八个空格估算，宁宽勿窄：折了行，左边的行号就对不上了。
+	double WidestLine(string text)
+	{
+		var typeface = new Typeface(CodeFamily, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+		double dip = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+		double widest = 0;
+		// 一个字符最宽按一个字号估算，比当前最宽还短的行不用再量。
+		foreach (string line in text.Split('\n').Select(line => line.TrimEnd('\r').Replace("\t", "        ")).OrderByDescending(line => line.Length))
+		{
+			if (line.Length * Body.FontSize <= widest)
+			{
+				break;
+			}
+			var shape = new FormattedText(line, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, typeface, Body.FontSize, Brushes.Black, dip);
+			widest = Math.Max(widest, shape.WidthIncludingTrailingWhitespace);
+		}
+		return Math.Ceiling(widest + Body.FontSize);
+	}
+
+	// 换行拆成 LineBreak，复制出来是 Windows 换行，排版也不依赖 Run 里换行符的处理。
+	static void AddLines(InlineCollection inlines, string text)
+	{
+		int start = 0;
+		while (true)
+		{
+			int end = text.IndexOf('\n', start);
+			string line = (end < 0 ? text[start..] : text[start..end]).TrimEnd('\r');
+			if (line.Length > 0)
+			{
+				inlines.Add(new Run(line));
+			}
+			if (end < 0)
+			{
+				return;
+			}
+			inlines.Add(new LineBreak());
+			start = end + 1;
+		}
+	}
+
+	// 右键菜单只放复制和全选，文字走字符串表。菜单在单独的弹出层里，打开前按当前主题和语言刷新。
+	void SetUpTextMenu()
+	{
+		var copy = new MenuItem { Header = L.FilePreviewCopy, Command = ApplicationCommands.Copy, CommandTarget = Body };
+		var all = new MenuItem { Header = L.SelectAll, Command = ApplicationCommands.SelectAll, CommandTarget = Body };
+		var menu = new ContextMenu();
+		menu.Items.Add(copy);
+		menu.Items.Add(all);
+		Body.ContextMenu = menu;
+		Body.ContextMenuOpening += (_, _) =>
+		{
+			copy.Header = L.FilePreviewCopy;
+			all.Header = L.SelectAll;
+			menu.Background = (Brush)Resources["Stage"];
+			menu.Foreground = (Brush)Resources["BodyInk"];
+			menu.BorderBrush = (Brush)Resources["Stroke"];
+			menu.FontFamily = FontFamily;
+			menu.FontSize = FontSize;
+		};
 	}
 
 	static readonly HashSet<string> Keywords = new(("as async await break case catch class const continue def do else enum export false False finally fn "
@@ -132,7 +230,7 @@ internal partial class FilePreviewWindow
 	static readonly Regex SlashCode = new(@"//[^\n]*" + Tokens, RegexOptions.NonBacktracking);
 	static readonly Regex HashCode = new(@"#[^\n]*" + Tokens, RegexOptions.NonBacktracking);
 
-	void ShowCode(string text, bool hash)
+	static void AddCode(InlineCollection inlines, string text, bool hash)
 	{
 		int start = 0;
 		int count = 0;
@@ -152,18 +250,19 @@ internal partial class FilePreviewWindow
 			}
 			if (token.Index > start)
 			{
-				Body.Inlines.Add(text[start..token.Index]);
+				AddLines(inlines, text[start..token.Index]);
 			}
-			var span = new Run(token.Value);
+			// 行尾注释可能带着回车，回车留给后面的换行处理。
+			var span = new Run(token.Value.TrimEnd('\r'));
 			span.SetResourceReference(TextElement.ForegroundProperty, color);
-			Body.Inlines.Add(span);
+			inlines.Add(span);
 			start = token.Index + token.Length;
 			if (++count == 600)
 			{
 				break;
 			}
 		}
-		Body.Inlines.Add(text[start..]);
+		AddLines(inlines, text[start..]);
 	}
 
 	// 逐字符读取带双引号的 CSV，保留转义引号和单元格内部的换行。表格只接受纯文字，不执行公式。
@@ -251,17 +350,13 @@ internal partial class FilePreviewWindow
 
 	int _inlineCount;
 
-	TextBlock Paragraph(string text, bool markup = true)
+	Paragraph Prose(string text, bool markup = true)
 	{
-		var block = new TextBlock
-		{
-			TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 8),
-			LineHeight = Math.Ceiling(TextElement.GetFontSize(Article) * 1.72),
-		};
-		block.SetResourceReference(TextBlock.ForegroundProperty, "BodyInk");
+		// 段距放在内边距里：FlowDocument 相邻段落的外边距会合并，原来各段的上下间距是相加的。
+		var block = new Paragraph { Margin = new Thickness(0), Padding = new Thickness(0, 2, 0, 8), LineHeight = Math.Ceiling(_articleSize * 1.72) };
 		if (!markup)
 		{
-			block.Text = text;
+			AddLines(block.Inlines, text);
 			return block;
 		}
 		int last = 0;
@@ -300,20 +395,23 @@ internal partial class FilePreviewWindow
 	{
 		_inlineCount = 0;
 		var sections = new List<Section>();
+		var article = NewDocument();
+		article.FontSize = _articleSize;
+		var blocks = article.Blocks;
 		string[] lines = text.Split('\n');
 		var code = new StringBuilder();
 		string? fence = null;
-		bool table = false;
-		int blocks = 0;
+		DocumentTable? table = null;
+		int count = 0;
 		for (int i = 0; i < lines.Length; i++)
 		{
 			if (_pictures != null && _reading?.Illustrations?.FirstOrDefault(pic => pic.Line == i) is { } picture)
 			{
 				var source = new CroppedBitmap(_pictures, new Int32Rect(0, picture.Y, picture.Width, picture.Height));
 				source.Freeze();
-				var image = new Image { Source = source, MaxWidth = picture.Width, MaxHeight = picture.Height, Stretch = Stretch.Uniform, Margin = new Thickness(0, 8, 0, 16) };
+				var image = new Image { Source = source, MaxWidth = picture.Width, MaxHeight = picture.Height, Stretch = Stretch.Uniform };
 				RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
-				Article.Children.Add(image);
+				blocks.Add(new BlockUIContainer(image) { Margin = new Thickness(0, 8, 0, 16) });
 				continue;
 			}
 			string line = lines[i].Trim();
@@ -327,13 +425,12 @@ internal partial class FilePreviewWindow
 						continue;
 					}
 				}
-				var mono = Paragraph(code.ToString().TrimEnd(), false);
+				var mono = Prose(code.ToString().TrimEnd(), false);
 				mono.FontFamily = CodeFamily;
-				mono.Margin = new Thickness(14, 10, 14, 10);
-				Article.Children.Add(new Border
+				mono.Padding = new Thickness(0);
+				blocks.Add(new DocumentSection(mono)
 				{
-					Background = (Brush)Resources["SideFill"], CornerRadius = (CornerRadius)Resources["ButtonRadius"],
-					Child = mono, Margin = new Thickness(0, 5, 0, 15),
+					Background = (Brush)Resources["SideFill"], Padding = new Thickness(14, 10, 14, 10), Margin = new Thickness(0, 5, 0, 15),
 				});
 				fence = null;
 				code.Clear();
@@ -341,14 +438,10 @@ internal partial class FilePreviewWindow
 			}
 			if (line.Length == 0)
 			{
-				if (table && Article.Children.Count > 0 && Article.Children[^1] is Border row)
-				{
-					row.Margin = new Thickness(0, 0, 0, 12);
-				}
-				table = false;
+				table = null;
 				continue;
 			}
-			if (++blocks > 550)
+			if (++count > 550)
 			{
 				Status.Text = Join(Status.Text, L.FilePreviewMessage(PreviewStatus.Partial));
 				break;
@@ -370,25 +463,26 @@ internal partial class FilePreviewWindow
 			var heading = Heading.Match(line);
 			if (heading.Success)
 			{
+				table = null;
 				int depth = heading.Groups[1].Length;
-				string caption = heading.Groups[2].Value;
-				var h = Paragraph(caption);
+				var h = Prose(heading.Groups[2].Value);
 				h.FontWeight = FontWeights.SemiBold;
-				h.FontSize = TextElement.GetFontSize(Article) * (depth == 1 ? 1.65 : depth == 2 ? 1.32 : 1.12);
+				h.FontSize = _articleSize * (depth == 1 ? 1.65 : depth == 2 ? 1.32 : 1.12);
 				h.LineHeight = Math.Ceiling(h.FontSize * 1.42);
-				h.Margin = new Thickness(0, sections.Count == 0 ? 0 : 16, 0, 10);
+				h.Padding = new Thickness(0, sections.Count == 0 ? 0 : 16, 0, 10);
+				blocks.Add(h);
 				_anchors.Add(h);
-				sections.Add(new Section(h.Text, indent: (depth - 1) * 10));
-				Article.Children.Add(h);
+				sections.Add(new Section(new TextRange(h.ContentStart, h.ContentEnd).Text, indent: (depth - 1) * 10));
 			}
 			else if (line.StartsWith('>'))
 			{
-				var quote = Paragraph(line.TrimStart('>', ' '));
-				quote.Margin = new Thickness(14, 6, 4, 6);
-				Article.Children.Add(new Border
+				table = null;
+				var quote = Prose(line.TrimStart('>', ' '));
+				quote.Padding = new Thickness(0);
+				blocks.Add(new DocumentSection(quote)
 				{
 					BorderThickness = new Thickness(3, 0, 0, 0), BorderBrush = (Brush)Resources["Accent"],
-					Margin = new Thickness(0, 4, 0, 12), Child = quote,
+					Padding = new Thickness(14, 6, 4, 6), Margin = new Thickness(0, 4, 0, 12),
 				});
 			}
 			else if (line.StartsWith('|') && line.EndsWith('|') && line.Length > 2)
@@ -398,30 +492,41 @@ internal partial class FilePreviewWindow
 					continue;
 				}
 				var cells = line[1..^1].Split('|').Take(12).ToArray();
-				var grid = new System.Windows.Controls.Primitives.UniformGrid { Rows = 1, Columns = cells.Length };
+				bool head = table == null;
+				if (table == null)
+				{
+					table = new DocumentTable { CellSpacing = 0, Margin = new Thickness(0, 0, 0, 12) };
+					for (int column = 0; column < cells.Length; column++)
+					{
+						table.Columns.Add(new TableColumn { Width = new GridLength(1, GridUnitType.Star) });
+					}
+					table.RowGroups.Add(new TableRowGroup());
+					blocks.Add(table);
+				}
+				var row = new TableRow { Background = (Brush)Resources[head ? "Group" : "Stage"] };
 				foreach (string cell in cells)
 				{
-					var value = Paragraph(cell.Trim());
-					value.Margin = new Thickness(10, 5, 10, 5);
-					if (!table)
+					var value = Prose(cell.Trim());
+					value.Padding = new Thickness(0);
+					if (head)
 					{
 						value.FontWeight = FontWeights.SemiBold;
 					}
-					grid.Children.Add(value);
+					row.Cells.Add(new TableCell(value)
+					{
+						Padding = new Thickness(10, 5, 10, 5), BorderBrush = (Brush)Resources["Stroke"], BorderThickness = new Thickness(0, 0, 0, 1),
+					});
 				}
-				Article.Children.Add(new Border
-				{
-					Background = (Brush)Resources[table ? "Stage" : "Group"], BorderBrush = (Brush)Resources["Stroke"],
-					BorderThickness = new Thickness(0, 0, 0, 1), Child = grid,
-				});
-				table = true;
+				table.RowGroups[0].Rows.Add(row);
 			}
 			else if (line is "---" or "***" or "___")
 			{
-				Article.Children.Add(new Border { Height = 1, Background = (Brush)Resources["Stroke"], Margin = new Thickness(0, 10, 0, 12) });
+				table = null;
+				blocks.Add(new BlockUIContainer(new Border { Height = 1, Background = (Brush)Resources["Stroke"] }) { Margin = new Thickness(0, 10, 0, 12) });
 			}
 			else
 			{
+				table = null;
 				var list = ListLine.Match(line);
 				if (list.Success)
 				{
@@ -433,14 +538,16 @@ internal partial class FilePreviewWindow
 						_ => (char.IsDigit(line[0]) ? list.Value : "•   ") + detail,
 					};
 				}
-				var paragraph = Paragraph(line);
+				var paragraph = Prose(line);
 				if (list.Success)
 				{
-					paragraph.Margin = new Thickness(12, 0, 0, 3);
+					paragraph.Padding = new Thickness(12, 0, 0, 3);
 				}
-				Article.Children.Add(paragraph);
+				blocks.Add(paragraph);
 			}
 		}
+		ShowDocument(article);
 		SetSections(L.FilePreviewOverview, sections.ToArray(), 0);
 	}
+
 }

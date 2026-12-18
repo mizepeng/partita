@@ -81,14 +81,15 @@ internal partial class FilePreviewWindow
 		FileTitle.FontSize = Message.FontSize = FontSize + 3;
 		Status.FontSize = KeyTip.FontSize = Time.FontSize = FontSize - 1;
 		Body.FontSize = Math.Clamp(size + 2, 14, 38);
-		LineNumbers.LineHeight = Body.LineHeight = Math.Ceiling(Body.FontSize * 1.68);
+		LineNumbers.LineHeight = _lineHeight = Math.Ceiling(Body.FontSize * 1.68);
 		LineNumbers.FontSize = Body.FontSize;
 		Entries.FontSize = Math.Min(26, Body.FontSize);
 		Header.MinHeight = Math.Ceiling(Math.Max(72, FontSize * 3.8));
 		WindowChrome.GetWindowChrome(this).CaptionHeight = Header.MinHeight;
 		PositionBackdrop();
 		UpdateNoticeLayout();
-		if (_reading is { } reading && _item != null && Article.IsVisible)
+		// 正文的字号、行高和代码页宽在生成时算好，外观变了要重新生成。
+		if (_reading is { } reading && _item != null && Reader.Visibility == Visibility.Visible)
 		{
 			double position = Reader.VerticalOffset;
 			ShowReading(_item, reading);

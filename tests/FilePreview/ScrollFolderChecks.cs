@@ -6,6 +6,7 @@ using System.Security.Principal;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -19,6 +20,10 @@ namespace MyDesktop.Tests;
 internal static partial class PreviewTests
 {
 	// 只改测试线程自己的按键状态表，模拟按住修饰键，不向系统发送按键。
+	static string TextOf(RichTextBox box) => new TextRange(box.Document.ContentStart, box.Document.ContentEnd).Text;
+
+	static bool HasPicture(RichTextBox box) => box.Document.Blocks.OfType<BlockUIContainer>().Any(block => block.Child is Image);
+
 	static void HoldModifiers(ModifierKeys keys)
 	{
 		var state = new byte[256];
@@ -552,7 +557,7 @@ internal static partial class PreviewTests
 		await Until(() => title.Text == "01 子目录", "enter before switching items");
 		string counter = Get<TextBlock>("Counter").Text;
 		Check(Press(Key.Right), "switch to the next item");
-		await Until(() => Get<TextBlock>("Body").Text.Contains("neighbour"), "next item");
+		await Until(() => TextOf(Get<RichTextBox>("Body")).Contains("neighbour"), "next item");
 		Check(!back.IsVisible && Get<TextBlock>("Counter").Text != counter, "switching items clears the trail");
 		Check(Press(Key.Left), "switch back to the folder");
 		await Until(() => entries.IsVisible && title.Text == rootTitle, "folder again");
@@ -575,6 +580,53 @@ internal static partial class PreviewTests
 		DoubleClick("说明.txt");
 		await Until(() => !Application.Current.Windows.OfType<FilePreviewWindow>().Any(), "double-click closes the preview");
 		Check(opened == Path.Combine(tree, "01 子目录", "说明.txt"), "double-click opens a file in a subfolder");
+
+		// 阅读视图的文字可以选中：代码不折行、行号对齐，滚轮和窗口按键照常，Ctrl+A 全选，选区可以复制。不按 Ctrl+C，免得改动剪贴板。
+		string wide = "var wide = \"" + new string('x', 400) + "\"; // 不折行";
+		File.WriteAllText(Local("lines.cs"), string.Join("\n", Enumerable.Range(1, 60).Select(i => i == 30 ? wide : $"int line{i} = {i};")) + "\n");
+		await Open([new FileInfo(Local("lines.cs"))]);
+		var body = Get<RichTextBox>("Body");
+		var reader = Get<ScrollViewer>("Reader");
+		var numbers = Get<TextBlock>("LineNumbers");
+		await Until(() => body.IsVisible && TextOf(body).Contains("line60"), "code text");
+		window.UpdateLayout();
+		File.AppendAllText(report, $"code width extent={reader.ExtentWidth:0.#} viewport={reader.ViewportWidth:0.#} body={body.ActualWidth:0.#} page={body.Document.PageWidth:0.#} bar={reader.HorizontalScrollBarVisibility} body height={body.ActualHeight:0.#} numbers={numbers.ActualHeight:0.#}\n");
+		Check(body.IsReadOnly && reader.ScrollableWidth > 100, "code keeps long lines on one row");
+		var breaks = ((Paragraph)body.Document.Blocks.FirstBlock).Inlines.OfType<LineBreak>().ToArray();
+		double LineTop(TextPointer position) => body.TranslatePoint(position.GetCharacterRect(LogicalDirection.Forward).TopLeft, numbers).Y;
+		double first = LineTop(body.Document.Blocks.FirstBlock.ContentStart);
+		double fiftieth = LineTop(breaks[48].ElementEnd);
+		File.AppendAllText(report, $"code rows first={first:0.##} fiftieth={fiftieth:0.##} line={numbers.LineHeight} numbers={numbers.ActualHeight:0.##}\n");
+		Check(breaks.Length == 59 && first >= 0 && first < numbers.LineHeight && Math.Abs(fiftieth - first - 49 * numbers.LineHeight) < 1
+				&& Math.Abs(numbers.ActualHeight - 60 * numbers.LineHeight) < 1, "line numbers stay aligned with the code");
+		Snapshot("code-selectable");
+		var under = body.InputHitTest(new Point(60, 40));
+		var roll = new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, -120) { RoutedEvent = Mouse.MouseWheelEvent };
+		under?.RaiseEvent(roll);
+		window.UpdateLayout();
+		Check(under != null && reader.VerticalOffset > 1, "wheel over the text scrolls the reader");
+		Check(body.GetPositionFromPoint(new Point(60, 40), true) != null, "the mouse can place a selection in the text");
+		Check(Press(Key.A, ModifierKeys.Control) && body.Selection.Text.Contains("line1 ") && body.Selection.Text.Contains("line60"), "ctrl+A selects the whole text");
+		Check(ApplicationCommands.Copy.CanExecute(null, body), "the selection can be copied");
+		double scrolled = reader.VerticalOffset;
+		Check(Press(Key.Down), "down key with the text focused");
+		window.UpdateLayout();
+		Check(reader.VerticalOffset > scrolled, "plain keys still scroll the reader");
+		var menu = body.ContextMenu.Items.OfType<MenuItem>().ToArray();
+		Check(menu.Length == 2 && (string)menu[0].Header == L.FilePreviewCopy && menu[0].Command == ApplicationCommands.Copy
+				&& (string)menu[1].Header == L.SelectAll && menu[1].Command == ApplicationCommands.SelectAll, "text menu offers copy and select all");
+
+		File.WriteAllText(Local("select.md"), "# 第一节\n\n正文第一段。\n\n| 列一 | 列二 |\n| --- | --- |\n| 甲 | 乙 |\n\n```\ncode line\n```\n\n> 引用\n\n## 第二节\n\n结尾。\n");
+		await Open([new FileInfo(Local("select.md"))]);
+		body = Get<RichTextBox>("Body");
+		await Until(() => TextOf(body).Contains("结尾"), "markdown text");
+		window.UpdateLayout();
+		Check(Get<ListBox>("Sections").Items.Count == 2 && body.Document.Blocks.OfType<Table>().Count() == 1, "markdown builds headings and a table");
+		Check(Press(Key.A, ModifierKeys.Control) && new[] { "第一节", "正文第一段", "列二", "乙", "code line", "引用", "第二节", "结尾" }.All(body.Selection.Text.Contains),
+				"markdown selection spans every block");
+		Snapshot("markdown-selected");
+		var heading = body.Document.Blocks.FirstBlock.ContentStart.GetCharacterRect(LogicalDirection.Forward);
+		Check(Math.Abs(body.TranslatePoint(heading.TopLeft, Get<Grid>("TextSurface")).X) < 0.5, "text starts flush with the reading column");
 		File.AppendAllText(report, "wheel paging and folder navigation OK\n");
 		controller.Close();
 		owner.Close();

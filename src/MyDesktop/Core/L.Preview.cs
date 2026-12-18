@@ -12,6 +12,7 @@ internal static partial class L
 	public static string FilePreviewByName => T("名称", "Name");
 	public static string FilePreviewBySize => T("大小", "Size");
 	public static string FilePreviewGrid => T("表格", "Table");
+	public static string FilePreviewCopy => T("复制", "Copy");
 	public static string FilePreviewSlide(int page, int total) => T($"第 {page} / {total} 张", $"Slide {page} / {total}");
 	public static string FilePreviewSheet(int page, int total) => T($"表 {page} / {total}", $"Sheet {page} / {total}");
 	public static string FilePreviewTableSize(int rows, int columns) => T($"{rows} 行 × {columns} 列", $"{rows} rows × {columns} columns");

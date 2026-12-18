@@ -636,13 +636,13 @@ internal static partial class PreviewTests
 		Check(key.Handled && manager.Preview.IsFrom(fence), "zone key");
 		var preview = Application.Current.Windows.OfType<FilePreviewWindow>().Single();
 		var watch = Stopwatch.StartNew();
-		var body = (TextBlock)preview.FindName("Body");
-		while (body.Text.Length == 0 && watch.ElapsedMilliseconds < 3000)
+		var body = (RichTextBox)preview.FindName("Body");
+		while (TextOf(body).Length == 0 && watch.ElapsedMilliseconds < 3000)
 		{
 			await Task.Delay(30);
 		}
-		File.AppendAllText(report, $"zone {watch.ElapsedMilliseconds}ms {body.Text.Length}\n");
-		Check(body.Text.Contains("格律") && list.SelectedItem == test, "zone content");
+		File.AppendAllText(report, $"zone {watch.ElapsedMilliseconds}ms {TextOf(body).Length}\n");
+		Check(TextOf(body).Contains("格律") && list.SelectedItem == test, "zone content");
 		Check(preview.Backdrop == null && preview.Underlay == null, "zone overrides global material");
 		Check(SystemParameters.HighContrast || preview.Resources["Ink"] is SolidColorBrush ink && ink.Color.R < 90, "use zone appearance");
 		await CheckPreviewOrder(manager, fence, preview, report);
@@ -700,9 +700,9 @@ internal static partial class PreviewTests
 			window.RaiseEvent(args);
 			Check(args.Handled, $"key={key} active={window.IsActive} modified={Keyboard.Modifiers != ModifierKeys.None}");
 		}
-		await WaitFor(() => Find<TextBlock>("Body").Text.Length > 0, "text");
-		File.AppendAllText(report, $"active={window.IsActive} body={Find<TextBlock>("Body").Text.Length}\n");
-		Check(Find<TextBlock>("Body").Text.Contains("格律"), "display");
+		await WaitFor(() => TextOf(Find<RichTextBox>("Body")).Length > 0, "text");
+		File.AppendAllText(report, $"active={window.IsActive} body={TextOf(Find<RichTextBox>("Body")).Length}\n");
+		Check(TextOf(Find<RichTextBox>("Body")).Contains("格律"), "display");
 		var textRect = WindowRect(window);
 		KeyDown(Key.Right);
 		await WaitFor(() => Find<Image>("Picture").Source != null, "picture");
@@ -741,8 +741,8 @@ internal static partial class PreviewTests
 		}
 		KeyDown(Key.Left);
 		KeyDown(Key.Left);
-		await WaitFor(() => Find<TextBlock>("Body").Text.Length > 0, "final");
-		Check(Find<TextBlock>("Body").Text.Contains("格律") && Find<Image>("Picture").Source == null, "latest wins");
+		await WaitFor(() => TextOf(Find<RichTextBox>("Body")).Length > 0, "final");
+		Check(TextOf(Find<RichTextBox>("Body")).Contains("格律") && Find<Image>("Picture").Source == null, "latest wins");
 		Check(WindowRect(window).Width == textRect.Width && WindowRect(window).Height == textRect.Height, "latest item restores reading size");
 		ManualSize(window);
 		var manual = WindowRect(window);
@@ -758,7 +758,7 @@ internal static partial class PreviewTests
 		Check(WindowRect(window).Width == textRect.Width && WindowRect(window).Height == textRect.Height, "automatic sizing on reopen");
 		KeyDown(Key.Space);
 		await Task.Delay(300);
-		Check(!window.IsVisible && Find<TextBlock>("Body").Text == "", "space");
+		Check(!window.IsVisible && TextOf(Find<RichTextBox>("Body")) == "", "space");
 		foreach (var name in new[] { "silent.wav", "clip.mp4" })
 		{
 			var file = FenceItem.Create(new FileInfo(Local(name)));

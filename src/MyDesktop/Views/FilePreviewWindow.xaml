@@ -288,9 +288,12 @@
 									ScrollChanged="ReadingScrolled" VerticalScrollBarVisibility="Auto">
 								<Grid x:Name="TextSurface">
 									<Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-									<TextBlock x:Name="LineNumbers" Foreground="{DynamicResource CommentInk}" TextAlignment="Right" Margin="0,0,22,0" />
-									<TextBlock Grid.Column="1" x:Name="Body" Foreground="{DynamicResource BodyInk}" />
-									<StackPanel Grid.Column="1" x:Name="Article" Visibility="Collapsed" MaxWidth="860" />
+									<TextBlock x:Name="LineNumbers" Foreground="{DynamicResource CommentInk}" TextAlignment="Right" Margin="0,0,22,0"
+											LineStackingStrategy="BlockLineHeight" />
+									<RichTextBox Grid.Column="1" x:Name="Body" IsReadOnly="True" IsUndoEnabled="False" IsInactiveSelectionHighlightEnabled="True"
+											BorderThickness="0" Padding="0" Margin="-5,0,-5,0" Background="Transparent" Foreground="{DynamicResource BodyInk}"
+											SelectionBrush="{DynamicResource Accent}" FocusVisualStyle="{x:Null}" VerticalScrollBarVisibility="Disabled"
+											HorizontalScrollBarVisibility="Disabled" />
 								</Grid>
 							</ScrollViewer>
 							<ListBox x:Name="Entries" Visibility="Collapsed" BorderThickness="0" Background="Transparent"

@@ -56,6 +56,7 @@ internal partial class FilePreviewWindow : Window
 		_previewGlass = new GlassRenderer { PreviewDevices = manager?.Preview.Devices };
 		_showHidden = settings.ShowHiddenFiles;
 		InitializeComponent();
+		SetUpTextMenu();
 		ApplyAppearance();
 		LocationChanged += (_, _) => PositionBackdrop();
 		IsVisibleChanged += (_, _) => PositionBackdrop();
@@ -587,12 +588,12 @@ internal partial class FilePreviewWindow : Window
 		Table.ItemsSource = null;
 		Table.Columns.Clear();
 		Table.Visibility = Visibility.Collapsed;
-		Article.Children.Clear();
+		ClearBody();
 		LineNumbers.Text = "";
 		_reading = null;
 		_pictures = null;
 		Picture.Source = null;
-		Body.Text = Mark.Text = Details.Text = Message.Text = PageLabel.Text = "";
+		Mark.Text = Details.Text = Message.Text = PageLabel.Text = "";
 	}
 
 	void TurnPage(int step)
@@ -830,6 +831,21 @@ internal partial class FilePreviewWindow : Window
 		if ((e.Key == Key.System ? e.SystemKey : e.Key) == Key.Left && Keyboard.Modifiers == ModifierKeys.Alt)
 		{
 			e.Handled = LeaveFolder();
+			return;
+		}
+		// 正文没有焦点时，Ctrl+A、Ctrl+C 也作用于正文。
+		if (Keyboard.Modifiers == ModifierKeys.Control && e.Key is Key.A or Key.C && Body.IsVisible && !Body.IsKeyboardFocusWithin)
+		{
+			if (e.Key == Key.A)
+			{
+				Body.Focus();
+				Body.SelectAll();
+			}
+			else
+			{
+				Body.Copy();
+			}
+			e.Handled = true;
 			return;
 		}
 		if (Keyboard.Modifiers != ModifierKeys.None)
