@@ -56,7 +56,7 @@
 	- `FenceWindow`、`DesktopLayerWindow` 和 `DesktopMouseWatcher` 通过 `FenceManager` 进入 `PreviewController`。钩子查选区快照。内置预览不受外部工具两秒缓存过期影响，不注册全局空格。桌面速览、重命名、菜单和输入框优先。
 	- `PreviewSource` 按当前视图排列，排除虚拟对象，单选浏览来源列表，多选只浏览已选项。`FilePreviewWindow` 管理浮层、缩放、翻页与键盘。密码锁、隐私打码、隐藏来源或失焦时收起。只在主动收起且仍有前台时恢复原焦点。
 	- `Core/Preview` 通过同一可执行程序的 `--preview-worker` 模式解析文件，不启动桌面应用。按需启动并在会话结束时退出。命名管道传递受限的文本、清单和像素。媒体在普通权限主窗口内用 WPF 播放。系统归档工具只列目录。
-	- 预览窗口的 `Appearance`、`Navigation`、`Reading` 分别处理来源外观、目录与缩略图、阅读和表格。主图和缩略图复用解析进程，依次发送请求。Office 包内图片只在工作进程解码。压缩包清单由 `Entries` 按层级组织。普通文件夹可逐层进入子文件夹，返回时用缓存的上一层清单恢复选中和滚动位置。分页文档的滚轮翻页按滚轮停顿节流（`FilePreviewWindow.Wheel`）。
+	- 预览窗口的 `Appearance`、`Navigation`、`Reading` 分别处理来源外观、目录与缩略图、阅读和表格。主图和缩略图复用解析进程，依次发送请求。Office 包内图片只在工作进程解码。压缩包清单由 `Entries` 按层级组织。普通文件夹可逐层进入子文件夹，返回时用缓存的上一层清单恢复选中和滚动位置；其中的文件由 `PreviewSource.OpenFile` 交给资源管理器用默认程序打开。分页文档的滚轮翻页按滚轮停顿节流（`FilePreviewWindow.Wheel`）。
 	- `PreviewFollowsAppearance` 默认开启，关闭时读 `PreviewBackground`。空值是默认的纯色明暗外观，其他值使用所选材质。再次跟随仍保留独立选择。音视频共享当前预览窗口的音量和静音状态，不调系统音量。
 	- `FilePreviewWindow.Sizing` 复用解码器的扩展名分类预估窗口尺寸，解析完成后按真实类型和图片像素调整。使用当前屏幕的物理工作区和缩放率。翻页保留外框，手动拉伸后在本次预览内保留用户的尺寸。
 	- 预览前景置顶，原生背景紧贴前景，均不加入分区升降列表。`DesktopHost.PreviewFloor` 记录预览最下层的可见窗口。点击、悬停展开、整体置顶和图标动画都要排在它下面。隐藏、关闭或替换材质时撤销旧登记。

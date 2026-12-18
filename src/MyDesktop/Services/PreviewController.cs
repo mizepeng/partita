@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Threading;
@@ -34,6 +35,30 @@ internal sealed record PreviewSource(Window Owner, FenceItem[] Items, FenceItem[
 	}
 
 	public bool Valid(FenceItem item) => Owner.IsVisible && Eligible(item) && Contains(item);
+
+	/// <summary>
+	/// 打开文件夹视图里的文件，默认像资源管理器里双击一样用默认程序打开；测试替换成记录路径，不启动外部程序。
+	/// </summary>
+	public Action<string> OpenFile { get; init; } = OpenWithShell;
+
+	static void OpenWithShell(string path)
+	{
+		// 打开由资源管理器执行，把前台权限转让出去，被打开的程序才能到前台。
+		AllowSetForegroundWindow(ASFW_ANY);
+		try
+		{
+			ExplorerShell.Open(path, Path.GetDirectoryName(path)!);
+		}
+		catch (Exception ex) when (ex is Win32Exception { NativeErrorCode: 1223 } || ex.HResult == unchecked((int)0x800704C7))
+		{
+			// 用户在 UAC 等提示中取消（ERROR_CANCELLED）
+		}
+		catch (Exception ex)
+		{
+			Log.Warn($"预览中打开文件失败：{path}", ex);
+			MessageDialog.Show(L.OpenFailedTitle, L.OpenFailed(Path.GetFileName(path), ex.Message), L.Ok);
+		}
+	}
 }
 
 internal sealed class PreviewController(FenceManager? manager = null)
@@ -160,6 +185,7 @@ internal sealed class PreviewController(FenceManager? manager = null)
 			_window = window;
 			window.Navigate += Navigate;
 			window.OpenCurrent += OpenCurrent;
+			window.OpenEntry += OpenEntry;
 			window.Dismiss += Close;
 			window.Closed += PreviewClosed;
 			ShowItem();
@@ -211,6 +237,24 @@ internal sealed class PreviewController(FenceManager? manager = null)
 				source.Open(current);
 			}
 		}
+	}
+
+	/// <summary>
+	/// 文件夹视图里的文件：只接受当前预览的文件夹之下的路径，先关闭预览，再像资源管理器里双击一样用默认程序打开。
+	/// </summary>
+	void OpenEntry(string path)
+	{
+		if (_source is not { } source || source.Items[_index] is not { } current || !source.Valid(current))
+		{
+			return;
+		}
+		string root = Path.TrimEndingDirectorySeparator(current.FullPath) + Path.DirectorySeparatorChar;
+		if (!path.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+		{
+			return;
+		}
+		Close();
+		source.OpenFile(path);
 	}
 
 	void CheckPrivacy()
@@ -267,6 +311,7 @@ internal sealed class PreviewController(FenceManager? manager = null)
 			window.Closed -= PreviewClosed;
 			window.Navigate -= Navigate;
 			window.OpenCurrent -= OpenCurrent;
+			window.OpenEntry -= OpenEntry;
 			window.Dismiss -= Close;
 			bool hadFocus = GetForegroundWindow() == new WindowInteropHelper(window).Handle;
 			if (restore && hadFocus && source.Owner.IsVisible && _previous != IntPtr.Zero && IsWindow(_previous))

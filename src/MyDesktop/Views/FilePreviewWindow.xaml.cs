@@ -42,6 +42,11 @@ internal partial class FilePreviewWindow : Window
 
 	public event Action<int>? Navigate;
 	public event Action? OpenCurrent;
+
+	/// <summary>
+	/// 文件夹视图里双击或按 Enter 打开的文件，参数是完整路径。
+	/// </summary>
+	public event Action<string>? OpenEntry;
 	public event Action<bool>? Dismiss;
 
 	public FilePreviewWindow(AppSettings settings, Window owner, FenceManager? manager)

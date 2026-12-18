@@ -164,22 +164,27 @@ internal partial class FilePreviewWindow
 	void EntryDoubleClick(object sender, MouseButtonEventArgs e)
 	{
 		if (e.ChangedButton == MouseButton.Left && _kind == PreviewKind.Folder && e.OriginalSource is DependencyObject source
-				&& ItemsControl.ContainerFromElement(Entries, source) is ListBoxItem { Content: Listing { Folder: true } entry })
+				&& ItemsControl.ContainerFromElement(Entries, source) is ListBoxItem { Content: Listing entry })
 		{
 			e.Handled = true;
-			OpenFolder(entry);
+			ActivateEntry(entry);
 		}
 	}
 
+	// 文件夹视图里子文件夹进入、文件用默认程序打开；压缩包仍是展开、收起。
 	void ActivateEntry(Listing entry)
 	{
-		if (_kind == PreviewKind.Folder && entry.Folder)
+		if (_kind != PreviewKind.Folder)
+		{
+			ToggleEntry(entry);
+		}
+		else if (entry.Folder)
 		{
 			OpenFolder(entry);
 		}
 		else
 		{
-			ToggleEntry(entry);
+			OpenFile(entry);
 		}
 	}
 
@@ -197,15 +202,38 @@ internal partial class FilePreviewWindow
 
 	ScrollViewer? EntriesScroller() => ItemOps.FindDescendant<ScrollViewer>(Entries);
 
-	void OpenFolder(Listing entry)
+	// 名称来自工作进程枚举的单层目录。拒绝任何路径成分，只能落在最初预览的文件夹或它下面逐层进入的子文件夹里。
+	string? EntryPath(Listing entry)
 	{
 		string name = entry.Name;
-		// 名称来自工作进程枚举的单层目录。拒绝任何路径成分，只能从最初预览的文件夹逐层向下。
 		if (_item == null || _closed || name.Length == 0 || name is "." or ".." || name.AsSpan().IndexOfAny('\\', '/', ':') >= 0)
+		{
+			return null;
+		}
+		return Path.Join(_folder ?? _item.FullPath, name);
+	}
+
+	void OpenFolder(Listing entry)
+	{
+		if (EntryPath(entry) is { } path)
+		{
+			_ = EnterFolderAsync(path, entry);
+		}
+	}
+
+	// 交给预览控制器关闭预览后用默认程序打开。列出后已被删除的文件停在当前列表，只在标题下方说明。
+	void OpenFile(Listing entry)
+	{
+		if (EntryPath(entry) is not { } path || _valid?.Invoke(_item!) != true)
 		{
 			return;
 		}
-		_ = EnterFolderAsync(Path.Join(_folder ?? _item.FullPath, name), entry);
+		if (!File.Exists(path))
+		{
+			Status.Text = Join(L.FilePreviewCantOpen(entry.Name), L.FilePreviewMessage(PreviewStatus.Unavailable));
+			return;
+		}
+		OpenEntry?.Invoke(path);
 	}
 
 	async Task EnterFolderAsync(string path, Listing entry)
@@ -231,7 +259,7 @@ internal partial class FilePreviewWindow
 			if (result.Kind != PreviewKind.Folder)
 			{
 				// 没有权限、已删除或属于链接目标时停在当前列表，只在标题下方说明原因。
-				Status.Text = Join(L.FilePreviewFolderBlocked(entry.Name), L.FilePreviewMessage(result.Status));
+				Status.Text = Join(L.FilePreviewCantOpen(entry.Name), L.FilePreviewMessage(result.Status));
 				return;
 			}
 			double offset = EntriesScroller()?.VerticalOffset ?? 0;
@@ -252,7 +280,7 @@ internal partial class FilePreviewWindow
 			if (!token.IsCancellationRequested && !_closed)
 			{
 				Log.Warn($"预览子文件夹读取失败：{ex.GetType().Name}");
-				Status.Text = Join(L.FilePreviewFolderBlocked(entry.Name), L.FilePreviewMessage(PreviewStatus.Invalid));
+				Status.Text = Join(L.FilePreviewCantOpen(entry.Name), L.FilePreviewMessage(PreviewStatus.Invalid));
 			}
 		}
 	}

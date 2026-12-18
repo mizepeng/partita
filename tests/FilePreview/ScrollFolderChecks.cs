@@ -121,6 +121,8 @@ internal static partial class PreviewTests
 		var settings = new AppSettings { PreviewTool = PreviewProvider.BuiltIn };
 		var controller = new PreviewController();
 		FilePreviewWindow window = null!;
+		// 文件夹视图里打开的文件只记下路径，不启动外部程序。
+		string? opened = null;
 		T Get<T>(string name) => (T)window.FindName(name);
 		async Task Until(Func<bool> ready, string tag)
 		{
@@ -141,7 +143,7 @@ internal static partial class PreviewTests
 			controller.Close();
 			owner.Activate();
 			var list = items.Select(FenceItem.Create).ToArray();
-			var source = PreviewSource.Create(owner, list, [list[index]], list[index], _ => true, _ => { });
+			var source = PreviewSource.Create(owner, list, [list[index]], list[index], _ => true, _ => { })! with { OpenFile = path => opened = path };
 			Check(controller.Start(settings, source), "open " + items[index].Name);
 			window = Application.Current.Windows.OfType<FilePreviewWindow>().Single();
 			await Until(() => window.IsLoaded && Get<Button>("Launch").IsEnabled, "loaded " + items[index].Name);
@@ -345,9 +347,6 @@ internal static partial class PreviewTests
 		Check(entries.Items.Count == 7 && Names()[0] == "01 子目录" && !back.IsVisible, "folder root listing");
 		Check(status.Text.Contains(L.FilePreviewCount(7)), "folder root count");
 		Check(!Press(Key.Back) && title.Text == rootTitle, "backspace at the first folder does nothing");
-		DoubleClick("a.txt");
-		await Task.Delay(200);
-		Check(title.Text == rootTitle && !back.IsVisible && entries.Items.Count == 7, "double-click on a file keeps the listing");
 		DoubleClick("01 子目录");
 		await Until(() => title.Text == "01 子目录", "enter first level");
 		Check(back.IsVisible && Equals(back.ToolTip, L.FilePreviewBack(rootTitle)), "back button for first level");
@@ -398,7 +397,7 @@ internal static partial class PreviewTests
 		// 读取前被删除、拒绝列出的文件夹只提示原因，停在当前列表。
 		Directory.Delete(Path.Combine(tree, "04 将删除"));
 		DoubleClick("04 将删除");
-		await Until(() => status.Text.Contains(L.FilePreviewFolderBlocked("04 将删除")), "deleted folder notice");
+		await Until(() => status.Text.Contains(L.FilePreviewCantOpen("04 将删除")), "deleted folder notice");
 		Check(title.Text == rootTitle && !back.IsVisible && entries.IsVisible, "deleted folder keeps the listing");
 		var restricted = new DirectoryInfo(Path.Combine(tree, "05 受限"));
 		var security = restricted.GetAccessControl();
@@ -408,7 +407,7 @@ internal static partial class PreviewTests
 		try
 		{
 			DoubleClick("05 受限");
-			await Until(() => status.Text.Contains(L.FilePreviewFolderBlocked("05 受限")), "restricted folder notice");
+			await Until(() => status.Text.Contains(L.FilePreviewCantOpen("05 受限")), "restricted folder notice");
 			Check(title.Text == rootTitle && !back.IsVisible && entries.IsVisible, "restricted folder keeps the listing");
 			Snapshot("folder-restricted");
 		}
@@ -430,6 +429,24 @@ internal static partial class PreviewTests
 		Check(Press(Key.Left), "switch back to the folder");
 		await Until(() => entries.IsVisible && title.Text == rootTitle, "folder again");
 		Check(!back.IsVisible && entries.Items.Count == 5, "folder starts from the first level");
+
+		// 文件：列出后被删除的停在列表并提示原因，其余交给默认程序打开并收起预览。
+		File.Delete(Path.Combine(tree, "b.bin"));
+		DoubleClick("b.bin");
+		Check(opened == null && window.IsVisible && status.Text.Contains(L.FilePreviewCantOpen("b.bin")), "deleted file stays in the listing");
+		entries.SelectedItem = Row("a.txt");
+		Check(Press(Key.Enter), "enter key on a file");
+		await Until(() => !Application.Current.Windows.OfType<FilePreviewWindow>().Any(), "enter closes the preview");
+		Check(opened == Path.Combine(tree, "a.txt"), "enter opens the file");
+		opened = null;
+		await Open([new DirectoryInfo(tree)]);
+		entries = Get<ListBox>("Entries");
+		title = Get<TextBlock>("FileTitle");
+		DoubleClick("01 子目录");
+		await Until(() => title.Text == "01 子目录", "enter before opening a file");
+		DoubleClick("说明.txt");
+		await Until(() => !Application.Current.Windows.OfType<FilePreviewWindow>().Any(), "double-click closes the preview");
+		Check(opened == Path.Combine(tree, "01 子目录", "说明.txt"), "double-click opens a file in a subfolder");
 		File.AppendAllText(report, "wheel paging and folder navigation OK\n");
 		controller.Close();
 		owner.Close();
