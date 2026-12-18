@@ -107,18 +107,25 @@ internal static class BundledEverything
 	{
 		lock (Lifecycle)
 		{
-			if (executable != Executable || !File.Exists(Config) || FindWindowEx(0, 0, WindowClass, null) != 0)
+			if (executable != Executable || FindWindowEx(0, 0, WindowClass, null) != 0)
 			{
+				return false;
+			}
+			if (!File.Exists(Config))
+			{
+				Log.Warn("内置搜索组件没有配置文件，未启动");
 				return false;
 			}
 			using var identity = WindowsIdentity.GetCurrent();
 			if (new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
 			{
+				Log.Warn("格律以管理员身份运行，未启动内置搜索组件");
 				return false;
 			}
 			using var guard = File.OpenRead(Executable);
 			if (!Available())
 			{
+				Log.Warn("内置搜索组件校验失败，未启动");
 				return false;
 			}
 			token.ThrowIfCancellationRequested();

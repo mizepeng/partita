@@ -26,13 +26,54 @@ internal sealed record SearchEndpoint(int Pid, long Started, nint Window)
 	}
 }
 
-internal sealed record ToolState(string Status, SearchEndpoint? Endpoint = null, string? Executable = null, SearchEndpoint? Control = null);
+/// <summary>
+/// 检测结果的内部原因，只用于诊断日志，不对应界面文字。
+/// </summary>
+internal enum ToolIssue
+{
+	None,
+	NotRunning,
+	ComponentMissing,
+	DetectFailed,
+	OtherSession,
+	ProcessAccess,
+	OtherUser,
+	PathMismatch,
+	ComponentInvalid,
+	EndpointChanged,
+	NoResponse,
+	Version,
+	Loading,
+	LaunchFailed,
+}
+
+internal sealed record ToolState(string Status, SearchEndpoint? Endpoint = null, string? Executable = null, SearchEndpoint? Control = null,
+		ToolIssue Issue = ToolIssue.None);
 
 internal static class FileSearch
 {
 	public const int Limit = 32;
 	public const int Budget = 500;
 	public const int MaxBytes = 1024 * 1024;
+
+	// 日志只写状态类别，不写搜索词、路径或窗口标题。
+	public static string Describe(ToolIssue issue) => issue switch
+	{
+		ToolIssue.None => "已就绪",
+		ToolIssue.NotRunning => "组件未运行",
+		ToolIssue.ComponentMissing => "组件缺失或校验失败",
+		ToolIssue.DetectFailed => "检测出错",
+		ToolIssue.OtherSession => "受限：组件在其他登录会话",
+		ToolIssue.ProcessAccess => "受限：无法查询组件进程",
+		ToolIssue.OtherUser => "受限：组件属于其他用户",
+		ToolIssue.PathMismatch => "受限：组件路径不符",
+		ToolIssue.ComponentInvalid => "受限：组件文件校验失败",
+		ToolIssue.EndpointChanged => "受限：组件进程已变化",
+		ToolIssue.NoResponse => "未就绪：组件无响应",
+		ToolIssue.Version => "未就绪：组件版本不符",
+		ToolIssue.Loading => "未就绪：索引数据库未加载",
+		ToolIssue.LaunchFailed => "启动组件失败",
+	};
 
 	public static bool CanQuery(string query) => query.Length is >= 2 and <= 255
 			&& query.EnumerateRunes().Count(r => !System.Text.Rune.IsWhiteSpace(r)) >= 2
@@ -47,11 +88,15 @@ internal static class FileSearch
 			nint window = FindWindowEx(0, 0, BundledEverything.WindowClass, null);
 			if (window == 0)
 			{
-				if (!checkInstall || !BundledEverything.Available())
+				if (!checkInstall)
 				{
-					return new(L.SearchComponentMissing);
+					return new(L.SearchComponentMissing, Issue: ToolIssue.NotRunning);
 				}
-				return new(L.SearchReadyToStart, Executable: BundledEverything.Executable);
+				if (!BundledEverything.Available())
+				{
+					return new(L.SearchComponentMissing, Issue: ToolIssue.ComponentMissing);
+				}
+				return new(L.SearchReadyToStart, Executable: BundledEverything.Executable, Issue: ToolIssue.NotRunning);
 			}
 			GetWindowThreadProcessId(window, out uint owner);
 			using var process = Process.GetProcessById(checked((int)owner));
@@ -59,7 +104,7 @@ internal static class FileSearch
 		}
 		catch (Exception) when (!token.IsCancellationRequested)
 		{
-			return new(L.SearchRestricted);
+			return new(L.SearchRestricted, Issue: ToolIssue.DetectFailed);
 		}
 	}
 
@@ -68,12 +113,12 @@ internal static class FileSearch
 		using var current = Process.GetCurrentProcess();
 		if (process.SessionId != current.SessionId)
 		{
-			return new(L.SearchRestricted);
+			return new(L.SearchRestricted, Issue: ToolIssue.OtherSession);
 		}
 		using var handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, (uint)process.Id);
 		if (handle.IsInvalid || !OpenProcessToken(handle, TOKEN_QUERY, out var access))
 		{
-			return new(L.SearchRestricted);
+			return new(L.SearchRestricted, Issue: ToolIssue.ProcessAccess);
 		}
 		using (access)
 		using (var identity = new WindowsIdentity(access.DangerousGetHandle()))
@@ -81,23 +126,27 @@ internal static class FileSearch
 		{
 			if (identity.User is not { } owner || self.User is not { } user || !owner.Equals(user))
 			{
-				return new(L.SearchRestricted);
+				return new(L.SearchRestricted, Issue: ToolIssue.OtherUser);
 			}
 		}
 		var path = new System.Text.StringBuilder(32768);
 		int length = path.Capacity;
 		if (!QueryFullProcessImageName(handle, 0, path, ref length)
-				|| !string.Equals(path.ToString(), BundledEverything.Executable, StringComparison.OrdinalIgnoreCase)
-				|| !BundledEverything.Available())
+				|| !string.Equals(path.ToString(), BundledEverything.Executable, StringComparison.OrdinalIgnoreCase))
 		{
-			return new(L.SearchRestricted);
+			return new(L.SearchRestricted, Issue: ToolIssue.PathMismatch);
+		}
+		if (!BundledEverything.Available())
+		{
+			return new(L.SearchRestricted, Issue: ToolIssue.ComponentInvalid);
 		}
 		var endpoint = new SearchEndpoint(process.Id, process.StartTime.ToFileTimeUtc(), window);
 		if (!endpoint.Alive())
 		{
-			return new(L.SearchRestricted);
+			return new(L.SearchRestricted, Issue: ToolIssue.EndpointChanged);
 		}
-		return EverythingSearch.Ready(window, token) ? new(L.PreviewToolRunning, endpoint, Control: endpoint)
-				: new(L.SearchEverythingUnavailable, Control: endpoint);
+		var issue = EverythingSearch.Readiness(window, token);
+		return issue == ToolIssue.None ? new(L.PreviewToolRunning, endpoint, Control: endpoint)
+				: new(L.SearchEverythingUnavailable, Control: endpoint, Issue: issue);
 	}
 }
