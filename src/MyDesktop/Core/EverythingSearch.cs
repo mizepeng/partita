@@ -28,19 +28,36 @@ internal sealed class EverythingSearch : IDisposable
 	int _pid;
 	TaskCompletionSource<byte[]>? _pending;
 
-	public static bool Ready(nint window, CancellationToken token)
+	public static bool Ready(nint window, CancellationToken token) => Readiness(window, token) == ToolIssue.None;
+
+	// 区分无响应、版本不符和数据库未加载，只用于诊断日志。-1 表示消息超时或窗口无响应。
+	internal static ToolIssue Readiness(nint window, CancellationToken token)
 	{
 		int Probe(int command)
 		{
 			token.ThrowIfCancellationRequested();
 			return SendMessageTimeout(window, VersionMessage, command, 0, SMTO_ABORTIFHUNG, 100, out var value) == 0 ? -1 : (int)value;
 		}
-		if (Probe(0) != 1)
+		int major = Probe(0);
+		if (major != 1)
 		{
-			return false;
+			return major < 0 ? ToolIssue.NoResponse : ToolIssue.Version;
 		}
 		int minor = Probe(1);
-		return (minor == 5 || minor == 4 && Probe(2) >= 1) && Probe(Loaded) == 1;
+		if (minor != 5)
+		{
+			int revision = minor == 4 ? Probe(2) : 0;
+			if (minor < 0 || revision < 0)
+			{
+				return ToolIssue.NoResponse;
+			}
+			if (minor != 4 || revision < 1)
+			{
+				return ToolIssue.Version;
+			}
+		}
+		int loaded = Probe(Loaded);
+		return loaded == 1 ? ToolIssue.None : loaded < 0 ? ToolIssue.NoResponse : ToolIssue.Loading;
 	}
 
 	public async Task<SearchBatch> QueryAsync(SearchEndpoint endpoint, string text, CancellationToken token)

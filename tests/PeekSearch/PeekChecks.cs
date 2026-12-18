@@ -65,6 +65,7 @@ internal sealed partial class FenceManager
 	static void RunPrivateChecks(string id)
 	{
 		AppPaths.UseDataDir(Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, id)).FullName);
+		Log.Init(AppPaths.DataDir);
 		L.Init(Environment.GetCommandLineArgs().Contains("en") ? UiLanguage.English : UiLanguage.Chinese);
 		var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
 		SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
@@ -75,6 +76,13 @@ internal sealed partial class FenceManager
 		manager.CheckSearch();
 		manager.CheckFiles();
 		manager.CheckInitials();
+	}
+
+	// 只看速览文件搜索的诊断行，核对条数和不含搜索词。
+	static string[] SearchLog()
+	{
+		var file = Path.Combine(AppPaths.DataDir, "app.log");
+		return File.Exists(file) ? File.ReadAllLines(file).Where(l => l.Contains("速览文件搜索")).ToArray() : [];
 	}
 
 	static void Check(bool ok, string label)
@@ -213,16 +221,46 @@ internal sealed partial class FenceManager
 			Check(action.FileName == BundledEverything.Executable && action.Verb == "runas" && action.UseShellExecute
 					&& action.ArgumentList.SequenceEqual(["-instance", "PartitaSearch", install ? "-install-service" : "-uninstall-service"]), "service command only");
 		}
-		var ini = new List<string> { "[Everything]", "exclude_folders=keep", "auto_include_fixed_volumes=0", "ntfs_volume_includes=1,1", "folders=keep" };
-		EverythingIndexService.ApplyMode(ini, true);
-		Check(ini.Contains("auto_include_fixed_volumes=1") && ini.Contains("exclude_folders=keep"), "preserve exclusions");
-		EverythingIndexService.ApplyMode(ini, false);
-		Check(ini.Contains("auto_include_fixed_volumes=0") && ini.Contains("ntfs_volume_includes=0,0") && ini.Contains("folders=keep"), "restore folders");
+		// 卷列表按原生格式写：每项加双引号，反斜杠再转义一次。第三个卷模拟可移动卷。
+		string[] guids = [@"\\?\Volume{0000000a-0000-0000-0000-000000000000}", @"\\?\Volume{0000000b-0000-0000-0000-000000000000}",
+				@"\\?\Volume{0000000c-0000-0000-0000-000000000000}"];
+		string volumeLine = "ntfs_volume_guids=" + string.Join(",", guids.Select(g => "\"" + g.Replace(@"\", @"\\") + "\""));
+		bool Removable(string volume) => volume == guids[2];
+		var ini = new List<string> { "[Everything]", "exclude_folders=keep", "auto_include_fixed_volumes=1", "auto_include_removable_volumes=0",
+				volumeLine, "ntfs_volume_includes=1,1,0", "folders=keep" };
+		EverythingIndexService.ApplyMode(ini, false, Removable);
+		Check(ini.Contains("auto_include_fixed_volumes=0") && ini.Contains("ntfs_volume_includes=0,0,0") && ini.Contains("folders=keep")
+				&& ini.Contains("exclude_folders=keep"), "normal mode excludes listed volumes");
+		EverythingIndexService.ApplyMode(ini, true, Removable);
+		Check(ini.Contains("auto_include_fixed_volumes=1") && ini.Contains("ntfs_volume_includes=1,1,0") && ini.Contains(volumeLine)
+				&& ini.Contains("folders=keep") && ini.Contains("exclude_folders=keep"), "off and on restores fixed volumes, keeps folders and exclusions");
+		// 2026-12-19 实机的坏状态：已是快速模式，但各卷都不包含。再执行一次开启也要恢复。
+		ini[ini.FindIndex(l => l.StartsWith("ntfs_volume_includes="))] = "ntfs_volume_includes=0,0,0";
+		EverythingIndexService.ApplyMode(ini, true, Removable);
+		Check(ini.Contains("ntfs_volume_includes=1,1,0") && ini.Count(l => l.StartsWith("auto_include_fixed_volumes=")) == 1, "repair excluded volumes");
+		ini[ini.FindIndex(l => l.StartsWith("auto_include_removable_volumes="))] = "auto_include_removable_volumes=1";
+		EverythingIndexService.ApplyMode(ini, false, Removable);
+		EverythingIndexService.ApplyMode(ini, true, Removable);
+		Check(ini.Contains("ntfs_volume_includes=1,1,1"), "removable volumes follow the native auto include option");
+		var unknown = new List<string> { "[Everything]", volumeLine, "ntfs_volume_includes=0,0,0" };
+		EverythingIndexService.ApplyMode(unknown, true);
+		Check(unknown[1] == "auto_include_fixed_volumes=1" && unknown.Contains("ntfs_volume_includes=1,1,1"), "offline volumes are restored like fixed volumes");
 		BundledEverything.Initialize([Path.Combine(AppPaths.DataDir, "names")], false);
 		var originalIni = File.ReadAllText(BundledEverything.Config);
 		BundledEverything.Initialize([AppPaths.DataDir], false);
 		Check(File.ReadAllText(BundledEverything.Config) == originalIni && originalIni.Contains("show_tray_icon=0")
 				&& originalIni.Contains("auto_include_fixed_volumes=0"), "preserve managed settings");
+		// 首次启用普通索引后开启快速索引：初始配置没有卷列表，客户端运行后写的是空列表（2026-12-19 用独立实例实测）。
+		var first = File.ReadAllLines(BundledEverything.Config, new UTF8Encoding(false, true)).ToList();
+		EverythingIndexService.ApplyMode(first, true, Removable);
+		Check(first.Contains("auto_include_fixed_volumes=1") && !first.Any(l => l.StartsWith("ntfs_volume_includes=")) && first.Contains("show_tray_icon=0")
+				&& first.Any(l => l.StartsWith("folders=\"")), "first enable without volume lines");
+		first.AddRange(["ntfs_volume_guids=", "ntfs_volume_includes="]);
+		EverythingIndexService.ApplyMode(first, false, Removable);
+		EverythingIndexService.ApplyMode(first, true, Removable);
+		Check(first.Contains("ntfs_volume_includes=") && first.Contains("auto_include_fixed_volumes=1"), "empty volume list stays empty");
+		Reject(() => EverythingIndexService.ApplyMode(["auto_include_fixed_volumes=0"], true, Removable));
+		Check(EverythingSearch.Readiness(0, CancellationToken.None) == ToolIssue.NoResponse, "missing window is reported as no response");
 		SearchWindow.Entry Icon(string name)
 		{
 			var item = FenceItem.Create(new DesktopEntry("::" + name, name, false, false, default));
@@ -283,6 +321,7 @@ internal sealed partial class FenceManager
 		input.Text = "idma";
 		Pump(190);
 		Check(starts == 1, "no repeated attempt");
+		Check(SearchLog().Count(l => l.Contains("冷启动未成功") && l.Contains("启动组件失败")) == 1, "cold start failure logged once");
 		view.Close();
 
 		// 用第一次探测失败模拟后台进程已启动、索引仍在准备中的情况。
@@ -297,7 +336,7 @@ internal sealed partial class FenceManager
 			{
 				throw new IOException();
 			}
-			return new ToolState("not ready");
+			return new ToolState("not ready", Issue: ToolIssue.Loading);
 		}, (_, _) => { Interlocked.Increment(ref starts); return true; });
 		var delayed = new SearchWindow(_ => throw new InvalidOperationException(), this, slow) { ShowActivated = false, Topmost = false };
 		_searchWindow = delayed;
@@ -309,6 +348,10 @@ internal sealed partial class FenceManager
 		query.Text = "idm";
 		Until(() => !delayed.Waiting);
 		Check(starts == 2 && probes == 2, "slow index: check again without launching twice");
+		Check(SearchLog().Count(l => l.Contains("冷启动出错") && l.Contains("检测出错")) == 1 && SearchLog().Count(l => l.Contains("仍不可用") && l.Contains("索引数据库未加载")) == 1,
+				"startup error and later probe logged once each");
+		Check(SearchLog().All(l => !l.Contains("idm", StringComparison.OrdinalIgnoreCase) && !l.Contains("报告") && !l.Contains(AppPaths.DataDir)),
+				"diagnostics contain no query or path");
 		delayed.Close();
 		Settings.FileSearchEnabled = false;
 	}
@@ -550,6 +593,7 @@ internal sealed partial class FenceManager
 		input.Text = "报告";
 		Until(() => !view.Waiting);
 		Check(calls == 2 && Rows().Count == 8 && Rows().All(r => r.File == null), "timeout fallback");
+		Check(SearchLog().Count(l => l.Contains("查询超过 500 ms")) == 1, "query timeout logged");
 		ignore = false;
 		input.Text = "";
 		input.Text = "报告";

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -11,6 +12,7 @@ internal partial class SearchWindow
 	readonly FenceManager _manager;
 	readonly EverythingSearch _everything = new();
 	readonly EverythingStartup _startup;
+	readonly HashSet<string> _reported = [];
 	CancellationTokenSource? _session;
 	CancellationTokenSource? _query;
 	Task<SearchEndpoint?>? _detection;
@@ -32,6 +34,7 @@ internal partial class SearchWindow
 	{
 		_enabled = Enabled;
 		_startupChecked = false;
+		_reported.Clear();
 		Placeholder.Text = L.SearchPlaceholder;
 		if (!_enabled)
 		{
@@ -126,18 +129,36 @@ internal partial class SearchWindow
 		});
 	}
 
+	// 同一速览会话内每类原因只记一次，避免连续输入刷屏。只记状态和耗时，不记搜索词和路径。
+	void Report(string kind, string message)
+	{
+		if (_reported.Add(kind))
+		{
+			Log.Warn("速览文件搜索：" + message);
+		}
+	}
+
 	async Task<SearchEndpoint?> StartForQueryAsync(CancellationToken token)
 	{
 		using var time = CancellationTokenSource.CreateLinkedTokenSource(token);
 		time.CancelAfter(EverythingStartup.Budget);
 		var bounded = time.Token;
+		var watch = Stopwatch.StartNew();
 		try
 		{
-			return await Task.Run(() => _startup.EnsureAsync(bounded), bounded).WaitAsync(bounded);
+			var endpoint = await Task.Run(() => _startup.EnsureAsync(bounded), bounded).WaitAsync(bounded);
+			if (endpoint == null && !token.IsCancellationRequested)
+			{
+				Report("start", $"冷启动未成功（{watch.ElapsedMilliseconds} ms）：{FileSearch.Describe(_startup.LastIssue)}");
+			}
+			return endpoint;
 		}
 		catch (Exception) when (!token.IsCancellationRequested)
 		{
 			// 只在发送关键词前回退。启动失败不弹窗，不覆盖用户的选择。
+			Report("start", bounded.IsCancellationRequested
+					? $"冷启动 {EverythingStartup.Budget} ms 内未就绪：{FileSearch.Describe(_startup.LastIssue)}"
+					: $"冷启动出错（{watch.ElapsedMilliseconds} ms）：{FileSearch.Describe(_startup.LastIssue)}");
 			return null;
 		}
 	}
@@ -155,8 +176,10 @@ internal partial class SearchWindow
 		var token = current.Token;
 		var paths = _paths;
 		var detection = _detection;
-		bool Valid() => _query == current && !token.IsCancellationRequested && IsVisible && _enabled == Enabled && text == QueryBox.Text.Trim()
-				&& paths.SequenceEqual(_manager.ProtectedSearchPaths(), StringComparer.OrdinalIgnoreCase);
+		bool Current() => _query == current && IsVisible && _enabled == Enabled && text == QueryBox.Text.Trim();
+		bool Valid() => Current() && !token.IsCancellationRequested && paths.SequenceEqual(_manager.ProtectedSearchPaths(), StringComparer.OrdinalIgnoreCase);
+		// 诊断日志用的阶段名，不含搜索词。
+		var stage = "检测";
 		try
 		{
 			if (detection.IsCompletedSuccessfully)
@@ -177,24 +200,36 @@ internal partial class SearchWindow
 				_showDesktop = ResultsList.SelectedIndex >= 4;
 				UpdateResults(keepSelection: true);
 			}
+			stage = "核对保护范围";
 			var protection = await Task.Run(() => SearchProtection.Create(paths, token), token).WaitAsync(token);
-			if (protection == null || !Valid())
+			if (!Valid())
 			{
+				return;
+			}
+			if (protection == null)
+			{
+				Report("scope", $"保护范围无法确认，跳过文件查询（{paths.Length} 个受保护位置）");
 				return;
 			}
 			if (MayStartEverything && _startupChecked && endpoint == null)
 			{
+				stage = "检测";
 				endpoint = await Task.Run(() => _startup.Probe(token), token).WaitAsync(token);
 				if (!Valid())
 				{
 					return;
 				}
 				_detection = Task.FromResult(endpoint);
+				if (endpoint == null)
+				{
+					Report("probe", "仍不可用：" + FileSearch.Describe(_startup.LastIssue));
+				}
 			}
 			else if (MayStartEverything && !_startupChecked && endpoint == null)
 			{
 				// 单独给冷启动留时间。用户改词、关闭速览或切换隐私时立即取消本次等待。
 				current.CancelAfter(Timeout.Infinite);
+				stage = "冷启动";
 				endpoint = await StartForQueryAsync(token);
 				if (!Valid())
 				{
@@ -209,11 +244,13 @@ internal partial class SearchWindow
 				return;
 			}
 			_endpoint = endpoint;
+			stage = "查询";
 			var batch = await _everything.QueryAsync(endpoint, text, token);
 			if (!Valid())
 			{
 				return;
 			}
+			stage = "排序";
 			string[] desktop = _desktop.Where(e => !e.Item.IsVirtual).Select(e => e.Item.FullPath).ToArray();
 			var matches = await Task.Run(() =>
 			{
@@ -228,11 +265,16 @@ internal partial class SearchWindow
 		}
 		catch (OperationCanceledException)
 		{
+			// 改词、关闭速览或切换隐私时不记，只记本次查询仍有效却被限时取消的情况。
+			if (Current())
+			{
+				Report("timeout", $"{stage}超过 {FileSearch.Budget} ms，保留桌面结果");
+			}
 		}
-		catch
+		catch (Exception ex)
 		{
-			// 不记录可能含关键词、路径或 HTTP 正文的异常。
-			Log.Warn("速览文件搜索不可用，保留桌面结果");
+			// 不记录可能含关键词、路径或 HTTP 正文的异常，只记阶段和异常类型。
+			Report("error", $"{stage}失败（{ex.GetType().Name}），保留桌面结果");
 		}
 		finally
 		{
