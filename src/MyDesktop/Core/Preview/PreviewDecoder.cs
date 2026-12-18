@@ -3,9 +3,6 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 using MyDesktop.Native;
-using Windows.Data.Pdf;
-using Windows.Graphics.Imaging;
-using Windows.Storage.Streams;
 
 namespace MyDesktop.Core;
 
@@ -43,11 +40,11 @@ internal static class PreviewDecoder
 			{
 				return PreviewResult.Info(PreviewStatus.NotLocal);
 			}
-			// WinRT 流关闭时会一并关闭托管流，原句柄仍用于解码后的版本检查。
+			// 托管流不接管句柄。系统解码器按位置直接读原句柄，解码后还要用它核对版本。
 			using var file = new FileStream(new SafeFileHandle(handle.DangerousGetHandle(), false), FileAccess.Read);
 			long length = file.Length;
 			long modified = File.GetLastWriteTimeUtc(handle).Ticks;
-			var result = await DecodeAsync(file, request);
+			var result = await DecodeAsync(file, handle, request);
 			if (RandomAccess.GetLength(handle) != length || File.GetLastWriteTimeUtc(handle).Ticks != modified)
 			{
 				return PreviewResult.Info(PreviewStatus.Unavailable);
@@ -125,7 +122,7 @@ internal static class PreviewDecoder
 		};
 	}
 
-	static async Task<PreviewResult> DecodeAsync(FileStream file, PreviewRequest request)
+	static async Task<PreviewResult> DecodeAsync(FileStream file, SafeFileHandle handle, PreviewRequest request)
 	{
 		string ext = Path.GetExtension(request.Path).ToLowerInvariant();
 		var kind = PreviewProtocol.KindForExtension(ext);
@@ -134,9 +131,9 @@ internal static class PreviewDecoder
 			PreviewKind.Information or PreviewKind.Folder => PreviewResult.Info(PreviewStatus.Unsupported),
 			PreviewKind.Video or PreviewKind.Audio => Media(file, ext, kind),
 			PreviewKind.Image when ext == ".ico" => Icon(file),
-			PreviewKind.Image => file.Length > MaxFileSize ? PreviewResult.Info(PreviewStatus.TooLarge) : await ImageAsync(file, request),
+			PreviewKind.Image => file.Length > MaxFileSize ? PreviewResult.Info(PreviewStatus.TooLarge) : await ImageAsync(handle, file.Length, request),
 			PreviewKind.Pdf when request.TextPages > 0 => file.Length > MaxFileSize ? PreviewResult.Info(PreviewStatus.TooLarge) : PdfText.Respond(file, request),
-			PreviewKind.Pdf => file.Length > MaxFileSize ? PreviewResult.Info(PreviewStatus.TooLarge) : await PdfAsync(file, request),
+			PreviewKind.Pdf => file.Length > MaxFileSize ? PreviewResult.Info(PreviewStatus.TooLarge) : await PdfAsync(handle, file.Length, request),
 			PreviewKind.Archive when ext is not (".zip" or ".jar" or ".apk" or ".cbz") => await PreviewArchive.SystemListAsync(file, ext),
 			PreviewKind.Archive or PreviewKind.Document or PreviewKind.Spreadsheet or PreviewKind.Slides => PreviewArchive.Read(file, ext, request),
 			PreviewKind.Text => PlainText(file, ext),
@@ -272,10 +269,10 @@ internal static class PreviewDecoder
 		};
 	}
 
-	static async Task<PreviewResult> ImageAsync(FileStream file, PreviewRequest request)
+	static async Task<PreviewResult> ImageAsync(SafeFileHandle handle, long length, PreviewRequest request)
 	{
-		using var stream = file.AsRandomAccessStream();
-		var decoder = await BitmapDecoder.CreateAsync(stream);
+		using var stream = WinRTStream.OpenFile(handle, length);
+		using var decoder = await WinRTBitmapDecoder.CreateAsync(stream);
 		uint width = decoder.OrientedPixelWidth;
 		uint height = decoder.OrientedPixelHeight;
 		if (width is 0 or > 32768 || height is 0 or > 32768 || (long)width * height > 40000000)
@@ -283,28 +280,25 @@ internal static class PreviewDecoder
 			return PreviewResult.Info(PreviewStatus.TooLarge);
 		}
 		double scale = Math.Min(1, (double)request.Edge / Math.Max(width, height));
-		var transform = new BitmapTransform
-		{
-			ScaledWidth = Math.Max(1, (uint)Math.Round(decoder.PixelWidth * scale)),
-			ScaledHeight = Math.Max(1, (uint)Math.Round(decoder.PixelHeight * scale)),
-		};
-		var data = await decoder.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied, transform,
-				ExifOrientationMode.RespectExifOrientation, ColorManagementMode.ColorManageToSRgb);
+		uint scaledWidth = Math.Max(1, (uint)Math.Round(decoder.PixelWidth * scale));
+		uint scaledHeight = Math.Max(1, (uint)Math.Round(decoder.PixelHeight * scale));
+		var pixels = await decoder.GetPixelsAsync(scaledWidth, scaledHeight, respectOrientation: true, colorManage: true);
 		bool rotated = decoder.PixelWidth != width;
 		return new PreviewResult(PreviewKind.Image, decoder.FrameCount > 1 ? PreviewStatus.Partial : PreviewStatus.Complete)
 		{
 			SourceWidth = (int)width, SourceHeight = (int)height,
-			Width = (int)(rotated ? transform.ScaledHeight : transform.ScaledWidth),
-			Height = (int)(rotated ? transform.ScaledWidth : transform.ScaledHeight),
-			Pixels = data.DetachPixelData(),
+			Width = (int)(rotated ? scaledHeight : scaledWidth),
+			Height = (int)(rotated ? scaledWidth : scaledHeight),
+			Pixels = pixels,
 		};
 	}
 
-	static async Task<PreviewResult> PdfAsync(FileStream file, PreviewRequest request)
+	static async Task<PreviewResult> PdfAsync(SafeFileHandle handle, long length, PreviewRequest request)
 	{
-		using var input = file.AsRandomAccessStream();
-		var pdf = await PdfDocument.LoadFromStreamAsync(input);
-		if ((uint)request.Page >= pdf.PageCount)
+		using var input = WinRTStream.OpenFile(handle, length);
+		using var pdf = await WinRTPdfDocument.LoadAsync(input);
+		uint pageCount = pdf.PageCount;
+		if ((uint)request.Page >= pageCount)
 		{
 			return PreviewResult.Info(PreviewStatus.Invalid);
 		}
@@ -312,41 +306,41 @@ internal static class PreviewDecoder
 		// 系统 PDF 渲染器可能按主屏 DPI 放大目标尺寸，先预留倍率，再按实际输出复核。
 		var primary = NativeMethods.MonitorFromPoint(new POINT(0, 0), NativeMethods.MONITOR_DEFAULTTOPRIMARY);
 		double dpi = Math.Max(1, NativeMethods.GetMonitorWorkArea(primary).Scale);
-		double ratio = request.Edge / dpi / Math.Max(page.Size.Width, page.Size.Height);
-		uint width = (uint)Math.Max(1, Math.Round(page.Size.Width * ratio));
-		uint height = (uint)Math.Max(1, Math.Round(page.Size.Height * ratio));
+		var size = page.Size;
+		double ratio = request.Edge / dpi / Math.Max(size.Width, size.Height);
+		uint width = (uint)Math.Max(1, Math.Round(size.Width * ratio));
+		uint height = (uint)Math.Max(1, Math.Round(size.Height * ratio));
 		if (width is 0 or > PreviewProtocol.MaxEdge || height is 0 or > PreviewProtocol.MaxEdge)
 		{
 			return PreviewResult.Info(PreviewStatus.TooLarge);
 		}
-		using var output = new InMemoryRandomAccessStream();
-		await page.RenderToStreamAsync(output, new PdfPageRenderOptions { DestinationWidth = width, DestinationHeight = height });
+		using var output = WinRTStream.CreateInMemory();
+		await page.RenderAsync(output, width, height);
 		output.Seek(0);
-		var image = await BitmapDecoder.CreateAsync(output);
-		double shrink = Math.Min(1, (double)request.Edge / Math.Max(image.PixelWidth, image.PixelHeight));
-		var target = new BitmapTransform
-		{
-			ScaledWidth = Math.Max(1, (uint)Math.Round(image.PixelWidth * shrink)),
-			ScaledHeight = Math.Max(1, (uint)Math.Round(image.PixelHeight * shrink)),
-		};
-		var data = await image.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied, target,
-				ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
+		using var image = await WinRTBitmapDecoder.CreateAsync(output);
+		uint imageWidth = image.PixelWidth;
+		uint imageHeight = image.PixelHeight;
+		double shrink = Math.Min(1, (double)request.Edge / Math.Max(imageWidth, imageHeight));
+		uint targetWidth = Math.Max(1, (uint)Math.Round(imageWidth * shrink));
+		uint targetHeight = Math.Max(1, (uint)Math.Round(imageHeight * shrink));
+		var pixels = await image.GetPixelsAsync(targetWidth, targetHeight, respectOrientation: false, colorManage: false);
 		float[]? sizes = null;
 		if (request.Layout)
 		{
 			int start = request.Page / PreviewProtocol.LayoutSpan * PreviewProtocol.LayoutSpan;
-			int count = (int)Math.Min(PreviewProtocol.LayoutSpan, pdf.PageCount - start);
+			int count = (int)Math.Min(PreviewProtocol.LayoutSpan, pageCount - start);
 			sizes = new float[count * 2];
 			for (int i = 0; i < count; i++)
 			{
 				using var each = pdf.GetPage((uint)(start + i));
-				sizes[2 * i] = (float)each.Size.Width;
-				sizes[2 * i + 1] = (float)each.Size.Height;
+				var eachSize = each.Size;
+				sizes[2 * i] = eachSize.Width;
+				sizes[2 * i + 1] = eachSize.Height;
 			}
 		}
 		return new PreviewResult(PreviewKind.Pdf)
 		{
-			Pages = checked((int)pdf.PageCount), Width = (int)target.ScaledWidth, Height = (int)target.ScaledHeight, Pixels = data.DetachPixelData(), PageSizes = sizes,
+			Pages = checked((int)pageCount), Width = (int)targetWidth, Height = (int)targetHeight, Pixels = pixels, PageSizes = sizes,
 		};
 	}
 }
