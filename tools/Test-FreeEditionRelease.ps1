@@ -1,20 +1,23 @@
 ﻿#requires -Version 7.4
 <#
 .SYNOPSIS
-	在 Build-Installer.ps1 -Test 之后离线演练免费版发布。用原证书签名本地演练清单，不访问 OSS 凭据、网络、Git 或正式包目录。
+	在 Build-Installer.ps1 -Test -IncludeOffline 之后离线演练免费版发布（发布要两个包，-Test 默认只打在线包）。用原证书签名本地演练清单，不访问 OSS 凭据、网络、Git 或正式包目录。
 #>
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../installer/Publish-FreeEdition.ps1') -Publish
 $directory = Join-Path $root "artifacts/rehearsal-$([guid]::NewGuid())"
 $receipt = Join-Path $directory 'build.json'
 New-Item -ItemType Directory $directory | Out-Null
+if (-not (Test-Path -LiteralPath (Join-Path $root "dist/测试/Partita-Offline-$version-测试.exe"))) {
+	throw '离线演练需要在线包和离线包，请先运行 Build-Installer.ps1 -Test -IncludeOffline'
+}
 $testFiles = Get-InstallerFiles (Join-Path $root 'dist/测试') $version '-测试'
 foreach ($file in $testFiles) {
 	Copy-Item -LiteralPath $file.Path -Destination (Join-Path $directory $file.Name.Replace('-测试', ''))
 }
 $sha = '1' * 40
 $base = 'https://downloads.example.org/partita'
-@{ commit = $sha; hashes = $testFiles.Hash; legacy = $withLegacy; downloadBase = $base } | ConvertTo-Json | Set-Content -LiteralPath $receipt
+@{ commit = $sha; hashes = $testFiles.Hash; downloadBase = $base } | ConvertTo-Json | Set-Content -LiteralPath $receipt
 $mock = @{ release = $null; objects = @{}; patch = 0; create = 0; uploads = 0; puts = 0; site = $null; fail = ''; pointer = $null; switches = 0 }
 
 function Assert-Condition($Value, $Message) {
@@ -202,6 +205,21 @@ $mock.release | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$directory/l
 & (Join-Path $root 'site/Build-Site.ps1') -ReleaseFile "$directory/legacy.json" -Out "$directory/legacy"
 $old = Get-Content -LiteralPath "$directory/legacy/data/release.json" -Raw | ConvertFrom-Json
 Assert-Condition ($old.installer.name -eq $legacy -and -not $old.offline) '旧名前缀回退失败'
-$withLegacy = $false
-Assert-Condition (@(Get-InstallerFiles $directory $version).Count -eq 2) '过渡期后附件数不正确'
+# 只发在线包和离线包，测试包目录里也不能再有旧名副本。
+Assert-Condition (@($testFiles).Count -eq 2 -and -not (Get-ChildItem -LiteralPath (Join-Path $root 'dist/测试') -Filter 'MyDesktop-Setup-*')) '安装包清单不应包含旧名副本'
+Assert-Condition (-not (Get-Content -LiteralPath (Join-Path $directory 'notes.md') -Raw).Contains('MyDesktop-Setup')) '发行说明不应提到旧名副本'
+# 停发前构建的批次（legacy 为真）不能用本脚本续发。
+$commit = $sha
+$mirror = Get-MirrorConfig
+$record = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
+$record | Add-Member legacy $true
+$record | ConvertTo-Json | Set-Content -LiteralPath $receipt
+try {
+	Get-SignedBuild $mock.release | Out-Null
+	throw '没有拦截：旧名副本批次'
+}
+catch {
+	if ($_.Exception.Message -notlike '*停发旧名副本前*') { throw }
+	Write-Host '已拦截：旧名副本批次'
+}
 Write-Host "离线演练通过。官网和测试数据在 $directory"

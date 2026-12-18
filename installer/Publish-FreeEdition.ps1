@@ -228,7 +228,7 @@ function Get-ReleaseNotes($Files) {
 		'两种安装包装好后功能完全一样，任选一个，下载后双击安装。已装旧版的直接覆盖安装，分区和设置都会保留。', '',
 		'| 安装包 | 适合谁 | 区别 | 下载 |', '| --- | --- | --- | --- |')
 	# site/Build-Site.ps1 从正文里按「[国内下载](…) · [GitHub](…)」匹配镜像地址，改这里的格式要同步改那边。
-	foreach ($file in $Files | Where-Object Mirror) {
+	foreach ($file in $Files) {
 		$about = if ($file.Name -ceq "Partita-Setup-$version.exe") {
 			'**在线安装包**', '大多数人，电脑能正常上网', '体积小。电脑上缺少 .NET 10 桌面运行时时，安装过程中会自动从微软下载（约 60 MB）'
 		}
@@ -240,11 +240,8 @@ function Get-ReleaseNotes($Files) {
 		$lines += "| $($about[0])（$size MB） | $($about[1]) | $($about[2]) | $links |"
 	}
 	$lines += @('', '「国内下载」和「GitHub」的文件相同，GitHub 打不开或下载慢时选「国内下载」。')
-	if ($Files.Name -contains "MyDesktop-Setup-$version.exe") {
-		$lines += "下方附件里的 MyDesktop-Setup-$version.exe 与在线安装包相同，只供旧版本自动更新使用，不用手动下载。"
-	}
 	$lines += @('', '- 安装时会将格律加入桌面右键菜单，还可以选择开机自动启动。',
-		'- 1.0.2 及以后的版本会自动提示更新，1.0.1 及更早版本需要手动安装这一次。',
+		'- 1.18.0 及以后的版本会自动提示更新，1.17.0 及更早版本需要手动安装这一次。',
 		'- 如果出现「Windows 已保护你的电脑」，确认安装包来自官网或本页后，点「更多信息」→「仍要运行」。',
 		'- 如果提示「安装程序无法创建目录」，右键安装包选「以管理员身份运行」。',
 		'- 支持 Windows 11（64 位）。Windows 10 可自行试用，但没有经过测试，不保证兼容。',
@@ -262,15 +259,16 @@ function Get-SignedBuild($Release) {
 		if ((Get-MainCommit) -ne $commit) { throw '构建期间 main 已改变' }
 		$built = Get-InstallerFiles (Join-Path $root 'dist/发布') $version
 		foreach ($file in $built) { Copy-Item -LiteralPath $file.Path -Destination $directory }
-		$record = @{ commit = $commit; hashes = $built.Hash; legacy = $withLegacy; downloadBase = $mirror.Base }
+		$record = @{ commit = $commit; hashes = $built.Hash; downloadBase = $mirror.Base }
 		$record | ConvertTo-Json | Set-Content -LiteralPath "$receipt.tmp" -Encoding utf8
 		Move-Item -LiteralPath "$receipt.tmp" -Destination $receipt
 	}
 	$record = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
 	if ($record.downloadBase -cne $mirror.Base) { throw '构建时嵌入的下载基址与当前配置不符，不复用此包' }
-	if ($record.commit -ne $commit -or $record.legacy -isnot [bool] -or ($withLegacy -and -not $record.legacy)) { throw '同版已绑定其他提交，不能混用签名包' }
-	# 跨过旧名截止日重试时仍按首次构建时间决定附件集合。
-	$withLegacy = $record.legacy
+	# 停发旧名副本前的批次（legacy 为真）还带 MyDesktop-Setup-，只能在它自己的发布提交上用当时的脚本续发。
+	# 那些批次绑定的提交都不含本脚本，下面的提交核对本来也会拦下，这里给出明确原因
+	if ($record.legacy) { throw '该批次由停发旧名副本前的脚本构建，请在其发布提交上用当时的脚本续发' }
+	if ($record.commit -ne $commit) { throw '同版已绑定其他提交，不能混用签名包' }
 	$files = Get-InstallerFiles $directory $version
 	if (($files.Hash -join ',') -ne ($record.hashes -join ',')) { throw '签名包与首次构建的摘要不符' }
 	return $files
@@ -363,7 +361,7 @@ function Invoke-DraftPublish($Release) {
 		Assert-Download $file "GitHub 草稿/$($file.Name)" $asset.id
 	}
 	# 同名对象只能复用，既不覆盖也不删除。新对象采用单次 PUT，上传后从最终下载域名完整读回。
-	foreach ($file in $files | Where-Object Mirror) {
+	foreach ($file in $files) {
 		if (-not (Invoke-OssObject $file.Name)) { Invoke-OssObject $file.Name $file.Path | Out-Null }
 		Assert-Download $file "$($mirror.Base)/releases/$version/$($file.Name)"
 	}
@@ -415,7 +413,7 @@ function Test-PublishedRelease($Release) {
 			$asset = $info.$item
 			$file = $files | Where-Object Name -CEQ $asset.name
 			$expected = if ($item -eq 'installer') { "Partita-Setup-$version.exe" } else { "Partita-Offline-$version.exe" }
-			if ($asset.name -cne $expected -or -not $file.Mirror -or $asset.sha256 -ne $file.Hash -or $asset.size -ne $file.Size -or
+			if ($asset.name -cne $expected -or -not $file -or $asset.sha256 -ne $file.Hash -or $asset.size -ne $file.Size -or
 					$asset.url -cne "https://github.com/$repo/releases/download/$tag/$($file.Name)" -or
 					$asset.mirror -cne "$($mirror.Base)/releases/$version/$($file.Name)") { throw "官网 $item 下载信息不符" }
 		}
@@ -471,7 +469,7 @@ function Invoke-FreeEditionRelease {
 		$notesPath = Join-Path $directory 'notes.md'
 		[IO.File]::WriteAllText($notesPath, $notes)
 		if ([IO.File]::ReadAllText($notesPath) -cne $notes -or -not $notes.StartsWith('## 本版更新') -or
-				($files | Where-Object { $_.Mirror -and -not $notes.Contains("$($mirror.Base)/releases/$version/$($_.Name)") })) {
+				($files | Where-Object { -not $notes.Contains("$($mirror.Base)/releases/$version/$($_.Name)") })) {
 			throw '发行说明校验失败'
 		}
 		if ((Get-MainCommit) -ne $commit) { throw '预检后 main 已改变' }
@@ -479,12 +477,12 @@ function Invoke-FreeEditionRelease {
 		$release = Get-ExistingRelease
 		Assert-ReleaseTarget $release
 		if ($release) { Assert-ReleaseAssets $release }
-		foreach ($file in $files | Where-Object Mirror) {
+		foreach ($file in $files) {
 			if ($exists[$file.Name]) { Assert-Download $file "$($mirror.Base)/releases/$version/$($file.Name)" }
 		}
 		if ($release -and -not $release.draft) {
 			Write-Host "$tag 已发布，只复核并补齐缺失镜像"
-			foreach ($file in $files | Where-Object Mirror) {
+			foreach ($file in $files) {
 				if (-not $exists[$file.Name]) {
 					Invoke-OssObject $file.Name $file.Path | Out-Null
 					Assert-Download $file "$($mirror.Base)/releases/$version/$($file.Name)"

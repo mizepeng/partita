@@ -54,7 +54,7 @@
 
 按清单顺序逐项运行 `git merge --no-ff <固定需求SHA>`，合并说明写明分支名及提交。核对实际差异、合并顺序和冲突处理。分支头前移时仍用原 SHA。需要新内容时更新清单，从干净起点重新验收。
 
-在 `test` 上按下节编译、核对双语并使用 `-Test` 打签名包。核实版本、原证书签名、下载基址和包摘要，按选定范围做功能与组合验证。记录以下内容，未验证的场景单列。
+在 `test` 上按下节编译、核对双语并使用 `-Test` 打签名包。平常只打在线包，本轮改了离线包相关内容或要验收离线包时加 `-IncludeOffline`。核实版本、原证书签名、下载基址和包摘要，按选定范围做功能与组合验证。记录以下内容，未验证的场景单列。
 
 | 记录项 | 内容 |
 | --- | --- |
@@ -66,17 +66,19 @@
 
 ### 本地构建和演练
 
-日常开发包可以在 `dev` 上打。发布前的验收与演练在 `test` 上进行。打包前按下文配置 `PARTITA_DOWNLOAD_BASE`，使公开下载基址与正式构建一致。只做验收时建议加唯一的 `-Label <场景>`。下面的无标签示例用于离线演练，执行前先保存 `dist\测试` 里的其他测试包。
+日常开发包可以在 `dev` 上打。发布前的验收与演练在 `test` 上进行。打包前按下文配置 `PARTITA_DOWNLOAD_BASE`，使公开下载基址与正式构建一致。只做验收时建议加唯一的 `-Label <场景>`。
+`-Test` 平常只打在线包，不准备运行时，离线包只在正式发布时需要。改了离线包相关内容（运行时打包、离线安装逻辑等）、要单独测离线包或做离线演练时，才加 `-IncludeOffline` 打出两个包。正式构建不受影响，总是打两个包。
+下面的无标签示例用于离线演练，执行前先保存 `dist\测试` 里的其他测试包。
 
 ```powershell
 dotnet build src/MyDesktop/MyDesktop.csproj -c Release
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Check-I18n.ps1
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File installer/Build-Installer.ps1 -Test
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File installer/Build-Installer.ps1 -Test -IncludeOffline
 pwsh -NoProfile -File tools/Test-FreeEditionRelease.ps1
 ```
 
 每步成功后再继续。测试打包与正式构建共用签名检查。`-Test` 输出到 `dist\测试`，文件名加 `-测试`，不改 `dist\发布`。
-普通测试构建会清理同目录的旧测试包。要保留多个场景时加 `-Label <场景>`。离线演练使用不带场景名的测试包。
+普通测试构建会清理同目录的旧测试包，带 `-Label <场景>` 时只清理同一场景名的。只打在线包时，同名的旧离线包也会删掉。离线演练使用不带场景名、带 `-IncludeOffline` 打的两个测试包。
 
 [演练脚本](../../tools/Test-FreeEditionRelease.ps1) 用原证书签本地模拟清单，用模拟服务验证草稿、上传、校验、清单切换、异常重试及官网历史版本兼容。
 产物在 `artifacts/rehearsal-*/`，不访问真实 GitHub 或 OSS，不验证远端权限。可将演练目录的 `release.json` 传给 `site/Build-Site.ps1 -ReleaseFile` 预览。
@@ -92,10 +94,10 @@ pwsh -NoProfile -File tools/Test-FreeEditionRelease.ps1
 | --- | --- | --- | --- |
 | `Partita-Setup-X.Y.Z.exe` | 在线包，按需从微软下载运行时，供自动更新 | 是 | 是 |
 | `Partita-Offline-X.Y.Z.exe` | 离线包，内置微软原版安装程序和许可声明 | 是 | 是 |
-| `MyDesktop-Setup-X.Y.Z.exe` | 在线包签名后的原样副本，兼容只认旧名前缀的客户端 | 过渡期内 | 否 |
 
-[InstallerFiles.ps1](../../installer/InstallerFiles.ps1) 统一决定版本、证书和旧名规则。`$legacyNameUntil` 暂定为 2027-03-01，包含当天，按首次构建日期判断。
-1.17.0 及以前的客户端只认旧名前缀，且只看最新版。重试沿用 `build.json` 的 `legacy` 值，不能因跨过截止日省略附件。
+[InstallerFiles.ps1](../../installer/InstallerFiles.ps1) 统一决定版本、证书和安装包清单。
+原先每版另附的 `MyDesktop-Setup-X.Y.Z.exe` 旧名副本于 2026-12-18 停发，原定截止日为 2027-03-01。1.17.0 及以前的客户端只认旧名前缀且只看最新版，从此收不到自动更新。
+停发前构建的批次在 `build.json` 中记有 `legacy: true`，当前脚本拒绝续发，只能在其发布提交上用当时的脚本处理。
 
 ### 发布机一次性准备
 
@@ -182,7 +184,7 @@ pwsh -NoProfile -File installer/Publish-FreeEdition.ps1 -Publish
 
 ### 中断恢复和验收
 
-保留 `artifacts/releases/X.Y.Z/` 整个目录。`build.json` 绑定提交、下载基址、附件摘要和旧名状态。随流程产生的签名包、`notes.md`、`update-manifest.json`、`draft.id` 和锁文件也在其中。
+保留 `artifacts/releases/X.Y.Z/` 整个目录。`build.json` 绑定提交、下载基址和附件摘要。随流程产生的签名包、`notes.md`、`update-manifest.json`、`draft.id` 和锁文件也在其中。
 不要多机并发发布。不要用测试制品补正式版本。
 
 | 情况 | 处理 |
