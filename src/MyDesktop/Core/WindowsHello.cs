@@ -7,7 +7,7 @@ namespace MyDesktop.Core;
 /// <summary>
 /// 用 Windows Hello（PIN、指纹、人脸）验证当前用户，分区密码锁的另一种解锁方式。
 /// 调的是系统的 Windows.Security.Credentials.UI.UserConsentVerifier，验证框由系统进程（CredentialUIBroker）显示，样式跟随系统。
-/// 不把目标框架换成带 Windows SDK 版本号的那种（会多带 25 MB 的 WinRT 投影，调用后工作集多约 9 MB，2026-11 实测），
+/// 不引用 Windows SDK 的 WinRT 投影（会多带 25 MB，调用后工作集多约 9 MB，2026-11 实测），
 /// 而是手写 WinRT 激活：RoGetActivationFactory 取激活工厂，按虚函数表的序号调接口方法，异步操作按 IAsyncInfo 的状态轮询。
 /// </summary>
 static class WindowsHello

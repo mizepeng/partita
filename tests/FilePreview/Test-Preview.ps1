@@ -6,8 +6,9 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $output = Join-Path $root 'artifacts\preview\harness'
 $targets = Join-Path $PSScriptRoot 'Harness.targets'
 $project = Join-Path $root 'src\MyDesktop\MyDesktop.csproj'
+# 程序不带 Windows SDK 投影，预览改为手写 WinRT 调用。测试用投影的 MediaComposition 生成 mp4 测试文件，只在测试构建加回投影
 dotnet build $project "-p:CustomAfterMicrosoftCommonTargets=$targets" "-p:StartupObject=MyDesktop.Tests.PreviewTests" `
-		"-p:OutDir=$output" "-p:IntermediateOutputPath=$output/obj/" -p:NuGetAudit=false -v:q --nologo
+		"-p:OutDir=$output" "-p:IntermediateOutputPath=$output/obj/" -p:IncludeWindowsSDKRefFrameworkReferences=true -p:NuGetAudit=false -v:q --nologo
 if ($LASTEXITCODE) { throw '预览测试编译失败' }
 foreach ($lang in 'zh', 'en') {
 	$report = Join-Path $output "test-$lang.log"
