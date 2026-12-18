@@ -724,9 +724,10 @@ internal static partial class PreviewTests
 		await Until(() => Get<ScrollViewer>("Reader").VerticalOffset > 200, "heading jump");
 		Snapshot("outline");
 		Click("SourceMode");
-		Check(Get<TextBlock>("Body").Text.StartsWith("# Coastal journal") && !sections.IsVisible, "Markdown source");
+		Check(TextOf(Get<RichTextBox>("Body")).StartsWith("# Coastal journal") && !sections.IsVisible, "Markdown source");
 		Click("Formatted");
-		Check(sections.IsVisible && Get<StackPanel>("Article").IsVisible, "Markdown reading");
+		Check(sections.IsVisible && Get<RichTextBox>("Body").Document.Blocks.OfType<System.Windows.Documents.Paragraph>().Any(block => block.FontWeight == FontWeights.SemiBold),
+				"Markdown reading");
 		await Open(Local("tail.md"));
 		sections = Get<ListBox>("Sections");
 		Check(sections.Items.Count == 2, "setext headings");
@@ -877,7 +878,7 @@ internal static partial class PreviewTests
 			Check(window.Backdrop is AcrylicBackdrop && liquid is GlassBackdrop { Closed: true }, "return to acrylic");
 			CheckBackdrop(window.Backdrop!);
 		}
-		Check(Get<Border>("Frame").CornerRadius.TopLeft == 0 && Get<TextBlock>("Body").FontSize >= 18, "appearance");
+		Check(Get<Border>("Frame").CornerRadius.TopLeft == 0 && Get<RichTextBox>("Body").FontSize >= 18, "appearance");
 		Check(SystemParameters.HighContrast || window.Resources["Ink"] is SolidColorBrush ink && ink.Color.R < 100, "dark text");
 		Check(underlay == null || !IsWindow(underlay.Handle), "live layer released");
 		settings.PreviewFollowsAppearance = false;
@@ -910,13 +911,15 @@ internal static partial class PreviewTests
 		controller.Close();
 		Check(last == null || !IsWindow(last.Handle), "release preview layer");
 		await Open(Local("colors.py"));
-		var body = Get<TextBlock>("Body");
-		var code = string.Concat(body.Inlines.OfType<System.Windows.Documents.Run>().Select(run => run.Text));
-		Check(code.ReplaceLineEndings("\n") == py && body.Inlines.Count > 4, "highlight and preserve code");
+		var body = Get<RichTextBox>("Body");
+		var inlines = ((System.Windows.Documents.Paragraph)body.Document.Blocks.FirstBlock).Inlines;
+		Check(TextOf(body).ReplaceLineEndings("\n") == py && inlines.OfType<System.Windows.Documents.Run>()
+				.Count(run => run.ReadLocalValue(System.Windows.Documents.TextElement.ForegroundProperty) != DependencyProperty.UnsetValue) > 2,
+				"highlight and preserve code");
 		await Open(Local("readings.csv"));
 		Check(Get<DataGrid>("Table") is { Items.Count: 3, Columns.Count: 3 } csv && ((string[])csv.Items[1])[2] == "wind, low", "quoted CSV");
 		Click("SourceMode");
-		Check(Get<TextBlock>("Body").Text.Contains("wind, low"), "CSV source");
+		Check(TextOf(Get<RichTextBox>("Body")).Contains("wind, low"), "CSV source");
 		await Open(Local("two.pdf"));
 		await Thumbnails(2);
 		ClickRow(Get<ListBox>("Sections"), 1);
@@ -928,7 +931,7 @@ internal static partial class PreviewTests
 		ClickRow(Get<ListBox>("Sections"), 1);
 		await Until(() => Get<TextBlock>("PageLabel").Text.Contains("2 / 2"), "slide navigation");
 		await Open(Local("doc.docx"));
-		Check(Get<ListBox>("Sections").Items.Count == 1 && Get<StackPanel>("Article").Children.OfType<Image>().Any(), "Word inline image");
+		Check(Get<ListBox>("Sections").Items.Count == 1 && HasPicture(Get<RichTextBox>("Body")), "Word inline image");
 		await Open(Local("sheet.xlsx"));
 		Check(Get<DataGrid>("Table").Columns.Count == 3 && Get<ListBox>("Sections").Items.Count == 1, "spreadsheet");
 		ClickCell(Get<DataGrid>("Table"));
@@ -983,7 +986,7 @@ internal static partial class PreviewTests
 				}
 				if (extension is "docx" or "odt")
 				{
-					Check(nav.Items.Count >= 2 && Get<StackPanel>("Article").Children.OfType<Image>().Any(), "document headings and pictures");
+					Check(nav.Items.Count >= 2 && HasPicture(Get<RichTextBox>("Body")), "document headings and pictures");
 				}
 				if (extension == "zip")
 				{

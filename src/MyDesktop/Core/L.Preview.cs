@@ -12,6 +12,7 @@ internal static partial class L
 	public static string FilePreviewByName => T("名称", "Name");
 	public static string FilePreviewBySize => T("大小", "Size");
 	public static string FilePreviewGrid => T("表格", "Table");
+	public static string FilePreviewCopy => T("复制", "Copy");
 	public static string FilePreviewSlide(int page, int total) => T($"第 {page} / {total} 张", $"Slide {page} / {total}");
 	public static string FilePreviewSheet(int page, int total) => T($"表 {page} / {total}", $"Sheet {page} / {total}");
 	public static string FilePreviewTableSize(int rows, int columns) => T($"{rows} 行 × {columns} 列", $"{rows} rows × {columns} columns");
@@ -38,6 +39,8 @@ internal static partial class L
 	public static string FilePreviewHelp => T("空格或 Esc 收起", "Space or Esc to close");
 	public static string FilePreviewEmpty => T("没有可显示的内容", "Nothing to display");
 	public static string FilePreviewFolder => T("文件夹", "Folder");
+	public static string FilePreviewBack(string name) => T($"返回「{name}」（Backspace）", $"Back to \"{name}\" (Backspace)");
+	public static string FilePreviewCantOpen(string name) => T($"无法打开「{name}」", $"Couldn't open \"{name}\"");
 	public static string FilePreviewDocument => T("正文摘录", "Document text");
 	public static string FilePreviewCells => T("单元格内容", "Cell values");
 	public static string FilePreviewFrame => T("仅显示首帧", "First frame only");

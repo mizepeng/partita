@@ -103,6 +103,7 @@ internal static partial class PreviewTests
 				await FlightLayerTest(report);
 				await FenceTest(report);
 				await VisualTest(report);
+				await ScrollFolderTest(report);
 				if (Environment.GetEnvironmentVariable("PARTITA_PREVIEW_BENCH") == "1" && L.Current == UiLanguage.Chinese)
 				{
 					await Measure(report);
@@ -424,6 +425,7 @@ internal static partial class PreviewTests
 		ImageFiles();
 		MoreArchives();
 		Pdf();
+		PdfParserChecks();
 		await MediaSamples();
 		Archive("tree.zip", ("中文/子目录/a.txt", "test"), ("中文/", ""), ("中文/子目录/b.txt", "more text"), ("照片\\img.jpg", "photo"), ("z.txt", "end"));
 		Archive("names.zip", ("中文/abc.txt", "test"), ("../outside.txt", "must stay in zip"));
@@ -485,6 +487,18 @@ internal static partial class PreviewTests
 		var one = await Read("two.pdf");
 		var two = await Read("two.pdf", 1);
 		Check(one.Pages == 2 && one.Height > one.Width && two.Width > two.Height, "pdf");
+		// 连续阅读的排版信息只在请求时附带，按分段列出每页尺寸，横竖页各自保留。
+		Check(one.PageSizes == null, "PDF sizes only on request");
+		var layout = await worker.ReadAsync(new(++id, Local("two.pdf"), false, 600, 1, Layout: true), CancellationToken.None);
+		Check(layout.PageSizes is [var w0, var h0, var w1, var h1] && h0 > w0 && w1 > h1 && layout.Width > layout.Height, "PDF layout sizes");
+		PagedPdf("long.pdf", 1200);
+		var watch = Stopwatch.StartNew();
+		var head = await worker.ReadAsync(new(++id, Local("long.pdf"), false, 600, 0, Layout: true), CancellationToken.None);
+		long headTime = watch.ElapsedMilliseconds;
+		var tail = await worker.ReadAsync(new(++id, Local("long.pdf"), false, 600, 1100, Layout: true), CancellationToken.None);
+		File.AppendAllText(report, $"long pdf layout {headTime} ms, tail {watch.ElapsedMilliseconds - headTime} ms\n");
+		Check(head.Pages == 1200 && head.PageSizes?.Length == 2000 && tail.PageSizes?.Length == 400, "long PDF layout segments");
+		await PdfWorkerChecks(worker, () => ++id);
 		Check((await Read("names.zip")).Entries?.Length == 2 && !File.Exists(Local("outside.txt")), "archive");
 		var article = await Read("doc.docx");
 		Check(article.Text?.Contains("## 格律正文") == true && article.Illustrations is [{ Line: 1 }] && article.Pixels != null, "docx image and heading");
@@ -624,13 +638,13 @@ internal static partial class PreviewTests
 		Check(key.Handled && manager.Preview.IsFrom(fence), "zone key");
 		var preview = Application.Current.Windows.OfType<FilePreviewWindow>().Single();
 		var watch = Stopwatch.StartNew();
-		var body = (TextBlock)preview.FindName("Body");
-		while (body.Text.Length == 0 && watch.ElapsedMilliseconds < 3000)
+		var body = (RichTextBox)preview.FindName("Body");
+		while (TextOf(body).Length == 0 && watch.ElapsedMilliseconds < 3000)
 		{
 			await Task.Delay(30);
 		}
-		File.AppendAllText(report, $"zone {watch.ElapsedMilliseconds}ms {body.Text.Length}\n");
-		Check(body.Text.Contains("格律") && list.SelectedItem == test, "zone content");
+		File.AppendAllText(report, $"zone {watch.ElapsedMilliseconds}ms {TextOf(body).Length}\n");
+		Check(TextOf(body).Contains("格律") && list.SelectedItem == test, "zone content");
 		Check(preview.Backdrop == null && preview.Underlay == null, "zone overrides global material");
 		Check(SystemParameters.HighContrast || preview.Resources["Ink"] is SolidColorBrush ink && ink.Color.R < 90, "use zone appearance");
 		await CheckPreviewOrder(manager, fence, preview, report);
@@ -688,9 +702,9 @@ internal static partial class PreviewTests
 			window.RaiseEvent(args);
 			Check(args.Handled, $"key={key} active={window.IsActive} modified={Keyboard.Modifiers != ModifierKeys.None}");
 		}
-		await WaitFor(() => Find<TextBlock>("Body").Text.Length > 0, "text");
-		File.AppendAllText(report, $"active={window.IsActive} body={Find<TextBlock>("Body").Text.Length}\n");
-		Check(Find<TextBlock>("Body").Text.Contains("格律"), "display");
+		await WaitFor(() => TextOf(Find<RichTextBox>("Body")).Length > 0, "text");
+		File.AppendAllText(report, $"active={window.IsActive} body={TextOf(Find<RichTextBox>("Body")).Length}\n");
+		Check(TextOf(Find<RichTextBox>("Body")).Contains("格律"), "display");
 		var textRect = WindowRect(window);
 		KeyDown(Key.Right);
 		await WaitFor(() => Find<Image>("Picture").Source != null, "picture");
@@ -717,7 +731,7 @@ internal static partial class PreviewTests
 		Check(sections.Items.Count == 2 && sections.SelectedIndex == 1, "PDF navigation");
 		ClickRow(sections, 0);
 		await WaitFor(() => Find<TextBlock>("PageLabel").Text.Contains("1 / 2"), "pdf-back");
-		Check(Find<TextBlock>("PageLabel").Text.Contains("1 / 2") && Find<Image>("Picture").Source != null, "PDF thumbnail");
+		Check(Find<TextBlock>("PageLabel").Text.Contains("1 / 2") && Find<Canvas>("Sheets").Children.Count == 2, "PDF thumbnail");
 		Find<Button>("ToggleSide").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 		Check(!sections.IsVisible, "hide sidebar");
 		Find<Button>("ToggleSide").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -729,8 +743,8 @@ internal static partial class PreviewTests
 		}
 		KeyDown(Key.Left);
 		KeyDown(Key.Left);
-		await WaitFor(() => Find<TextBlock>("Body").Text.Length > 0, "final");
-		Check(Find<TextBlock>("Body").Text.Contains("格律") && Find<Image>("Picture").Source == null, "latest wins");
+		await WaitFor(() => TextOf(Find<RichTextBox>("Body")).Length > 0, "final");
+		Check(TextOf(Find<RichTextBox>("Body")).Contains("格律") && Find<Image>("Picture").Source == null, "latest wins");
 		Check(WindowRect(window).Width == textRect.Width && WindowRect(window).Height == textRect.Height, "latest item restores reading size");
 		ManualSize(window);
 		var manual = WindowRect(window);
@@ -746,7 +760,7 @@ internal static partial class PreviewTests
 		Check(WindowRect(window).Width == textRect.Width && WindowRect(window).Height == textRect.Height, "automatic sizing on reopen");
 		KeyDown(Key.Space);
 		await Task.Delay(300);
-		Check(!window.IsVisible && Find<TextBlock>("Body").Text == "", "space");
+		Check(!window.IsVisible && TextOf(Find<RichTextBox>("Body")) == "", "space");
 		foreach (var name in new[] { "silent.wav", "clip.mp4" })
 		{
 			var file = FenceItem.Create(new FileInfo(Local(name)));

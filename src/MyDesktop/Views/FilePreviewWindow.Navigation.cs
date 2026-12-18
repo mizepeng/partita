@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -31,7 +32,7 @@ internal partial class FilePreviewWindow
 	}
 
 	Section[] _sections = [];
-	readonly List<FrameworkElement> _anchors = [];
+	readonly List<Block> _anchors = [];
 	bool _sectionChange;
 	bool _sideWanted = true;
 	bool _renderingPage;
@@ -111,16 +112,31 @@ internal partial class FilePreviewWindow
 		{
 			TurnPage(_sideStart + index - _page);
 		}
-		else if (index < _anchors.Count)
+		else if (index < _anchors.Count && AnchorTop(index) is { } top)
 		{
-			var point = _anchors[index].TranslatePoint(new Point(), Article);
-			Reader.ScrollToVerticalOffset(Math.Max(0, point.Y - 6));
+			Reader.ScrollToVerticalOffset(Math.Max(0, top - 6));
 		}
+	}
+
+	/// <summary>
+	/// 标题在正文里的纵向位置，正文还没排好版时返回 null。
+	/// 只在正文显示着、标题属于当前文档时取位置：文本视图未挂上时 WPF 会直接结束进程，不能交给它判断。
+	/// </summary>
+	double? AnchorTop(int index)
+	{
+		var anchor = _anchors[index];
+		if (!Body.IsLoaded || !Body.IsVisible || anchor.Parent != Body.Document)
+		{
+			return null;
+		}
+		var rect = anchor.ContentStart.GetCharacterRect(LogicalDirection.Forward);
+		return rect.IsEmpty ? null : Body.TranslatePoint(rect.TopLeft, TextSurface).Y;
 	}
 
 	void ReadingScrolled(object sender, ScrollChangedEventArgs e)
 	{
-		if (_anchors.Count == 0 || Article.Visibility != Visibility.Visible || _rawMode || !Reader.IsVisible)
+		// 正文控件里面还有一层滚动视图，它的滚动事件也会冒泡到这里，只认阅读区自己的滚动。
+		if (e.OriginalSource != Reader || _anchors.Count == 0 || !_article || _rawMode || !Reader.IsVisible)
 		{
 			return;
 		}
@@ -128,7 +144,7 @@ internal partial class FilePreviewWindow
 		if (Reader.ScrollableHeight > 0 && Reader.VerticalOffset >= Reader.ScrollableHeight - 1)
 		{
 			int current = Sections.SelectedIndex;
-			if ((uint)current >= _anchors.Count || _anchors[current].TranslatePoint(new Point(), Article).Y < Reader.VerticalOffset - 1)
+			if ((uint)current >= _anchors.Count || AnchorTop(current) is not { } top || top < Reader.VerticalOffset - 1)
 			{
 				SelectSection(_anchors.Count - 1);
 			}
@@ -139,7 +155,11 @@ internal partial class FilePreviewWindow
 		while (low < high)
 		{
 			int middle = (low + high) / 2;
-			if (_anchors[middle].TranslatePoint(new Point(), Article).Y <= Reader.VerticalOffset + 10)
+			if (AnchorTop(middle) is not { } top)
+			{
+				return;
+			}
+			if (top <= Reader.VerticalOffset + 10)
 			{
 				low = middle + 1;
 			}
@@ -167,8 +187,8 @@ internal partial class FilePreviewWindow
 			_version = result.ModifiedUtc;
 			_tiles = new CancellationTokenSource();
 			// 极长文档的目录分段创建，避免按文件声明的总页数分配图片。
-			_sideStart = _page / 1000 * 1000;
-			var items = Enumerable.Range(_sideStart, Math.Min(_pages - _sideStart, 1000))
+			_sideStart = _page / PreviewProtocol.LayoutSpan * PreviewProtocol.LayoutSpan;
+			var items = Enumerable.Range(_sideStart, Math.Min(_pages - _sideStart, PreviewProtocol.LayoutSpan))
 					.Select(i => new Section((i + 1).ToString(), slides ? 69 : 144)).ToArray();
 			SetSections(slides ? L.FilePreviewDeck : L.FilePreviewPages, items, _page - _sideStart);
 		}
@@ -186,6 +206,12 @@ internal partial class FilePreviewWindow
 
 	void RequestTiles()
 	{
+		// 主视图里缺像素的 PDF 页面优先，补齐后再生成目录缩略图。
+		if (_continuous && (_fetchingSheet || NextSheet() != null))
+		{
+			RequestSheets();
+			return;
+		}
 		if (_tiles == null || _fetchingTile || _renderingPage || _closed || Sidebar.Visibility != Visibility.Visible)
 		{
 			return;
