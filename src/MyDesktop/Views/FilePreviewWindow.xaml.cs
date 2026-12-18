@@ -30,9 +30,10 @@ internal partial class FilePreviewWindow : Window
 	double _zoom = 1;
 	// 翻页后新页停在页底，用于往上滚过页顶时接着看上一页的末尾。
 	bool _landAtEnd;
-	// 一串滚轮消息里最后一次的时间、是否已翻过页或滚到页边，以及在页边累计的滚动量。
+	// 一串滚轮消息里最后一次的时间、是否刚翻过页或滚到页边及其时间，以及在页边累计的滚动量。
 	int _wheelTime;
 	bool _wheelLocked;
+	int _wheelLockTime;
 	int _wheelPush;
 	Point? _drag;
 	MediaElement? _media;
@@ -668,8 +669,12 @@ internal partial class FilePreviewWindow : Window
 	// 两串滚轮消息之间至少停顿这么久才算新的一次滚动。触摸板惯性的消息间隔远小于它。
 	const int WheelPause = 200;
 
+	// 连续滚动时翻页的最短间隔：一直滚就按这个节奏一页页翻下去，触摸板惯性最多多翻一两页。
+	const int WheelRepeat = 300;
+
 	// 单张图片沿用滚轮缩放。分页文档滚轮上下滚动、Shift 加滚轮左右滚动、Ctrl 加滚轮按光标缩放。
-	// 页面放得下或已滚到顶、底时继续滚就翻页。翻页或滚到页边后锁定，等这一串滚轮停下来才能再翻。
+	// 页面放得下或已滚到顶、底时继续滚就翻页。翻页或滚到页边后暂停翻页，滚轮停顿后立即恢复，
+	// 一直连续滚动时等满 WheelRepeat 再翻下一页。
 	void Wheel(object sender, MouseWheelEventArgs e)
 	{
 		e.Handled = true;
@@ -703,14 +708,15 @@ internal partial class FilePreviewWindow : Window
 			_wheelPush = 0;
 			if (room - step < 1)
 			{
-				_wheelLocked = true;
+				HoldWheel(e.Timestamp);
 			}
 			return;
 		}
-		if (_wheelLocked)
+		if (_wheelLocked && unchecked(e.Timestamp - _wheelLockTime) < WheelRepeat)
 		{
 			return;
 		}
+		_wheelLocked = false;
 		// 触摸板每条消息的滚动量很小，在页边累计满一格才翻页，避免轻碰就翻走。
 		if (Math.Sign(_wheelPush) != Math.Sign(e.Delta))
 		{
@@ -725,9 +731,15 @@ internal partial class FilePreviewWindow : Window
 		int target = _page + (down ? 1 : -1);
 		if (target >= 0 && target < _pages)
 		{
-			_wheelLocked = true;
+			HoldWheel(e.Timestamp);
 			TurnPage(down ? 1 : -1, !down);
 		}
+	}
+
+	void HoldWheel(int timestamp)
+	{
+		_wheelLocked = true;
+		_wheelLockTime = timestamp;
 	}
 
 	// 与系统设定的滚动行数一致：每 120 单位滚动设定的行数，每行 16 DIP。设为一次滚一屏时按视口长度。

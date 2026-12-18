@@ -182,7 +182,7 @@ internal static partial class PreviewTests
 			window.UpdateLayout();
 		}
 
-		// PDF：页面放得下时一格翻一页，同一串滚轮（触摸板惯性）只翻一页，停顿后才能再翻。
+		// PDF：页面放得下时一格翻一页。连续滚动（含触摸板惯性）每 0.3 秒最多翻一页，停顿后立即可翻。
 		await Open([new FileInfo(Local("four.pdf"))]);
 		var canvas = Get<ScrollViewer>("CanvasArea");
 		var sections = Get<ListBox>("Sections");
@@ -200,21 +200,29 @@ internal static partial class PreviewTests
 		}
 		Check(sections.SelectedIndex == 1, "wheel burst while loading turns only one page");
 		await Page(2, 4, "PDF page 2");
-		for (int i = 0; i < 40; i++)
-		{
-			Wheel(-40, 12);
-		}
-		Check(sections.SelectedIndex == 1 && scale.Text == fit, "inertia after the turn neither turns nor zooms");
 		Wheel(-120, 400);
 		Check(sections.SelectedIndex == 2, "pause then wheel turns again");
 		await Page(3, 4, "PDF page 3");
+		for (int i = 0; i < 5; i++)
+		{
+			Wheel(-40, 50);
+		}
+		Check(sections.SelectedIndex == 2 && scale.Text == fit, "inertia within the repeat interval neither turns nor zooms");
+		Wheel(-40, 50);
+		Wheel(-40, 50);
+		Check(sections.SelectedIndex == 2, "continuous small deltas accumulate after the interval");
+		Wheel(-40, 50);
+		Check(sections.SelectedIndex == 3, "continuous scrolling turns again after the interval");
+		await Page(4, 4, "PDF page 4");
 		for (int i = 0; i < 3; i++)
 		{
 			Wheel(30, i == 0 ? 400 : 10);
 		}
-		Check(sections.SelectedIndex == 2, "small touchpad deltas accumulate before turning");
+		Check(sections.SelectedIndex == 3, "small touchpad deltas accumulate before turning");
 		Wheel(30, 10);
-		Check(sections.SelectedIndex == 1, "accumulated touchpad delta turns back once");
+		Check(sections.SelectedIndex == 2, "accumulated touchpad delta turns back once");
+		await Page(3, 4, "PDF back to page 3");
+		Wheel(120, 400);
 		await Page(2, 4, "PDF back to page 2");
 		Wheel(120, 400);
 		await Page(1, 4, "PDF back to page 1");
@@ -245,14 +253,17 @@ internal static partial class PreviewTests
 			Wheel(-120, 16);
 		}
 		Check(canvas.VerticalOffset >= canvas.ScrollableHeight - 1 && sections.SelectedIndex == 0, "reach the page bottom without turning");
-		for (int i = 0; i < 30; i++)
+		for (int i = 0; i < 15; i++)
 		{
 			Wheel(-120, 16);
 		}
-		Check(sections.SelectedIndex == 0, "inertia that reached the bottom does not turn");
+		Check(sections.SelectedIndex == 0, "continuous scrolling rests at the bottom first");
 		Snapshot("wheel-zoomed-bottom");
-		Wheel(-120, 400);
-		Check(sections.SelectedIndex == 1, "wheel at the bottom turns after a pause");
+		for (int i = 0; i < 5; i++)
+		{
+			Wheel(-120, 16);
+		}
+		Check(sections.SelectedIndex == 1, "continuous scrolling turns after resting at the bottom");
 		await Page(2, 4, "zoomed page 2");
 		Check(canvas.VerticalOffset < 1 && scale.Text == zoomed && canvas.ScrollableHeight > 50, "next page starts at the top with the same zoom");
 		Wheel(120, 400);
@@ -285,11 +296,11 @@ internal static partial class PreviewTests
 		fit = scale.Text;
 		Wheel(-120, 1000);
 		await Page(2, 3, "wheel next slide");
-		for (int i = 0; i < 30; i++)
+		for (int i = 0; i < 25; i++)
 		{
 			Wheel(-60, 10);
 		}
-		Check(sections.SelectedIndex == 1, "slide inertia stays on one slide");
+		Check(sections.SelectedIndex == 1, "slide inertia within the interval stays on one slide");
 		Wheel(-120, 400);
 		await Page(3, 3, "wheel last slide");
 		Wheel(-120, 400);
