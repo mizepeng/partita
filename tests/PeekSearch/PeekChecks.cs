@@ -614,6 +614,54 @@ internal sealed partial class FenceManager
 		Pump(220);
 		Check(calls == 3 && opens == 0 && list.Items.Count == 0, "dismiss");
 		view.Close();
+
+		// 组件已在运行但索引数据库未加载：首次输入不启动、不轮询等待；稍后就绪时，同一速览会话的后续输入照常搜到文件。
+		bool loaded = false;
+		int installs = 0, probes = 0, launches = 0;
+		var running = new EverythingStartup((install, _) =>
+		{
+			if (install)
+			{
+				Interlocked.Increment(ref installs);
+			}
+			else
+			{
+				Interlocked.Increment(ref probes);
+			}
+			// 冷启动检查时数据库未加载，之后的检查模拟保存数据库时暂时无响应，日志原因与后面的用例区分开。
+			return loaded ? new ToolState("ready", endpoint, Control: endpoint)
+					: new ToolState("not ready", Control: endpoint, Issue: install ? ToolIssue.Loading : ToolIssue.NoResponse);
+		}, (_, _) =>
+		{
+			Interlocked.Increment(ref launches);
+			return true;
+		});
+		var pending = new SearchWindow(_ => opens++, this, running) { ShowActivated = false, Topmost = false };
+		_searchWindow = pending;
+		pending.Show();
+		// 走真实的会话开始：打开速览时先检测一次，此时组件未就绪。
+		pending.RefreshEntries(entries);
+		Until(() => pending.Detected);
+		Check(installs == 0 && probes == 1, "session detection");
+		var box = (TextBox)pending.FindName("QueryBox");
+		var found = (ListBox)pending.FindName("ResultsList");
+		int Files() => found.Items.Cast<SearchWindow.Row>().Count(r => r.File != null);
+		box.Text = "报告";
+		Until(() => !pending.Waiting);
+		Check(installs == 1 && probes == 1 && launches == 0 && calls == 3 && Files() == 0, $"running but loading: no launch or polling installs={installs} probes={probes}");
+		box.Text = "";
+		box.Text = "报告";
+		Until(() => !pending.Waiting);
+		Check(installs == 1 && probes == 2 && launches == 0 && calls == 3 && Files() == 0, $"still not ready: check readiness again installs={installs} probes={probes}");
+		loaded = true;
+		box.Text = "";
+		box.Text = "报告";
+		Until(() => !pending.Waiting);
+		Check(installs == 1 && probes == 3 && launches == 0 && calls == 4 && valid && Files() == 4,
+				$"loaded later: next input finds files installs={installs} probes={probes} calls={calls} files={Files()}");
+		Check(SearchLog().Count(l => l.Contains("冷启动未成功") && l.Contains("索引数据库未加载") && l.Contains("继续检查就绪")) == 1
+				&& SearchLog().Count(l => l.Contains("仍不可用") && l.Contains("组件无响应")) == 1, "running but not ready logged once each");
+		pending.Close();
 		Settings.FileSearchEnabled = false;
 	}
 
@@ -659,5 +707,6 @@ namespace MyDesktop.Views
 		internal void TabForCheck() => SwitchGroup();
 		internal void ExpandForCheck() => ExpandGroup_Click(new Button { DataContext = ResultsList.Items.Cast<Row>().First(r => r.IsFileGroup) }, new());
 		internal bool Waiting => _waiting;
+		internal bool Detected => _detection is { IsCompleted: true };
 	}
 }
