@@ -28,7 +28,8 @@ internal partial class SearchWindow
 
 	bool Enabled => _manager.Settings.PeekShowSearch && _manager.Settings.FileSearchEnabled && !_manager.Settings.PrivacyMode;
 
-	bool MayStartEverything => Enabled && (!_startupChecked || _startup.Started);
+	// 启动检查之后，只在本程序启动过组件、或组件已在运行但未就绪时继续检查就绪状态，缺失、受限或启动失败时本会话不再尝试。
+	bool MayStartEverything => Enabled && (!_startupChecked || _startup.Started || _startup.Running);
 
 	void StartSession()
 	{
@@ -149,7 +150,8 @@ internal partial class SearchWindow
 			var endpoint = await Task.Run(() => _startup.EnsureAsync(bounded), bounded).WaitAsync(bounded);
 			if (endpoint == null && !token.IsCancellationRequested)
 			{
-				Report("start", $"冷启动未成功（{watch.ElapsedMilliseconds} ms）：{FileSearch.Describe(_startup.LastIssue)}");
+				Report("start", $"冷启动未成功（{watch.ElapsedMilliseconds} ms）：{FileSearch.Describe(_startup.LastIssue)}"
+						+ (_startup.Running ? "，组件已在运行，之后的输入继续检查就绪" : ""));
 			}
 			return endpoint;
 		}
