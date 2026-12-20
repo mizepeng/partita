@@ -13,8 +13,11 @@ internal interface IGlassDisplayFeed : IDisposable
 	bool BorderRequired { get; }
 	GlassImage? Image { get; }
 	nint[] ContentWindows { set; }
+	// 渲染循环的帧间隔（毫秒），0 表示跟随刷新率。
+	int FrameInterval { set; }
 	void Prepare(GlassSource source);
-	bool? Tick(GlassSource source, IEnumerable<GlassFrame> frames, Func<bool> layoutChanged);
+	// moved：自上一轮以来分区布局或位置有变化。
+	bool? Tick(GlassSource source, IEnumerable<GlassFrame> frames, Func<bool> layoutChanged, bool moved);
 	GlassLayers? Layers(GlassSource source, nint fence, GlassLayers? previous);
 	RECT[]? Regions(nint fence);
 	bool Allows(in GlassFrame frame);
@@ -37,6 +40,9 @@ internal sealed class GlassLive : IGlassDisplayFeed
 	long _started;
 	long _beforeExclusionChange;
 	long _lastCheck;
+	long _lastScan;
+	// 上一轮完整检查后各分区都已核实（没有待核实的分区），画面静止时可以沿用这次结果。
+	bool _settled;
 	GlassSource? _checkedSource;
 	public GlassCoverage Coverage { get; private set; }
 	public GlassFeedStatus Status { get; private set; }
@@ -146,6 +152,8 @@ internal sealed class GlassLive : IGlassDisplayFeed
 
 	public nint[] ContentWindows { set => _visibility.ContentWindows = value; }
 
+	public int FrameInterval { private get; set; }
+
 	public GlassLayers? Layers(GlassSource source, nint fence, GlassLayers? previous) =>
 			_capture is { Ready: true } capture ? _visibility.Layers(source, fence, capture.FrameTime, previous) : null;
 
@@ -172,11 +180,10 @@ internal sealed class GlassLive : IGlassDisplayFeed
 		return false;
 	}
 
-	public bool? Tick(GlassSource source, IEnumerable<GlassFrame> frames, Func<bool> layoutChanged)
+	public bool? Tick(GlassSource source, IEnumerable<GlassFrame> frames, Func<bool> layoutChanged, bool moved)
 	{
 		Stage = GlassCaptureStage.Source;
 		long now = Environment.TickCount64;
-		Coverage = default;
 		if (_checkedSource != null && !ReferenceEquals(_checkedSource, source))
 		{
 			Dispose();
@@ -186,6 +193,19 @@ internal sealed class GlassLive : IGlassDisplayFeed
 		{
 			CheckSource(source, now);
 		}
+		// 画面静止时不逐帧遍历窗口。其他应用的窗口移动、显隐都会改变画面；本程序和覆盖窗口不进画面，单独核对；
+		// 分区移动会改布局版本。都已核实、都没变、也没有与分区相关的新帧时沿用上次的检查结果。至少每 250 毫秒仍完整检查一次。
+		if (!moved && _settled && _capture is { Ready: true } live && now - _lastScan < 250 && _visibility.Unchanged())
+		{
+			Stage = GlassCaptureStage.Frame;
+			if (!live.HasNews(_visibility.Areas))
+			{
+				return false;
+			}
+		}
+		_settled = false;
+		_lastScan = now;
+		Coverage = default;
 
 		_visibility.Scan(source, frames);
 		// 窗口遍历横跨了标签交接，旧句柄可能已隐藏。用最新布局重查，避免误停或提交未经核验的帧。
@@ -233,6 +253,8 @@ internal sealed class GlassLive : IGlassDisplayFeed
 			_started = now;
 		}
 		Stage = _capture!.Ready ? GlassCaptureStage.Frame : GlassCaptureStage.FirstFrame;
+		// 出帧间隔略短于渲染间隔：高刷新率屏上系统按整数个刷新周期出帧，取等长间隔反而会低于设定帧率。
+		_capture.LimitRate(FrameInterval * 3 / 4);
 		bool fresh = _capture.Update(_visibility.Copies(excluded));
 		if (!_capture.Ready && now - _started > 5000)
 		{
@@ -241,6 +263,8 @@ internal sealed class GlassLive : IGlassDisplayFeed
 		Coverage = _visibility.Finish(excluded, checkedAt, _capture.FrameTime);
 		Status = !_capture.Ready || Coverage.Active == 0 ? GlassFeedStatus.Starting
 				: Coverage.Active < Coverage.Total || Coverage.Partial > 0 ? GlassFeedStatus.Partial : GlassFeedStatus.Running;
+		// 有待核实、等新帧的分区或范围时继续逐帧检查，让任何新帧都能尽快放行它们。
+		_settled = _capture.Ready && Coverage.Unknown == 0 && Coverage.Waiting == 0 && !_visibility.Pending();
 		return fresh;
 	}
 
@@ -256,6 +280,7 @@ internal sealed class GlassLive : IGlassDisplayFeed
 
 	void CloseSession()
 	{
+		_settled = false;
 		_warm?.Dispose();
 		_warm = null;
 		_beforeExclusionChange = 0;
