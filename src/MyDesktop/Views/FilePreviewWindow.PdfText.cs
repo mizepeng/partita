@@ -83,9 +83,15 @@ internal partial class FilePreviewWindow
 		{
 			return null;
 		}
+		return TextCandidates().FirstOrDefault(s => !_textRequested.Contains(_sideStart + s.Index) && !_sheetTexts.ContainsKey(_sideStart + s.Index));
+	}
+
+	// 只给离当前页最近、缓存装得下的这些页读文字。缩得很小时同时显示的页可能多于缓存，
+	// 全都去读的话新读的页挤掉还要显示的页，被挤掉的又重新请求，没完没了。
+	IEnumerable<Sheet> TextCandidates()
+	{
 		int current = _page - _sideStart;
-		return _sheets.Values.OrderBy(s => Math.Abs(s.Index - current))
-				.FirstOrDefault(s => !_textRequested.Contains(_sideStart + s.Index) && !_sheetTexts.ContainsKey(_sideStart + s.Index));
+		return _sheets.Values.OrderBy(s => Math.Abs(s.Index - current)).Take(TextCacheSize);
 	}
 
 	async Task FetchTextAsync(Sheet sheet, CancellationToken token)
@@ -121,10 +127,22 @@ internal partial class FilePreviewWindow
 		_sheetTexts[page] = text;
 		_textOrder.Remove(page);
 		_textOrder.AddLast(page);
+		if (_textOrder.Count <= TextCacheSize)
+		{
+			return;
+		}
+		// 先丢最久没用、而且不在当前要读文字的那些页里的；都在的话才丢最久没用的。
+		var wanted = TextCandidates().Select(s => _sideStart + s.Index).ToHashSet();
 		while (_textOrder.Count > TextCacheSize)
 		{
-			int old = _textOrder.First!.Value;
-			_textOrder.RemoveFirst();
+			var node = _textOrder.First;
+			while (node != null && wanted.Contains(node.Value))
+			{
+				node = node.Next;
+			}
+			node ??= _textOrder.First!;
+			int old = node.Value;
+			_textOrder.Remove(node);
 			_sheetTexts.Remove(old);
 			_textRequested.Remove(old);
 		}

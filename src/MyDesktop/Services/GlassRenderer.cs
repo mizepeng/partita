@@ -23,6 +23,8 @@ internal sealed class GlassRenderer
 	AutoResetEvent? _signal;
 	readonly Dispatcher _dispatcher = Dispatcher.CurrentDispatcher;
 	GlassSource[] _sources = [];
+	// 最后一个玻璃分区隐藏后记下的完整选屏，下一个分区显示时恢复。
+	GlassSource[]? _parked;
 	GlassDisplayState[] _displays = [];
 	bool _allowPreview;
 	GlassFeedStatus _status;
@@ -200,6 +202,7 @@ internal sealed class GlassRenderer
 				return;
 			}
 			EndConsent();
+			_parked = null;
 			_failure = null;
 			_displays = [];
 			_allowPreview = allowPreview;
@@ -218,6 +221,11 @@ internal sealed class GlassRenderer
 		lock (_gate)
 		{
 			EndConsent();
+			if (_parked != null)
+			{
+				_parked = null;
+				SetStatus(GlassFeedStatus.Stopped);
+			}
 			if (_sources.Length != 0)
 			{
 				_sources = [];
@@ -271,6 +279,7 @@ internal sealed class GlassRenderer
 			}
 			if (_signal == null)
 			{
+				Resume();
 				Start();
 			}
 			else
@@ -278,6 +287,28 @@ internal sealed class GlassRenderer
 				_signal.Set();
 			}
 		}
+	}
+
+	// 恢复最后一个玻璃分区隐藏前的选屏。期间拔掉的显示器不再使用，手动选屏不替换为其他显示器。
+	void Resume()
+	{
+		if (_parked is not { } parked)
+		{
+			return;
+		}
+		_parked = null;
+		var displays = GlassLive.Choices();
+		var kept = parked.Where(s => displays.Contains(s.ForLookup())).ToArray();
+		if (kept.Length == 0)
+		{
+			SetStatus(GlassFeedStatus.Stopped);
+			return;
+		}
+		_sources = kept;
+		_displays = [];
+		_failure = null;
+		Interlocked.Increment(ref _layoutVersion);
+		SetStatus(GlassFeedStatus.Starting, notify: true);
 	}
 
 	public void Remove(GlassBackdrop window)
@@ -310,6 +341,8 @@ internal sealed class GlassRenderer
 		GlassDisplaySet? feed = null;
 		int delay = Timeout.Infinite;
 		long last = 0;
+		long flushed = 0;
+		bool uncomposed = false;
 		long powerCheck = 0;
 		bool saving = false;
 		bool invalidate = false;
@@ -346,9 +379,20 @@ internal sealed class GlassRenderer
 					fps = 15;
 				}
 				double interval = fps == 0 ? 0 : 1000.0 / fps;
-				if (fps == 0 && !pause && NativeMethods.DwmFlush() < 0)
+				if (fps == 0 && !pause)
 				{
-					interval = 16;
+					// DWM 没在合成时（如显示器关闭）DwmFlush 立即返回（见 FlyingIcon.WaitForComposition）。上次刚返回、这次又没等就返回时
+					// 改按时间限帧，直到某次确实等到了合成再恢复跟随刷新率，免得空转。
+					bool justReturned = flushed != 0 && Stopwatch.GetElapsedTime(flushed).TotalMilliseconds < 2;
+					long start = Stopwatch.GetTimestamp();
+					bool flushFailed = NativeMethods.DwmFlush() < 0;
+					double waited = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+					flushed = Stopwatch.GetTimestamp();
+					uncomposed = flushFailed || waited < 1 && (uncomposed || justReturned);
+					if (uncomposed)
+					{
+						interval = 16;
+					}
 				}
 				if (last != 0 && Stopwatch.GetElapsedTime(last).TotalMilliseconds < interval)
 				{
@@ -536,10 +580,14 @@ internal sealed class GlassRenderer
 					}
 					if (_sources.Length > 0 && _status != GlassFeedStatus.PreviewReady)
 					{
+						// 分区渲染器记下完整的选屏，玻璃分区再次显示时接着取景，手动选屏不会因为暂时没有分区而丢失。
+						// 期间只公开预览可用的部分；隐私、锁屏、密码锁、重新选屏和用户停止都会丢掉记下的选屏。
+						// 设备失败时分区已改用毛玻璃，不记下选屏，免得再次显示时反复重试。
+						_parked = PreviewDevices == null && !failed ? _sources : null;
 						_sources = _sources.Where(s => _allowPreview && s.Borderless).ToArray();
 						_displays = [];
 						_failure = null;
-						SetStatus(_sources.Length > 0 ? GlassFeedStatus.PreviewReady : GlassFeedStatus.Stopped);
+						SetStatus(_sources.Length > 0 ? GlassFeedStatus.PreviewReady : _parked != null ? GlassFeedStatus.Paused : GlassFeedStatus.Stopped);
 					}
 				}
 				_endPreviewSession = false;

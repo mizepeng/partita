@@ -566,8 +566,10 @@
 							<WrapPanel x:Name="ColorPanel" />
 							<StackPanel Margin="0,6,0,0" Orientation="Horizontal">
 								<TextBlock VerticalAlignment="Center" Text="{x:Static core:L.CustomColorLabel}" />
-								<Border x:Name="ColorPreview" Width="28" Height="28" Margin="12,0,8,0" BorderBrush="#40808080" BorderThickness="1" CornerRadius="4" />
-								<TextBox x:Name="ColorBox" Width="120" VerticalContentAlignment="Center" KeyDown="ColorBox_KeyDown" LostFocus="ColorBox_LostFocus" />
+								<Button Margin="12,0,0,0" Padding="2" Click="ColorPick_Click" ToolTip="{x:Static core:L.PickColor}">
+									<Border x:Name="ColorPreview" Width="24" Height="24" BorderBrush="#40808080" BorderThickness="1" CornerRadius="4" />
+								</Button>
+								<TextBox x:Name="ColorBox" Width="120" Margin="8,0,0,0" VerticalContentAlignment="Center" KeyDown="ColorBox_KeyDown" LostFocus="ColorBox_LostFocus" />
 							</StackPanel>
 						</StackPanel>
 					</Border>
