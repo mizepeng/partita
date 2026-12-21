@@ -77,6 +77,15 @@ internal sealed unsafe partial class GlassDevice
 		nint _view;
 		ulong _iteration;
 		nint[] _excluded = [];
+		// 检查是否有新画面时先取出、尚未复制的一帧，下一次 Update 优先使用。
+		nint _held;
+		// IGraphicsCaptureSession5，用来限制系统出帧的最小间隔。旧系统没有时为 0。
+		nint _rate;
+		long _defaultRate;
+		long _rateTicks;
+		// 上次实际复制的可见块和时刻。可见块不变、新帧的变化又都在块外时，不必再复制和重绘。
+		RECT[] _copied = [];
+		long _copiedAt;
 		public GlassSource Source { get; }
 		public GlassImage Image { get; }
 		public bool Ready { get; private set; }
@@ -245,6 +254,7 @@ internal sealed unsafe partial class GlassDevice
 				stage = GlassCaptureStage.Cursor;
 				cursor = Query(session, new("2c39ae40-7d2e-5044-804e-8b6799d4cf9e"));
 				Check(((delegate* unmanaged[Stdcall]<nint, byte, int>)Slot(cursor, 7))(cursor, 0));
+				ConfigureUpdates(session);
 				if (source.Monitor)
 				{
 					// 不能隔离本会话时不启动屏幕捕获，也不修改窗口的全局录屏属性。
@@ -284,6 +294,145 @@ internal sealed unsafe partial class GlassDevice
 				Release(ref poolFactory);
 				Release(ref interop);
 			}
+		}
+
+		/// <summary>
+		/// Win11 24H2 起可以让系统随帧报告变化区域（画面仍完整提供），并限制出帧间隔。
+		/// 旧系统没有这些接口时保持原来的取景方式。
+		/// </summary>
+		void ConfigureUpdates(nint session)
+		{
+			Guid dirtyId = new("ae99813c-c257-5759-8ed0-668c9b557ed4");
+			if (Marshal.QueryInterface(session, in dirtyId, out var dirty) >= 0)
+			{
+				// IGraphicsCaptureSession4.put_DirtyRegionMode(ReportOnly)
+				((delegate* unmanaged[Stdcall]<nint, int, int>)Slot(dirty, 7))(dirty, 0);
+				Release(ref dirty);
+			}
+			Guid rateId = new("67c0ea62-1f85-5061-925a-239be0ac09cb");
+			if (Marshal.QueryInterface(session, in rateId, out var rate) >= 0)
+			{
+				long current;
+				// IGraphicsCaptureSession5.get_MinUpdateInterval。记下系统默认值，取消限制时写回它。
+				if (((delegate* unmanaged[Stdcall]<nint, long*, int>)Slot(rate, 6))(rate, &current) >= 0)
+				{
+					_rate = rate;
+					_defaultRate = _rateTicks = current;
+				}
+				else
+				{
+					Release(ref rate);
+				}
+			}
+		}
+
+		/// <summary>
+		/// 让系统出帧间隔不短于 milliseconds，0 表示恢复系统默认。只在数值变化时调用系统接口。
+		/// </summary>
+		public void LimitRate(int milliseconds)
+		{
+			long ticks = milliseconds > 0 ? milliseconds * 10000L : _defaultRate;
+			if (_rate == 0 || ticks == _rateTicks)
+			{
+				return;
+			}
+			_rateTicks = ticks;
+			// IGraphicsCaptureSession5.put_MinUpdateInterval。系统拒绝时保持原频率，不影响取景。
+			((delegate* unmanaged[Stdcall]<nint, long, int>)Slot(_rate, 7))(_rate, ticks);
+		}
+
+		/// <summary>
+		/// 帧里变化的区域是否都落在 areas（屏幕坐标）之外。系统不报告变化区域、报告为空或数量过多时按有变化处理。
+		/// </summary>
+		bool ChangesOutside(nint frame, List<RECT> areas)
+		{
+			Guid frameId = new("37869cfa-2b48-5ebf-9afb-dffd805defdb");
+			if (Marshal.QueryInterface(frame, in frameId, out var revision) < 0)
+			{
+				return false;
+			}
+			nint view = 0;
+			try
+			{
+				// IDirect3D11CaptureFrame2.get_DirtyRegions，返回 IVectorView<RectInt32>。
+				if (((delegate* unmanaged[Stdcall]<nint, nint*, int>)Slot(revision, 6))(revision, &view) < 0 || view == 0)
+				{
+					return false;
+				}
+				uint count;
+				if (((delegate* unmanaged[Stdcall]<nint, uint*, int>)Slot(view, 7))(view, &count) < 0 || count is 0 or > 64)
+				{
+					return false;
+				}
+				int* rect = stackalloc int[4];
+				for (uint index = 0; index < count; index++)
+				{
+					if (((delegate* unmanaged[Stdcall]<nint, uint, int*, int>)Slot(view, 6))(view, index, rect) < 0)
+					{
+						return false;
+					}
+					// 变化区域相对于所取的显示器，换算到屏幕坐标再比较。
+					var changed = new RECT(rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]).Offset(Source.Left, Source.Top);
+					foreach (var area in areas)
+					{
+						if (changed.IntersectsWith(area))
+						{
+							return false;
+						}
+					}
+				}
+				return true;
+			}
+			finally
+			{
+				Release(ref view);
+				Release(ref revision);
+			}
+		}
+
+		/// <summary>
+		/// 是否有与 areas（屏幕坐标）相关的新帧。变化都在 areas 之外的帧直接还给帧池：纹理里这些范围的像素与它一致。
+		/// 相关的帧留到下一次 Update 使用。
+		/// </summary>
+		public bool HasNews(List<RECT> areas)
+		{
+			for (int i = 0; i < 2; ++i)
+			{
+				if (_held == 0)
+				{
+					nint frame;
+					Check(((delegate* unmanaged[Stdcall]<nint, nint*, int>)Slot(_pool, 7))(_pool, &frame));
+					if (frame == 0)
+					{
+						return false;
+					}
+					_held = frame;
+				}
+				if (!Ready || !ChangesOutside(_held, areas))
+				{
+					return true;
+				}
+				Close(ref _held);
+			}
+			return false;
+		}
+
+		static bool Same(List<RECT> visible, RECT[] copied)
+		{
+			if (visible.Count != copied.Length)
+			{
+				return false;
+			}
+			for (int i = 0; i < copied.Length; i++)
+			{
+				var a = visible[i];
+				var b = copied[i];
+				if (a.Left != b.Left || a.Top != b.Top || a.Right != b.Right || a.Bottom != b.Bottom)
+				{
+					return false;
+				}
+			}
+			return true;
 		}
 
 		// 预热只准备帧池、会话和工作纹理。实际进入后核实排除名单，才允许系统开始供帧。
@@ -371,6 +520,7 @@ internal sealed unsafe partial class GlassDevice
 				_excluded = windows.ToArray();
 				FrameTime = 0;
 				Ready = false;
+				_copied = [];
 				_owner._displays.Remove(Image);
 			}
 			finally
@@ -417,13 +567,17 @@ internal sealed unsafe partial class GlassDevice
 			// 最多取双缓冲中的两帧，避免高帧率源持续占用渲染线程。
 			for (int i = 0; i < 2; ++i)
 			{
-				nint frame = 0, revision = 0, surface = 0, access = 0, texture = 0;
+				nint frame = _held, revision = 0, surface = 0, access = 0, texture = 0;
+				_held = 0;
 				try
 				{
-					Check(((delegate* unmanaged[Stdcall]<nint, nint*, int>)Slot(_pool, 7))(_pool, &frame));
 					if (frame == 0)
 					{
-						break;
+						Check(((delegate* unmanaged[Stdcall]<nint, nint*, int>)Slot(_pool, 7))(_pool, &frame));
+						if (frame == 0)
+						{
+							break;
+						}
 					}
 					if (Source.Monitor)
 					{
@@ -432,6 +586,7 @@ internal sealed unsafe partial class GlassDevice
 						Check(((delegate* unmanaged[Stdcall]<nint, ulong*, int>)Slot(revision, 6))(revision, &version));
 						if (version != _iteration)
 						{
+							_copiedAt = 0;
 							continue;
 						}
 					}
@@ -440,6 +595,16 @@ internal sealed unsafe partial class GlassDevice
 					Check(((delegate* unmanaged[Stdcall]<nint, long*, int>)Slot(frame, 7))(frame, &timestamp));
 					if (timestamp <= 0 || timestamp < FrameTime || !CheckSize(frame, 8))
 					{
+						// 跳过的帧没有核对变化区域，下一帧必须完整复制。
+						_copiedAt = 0;
+						continue;
+					}
+					// 可见块和上次复制时相同、这一帧的变化又都在块外时，纹理里要用的像素已是最新，只更新帧时间。
+					// 至少每秒完整复制一次，防止系统报告的变化区域不全时长时间显示旧画面。
+					long now = Environment.TickCount64;
+					if (Ready && visible != null && _copiedAt != 0 && now - _copiedAt < 1000 && Same(visible, _copied) && ChangesOutside(frame, visible))
+					{
+						FrameTime = timestamp;
 						continue;
 					}
 					Check(((delegate* unmanaged[Stdcall]<nint, nint*, int>)Slot(frame, 6))(frame, &surface));
@@ -455,6 +620,8 @@ internal sealed unsafe partial class GlassDevice
 					CopyFrame(texture, visible);
 					FrameTime = timestamp;
 					Ready = changed = true;
+					_copied = visible?.ToArray() ?? [];
+					_copiedAt = now;
 					if (Source.Monitor)
 					{
 						_owner._displays[Image] = (_view, Source.Hdr);
@@ -484,6 +651,8 @@ internal sealed unsafe partial class GlassDevice
 				_owner.UseLive(null, 0, false);
 			}
 			bool releaseTexture = _texture != 0;
+			Close(ref _held);
+			Release(ref _rate);
 			Release(ref _display);
 			Close(ref _session);
 			Close(ref _pool);

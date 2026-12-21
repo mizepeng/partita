@@ -69,6 +69,11 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 	readonly Dictionary<nint, int> _positions = [];
 	readonly List<nint> _overlays = [];
 	readonly List<RECT> _copies = [];
+	// 上次检查时各分区在本屏的范围。画面变化落在这些范围之外时，遮挡关系不会因此改变。
+	readonly List<RECT> _areas = [];
+	// 上次检查时自有窗口和覆盖窗口的位置、显隐和紧邻的上层窗口。这些窗口被排除在取景画面之外，
+	// 换层级、关闭或移动都不会产生画面变化，只能这样发现。
+	readonly List<(nint Window, RECT Bounds, nint Above, bool Shown)> _marks = [];
 	readonly List<GlassSlice> _slices = [];
 	RECT _screen;
 	bool _complete;
@@ -86,6 +91,7 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 	public List<nint> Own => _own;
 	public List<nint> Visible => _visible;
 	public List<nint> Overlays => _overlays;
+	public List<RECT> Areas => _areas;
 	public int Count => _zones.Count;
 	public static long Clock => Stopwatch.GetElapsedTime(0).Ticks;
 
@@ -120,6 +126,8 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 	{
 		_zones.Clear();
 		_reuse.Clear();
+		_areas.Clear();
+		_marks.Clear();
 		_logged = default;
 		_lastBlocker = 0;
 		_previousFrame = 0;
@@ -138,6 +146,7 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 		_own.Clear();
 		_overlays.Clear();
 		_visited.Clear();
+		_areas.Clear();
 		_complete = false;
 		(_reuse, _zones) = (_zones, _reuse);
 		_zones.Clear();
@@ -186,6 +195,7 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 			}
 			zone.Backdrop = f.Backdrop;
 			zone.Area = area;
+			_areas.Add(area);
 			zone.Bounds = rect.Inflate(-(int)f.Margin);
 			zone.Tiles.Begin(area);
 			zone.Seen = zone.Unknown = zone.Overlay = zone.Blocked = false;
@@ -273,6 +283,53 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 		_overlays.Sort();
 		// 三层必须同时可见且仍归当前进程所有。首次显示或重建期间宁可等下一帧，也不能捕获自身。
 		_complete = valid && _visible.Count != 0 && (_previewLayers.Count == 0 || _previewLayers.Count == 3 && _previewLayers.SetEquals(_visible));
+		_marks.Clear();
+		foreach (var hwnd in _visible)
+		{
+			_marks.Add(Mark(hwnd));
+		}
+		foreach (var hwnd in _overlays)
+		{
+			_marks.Add(Mark(hwnd));
+		}
+	}
+
+	static (nint Window, RECT Bounds, nint Above, bool Shown) Mark(nint hwnd)
+	{
+		GetWindowRect(hwnd, out var bounds);
+		return (hwnd, bounds, GetWindow(hwnd, GW_HWNDPREV), IsWindowVisible(hwnd));
+	}
+
+	/// <summary>
+	/// 有分区的部分范围还在等检查之后的新帧。这时不能跳过检查：变化都在分区外的帧同样能让它们显示。
+	/// </summary>
+	public bool Pending()
+	{
+		foreach (var zone in _zones.Values)
+		{
+			if (!zone.Held && zone.Tiles.Pending)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// <summary>
+	/// 上次检查记下的自有窗口和覆盖窗口都没有移动、显隐或换层级。只看这些窗口本身，开销远小于完整遍历。
+	/// </summary>
+	public bool Unchanged()
+	{
+		foreach (var mark in _marks)
+		{
+			var now = Mark(mark.Window);
+			if (now.Above != mark.Above || now.Shown != mark.Shown || now.Bounds.Left != mark.Bounds.Left || now.Bounds.Top != mark.Bounds.Top
+					|| now.Bounds.Right != mark.Bounds.Right || now.Bounds.Bottom != mark.Bounds.Bottom)
+			{
+				return false;
+			}
+		}
+		return true;
 	}
 
 	static bool IsCloaked(nint hwnd) => DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out int value, sizeof(int)) == 0 && value != 0;
@@ -532,6 +589,8 @@ internal sealed class GlassTiles
 	readonly List<RECT> _scratch = [];
 	RECT[] _last = [];
 	public RECT[] Visible { get; private set; } = [];
+	// 取景帧还落后于某次移动，部分范围要等之后的新帧才能显示。
+	public bool Pending => _history.Count != 0;
 
 	public void Begin(RECT area)
 	{

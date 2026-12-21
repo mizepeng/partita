@@ -115,6 +115,9 @@ internal sealed class PreviewWorkerClient : IDisposable
 	{
 		using var active = CancellationTokenSource.CreateLinkedTokenSource(token, _lifetime.Token);
 		await _gate.WaitAsync(active.Token);
+		bool release = true;
+		CancellationTokenSource? exchange = null;
+		Task<PreviewResult>? reply = null;
 		try
 		{
 			active.Token.ThrowIfCancellationRequested();
@@ -128,24 +131,29 @@ internal sealed class PreviewWorkerClient : IDisposable
 				active.CancelAfter(2500);
 				await StartAsync(active.Token);
 			}
-			active.CancelAfter(4000);
+			// 一次往返只受超时和程序退出约束，不随调用方取消中断：读到一半停下，管道里留着半帧，只能结束进程。
+			exchange = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+			exchange.CancelAfter(4000);
 			// 主图和缩略图共用同一个进程，在真正发出时分配单调递增的协议编号。
-			var message = request with { Id = ++_sequence };
-			await PreviewProtocol.SendAsync(_pipe!, message, active.Token);
-			var result = await PreviewProtocol.ReceiveAsync<PreviewResult>(_pipe!, active.Token);
-			int length = result.Validate(message.Id);
-			if (length > 0)
-			{
-				result.Pixels = new byte[length];
-				await _pipe!.ReadExactlyAsync(result.Pixels, active.Token);
-			}
+			reply = ExchangeAsync(_pipe!, request with { Id = ++_sequence }, exchange.Token);
+			var result = await reply.WaitAsync(token);
 			_lastUsed = Environment.TickCount64;
 			_failures = 0;
 			return result with { Id = request.Id };
 		}
+		catch (OperationCanceledException) when (reply is { IsFaulted: false, IsCanceled: false } && token.IsCancellationRequested
+				&& !_lifetime.IsCancellationRequested)
+		{
+			// 调用方不再需要这次结果（比如快速换文件）。后台把回复读完再复用工作进程，读不完才结束它；期间后续请求排队。
+			release = false;
+			_ = DrainAsync(reply, exchange!);
+			exchange = null;
+			throw;
+		}
 		catch (Exception ex)
 		{
 			// 中途取消时不能让下一次请求读到半帧。只回收这个会话经过校验的进程。
+			exchange?.Cancel();
 			Stop();
 			token.ThrowIfCancellationRequested();
 			_lifetime.Token.ThrowIfCancellationRequested();
@@ -158,6 +166,48 @@ internal sealed class PreviewWorkerClient : IDisposable
 		}
 		finally
 		{
+			if (reply is { IsCompleted: false } && exchange != null)
+			{
+				// 管道已关闭，未完成的往返随后失败，在这里接住它的异常。
+				_ = reply.ContinueWith(static t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+			}
+			exchange?.Dispose();
+			if (release)
+			{
+				_gate.Release();
+			}
+		}
+	}
+
+	static async Task<PreviewResult> ExchangeAsync(NamedPipeClientStream pipe, PreviewRequest message, CancellationToken token)
+	{
+		await PreviewProtocol.SendAsync(pipe, message, token);
+		var result = await PreviewProtocol.ReceiveAsync<PreviewResult>(pipe, token);
+		int length = result.Validate(message.Id);
+		if (length > 0)
+		{
+			result.Pixels = new byte[length];
+			await pipe.ReadExactlyAsync(result.Pixels, token);
+		}
+		return result;
+	}
+
+	// 被取消的请求最多再等 300 毫秒。读完回复就保留工作进程，否则结束它；不计入失败次数。
+	async Task DrainAsync(Task<PreviewResult> reply, CancellationTokenSource exchange)
+	{
+		try
+		{
+			exchange.CancelAfter(300);
+			await reply;
+			_lastUsed = Environment.TickCount64;
+		}
+		catch (Exception)
+		{
+			Stop();
+		}
+		finally
+		{
+			exchange.Dispose();
 			_gate.Release();
 		}
 	}
@@ -189,7 +239,19 @@ internal sealed class PreviewWorkerClient : IDisposable
 		{
 			throw new UnauthorizedAccessException();
 		}
-		_process ??= Process.GetProcessById(checked((int)pid));
+		if (_process == null)
+		{
+			// 提权时子进程由资源管理器启动，只能按 PID 找到它。立即持有进程句柄（读取 SafeHandle 会缓存句柄），
+			// 之后判断是否退出和结束进程都按这个句柄，工作进程空闲退出后 PID 被系统复用也不会找错进程。
+			var process = Process.GetProcessById(checked((int)pid));
+			_ = process.SafeHandle;
+			if (process.HasExited || !PreviewWorker.SameProgram(pid))
+			{
+				process.Dispose();
+				throw new UnauthorizedAccessException();
+			}
+			_process = process;
+		}
 	}
 
 	void Stop()
