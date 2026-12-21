@@ -4,7 +4,7 @@
 
 微软商店两次没批 `unvirtualizedResources`，商店版 2026-12-16 停售。赞助改为在爱发电电铺卖一次性商品「格律 赞助版」（¥18）。2026-12-21 创作者认证已通过。买家付款后，爱发电自动私信一个激活码，买家粘贴到程序里，离线验签通过后解锁「关于」页的感谢特效。功能和免费版完全相同。
 
-本文只是方案，Max 确认后再开发。分支 `claude/afdian-unlock-8556aa`，起点为 `main` 的 8c935e3。
+Max 2026-12-21 确认方案（第 12 节）后开发，进度见文末「开发进度」。分支 `claude/afdian-unlock-8556aa`，起点为 `main` 的 8c935e3。
 
 ## 方案变更
 
@@ -103,13 +103,14 @@ PARTITA-04AB12CD-EF34GH56-…（共 14 组）
 
 ### 输入容错
 
-`SponsorCode.Normalize` 依次处理：
+`SponsorCodeVerifier.Normalize` 依次处理：
 
 1. Unicode NFKC 规范化：全角字母、数字、连字符、空格都转成半角，例如 `ＰＡＲＴＩＴＡ－０４…`。
 2. 删除零宽字符（U+200B～U+200D、U+2060、U+FEFF），复制网页文字时常会带上这些字符。
 3. 统一转大写（不受区域设置影响）。
-4. 找第一个 `PARTITA`：
+4. 找 `PARTITA`：
 	- 找到了，就从它后面开始读，跳过紧跟的 `-`、`:`、`：` 和空白。这样粘贴整条私信（前后带着说明文字）也能用。
+	- 私信的说明里也有 `PARTITA`（「以 PARTITA- 开头」、英文的 "Partita"），所以逐个前缀尝试，取第一个能读出完整码的。
 	- 没有前缀时，整段去掉分隔符后必须只剩码里的字符。
 5. 逐个读取字符：
 	- 空白（含换行、制表符、全角空格）和 `-`、`_`、`.` 当作分隔符跳过。
@@ -117,8 +118,9 @@ PARTITA-04AB12CD-EF34GH56-…（共 14 组）
 	- 读满 112 个就停。
 6. 判断结果：
 	- 不满 112 个字符就遇到其他字符或读完了：码不完整。
-	- 读满 112 个后，跳过分隔符，下一个仍是码里的字符：多余字符，例如同时粘贴了两个码。
-	- 遇到 `U` 或其他不在字母表里的字符：有无法识别的字符。
+	- 读满 112 个后紧跟着字母或数字（中间没有分隔符）：多余字符，例如多打了一个字符、两个码连在一起。
+	- 读满 112 个后隔着分隔符的内容不再算码：码后面换行接说明文字、两个码分行粘贴（取第一个）都能激活。
+	- 遇到 `U` 或其他不在字母表里的字母数字：有无法识别的字符。前缀后面不到 8 个字符就遇到的（说明里的 "Partita Supporter"）当作说明文字，不报这一条。
 	- 中文和其他说明文字只允许出现在前缀之前，或码读完之后。
 
 ## 2. 生成脚本 `tools/New-SponsorCodes.ps1`
@@ -188,7 +190,7 @@ PARTITA-04AB12CD-EF34GH56-…（共 14 组）
 1/123          # 2027-01-05 在某论坛公开
 ```
 
-- 每次验签前先查名单。被拉黑的码，激活时提示「已停用」，已激活的在升级到新版本后不再算赞助版。
+- 验签通过后再查名单（被改过的码先报无效，不会显示成「已停用」）。被拉黑的码，激活时提示「已停用」，已激活的在升级到新版本后不再算赞助版。
 - 正版买家的码被别人公开后，拉黑会连他一起停用。他凭爱发电的购买记录联系 Max，Max 从手动批次里给他发新码。
 - 名单只对升级后的程序生效。不升级的程序继续认已拉黑的码，这一点已接受。
 - 拉黑的流程：
@@ -275,11 +277,13 @@ Requires Partita X.Y.Z or later.
 
 | 文件 | 内容 |
 | --- | --- |
-| `Core/SponsorCode.cs`（新） | 输入容错、Base32 解码、验签。内置公钥表（`k1`、`k2`），读取拉黑名单 |
-| `Core/SponsorLicense.cs`（新） | 读写 `sponsor-license.json`。保存时先写临时文件再替换。提供 `Current`，每次读取都重新验签 |
-| `Core/Sponsor.cs`（新） | `IsActive = StoreEdition.IsStore \|\| SponsorLicense.Current != null`。`Changed` 事件。`OpenSponsorPage()` 按界面语言打开官网 `#sponsor`（中文 `https://mizepeng.github.io/partita/#sponsor`，英文 `/partita/en/#sponsor`），打不开时把链接显示出来，替代 v1.21.0 的 `StoreEdition.OpenStorePage` |
+| `Core/SponsorCode.cs`（新） | `SponsorCodeVerifier`：输入容错、Base32 编解码、验签。`SponsorKeys` 读内置公钥表，`SponsorRevocations` 读拉黑名单 |
+| `Core/SponsorLicense.cs`（新） | 读写 `sponsor-license.json`。保存时先写临时文件再替换，失败时删掉临时文件。`Current` 第一次读取时重新验签。激活成功发 `Changed` 事件 |
+| `Core/Sponsor.cs`（新） | `IsActive = StoreEdition.IsStore \|\| SponsorLicense.Current != null`。`OpenPage()` 按界面语言打开官网 `#sponsor`（中文 `https://mizepeng.github.io/partita/#sponsor`，英文 `/partita/en/#sponsor`），打不开时把链接显示出来，替代 v1.21.0 的 `StoreEdition.OpenStorePage` |
 | `Core/L.Sponsor.cs`（新） | 本需求的全部双语文字，用 `T(中文, 英文)` |
+| `Assets/sponsor-keys.txt`（新） | 内置公钥表，每行「编号 SubjectPublicKeyInfo 的 Base64」，csproj 里加 `EmbeddedResource`。开发时为空，Max 运行 `-Init` 后填入 |
 | `Assets/sponsor-revoked.txt`（新） | 拉黑名单，csproj 里加 `EmbeddedResource` |
+| `installer/Build-Installer.ps1` | 正式包要求公钥表里有 `k1`、`k2`，测试包缺了只提醒 |
 | `Views/SettingsWindow.xaml` | 「关于」页加激活卡片。恢复导航栏底部的「支持作者」按钮 |
 | `Views/SettingsWindow.Sponsor.cs` | 激活卡片的交互。感谢特效的开关改成 `Sponsor.IsActive` |
 | `Views/SettingsWindow.xaml.cs` | 构造函数里，把「换更新卡片」（只限商店版）和「初始化感谢特效」（商店版或已激活）拆开。`WndProc` 的条件改成「感谢特效已初始化」 |
@@ -288,7 +292,7 @@ Requires Partita X.Y.Z or later.
 
 程序完全不联网：不新增 `HttpClient`，也不改 `Updater`。
 
-激活结果是一个枚举：`Activated`、`Incomplete`、`TooLong`、`InvalidCharacters`、`Invalid`（验签不通过、密钥未知、格式版本未知）、`Revoked`（拉黑或密钥停用）、`SaveFailed`。按 CS8509 的约定，用 switch 表达式列出全部值，不写 default。
+检查结果是枚举 `SponsorCodeStatus`：`Valid`、`Empty`、`Incomplete`、`TooLong`、`InvalidCharacters`、`Invalid`（验签不通过、密钥未知、格式版本未知）、`Revoked`（拉黑或密钥停用）。码有效但写文件失败时，激活结果另带 `SaveError`。按 CS8509 的约定，用 switch 表达式列出全部值，不写 default。
 
 ### 凭证存在哪
 
@@ -302,7 +306,7 @@ Requires Partita X.Y.Z or later.
 }
 ```
 
-- 文件里存的就是激活码本身。每次启动都重新执行一遍「解码 → 查名单 → 验签」，不缓存「已激活」标记，改文件伪造不了。`activatedAt` 只作记录。
+- 文件里存的就是激活码本身。每次启动都重新执行一遍「解码 → 验签 → 查名单」，不缓存「已激活」标记，改文件伪造不了。`activatedAt` 只作记录。
 - 不放进 `settings.json`，原因有三：
 	- 恢复备份、从文件恢复配置时会整份替换 `settings.json`，激活状态不能跟着丢。`SettingsBackup` 只处理 `backups` 目录下按时间命名的文件，不会碰这个文件。
 	- 把配置导出给别人时，不会顺带把码交出去。
@@ -321,17 +325,17 @@ Requires Partita X.Y.Z or later.
 	- 多行、自动换行，约 3 行高。用户粘贴整条私信时内容也能完整进来（单行文本框遇到换行可能会截断，开发时实测）。
 	- 按回车等同于点「激活」，按 Shift+回车换行。
 	- 占位文字「粘贴激活码」。
-- 一个「激活」按钮（输入框为空时禁用），以及一个「购买赞助版」链接（`Sponsor.OpenSponsorPage`）。
+- 一个「激活」按钮（输入框为空时禁用），以及一个「购买赞助版」链接（`Sponsor.OpenPage`）。
 
 | 结果 | 提示 |
 | --- | --- |
-| `Activated` | 写入文件，卡片收起，立即初始化并播放感谢特效，提示「激活成功，感谢你的赞助！」。导航栏和托盘的「支持作者」随 `Sponsor.Changed` 隐藏 |
+| `Valid` | 写入文件，收起输入框，卡片里提示「激活成功，感谢你的赞助！」（下次打开设置就不再显示这张卡片），立即接上并播放感谢特效。导航栏的「支持作者」随 `SponsorLicense.Changed` 隐藏，托盘菜单每次打开时按 `Sponsor.IsActive` 决定 |
 | `Incomplete` | 「激活码不完整，请从爱发电私信里完整复制。」 |
 | `TooLong` | 「粘贴的内容里有多余的字符，请只复制一个激活码。」 |
 | `InvalidCharacters` | 「激活码里有无法识别的字符，请从爱发电私信里重新复制。」 |
 | `Invalid` | 「激活码无效。请确认复制的是格律赞助版的激活码；如果是新发的码，请先把格律更新到最新版本。」 |
 | `Revoked` | 「这个激活码已停用。如果它是你购买时收到的，请私信作者换一个新码。」 |
-| `SaveFailed` | 「激活码有效，但没能保存：{原因}」 |
+| 有 `SaveError` | 「激活码有效，但没能保存：{原因}」 |
 
 - 英文对应写进 `L.Sponsor.cs`，例如：
 	- "Activate supporter edition"
@@ -348,7 +352,7 @@ Requires Partita X.Y.Z or later.
 ### 「支持作者」入口
 
 - 设置窗口导航栏底部的按钮、托盘菜单的「支持作者（赞助版）…」，按 v1.21.0 原样恢复，只在 `!Sponsor.IsActive` 时显示。
-- 两处入口都调用 `Sponsor.OpenSponsorPage()`，打开官网 `#sponsor`，不直接链到爱发电。
+- 两处入口都调用 `Sponsor.OpenPage()`，打开官网 `#sponsor`，不直接链到爱发电。
 - 提示文字改写：「赞助版和免费版是同一个程序，功能完全一样。喜欢格律的话，可以在爱发电购买赞助版支持作者，付款后用私信里的激活码在『关于』页解锁专属的感谢特效。」英文对应写进 `L.Sponsor.cs`。
 
 ### 文档同步
@@ -455,7 +459,7 @@ Requires Partita X.Y.Z or later.
 	- `0` 写成 `O`，`1` 写成 `I` 或 `L`；
 	- 前后带着中文说明文字的整条私信；
 	- 「激活码：PARTITA-…」这种写法。
-	- 以下应该报错：少一个字符报 `Incomplete`；多一个字符、或粘贴了两个码报 `TooLong`；含 `U` 或其他符号报 `InvalidCharacters`；空输入不能点「激活」。
+	- 以下应该报错：少一个字符报 `Incomplete`；多一个字符、或两个码连在一起报 `TooLong`（两个码分行粘贴取第一个）；含 `U` 报 `InvalidCharacters`；空输入不能点「激活」。
 - 存储：
 	- 保存后读回结果一致。
 	- 文件损坏、`code` 被改、`format` 不认识：视为未激活，文件保留。
@@ -499,7 +503,10 @@ Requires Partita X.Y.Z or later.
 
 这次的码格式和存储不用为它预留任何东西。
 
-## 12. 待定问题（请 Max 拍板）
+## 12. 已拍板的问题
+
+Max 2026-12-21 确认，都按推荐：1 用 Crockford Base32、每 8 个一组、共 133 个字符；2 私钥加口令；3 `k1` 泄露时要不要整把停用，到时候再定；4 的三项照写。第 5 节里后台还没确认的几点，等 Max 建商品时再看，先按最保守的写法。下面保留当时的选项说明。
+
 
 1. **编码和分组**。推荐 Crockford Base32，加前缀 `PARTITA-`，每 8 个字符一组，共 133 个字符。也可以：
 	- 不分组：120 个字符。
@@ -513,6 +520,15 @@ Requires Partita X.Y.Z or later.
 	- 批次号：销售批次从 1 起，手动批次从 9000 起。
 	- 激活后在「关于」页显示批次和序号。
 	- 商品描述补上「公开传播的码会停用」。
+
+## 开发进度
+
+2026-12-22，分支 `claude/afdian-unlock-8556aa`，未推送，未合入 `dev`、`test` 或 `main`：
+
+- 客户端、生成脚本、打包检查、离线测试和文档都已完成，见本分支的提交。
+- 离线测试 `tests/SponsorCodes/Test-SponsorCodes.ps1` 中英文各一轮通过：脚本在临时目录生成测试密钥、1000 个销售码和 3 个 `k2` 手动码，程序逐个验签通过；伪造、篡改、换签名、未知密钥、格式 0 和 2、批次或序号为 0 都是 `Invalid`；容错、拉黑、激活文件和激活卡片各状态都按预期，截图在 `artifacts/sponsor-codes`。临时目录在测试结束时删除。
+- 公钥表 `Assets/sponsor-keys.txt` 还是空的，等 Max 运行 `-Init` 后填入；在那之前只能打测试包，正式包会被 `Build-Installer.ps1` 拦下。
+- 没有自动化覆盖、要实机或端到端确认的：商店版里的显示（需要包身份）；真实剪贴板粘贴和 Shift+回车换行；系统深浅色切换时特效换色；托盘菜单的显示；爱发电私信的实际样式（自动回复和随机码是一条还是两条）。
 
 ## 参考资料
 

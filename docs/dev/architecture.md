@@ -171,9 +171,22 @@ Partita/updates/v1
 - 赞助版曾通过 Microsoft Store 分发，2026-12-16 停售，已购买的用户仍可使用和重新下载。主包清单为 `installer/Store/AppxManifest.xml`。`Build-StorePackage.ps1` 自带运行时，使用 makepri 和 makeappx。旁加载测试包由本机签名，`-Store` 上传包由商店签名。
 - `Core/StoreEdition` 依靠 `GetCurrentPackageFullName` 识别商店主包。免费版的右键菜单服务进程也有包身份，需要排除 `MyDesktop.DesktopMenu`。
 - 商店版由 Microsoft Store 更新，不启动免费版的 `Updater`，不通过 OSS 或 GitHub 检查更新。托盘移除「检查更新…」，「关于」页显示「由 Microsoft Store 自动更新」。
-- 免费版原来在设置窗口导航栏底部和托盘菜单有「支持作者」入口，打开赞助版的商店页。商店停售后已移除，等赞助版在爱发电上架后再加回（原实现见 v1.21.0 的 `StoreEdition.OpenStorePage`）。
+- 免费版原来在设置窗口导航栏底部和托盘菜单有「支持作者」入口，打开赞助版的商店页。商店停售后移除，2026-12 改成打开官网的赞助版卡片后加回，见下面的「爱发电赞助版（激活码）」。
 - 右键菜单和 `fileExplorerContextMenus` 直接写在商店主包清单里，不注册免费版的扩展包或右键菜单注册表项。
 - 清单关着文件和注册表的写入虚拟化（`desktop6:FileSystemWriteVirtualization`、`RegistryWriteVirtualization` 设为 disabled，要受限功能 `unvirtualizedResources`）：分区里的文件用的右键菜单和「属性」对话框在本进程里运行，开着虚拟化时它们写的 HKCU、AppData 进了包私有的注册表和目录，包外不生效（2026-12-07 实测：Start11 的「固定到 Start11」、「兼容性」页的「以管理员身份运行」都不生效；在包里注册的注册表变更通知也收不到包外的改动）。2026-12-07 第一次申请按 10.6.3 没批，1.17、1.18 开着虚拟化上架；第二次申请（1.18.1）2026-12-16 仍按 10.6.3 没批，商店版随即停售，赞助改用爱发电。双击和右键菜单启动的程序没有包身份，在包外运行，开不开虚拟化都不受影响。
 - 配置与日志和免费版共用 `%APPDATA%\MyDesktop`，卸载商店版不删（`StoreEdition.ChooseDataDir`）。1.17、1.18 开着虚拟化时，包内新建的目录整个落到包的私有目录 `LocalCache\Roaming`，包外按原路径找不到，所以那时没装过免费版的放在包的 `LocalState`；`LocalState` 里已有配置的一直用它，不搬文件，卸载商店版时随包删除。应用装在别的盘时，包的数据目录是通到 `X:\WpSystem` 的联接，在那里 `File.Replace` 合并权限会报「参数错误」，所以 `SettingsStore.Save` 替换时忽略元数据错误。单实例互斥体按 `%APPDATA%\MyDesktop` 命名（`--data` 时按指定目录），两个版本互相认得。两个版本不能同时装：启动时（占互斥体之前）发现免费版的卸载项就提示卸载，经资源管理器打开它的卸载程序，本次不启动（`StoreEdition.EnsureFreeEditionRemoved`）。
 - 开机自启（`AutoStart`，Max 2026-12-06 实测后定为方案 B）：和免费版一样用计划任务跳板，任务名 `MyDesktop 赞助版开机启动（用户名）`（不能以免费版卸载时按前缀删除的「MyDesktop 开机启动」开头），经应用别名 `%LOCALAPPDATA%\Microsoft\WindowsApps\MyDesktop.exe` 启动（安装目录带版本号，商店更新后会变），开关记在包的 LocalState（`autostart.txt`），记着开启、任务却没了时启动时重建。第一次运行怎么定（商店政策 10.2.8 要求改 Windows 设置让用户知情，Max 2026-12-06 定）：检测到免费版时先记下它开没开（计划任务启用，或 Run 项在且没被禁用；`AutoStart.RememberFreeEdition`），卸载免费版后照搬；没见过免费版的默认开启，欢迎语里说一句怎么关，已有配置不出欢迎语的改在通知区提示。实测开机后约 25 秒接管完成（登录后约 1 秒跳板就跑起来）。卸载商店版时任务会残留，之后每次登录悄悄失败（`0x80070002`，不弹窗）。
 - 备用方案 A：清单里的启动任务（`desktop:StartupTask`，`uap10:Parameters="--autostart"`），`Build-StorePackage.ps1 -AutoStart StartupTask` 打的包才保留，程序发现包里声明了它就改用它，经 WinRT 的 StartupTask 开关（`Core/PackagedStartupTask`，按虚表直接调用，不引入 C#/WinRT 投影）。卸载干净，但资源管理器把它排在所有 Run 项之后启动（Shell-Core 事件 62408），实测约 50 秒才接管；用户在任务管理器里禁用后程序开不了（`DisabledByUser`）。上架审核不接受计划任务时改用它。
+
+## 爱发电赞助版（激活码）
+
+商店停售后，赞助版改在爱发电电铺卖一次性商品，买家用私信里的激活码在免费版里解锁，程序还是同一个。方案和上线步骤见 [需求方案](requirements/20261221-爱发电解锁/README.md)。
+
+- 激活码由 Max 本机的 `tools/New-SponsorCodes.ps1` 用 ECDSA P-256 私钥离线签发，私钥加口令存在发布机上，不进仓库。码里带格式版本、密钥编号、批次和序号，二进制 70 字节，用 Crockford Base32 编成 112 个字符，显示为 `PARTITA-` 加每 8 个一组，共 133 个字符。字母表、签名前缀和字节布局是持久格式，已发出的码依赖它们。
+- 程序只内置公钥（`Assets/sponsor-keys.txt`，嵌入资源），`Core/SponsorCode` 离线验签，不联网、不绑设备、不限次数。验签顺序：容错读码、解码、检查格式版本和非零的批次序号、按密钥编号验签，最后查拉黑名单。
+- 容错读码（`SponsorCodeVerifier.Normalize`）：NFKC 规范化、去零宽字符、转大写；空白、换行、`-`、`_`、`.` 是分隔符，O 当 0，I、L 当 1。私信里的说明文字也带 `PARTITA`，所以逐个前缀尝试，取第一个读得出完整码的；读满 112 个后隔着分隔符的内容不算码（两个码分行粘贴时取第一个），紧跟着的字母数字报「多余的字符」。
+- 拉黑名单 `Assets/sponsor-revoked.txt` 也是嵌入资源，按「批次/序号」「批次/起-止」「批次/*」「key 编号」停用公开传播的码，只对升级后的程序生效。格式不对的行记日志后跳过，测试要求仓库里的名单每行都有效。
+- 激活结果存在数据目录的 `sponsor-license.json`（`format`、`code`、`activatedAt`），不进 `settings.json`，恢复备份或导入配置都不影响它。文件里存的是码本身，每次启动第一次用到时重新验签、查名单，不缓存「已激活」标记；验不过按未激活处理，文件保留。写入同 `SettingsStore.Save`：临时文件刷盘后替换。
+- `Core/Sponsor.IsActive`：商店版或激活过就算赞助版。赞助版「关于」页显示感谢特效（`SettingsWindow.Sponsor.cs`），激活码激活的在版本号下面显示批次和序号；不是赞助版时「关于」页显示激活卡片，导航栏底部和托盘菜单显示「支持作者」，打开官网的 `#sponsor` 卡片，由官网链到爱发电，以后换渠道只改官网。在设置窗口里激活成功后，`SponsorLicense.Changed` 让窗口收起输入框、接上并播放感谢特效。
+- 正式包要求 `sponsor-keys.txt` 里有 k1、k2（`Build-Installer.ps1` 检查），测试包可以没有，这时任何码都验不过。
+- 离线测试：`pwsh -NoProfile -File tests/SponsorCodes/Test-SponsorCodes.ps1`，在临时目录生成测试密钥和测试码，在非输入桌面上跑验签、容错、名单、激活文件和激活卡片，截图在 `artifacts/sponsor-codes`，结束时删除临时目录。

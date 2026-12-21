@@ -128,6 +128,16 @@ ossutil config credential --profile partita-release
 - 使用从未启用版本控制的发布桶。已启用或暂停版本控制时，OSS 会忽略禁止覆盖头。详见 [PutObject](https://help.aliyun.com/zh/oss/developer-reference/putobject)。
 - 按 [GetObject](https://help.aliyun.com/zh/oss/developer-reference/getobject) 探测对象。只有授权 GET 明确返回 404 和 `NoSuchKey` 才视为缺失。首次无清单时还要确认公开地址返回 404。403 要排查权限和域名。
 
+### 赞助版激活码
+
+爱发电赞助版的激活码由 Max 在发布机上用 `tools/New-SponsorCodes.ps1` 生成（需要 PowerShell 7），原理见 [架构说明](architecture.md#爱发电赞助版激活码)。私钥、口令和码文件都不交给 agent，不进仓库；脚本发现目标目录在 Git 工作区里会拒绝运行。默认目录 `%LOCALAPPDATA%\Programs\PartitaRelease\sponsor\`。
+
+1. 一次性：`pwsh -NoProfile -File tools/New-SponsorCodes.ps1 -Init`，按提示设口令（至少 12 个字符，存进密码管理器），并另外备份 `keys` 目录。把打印的两行公钥（不是机密）发给开发会话，或原样填进 `src/MyDesktop/Assets/sponsor-keys.txt`。之后用 `-PublicKeys` 可以再打印。
+2. 生成一批：`pwsh -NoProfile -File tools/New-SponsorCodes.ps1 -Batch 1 -Count 1000 -Note 爱发电第1批`。销售批次从 1 起递增，手动发放的从 9000 起（9000 = 商店版老用户，用 `-Key k2`）。批次号用过会被拒绝。码在 `codes\b0001-k1.txt`，台账在 `ledger.csv`；随机回复一次放不下时加 `-ChunkSize 100` 拆成分段文件。
+3. 在爱发电商品的「自动随机回复」里粘贴码文件内容，「型号库存」设成还没发出的码数。
+4. 有码被公开传播：`-Decode <码>` 查出批次和序号，按提示在 `src/MyDesktop/Assets/sponsor-revoked.txt` 加一行并注明日期和原因，随下一版发布。
+5. 改了激活码相关代码后跑一遍 `pwsh -NoProfile -File tests/SponsorCodes/Test-SponsorCodes.ps1`。
+
 ### 从验收记录重现正式版本
 
 用户明确要求「现在发布」且范围已确认时，按授权自动完成必要的验收、合并和发布。复用与本轮完全匹配且通过的验收记录。若缺少匹配记录，先在 `test` 补做验收，不能以 `dev` 验证代替。范围不明或验证失败时停止发版。已获授权的常规步骤不重复询问。
