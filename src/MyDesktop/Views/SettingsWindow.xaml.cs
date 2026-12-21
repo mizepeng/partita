@@ -1302,6 +1302,16 @@ internal partial class SettingsWindow : Window
 		ColorBox.Text = Appearance.ToHex(color);
 	}
 
+	void ColorPick_Click(object sender, RoutedEventArgs e)
+	{
+		// 点按钮时色号框已失去焦点、先按原逻辑校验写回，这里的设置值就是框里当前的颜色
+		var current = Appearance.ParseColor(Settings.DefaultColor, Colors.Black);
+		if (ColorDialog.Pick(new WindowInteropHelper(this).Handle, current) is Color picked)
+		{
+			SetDefaultColor(Appearance.ToHex(picked));
+		}
+	}
+
 	void ColorBox_KeyDown(object sender, KeyEventArgs e)
 	{
 		if (e.Key == Key.Enter)
