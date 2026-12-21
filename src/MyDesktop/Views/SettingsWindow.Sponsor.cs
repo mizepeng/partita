@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -10,7 +11,7 @@ using MyDesktop.Core;
 namespace MyDesktop.Views;
 
 /// <summary>
-/// 赞助版（商店版）「关于」页的感谢特效，照定稿的演示页（sponsor-thanks-demo.html）做：
+/// 赞助版（商店版，或用激活码激活过）「关于」页的感谢特效，照定稿的演示页（sponsor-thanks-demo.html）做：
 /// 「♥ 赞助版」徽章、图标后的光晕、彩虹字「♥ 感谢你的赞助」和感谢语（不署名）、卡片的彩虹描边。
 /// 每次打开「关于」页播一次约 3 秒的动画，之后描边约 8 秒一圈慢慢转，只在「关于」页显示时转（切走、最小化、关闭都停）；
 /// 点图标再放一次光点；系统关闭了动画效果时只显示停住后的样子。
@@ -38,6 +39,126 @@ internal partial class SettingsWindow
 	readonly List<DispatcherTimer> _thanksTimers = [];
 	// 开场动画加在哪些属性上，播完或中断时一并撤掉，露出和最后一帧一样的基础值
 	readonly List<(IAnimatable Target, DependencyProperty Property)> _thanksAnimations = [];
+	// 感谢特效已经接好（只接一次）：之后系统切换深浅色时跟着换配色
+	bool _sponsorThanksReady;
+
+	/// <summary>
+	/// 已是赞助版时打开感谢特效、收起「支持作者」；否则显示「支持作者」和「关于」页的激活卡片，等用户激活。
+	/// </summary>
+	void InitSponsor()
+	{
+		if (Sponsor.IsActive)
+		{
+			ActivateCard.Visibility = Visibility.Collapsed;
+			ShowSponsorActive();
+			return;
+		}
+		SupportAuthorButton.Visibility = Visibility.Visible;
+		ActivateCard.Visibility = Visibility.Visible;
+		SponsorLicense.Changed += OnSponsorLicenseChanged;
+		Closed += (_, _) => SponsorLicense.Changed -= OnSponsorLicenseChanged;
+	}
+
+	void ShowSponsorActive()
+	{
+		SupportAuthorButton.Visibility = Visibility.Collapsed;
+		if (SponsorLicense.Current is { } info)
+		{
+			SponsorActivatedText.Text = L.SponsorActivatedLabel(info.Batch, info.Serial);
+			SponsorActivatedText.Visibility = Visibility.Visible;
+		}
+		if (!_sponsorThanksReady)
+		{
+			_sponsorThanksReady = true;
+			InitSponsorThanks();
+		}
+	}
+
+	/// <summary>
+	/// 刚激活：「支持作者」收起，感谢特效接上并马上播一遍。激活卡片留到窗口关闭，只收起输入框、显示激活成功，下次打开就不再显示。
+	/// </summary>
+	void OnSponsorLicenseChanged()
+	{
+		if (SponsorLicense.Current == null)
+		{
+			return;
+		}
+		SponsorLicense.Changed -= OnSponsorLicenseChanged;
+		ActivateInputPanel.Visibility = Visibility.Collapsed;
+		ShowActivateStatus(L.SponsorActivated, error: false);
+		ShowSponsorActive();
+		if (AboutPage.IsVisible)
+		{
+			PlayThanks();
+		}
+	}
+
+	void Activate_Click(object sender, RoutedEventArgs e) => TryActivate();
+
+	/// <summary>
+	/// 回车直接激活；Shift+回车照常换行。
+	/// </summary>
+	void ActivateCodeBox_PreviewKeyDown(object sender, KeyEventArgs e)
+	{
+		if (e.Key == Key.Enter && (Keyboard.Modifiers & ModifierKeys.Shift) == 0)
+		{
+			e.Handled = true;
+			TryActivate();
+		}
+	}
+
+	void ActivateCodeBox_TextChanged(object sender, TextChangedEventArgs e)
+	{
+		bool empty = string.IsNullOrWhiteSpace(ActivateCodeBox.Text);
+		ActivateCodePlaceholder.Visibility = ActivateCodeBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+		ActivateButton.IsEnabled = !empty;
+		// 改了输入就收起上一次的提示，免得对着新内容显示旧的错误
+		ActivateStatusText.Visibility = Visibility.Collapsed;
+	}
+
+	void TryActivate()
+	{
+		var text = ActivateCodeBox.Text;
+		if (string.IsNullOrWhiteSpace(text))
+		{
+			return;
+		}
+		var result = SponsorLicense.Activate(text);
+		if (result.Status == SponsorCodeStatus.Valid && result.SaveError == null)
+		{
+			// 成功时由 SponsorLicense.Changed 收起输入框、播放感谢特效
+			return;
+		}
+		var message = result.SaveError is { } reason ? L.SponsorSaveFailed(reason) : result.Status switch
+		{
+			SponsorCodeStatus.Valid => L.SponsorActivated,
+			SponsorCodeStatus.Empty => L.SponsorCodeIncomplete,
+			SponsorCodeStatus.Incomplete => L.SponsorCodeIncomplete,
+			SponsorCodeStatus.TooLong => L.SponsorCodeTooLong,
+			SponsorCodeStatus.InvalidCharacters => L.SponsorCodeInvalidCharacters,
+			SponsorCodeStatus.Invalid => L.SponsorCodeInvalid,
+			SponsorCodeStatus.Revoked => L.SponsorCodeRevoked,
+		};
+		ShowActivateStatus(message, error: true);
+	}
+
+	void ShowActivateStatus(string message, bool error)
+	{
+		ActivateStatusText.Text = message;
+		if (error)
+		{
+			ActivateStatusText.SetResourceReference(TextBlock.ForegroundProperty, "SystemFillColorCriticalBrush");
+		}
+		else
+		{
+			ActivateStatusText.ClearValue(TextBlock.ForegroundProperty);
+		}
+		ActivateStatusText.Visibility = Visibility.Visible;
+	}
+
+	void BuySponsor_Click(object sender, RoutedEventArgs e) => Sponsor.OpenPage();
+
+	void SupportAuthor_Click(object sender, RoutedEventArgs e) => Sponsor.OpenPage();
 
 	void InitSponsorThanks()
 	{

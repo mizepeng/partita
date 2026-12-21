@@ -65,6 +65,26 @@
 				<Image Width="30" Height="30" Source="/Assets/app.png" RenderOptions.BitmapScalingMode="HighQuality" />
 				<TextBlock Margin="10,0,0,0" VerticalAlignment="Center" FontSize="18" FontWeight="SemiBold" Text="{x:Static core:L.ProductName}" />
 			</StackPanel>
+			<!-- 常驻在导航栏底部的「支持作者」：不是导航页，点了打开官网的赞助版介绍；商店版和已激活的折叠（见 SettingsWindow.Sponsor.cs）。
+				要写在列表前面：DockPanel 由最后一个子元素填满剩下的地方 -->
+			<Button x:Name="SupportAuthorButton"
+					Margin="0,8,16,0"
+					Padding="11,6"
+					HorizontalAlignment="Stretch"
+					HorizontalContentAlignment="Left"
+					Background="Transparent"
+					BorderThickness="0"
+					DockPanel.Dock="Bottom"
+					Visibility="Collapsed"
+					Click="SupportAuthor_Click">
+				<Button.ToolTip>
+					<TextBlock MaxWidth="320" TextWrapping="Wrap" Text="{x:Static core:L.SupportAuthorTip}" />
+				</Button.ToolTip>
+				<StackPanel Orientation="Horizontal">
+					<TextBlock VerticalAlignment="Center" Foreground="#FF5C97" Text="♥" />
+					<TextBlock Margin="8,0,0,0" VerticalAlignment="Center" Text="{x:Static core:L.SupportAuthor}" />
+				</StackPanel>
+			</Button>
 			<ListBox x:Name="NavList"
 					Background="Transparent"
 					BorderThickness="0"
@@ -1302,6 +1322,8 @@
 											</Grid>
 										</StackPanel>
 										<TextBlock x:Name="VersionText" Style="{StaticResource Hint}" />
+										<!-- 用激活码激活的赞助版：显示批次和序号，买家反馈问题时能说清是哪个码；商店版不显示 -->
+										<TextBlock x:Name="SponsorActivatedText" Style="{StaticResource Hint}" Visibility="Collapsed" />
 										<TextBlock Margin="0,4,0,0" FontSize="12">
 											<Hyperlink Click="Website_Click"><Run Text="{x:Static core:L.WebsiteLink}" /></Hyperlink><Run Text="  ·  " /><Hyperlink Click="ThanksLink_Click"><Run x:Name="ThanksLinkText" /></Hyperlink>
 										</TextBlock>
@@ -1351,6 +1373,46 @@
 						<!-- 彩虹描边：比卡片外扩 1、宽 1.5，画笔是转动的圆锥渐变位图 -->
 						<Border x:Name="SponsorRing" Margin="-1" BorderThickness="1.5" CornerRadius="7" IsHitTestVisible="False" Visibility="Collapsed" />
 					</Grid>
+					<!-- 免费版未激活时显示：粘贴爱发电私信里的激活码，离线验签（见 SettingsWindow.Sponsor.cs、Core/SponsorCode.cs）。
+						输入框是多行的：粘贴整条私信时内容也能完整进来；回车直接激活，Shift+回车换行 -->
+					<Border x:Name="ActivateCard" Style="{StaticResource Card}" Visibility="Collapsed">
+						<StackPanel>
+							<TextBlock Text="{x:Static core:L.ActivateSponsorTitle}" />
+							<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.ActivateSponsorHint}" />
+							<StackPanel x:Name="ActivateInputPanel">
+								<Grid Margin="0,10,0,0">
+									<TextBox x:Name="ActivateCodeBox"
+											MinHeight="56"
+											MaxHeight="120"
+											AcceptsReturn="True"
+											FontFamily="Consolas"
+											TextWrapping="Wrap"
+											VerticalScrollBarVisibility="Auto"
+											PreviewKeyDown="ActivateCodeBox_PreviewKeyDown"
+											TextChanged="ActivateCodeBox_TextChanged" />
+									<!-- 输入框为空时的提示，不接收鼠标，点它就是点输入框 -->
+									<TextBlock x:Name="ActivateCodePlaceholder"
+											Margin="12,7"
+											VerticalAlignment="Top"
+											IsHitTestVisible="False"
+											Opacity="0.5"
+											Text="{x:Static core:L.ActivateSponsorPlaceholder}" />
+								</Grid>
+								<StackPanel Margin="0,10,0,0" Orientation="Horizontal">
+									<Button x:Name="ActivateButton"
+											MinWidth="96"
+											Style="{DynamicResource AccentButtonStyle}"
+											Content="{x:Static core:L.ActivateSponsorButton}"
+											IsEnabled="False"
+											Click="Activate_Click" />
+									<TextBlock Margin="16,0,0,0" VerticalAlignment="Center" FontSize="12">
+										<Hyperlink Click="BuySponsor_Click"><Run Text="{x:Static core:L.BuySponsorLink}" /></Hyperlink>
+									</TextBlock>
+								</StackPanel>
+							</StackPanel>
+							<TextBlock x:Name="ActivateStatusText" Margin="0,8,0,0" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed" />
+						</StackPanel>
+					</Border>
 
 					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionUpdates}" />
 					<!-- 检查、下载的结果都在这里显示，不弹对话框（见 Services/Updater 和 RenderUpdate） -->

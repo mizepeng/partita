@@ -99,11 +99,11 @@ internal partial class SettingsWindow : Window
 			_fileScan?.Cancel();
 			_fileAction?.Cancel();
 		};
+		InitSponsor();
 		if (StoreEdition.IsStore)
 		{
 			UpdateCard.Visibility = Visibility.Collapsed;
 			StoreUpdateCard.Visibility = Visibility.Visible;
-			InitSponsorThanks();
 			return;
 		}
 		// 关掉设置窗口只退订，下载照常进行
@@ -531,7 +531,7 @@ internal partial class SettingsWindow : Window
 			handled = true;
 		}
 		// 系统切换深浅色时，赞助版「关于」页的感谢特效跟着换配色
-		if (msg == NativeMethods.WM_SETTINGCHANGE && StoreEdition.IsStore)
+		if (msg == NativeMethods.WM_SETTINGCHANGE && _sponsorThanksReady)
 		{
 			OnSponsorSettingChange(lParam);
 		}
