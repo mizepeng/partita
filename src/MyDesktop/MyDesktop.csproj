@@ -52,6 +52,9 @@
 		<AssemblyMetadata Include="PartitaDownloadBase" Value="$(PartitaDownloadBase)" Condition="'$(PartitaDownloadBase)' != ''" />
 		<!-- 发行版安装包签名证书的公钥，自动更新时用它核对下载的安装包 -->
 		<EmbeddedResource Include="..\..\installer\MyDesktop.cer" LogicalName="MyDesktop.cer" />
+		<!-- 赞助版激活码的验签公钥和拉黑名单，见 Core/SponsorCode.cs -->
+		<EmbeddedResource Include="Assets\sponsor-keys.txt" LogicalName="MyDesktop.sponsor-keys.txt" />
+		<EmbeddedResource Include="Assets\sponsor-revoked.txt" LogicalName="MyDesktop.sponsor-revoked.txt" />
 		<!-- 搜索桌面图标时按拼音匹配用的汉字拼音表 -->
 		<EmbeddedResource Include="Assets\pinyin.txt" LogicalName="MyDesktop.pinyin.txt" />
 		<!-- 设置「致谢」页的名单，直接用仓库的 docs/THANKS.md，不另存一份 -->

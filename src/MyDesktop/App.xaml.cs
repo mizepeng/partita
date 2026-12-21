@@ -93,7 +93,8 @@ public partial class App : Application
 		SystemTheme.ApplyToMenus();
 		Log.Info($"启动 {typeof(App).Assembly.GetName().Version}，数据目录：{AppPaths.DataDir}，管理员权限：{(Environment.IsPrivilegedProcess ? "是" : "否")}，"
 				+ $".NET 运行时：{Environment.Version}，Windows：{WindowsVersion()}"
-				+ (StoreEdition.IsStore ? $"，商店版：{StoreEdition.PackageFullName}，单实例互斥体：{InstanceMutexName()}" : string.Empty));
+				+ (StoreEdition.IsStore ? $"，商店版：{StoreEdition.PackageFullName}，单实例互斥体：{InstanceMutexName()}" : string.Empty)
+				+ (SponsorLicense.Current is { } sponsor ? $"，赞助版激活码：密钥 {sponsor.KeyId}，批次 {sponsor.Batch}，第 {sponsor.Serial} 号" : string.Empty));
 		StartupTimeline.Begin(e.Args.Contains(AutoStart.Argument, StringComparer.OrdinalIgnoreCase), SessionState.Query());
 		var settings = SettingsStore.Load(out bool firstRun);
 		if (settings.PrivacyAreasMigrated)
