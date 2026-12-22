@@ -124,6 +124,19 @@ if ($DownloadBase) {
 	$downloadOption += "-p:PartitaDownloadBase=$DownloadBase"
 }
 & (Join-Path $root 'tools\Check-I18n.ps1')
+# 赞助版激活码的验签公钥（tools\New-SponsorCodes.ps1 -Init 生成后填进来）：正式包缺 k1、k2 就停下，
+# 否则发出去的程序认不了任何激活码；测试包只提醒
+$sponsorKeys = @{}
+foreach ($line in Get-Content -LiteralPath (Join-Path $root 'src\MyDesktop\Assets\sponsor-keys.txt') -Encoding UTF8) {
+	$text = ($line -replace '#.*$', '').Trim()
+	if ($text -match '^(\d+)\s+([A-Za-z0-9+/=]+)$') {
+		try { $sponsorKeys[[int]$Matches[1]] = [Convert]::FromBase64String($Matches[2]).Length -eq 91 } catch { }
+	}
+}
+if (-not ($sponsorKeys[1] -and $sponsorKeys[2])) {
+	if (-not $Test) { throw 'src\MyDesktop\Assets\sponsor-keys.txt 里还没有赞助版公钥 k1、k2，正式包认不了激活码' }
+	Write-Warning '测试包里没有赞助版公钥 k1、k2，激活码都会被判为无效'
+}
 $version = Get-InstallerVersion
 $cert = Get-Item -LiteralPath "Cert:\CurrentUser\My\$publisherThumbprint" -ErrorAction SilentlyContinue
 if (-not $cert -or -not $cert.HasPrivateKey -or $cert.NotAfter -le (Get-Date)) {

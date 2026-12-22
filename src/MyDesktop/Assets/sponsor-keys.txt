@@ -1,0 +1,7 @@
+# 赞助版激活码的验签公钥（不是机密），编进程序，见 Core/SponsorCode.cs。
+# 每行「编号 SubjectPublicKeyInfo 的 Base64」，编号 1 是 k1、2 是 k2。
+# 由 Max 在自己的终端运行 tools/New-SponsorCodes.ps1 -Init 生成密钥对后，用 -PublicKeys 打印这两行贴在下面。
+# 正式包要求 k1、k2 都在（installer/Build-Installer.ps1 会检查），测试包可以没有。
+# 已发出的码依赖这里的公钥：只能增加新编号，不能删改已有的行；停用整把密钥写进 sponsor-revoked.txt。
+1 MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEAheSuxWBOx65erXc+Q90G2sk/yvVkOT7QEBldNZRZx3lDYWIkJmvWyeqygIuiopfiRFvjTEKN2F7OZlqXnKtLg==  # k1 sha256:60be98b58139dfdf
+2 MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE6co9XD15I0/+BTdM9VOhV1IfFsEaGNuNX40dmHesz+1d9HMf7IAf4m3q1QZV6atcKbjL38C49U5oWrNJrv4Vew==  # k2 sha256:41fc4cc86b92f429

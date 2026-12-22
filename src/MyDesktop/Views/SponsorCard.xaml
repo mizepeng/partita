@@ -1,0 +1,163 @@
+<!-- 赞助版「关于」页顶上的卡片，按定稿的设计稿「典藏」做；免费版用 SettingsWindow.xaml 里的普通卡片。
+	颜色都从 Card 开头的画刷取，由 SponsorCard.ApplyAppearance 按主题填，高对比度主题下换成系统颜色 -->
+<UserControl x:Class="MyDesktop.Views.SponsorCard"
+		x:ClassModifier="internal"
+		xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+		xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+		xmlns:local="clr-namespace:MyDesktop.Views"
+		xmlns:core="clr-namespace:MyDesktop.Core"
+		x:Name="Self"
+		Focusable="False">
+	<UserControl.Resources>
+		<!-- 键盘焦点框：里外一浅一深两圈，深色卡面和高对比度的浅色底上都看得清 -->
+		<Style x:Key="LinkFocus">
+			<Setter Property="Control.Template">
+				<Setter.Value>
+					<ControlTemplate>
+						<Grid Margin="-4,-2">
+							<Rectangle RadiusX="4" RadiusY="4" Stroke="#F0D9AC" StrokeThickness="2" />
+							<Rectangle Margin="2" RadiusX="2" RadiusY="2" Stroke="#12142B" StrokeThickness="1" />
+						</Grid>
+					</ControlTemplate>
+				</Setter.Value>
+			</Setter>
+		</Style>
+		<Style x:Key="CardLink" TargetType="Hyperlink">
+			<Setter Property="Foreground" Value="{DynamicResource CardGold}" />
+			<Setter Property="TextDecorations" Value="{x:Null}" />
+			<Setter Property="FocusVisualStyle" Value="{StaticResource LinkFocus}" />
+			<Style.Triggers>
+				<Trigger Property="IsMouseOver" Value="True">
+					<Setter Property="TextDecorations" Value="Underline" />
+				</Trigger>
+			</Style.Triggers>
+		</Style>
+	</UserControl.Resources>
+	<Grid>
+		<local:SponsorCardFace x:Name="Face" />
+		<!-- 内容按自己的高度从顶上排；激活后卡片长高的过程中，超出的部分由布局裁掉 -->
+		<Grid x:Name="Body" MinHeight="212" VerticalAlignment="Top">
+			<local:SponsorCardScore x:Name="Score" IsHitTestVisible="False" />
+			<Grid Margin="24,22,24,22">
+				<Grid.RowDefinitions>
+					<RowDefinition Height="Auto" />
+					<!-- 留给谱线的一段 -->
+					<RowDefinition Height="*" MinHeight="49" />
+					<RowDefinition Height="Auto" />
+				</Grid.RowDefinitions>
+				<DockPanel>
+					<Image x:Name="Icon"
+							Width="56"
+							Height="56"
+							Margin="0,0,16,0"
+							VerticalAlignment="Center"
+							Cursor="Hand"
+							DockPanel.Dock="Left"
+							RenderOptions.BitmapScalingMode="HighQuality"
+							Source="/Assets/app.png"
+							MouseLeftButtonUp="Icon_MouseLeftButtonUp" />
+					<StackPanel>
+						<DockPanel>
+							<Border x:Name="Badge"
+									Height="24"
+									Margin="16,2,0,-2"
+									Padding="11,0"
+									VerticalAlignment="Top"
+									Background="{DynamicResource CardBadgeFill}"
+									BorderBrush="{DynamicResource CardBadgeEdge}"
+									BorderThickness="1"
+									CornerRadius="12"
+									DockPanel.Dock="Right">
+								<StackPanel VerticalAlignment="Center" Orientation="Horizontal">
+									<Path Width="8.7"
+											Height="7.8"
+											Margin="1.2,1,7.1,0"
+											VerticalAlignment="Center"
+											Data="{x:Static local:SponsorCardScore.Heart}"
+											Fill="{DynamicResource CardGold}"
+											Stretch="Uniform" />
+									<TextBlock FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource CardGold}" Text="{x:Static core:L.SponsorBadge}" />
+								</StackPanel>
+							</Border>
+							<TextBlock x:Name="NameText"
+									FontSize="18"
+									FontWeight="SemiBold"
+									Foreground="{DynamicResource CardText}"
+									LineHeight="24"
+									LineStackingStrategy="BlockLineHeight"
+									Text="{x:Static core:L.ProductFullName}"
+									TextTrimming="CharacterEllipsis" />
+						</DockPanel>
+						<TextBlock x:Name="VersionLine"
+								FontSize="12"
+								Foreground="{DynamicResource CardTextSoft}"
+								LineHeight="18"
+								LineStackingStrategy="BlockLineHeight"
+								Text="{Binding Version, ElementName=Self}" />
+						<TextBlock x:Name="Links"
+								HorizontalAlignment="Left"
+								FontSize="12"
+								Foreground="{DynamicResource CardTextSoft}"
+								LineHeight="18"
+								LineStackingStrategy="BlockLineHeight"
+								TextWrapping="Wrap">
+							<Hyperlink Click="Website_Click" Style="{StaticResource CardLink}"><Run Text="{x:Static core:L.WebsiteLink}" /></Hyperlink><Run Text="  ·  " /><Hyperlink Click="Thanks_Click" Style="{StaticResource CardLink}"><Run Text="{Binding ThanksLink, ElementName=Self, Mode=OneWay}" /></Hyperlink>
+						</TextBlock>
+					</StackPanel>
+				</DockPanel>
+				<Grid Grid.Row="2">
+					<Grid.ColumnDefinitions>
+						<ColumnDefinition Width="*" />
+						<ColumnDefinition Width="Auto" />
+					</Grid.ColumnDefinitions>
+					<Grid.RowDefinitions>
+						<RowDefinition Height="Auto" />
+						<RowDefinition Height="Auto" />
+					</Grid.RowDefinitions>
+					<!-- 大字横跨整行：感谢语只有一行时编号会高到这一行的右端，那时卡片已经够宽，不会碰上 -->
+					<TextBlock x:Name="ThanksTitle"
+							Grid.ColumnSpan="2"
+							HorizontalAlignment="Left"
+							FontSize="23"
+							FontWeight="SemiBold"
+							Foreground="{DynamicResource CardTitle}"
+							LineHeight="32"
+							LineStackingStrategy="BlockLineHeight"
+							Text="{x:Static core:L.SponsorThanksTitle}"
+							TextWrapping="Wrap" />
+					<TextBlock x:Name="ThanksNote"
+							Grid.Row="1"
+							Margin="0,4,0,0"
+							FontSize="13"
+							Foreground="{DynamicResource CardNote}"
+							LineHeight="21"
+							LineStackingStrategy="BlockLineHeight"
+							Text="{x:Static core:L.SponsorThanksNote}"
+							TextWrapping="Wrap" />
+					<!-- 赞助编号：激活码的批次和序号，买家反馈问题时能说清是哪个码；商店版没有激活码，不显示 -->
+					<StackPanel x:Name="NumberPanel"
+							Grid.RowSpan="2"
+							Grid.Column="1"
+							Margin="14,0,0,-1"
+							VerticalAlignment="Bottom">
+						<TextBlock x:Name="NumberLabel"
+								HorizontalAlignment="Right"
+								FontSize="10"
+								Foreground="{DynamicResource CardLabel}"
+								LineHeight="14"
+								LineStackingStrategy="BlockLineHeight" />
+						<TextBlock x:Name="NumberText"
+								HorizontalAlignment="Right"
+								FontFamily="Segoe UI Variable Display, Segoe UI Light, Segoe UI"
+								FontSize="27"
+								FontWeight="Light"
+								Foreground="{DynamicResource CardNumber}"
+								LineHeight="32"
+								LineStackingStrategy="BlockLineHeight"
+								Typography.NumeralAlignment="Tabular" />
+					</StackPanel>
+				</Grid>
+			</Grid>
+		</Grid>
+	</Grid>
+</UserControl>

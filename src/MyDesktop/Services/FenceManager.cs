@@ -3012,6 +3012,11 @@ internal sealed partial class FenceManager
 		{
 			menu.Add(L.CheckForUpdates, ShowUpdateInSettings);
 		}
+		// 已是赞助版（商店版或激活过）就不再显示
+		if (!Sponsor.IsActive)
+		{
+			menu.Add(L.SupportAuthorMenu, Sponsor.OpenPage);
+		}
 		menu.AddSeparator();
 		menu.Add(L.Exit, App.Current.ExitApp);
 		menu.Show(_tray.Handle, point);

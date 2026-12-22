@@ -1,0 +1,8 @@
+<Project>
+	<!-- 只编入赞助版激活码的隔离测试入口，不生成右键菜单扩展包。 -->
+	<Target Name="PackDesktopMenu" />
+	<ItemGroup>
+		<Compile Include="$(MSBuildThisFileDirectory)SponsorCodeChecks.cs" />
+		<Compile Include="$(MSBuildThisFileDirectory)SponsorSettingsWindow.cs" />
+	</ItemGroup>
+</Project>
