@@ -10,7 +10,7 @@
 	<meta property="og:description" content="免费的 Windows 11 桌面整理工具，一键把杂乱的桌面理清楚。">
 	<link rel="icon" href="favicon.ico" sizes="any">
 	<link rel="icon" href="assets/img/app.png" type="image/png">
-	<link rel="stylesheet" href="assets/site.css?packages=2">
+	<link rel="stylesheet" href="assets/site.css?packages=3">
 	<script>document.documentElement.classList.add("js");</script>
 </head>
 <body data-root="./" data-page="home">
@@ -35,6 +35,10 @@
 								免费下载
 							</a>
 							<a class="btn btn-ghost" href="#features">看看能做什么</a>
+							<a class="btn btn-sponsor" href="#sponsor">
+								<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5s-7.5-4.4-9.5-9.2C1.2 8.1 3.3 4.5 6.9 4.5c2.1 0 3.6 1.1 5.1 2.9 1.5-1.8 3-2.9 5.1-2.9 3.6 0 5.7 3.6 4.4 6.8-2 4.8-9.5 9.2-9.5 9.2z"/></svg>
+								赞助版 ¥18
+							</a>
 						</div>
 						<p class="hero-meta">
 							<span>免费</span><span>自动更新</span><span>中英双语</span><span>Windows 11 64 位</span><span data-rel-ready hidden><span data-rel="version"></span> · <span data-rel="size"></span></span>
@@ -259,12 +263,12 @@
 			<div class="wrap">
 				<div class="section-head reveal">
 					<div class="kicker">放心使用</div>
-					<h2>接管的只是显示，文件始终在原处</h2>
+					<h2>接管的只是显示，桌面文件留在原处</h2>
 				</div>
 				<div class="trust">
 					<div class="trust-item reveal">
-						<strong>文件一个不动</strong>
-						<span>分区只记录哪些图标归它，不会移动任何文件。</span>
+						<strong>收进分区，文件不动</strong>
+						<span>把桌面图标收进分区，只记录归属，不移动文件。往映射分区里拖放，会实际移动或复制文件。</span>
 					</div>
 					<div class="trust-item reveal">
 						<strong>退出即恢复</strong>
@@ -287,12 +291,12 @@
 				<div class="section-head reveal">
 					<div class="kicker">下载</div>
 					<h2>免费下载，功能全都有</h2>
-					<p>格律完全免费，没有功能限制。</p>
+					<p>免费版和赞助版是同一个程序，功能完全一样。喜欢格律的话，赞助版是支持作者继续做下去的方式。</p>
 				</div>
 
-				<div class="editions editions-single">
+				<div class="editions">
 					<div class="edition reveal">
-						<div class="edition-name"><span>下载格律</span><span class="badge badge-free">现在就能下载</span></div>
+						<div class="edition-name"><span>免费版</span><span class="badge badge-free">现在就能下载</span></div>
 						<div class="edition-price">免费</div>
 						<p class="edition-desc">全部功能都能用，支持程序内自动更新。安装包任选其一。</p>
 						<div class="package" data-package="installer">
@@ -330,6 +334,43 @@
 						</p>
 						<p class="release-info" data-rel-error hidden></p>
 					</div>
+
+					<div class="edition edition-sponsor reveal" id="sponsor">
+						<span class="glow" aria-hidden="true"></span>
+						<span class="sparkles" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span>
+						<div class="edition-name"><span>赞助版</span><span class="badge badge-free">已上架</span></div>
+						<div class="edition-price">¥18<small>在爱发电购买</small></div>
+						<p class="edition-desc">和免费版是同一个程序，不用另外下载。付款后，爱发电会自动私信你一个激活码。</p>
+						<ul class="checks">
+							<li>和免费版完全相同的全部功能</li>
+							<li>在程序「关于」页粘贴激活码就能激活，不联网</li>
+							<li>不限电脑台数，重装或换电脑时用同一个激活码</li>
+							<li class="heart">「关于」页有一张专属感谢卡，印着你的赞助编号</li>
+						</ul>
+						<div class="sponsor-demo">
+							<video data-autoplay muted loop playsinline preload="none" width="1016" height="370" poster="assets/video/sponsor.jpg" src="assets/video/sponsor.mp4" aria-label="演示：赞助版「关于」页的感谢卡，深蓝紫色卡面上写着「感谢你的赞助」和赞助编号 1-0001，五条谱线从左往右画出，方块音符和一颗心依次落在线上，最后一道柔光扫过"></video>
+						</div>
+						<div class="edition-actions">
+							<a class="btn btn-sponsor" href="https://ifdian.net/item/30ebd84afd5711f1a25552540083324c">
+								<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5s-7.5-4.4-9.5-9.2C1.2 8.1 3.3 4.5 6.9 4.5c2.1 0 3.6 1.1 5.1 2.9 1.5-1.8 3-2.9 5.1-2.9 3.6 0 5.7 3.6 4.4 6.8-2 4.8-9.5 9.2-9.5 9.2z"/></svg>
+								去爱发电购买
+							</a>
+						</div>
+						<p class="release-info">需要格律 1.25.0 或更高版本。</p>
+					</div>
+				</div>
+
+				<div class="compare-wrap reveal">
+					<table class="compare">
+						<thead>
+							<tr><th scope="col">两个版本有什么不同</th><th scope="col">免费版</th><th scope="col">赞助版</th></tr>
+						</thead>
+						<tbody>
+							<tr><th scope="row">激活</th><td>不需要</td><td>在「关于」页粘贴激活码</td></tr>
+							<tr><th scope="row">专属感谢</th><td>—</td><td>「关于」页的专属感谢卡和赞助编号</td></tr>
+							<tr><th scope="row">价格</th><td>免费</td><td>¥18</td></tr>
+						</tbody>
+					</table>
 				</div>
 
 				<div class="steps">
@@ -360,6 +401,6 @@
 	</main>
 
 	<footer class="site-footer"></footer>
-	<script src="assets/site.js?packages=2" defer></script>
+	<script src="assets/site.js?packages=3" defer></script>
 </body>
 </html>

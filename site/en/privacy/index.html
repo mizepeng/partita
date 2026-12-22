@@ -18,43 +18,65 @@
 		<div class="page-head">
 			<h1>Privacy policy</h1>
 			<p>In short: Partita doesn't collect or upload any personal information. This policy took effect on December 7, 2026.
-				The Alibaba Cloud update information applies from the first free release that uses this service.</p>
+				The Alibaba Cloud update information applies from the first free release that uses this service.
+				The information about activation codes and Afdian purchases applies from the release of Partita 1.25.0.
+				In December 2026, we added details about the search index, open history and when files are moved.</p>
 		</div>
 
 		<div class="page-body prose">
 			<h2>Scope</h2>
-			<p>This privacy policy covers the free edition of Partita (released on GitHub), the supporter edition (released on the Microsoft Store), and this website.</p>
+			<p>This privacy policy covers this website and the following editions of Partita:</p>
+			<ul>
+				<li><strong>Free edition</strong>: released on this website and GitHub.</li>
+				<li><strong>Supporter edition</strong>: activated on the app's About page with an activation code bought on Afdian. It's the same app as the free edition, so everything below about the free edition applies to it too.</li>
+				<li><strong>Store edition</strong>: the supporter edition previously released on the Microsoft Store. It's no longer available there. If you already have it installed, the information below about the Store edition applies.</li>
+			</ul>
 
 			<h2>No personal information collected</h2>
 			<p>Partita has no accounts, no analytics or telemetry, and no ads. It doesn't collect or upload any personal information.</p>
 
 			<h2>Data stored on your PC</h2>
-			<p>Your zone layouts, appearance, rules, settings and backups, plus the troubleshooting log <code>app.log</code>, are stored on your PC: for the free edition, and for the supporter edition if the free edition was installed before, in the <code>%APPDATA%\MyDesktop</code> folder; otherwise the supporter edition keeps them in its own app data folder (<code>LocalState</code> inside the folder under <code>%LOCALAPPDATA%\Packages</code> whose name starts with <code>A93170CA.MyDesktop</code>). Settings → About → "Settings and log folder" shows the actual location and opens it. The log may contain file names and paths, and paths may include your Windows user name. This data stays on your PC, and Partita never uploads it.</p>
-			<p>A zone only records which icons belong to it. No files are ever moved.</p>
+			<p>Your zone layouts, appearance, rules, settings and backups, plus the troubleshooting log <code>app.log</code>, are stored on your PC: for the free edition, and for the Store edition if the free edition was installed before, in the <code>%APPDATA%\MyDesktop</code> folder; otherwise the Store edition keeps them in its own app data folder (<code>LocalState</code> inside the folder under <code>%LOCALAPPDATA%\Packages</code> whose name starts with <code>A93170CA.MyDesktop</code>). Settings → About → "Settings and log folder" shows the actual location and opens it. The log may contain file names and paths, and paths may include your Windows user name. This data stays on your PC, and Partita never uploads it.</p>
+			<p>After you activate the supporter edition, your activation code is saved in <code>sponsor-license.json</code> in the <code>%APPDATA%\MyDesktop</code> folder. The log records the code's batch and serial numbers, but not the code itself.</p>
+			<p><strong>Open history</strong> is used to show what you use most first. It stays on your PC, in the same folder as the data above:</p>
+			<ul>
+				<li><code>usage.json</code>: the paths of desktop icons you've opened, a score based on how often you open them, and when you last opened them. It ranks the "Frequent" icons in the search box. It holds up to 500 entries, and ones you haven't opened for a long time are removed automatically. To clear it, quit Partita and delete this file.</li>
+				<li><code>file-search.json</code>: files you've opened from search results. Each entry has only a keyed hash of the path, a score and a time. Paths and search terms aren't saved. It holds up to 500 entries. To clear it, select "Clear file usage" in settings.</li>
+			</ul>
+			<p>A <strong>file search index</strong> exists only if you turn on "Search local files in Peek". Partita's built-in copy of Everything then indexes the folders you choose, or your PC's fixed NTFS drives if you turn on fast indexing. The index holds details such as file and folder names, paths, sizes and dates, but not file contents. It's stored with the search settings in <code>%LOCALAPPDATA%\MyDesktop\Everything</code> and is never uploaded. Turning this search off doesn't delete the index. See "Deleting your data" below for how to remove it.</p>
+
+			<h2>When your files are moved</h2>
+			<p>Putting desktop icons in a desktop zone, tidying up with one click and automatic tidying only change which zone an icon belongs to. The files stay in your desktop folder.</p>
+			<p>Files are moved or copied only when you do it yourself, following the same rules as File Explorer. Dragging or pasting files into a folder zone moves or copies them to that folder. Dragging or pasting files from elsewhere into a desktop zone moves or copies them to the desktop. Actions such as renaming and deleting also apply to the files themselves.</p>
 
 			<h2>When Partita goes online</h2>
 			<ul>
-				<li><strong>Supporter edition</strong>: the app itself doesn't go online. Updates are handled by the Microsoft Store.</li>
-				<li>The <strong>free edition</strong> checks for updates, retrieves release notes and downloads the online installer from Alibaba Cloud Object Storage Service (OSS) first.
+				<li>The <strong>free edition</strong> (including the supporter edition activated with a code) checks for updates, retrieves release notes and downloads the online installer from Alibaba Cloud Object Storage Service (OSS) first.
 					If the mirror is unavailable or verification fails, it tries GitHub. Older versions use GitHub directly.
 					Requests include the app version. Your desktop files, settings and logs stay on your PC. The service receives routine network information such as your IP address.
 					You can turn off automatic checks in settings.</li>
 				<li>If .NET 10 Desktop Runtime is needed, the <strong>online installer</strong> downloads it from Microsoft (<code>builds.dotnet.microsoft.com</code>).
 					The <strong>offline installer</strong> includes the runtime.</li>
+				<li><strong>Activating the supporter edition</strong> doesn't use the internet. Your code is verified on your PC, and neither the code nor any other information is uploaded. The activation status is stored only on your PC.</li>
+				<li><strong>Store edition</strong>: the app itself doesn't go online. Updates are handled by the Microsoft Store.</li>
 			</ul>
 			<p>Other than that, Partita doesn't go online.</p>
 
 			<h2>Purchases</h2>
-			<p>Purchases and payments for the supporter edition are handled by Microsoft under the <a href="https://privacy.microsoft.com/en-us/privacystatement">Microsoft Privacy Statement</a>. The developer never receives your payment information.</p>
+			<ul>
+				<li><strong>Activation codes bought on Afdian</strong>: payments are handled by Afdian under <a href="https://ifdian.net/privacy">Afdian's privacy policy</a> (in Chinese). The developer never receives your payment account details, but can see your order information on Afdian, such as the order number, item, amount, order message and your Afdian user ID. It's used to provide activation codes and after-sales support.</li>
+				<li><strong>Store edition previously bought on the Microsoft Store</strong>: purchases and payments are handled by Microsoft under the <a href="https://privacy.microsoft.com/en-us/privacystatement">Microsoft Privacy Statement</a>. The developer never receives your payment information.</li>
+			</ul>
 
 			<h2>Feedback</h2>
 			<p>Only when you report a problem on GitHub Issues yourself, and attach <code>app.log</code> yourself, does that content become public on GitHub. Feedback sent as Bilibili comments or messages is kept or made public according to Bilibili's rules. Logs may contain file names and paths, so take a look before sending and remove anything you'd rather not share.</p>
 
 			<h2>Deleting your data</h2>
-			<p>Quit Partita, then delete the data folder described above to remove all data Partita has saved. Uninstalling the free edition asks whether to delete <code>%APPDATA%\MyDesktop</code>. Uninstalling the supporter edition removes its own app data folder automatically, but leaves the <code>%APPDATA%\MyDesktop</code> folder shared with the free edition, so delete that yourself if you want to.</p>
+			<p>Quit Partita, then delete the data folder described above. If you've used file search, also delete <code>%LOCALAPPDATA%\MyDesktop\Everything</code>. That removes all data Partita has saved.</p>
+			<p>Uninstalling the free edition removes the search index automatically and asks whether to delete <code>%APPDATA%\MyDesktop</code>. If you choose to delete it, your supporter edition activation is deleted too, and you can activate again later with the same code. Uninstalling the Store edition removes its own app data folder automatically, but leaves the <code>%APPDATA%\MyDesktop</code> folder shared with the free edition, so delete that yourself if you want to.</p>
 
 			<h2>This website</h2>
-			<p>The China mirror links take you to Alibaba Cloud OSS and GitHub downloads take you to GitHub.</p>
+			<p>The China mirror links take you to Alibaba Cloud OSS and GitHub downloads take you to GitHub. The supporter edition's buy button takes you to Afdian.</p>
 			<p>This website is hosted on GitHub Pages and is made of static pages. It uses no cookies and no analytics scripts, and loads no third-party resources.
 				It only remembers in your browser's local storage whether it has already suggested switching languages, and that is never sent anywhere.</p>
 			<p>As the host, GitHub keeps access logs as described in

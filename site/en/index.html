@@ -10,7 +10,7 @@
 	<meta property="og:description" content="A free desktop organizer for Windows 11. Tidy up a cluttered desktop in one click.">
 	<link rel="icon" href="../favicon.ico" sizes="any">
 	<link rel="icon" href="../assets/img/app.png" type="image/png">
-	<link rel="stylesheet" href="../assets/site.css?packages=2">
+	<link rel="stylesheet" href="../assets/site.css?packages=3">
 	<script>document.documentElement.classList.add("js");</script>
 </head>
 <body data-root="../" data-page="home">
@@ -35,6 +35,10 @@
 								Free download
 							</a>
 							<a class="btn btn-ghost" href="#features">See what it does</a>
+							<a class="btn btn-sponsor" href="#sponsor">
+								<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5s-7.5-4.4-9.5-9.2C1.2 8.1 3.3 4.5 6.9 4.5c2.1 0 3.6 1.1 5.1 2.9 1.5-1.8 3-2.9 5.1-2.9 3.6 0 5.7 3.6 4.4 6.8-2 4.8-9.5 9.2-9.5 9.2z"/></svg>
+								Supporter edition ¥18
+							</a>
 						</div>
 						<p class="hero-meta">
 							<span>Free</span><span>Auto-updates</span><span>English and Chinese</span><span>Windows 11 64-bit</span><span data-rel-ready hidden><span data-rel="version"></span> · <span data-rel="size"></span></span>
@@ -259,12 +263,12 @@
 			<div class="wrap">
 				<div class="section-head reveal">
 					<div class="kicker">Peace of mind</div>
-					<h2>It only changes what you see. Your files stay put.</h2>
+					<h2>It only changes what you see. Desktop files stay put.</h2>
 				</div>
 				<div class="trust">
 					<div class="trust-item reveal">
-						<strong>Files stay untouched</strong>
-						<span>A zone only records which icons belong to it. No files are ever moved.</span>
+						<strong>Sorted, not moved</strong>
+						<span>Putting desktop icons in a zone only records where they belong. Files are moved or copied when you drag them into a folder zone.</span>
 					</div>
 					<div class="trust-item reveal">
 						<strong>Quit and it's all back</strong>
@@ -287,12 +291,12 @@
 				<div class="section-head reveal">
 					<div class="kicker">Download</div>
 					<h2>Free to download, every feature included</h2>
-					<p>Partita is completely free, with no feature limits.</p>
+					<p>The free and supporter editions are the same app, with exactly the same features. If you like Partita, the supporter edition is a way to help the author keep it going.</p>
 				</div>
 
-				<div class="editions editions-single">
+				<div class="editions">
 					<div class="edition reveal">
-						<div class="edition-name"><span>Get Partita</span><span class="badge badge-free">Available now</span></div>
+						<div class="edition-name"><span>Free edition</span><span class="badge badge-free">Available now</span></div>
 						<div class="edition-price">Free</div>
 						<p class="edition-desc">All features included, with automatic updates in the app.</p>
 						<div class="package" data-package="installer">
@@ -330,6 +334,43 @@
 						</p>
 						<p class="release-info" data-rel-error hidden></p>
 					</div>
+
+					<div class="edition edition-sponsor reveal" id="sponsor">
+						<span class="glow" aria-hidden="true"></span>
+						<span class="sparkles" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span>
+						<div class="edition-name"><span>Supporter edition</span><span class="badge badge-free">Available now</span></div>
+						<div class="edition-price">¥18<small>CNY, on Afdian</small></div>
+						<p class="edition-desc">The same app as the free edition, so there's nothing else to download. After you pay, Afdian automatically sends you an activation code in a private message.</p>
+						<ul class="checks">
+							<li>Exactly the same features as the free edition</li>
+							<li>Paste the code on the About page to activate. No internet connection needed</li>
+							<li>Use the same code on as many PCs as you like, or after reinstalling</li>
+							<li class="heart">A special thank-you card on the About page, with your own supporter number</li>
+						</ul>
+						<div class="sponsor-demo">
+							<video data-autoplay muted loop playsinline preload="none" width="1016" height="398" poster="../assets/video/sponsor-en.jpg" src="../assets/video/sponsor-en.mp4" aria-label="Demo: the thank-you card on the supporter edition's About page. A deep blue and purple card reads “Thank you for your support” with supporter number 1-0001. Five staff lines draw from left to right, square notes and a heart land on them, and a soft light sweeps across"></video>
+						</div>
+						<div class="edition-actions">
+							<a class="btn btn-sponsor" href="https://ifdian.net/item/30ebd84afd5711f1a25552540083324c">
+								<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5s-7.5-4.4-9.5-9.2C1.2 8.1 3.3 4.5 6.9 4.5c2.1 0 3.6 1.1 5.1 2.9 1.5-1.8 3-2.9 5.1-2.9 3.6 0 5.7 3.6 4.4 6.8-2 4.8-9.5 9.2-9.5 9.2z"/></svg>
+								Buy on Afdian
+							</a>
+						</div>
+						<p class="release-info">Requires Partita 1.25.0 or later.</p>
+					</div>
+				</div>
+
+				<div class="compare-wrap reveal">
+					<table class="compare">
+						<thead>
+							<tr><th scope="col">What's different</th><th scope="col">Free edition</th><th scope="col">Supporter edition</th></tr>
+						</thead>
+						<tbody>
+							<tr><th scope="row">Activation</th><td>Not needed</td><td>Paste your activation code on the About page</td></tr>
+							<tr><th scope="row">Special thanks</th><td>—</td><td>Thank-you card and supporter number on the About page</td></tr>
+							<tr><th scope="row">Price</th><td>Free</td><td>¥18 (CNY)</td></tr>
+						</tbody>
+					</table>
 				</div>
 
 				<div class="steps">
@@ -360,6 +401,6 @@
 	</main>
 
 	<footer class="site-footer"></footer>
-	<script src="../assets/site.js?packages=2" defer></script>
+	<script src="../assets/site.js?packages=3" defer></script>
 </body>
 </html>

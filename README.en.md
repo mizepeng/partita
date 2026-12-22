@@ -70,7 +70,7 @@ Press Ctrl+Alt+P and icons turn into same-colored blobs while names and zone tit
 - **Desktop context menu**: the desktop's right-click menu has a Partita entry for creating zones, folder zones and smart zones, tidying up, toggling privacy mode, choosing what double-click hides, and opening Settings
 - **English and Chinese**: the interface follows the Windows display language: Simplified Chinese on Chinese systems and English on all others. You can also switch it in Settings → General → Display language
 - **Automatic updates**: new versions are announced in the notification area without interrupting you; after you confirm, the update is downloaded, its signature is checked, and it is installed and restarted automatically
-- **Safe to use**: zones only remember which icons belong to them and never move any files. After you exit Partita the desktop is exactly as before, and if the program closes unexpectedly the desktop icons come back automatically. For gaming or to save memory, turn off hardware acceleration in Settings. Not sure how to do something? See Settings → Help
+- **Safe to use**: putting desktop icons in a zone only records which zone they belong to and doesn't move the files. Folder zones show real folders, so dragging files into one moves or copies them. After you exit Partita the desktop is exactly as before, and if the program closes unexpectedly the desktop icons come back automatically. For gaming or to save memory, turn off hardware acceleration in Settings. Not sure how to do something? See Settings → Help
 ## 2. Install and uninstall
 ### 2.1 Install
 Supports Windows 11 (64-bit). You can install it on Windows 10 at your own risk; it is not tested there and compatibility is not guaranteed.
