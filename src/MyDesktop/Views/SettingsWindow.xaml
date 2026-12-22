@@ -1279,19 +1279,19 @@
 				<!-- 关于 -->
 				<StackPanel x:Name="AboutPage" Visibility="Collapsed">
 					<TextBlock Style="{StaticResource PageTitle}" Text="{x:Static core:L.PageAbout}" />
-					<!-- 赞助版（商店版）多出光晕、徽章、感谢语和彩虹描边，免费版都折叠着；动画见 SettingsWindow.Sponsor.cs -->
+					<!-- 赞助版（商店版或激活过）多出图标下的柔光、徽章、感谢语和彩虹描边，免费版都折叠着；动画见 SettingsWindow.Sponsor.cs -->
 					<Grid Margin="0,12,0,4">
 						<Border x:Name="AboutCard" Margin="0" Style="{StaticResource Card}">
 							<StackPanel>
 								<StackPanel Orientation="Horizontal">
-									<!-- 光晕比图标大，用负边距伸出去、排在图标后面；Background 透明让整块图标都能点。
-										直径 96，比演示页的 132 小：132 时光晕盖过卡片边框、伸到卡片外面 -->
+									<!-- 柔光比图标四周各大 20，用负边距伸出去、排在图标后面，画面是预先模糊好的位图（见 CreateIconGlow）；
+										下移 4，像图标在下方投出的光。Background 透明让整块图标都能点 -->
 									<Grid x:Name="AboutIcon" Width="56" Height="56" Background="Transparent">
-										<Ellipse x:Name="SponsorHalo" Margin="-20" IsHitTestVisible="False" Opacity="0.55" Visibility="Collapsed" RenderTransformOrigin="0.5,0.5">
-											<Ellipse.RenderTransform>
+										<Image x:Name="SponsorGlow" Margin="-20,-16,-20,-24" IsHitTestVisible="False" Stretch="Fill" Visibility="Collapsed" RenderTransformOrigin="0.5,0.5">
+											<Image.RenderTransform>
 												<ScaleTransform />
-											</Ellipse.RenderTransform>
-										</Ellipse>
+											</Image.RenderTransform>
+										</Image>
 										<Image x:Name="AboutIconImage" Source="/Assets/app.png" RenderOptions.BitmapScalingMode="HighQuality" RenderTransformOrigin="0.5,0.5">
 											<Image.RenderTransform>
 												<ScaleTransform />

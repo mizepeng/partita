@@ -1,3 +1,4 @@
+using System.Windows;
 using System.Windows.Controls;
 using MyDesktop.Core;
 using MyDesktop.Models;
@@ -26,4 +27,17 @@ internal partial class SettingsWindow
 		ShowPage(page);
 		_loading = false;
 	}
+
+	/// <summary>
+	/// 不改系统设置，只把这个窗口切到指定的深浅色。
+	/// </summary>
+	internal void UseTheme(bool dark)
+	{
+#pragma warning disable WPF0001
+		ThemeMode = dark ? ThemeMode.Dark : ThemeMode.Light;
+#pragma warning restore WPF0001
+		ApplySponsorTheme(dark);
+	}
+
+	internal void StopThanksForTest() => StopThanks();
 }

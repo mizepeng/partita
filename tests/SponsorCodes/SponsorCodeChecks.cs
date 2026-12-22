@@ -497,6 +497,111 @@ internal static class SponsorCodeChecks
 
 	static Delegate? ChangedHandlers() => (Delegate?)typeof(SponsorLicense).GetField(nameof(SponsorLicense.Changed), BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null);
 
+	/// <summary>
+	/// 图标柔光：开场亮一下，落回平时的浓淡，最亮时也碰不到卡片描边。另存 A（没有柔光）、B（有柔光）和开场几帧的对比图。
+	/// </summary>
+	static async Task GlowChecks(string report, SettingsWindow window)
+	{
+		var glow = Find<Image>(window, "SponsorGlow");
+		var scaling = (ScaleTransform)glow.RenderTransform;
+		foreach (bool dark in new[] { true, false })
+		{
+			string theme = dark ? "dark" : "light";
+			// 切换主题会重播开场
+			window.UseTheme(dark);
+			double rest = (double)glow.GetAnimationBaseValue(UIElement.OpacityProperty);
+			var clock = System.Diagnostics.Stopwatch.StartNew();
+			double peak = 0;
+			for (int i = 1; i <= 8; i++)
+			{
+				await Task.Delay(Math.Max(1, i * 200 - (int)clock.ElapsedMilliseconds));
+				peak = Math.Max(peak, glow.Opacity);
+				File.AppendAllText(report, $"glow {theme} {clock.ElapsedMilliseconds} ms opacity={glow.Opacity:F3} scale={scaling.ScaleX:F3}\n");
+				Save(RenderCard(window, dark, 2), $"glow-opening-{theme}-{i}");
+			}
+			await Task.Delay(Math.Max(1, 4200 - (int)clock.ElapsedMilliseconds));
+			Check(!glow.HasAnimatedProperties && glow.Opacity == rest && scaling.ScaleX == 1, $"glow {theme} settles: {glow.Opacity} {scaling.ScaleX}");
+			Check(!SystemParameters.ClientAreaAnimation || peak > rest, $"glow {theme} flashes: {peak} over {rest}");
+
+			// 描边一直在转，比较像素前先停住
+			window.StopThanksForTest();
+			foreach (int scale in new[] { 1, 2 })
+			{
+				glow.Opacity = rest;
+				var b = RenderCard(window, dark, scale);
+				Save(b, $"glow-B-{theme}-{scale}00");
+				glow.Opacity = 0;
+				var a = RenderCard(window, dark, scale);
+				Save(a, $"glow-A-{theme}-{scale}00");
+				Check(Difference(a, b, 12 * scale, 80 * scale) > 0, $"glow {theme} visible at rest");
+				glow.Opacity = 1;
+				scaling.ScaleX = scaling.ScaleY = 1.1;
+				int edge = Difference(a, RenderCard(window, dark, scale), 0, 14 * scale);
+				Check(edge <= 1, $"glow {theme} reaches the card border: {edge}");
+				scaling.ScaleX = scaling.ScaleY = 1;
+			}
+			glow.Opacity = rest;
+		}
+		File.AppendAllText(report, $"glow OK {_count}\n");
+	}
+
+	/// <summary>
+	/// 两张同样大小的图在 left 到 right 几列之间，以及上边同样宽的几行（right 不超过描边时）里，单个通道的最大差别。
+	/// </summary>
+	static int Difference(BitmapSource a, BitmapSource b, int left, int right)
+	{
+		int width = a.PixelWidth;
+		int height = a.PixelHeight;
+		var first = new byte[width * height * 4];
+		var second = new byte[width * height * 4];
+		a.CopyPixels(first, width * 4, 0);
+		b.CopyPixels(second, width * 4, 0);
+		int max = 0;
+		for (int i = 0; i < first.Length; i++)
+		{
+			int x = i / 4 % width;
+			int y = i / 4 / width;
+			if ((x >= left && x < right) || (y >= left && y < right))
+			{
+				max = Math.Max(max, Math.Abs(first[i] - second[i]));
+			}
+		}
+		return max;
+	}
+
+	/// <summary>
+	/// 整张卡片（连同彩虹描边和四周 12 的空白），按倍数渲染，底下垫窗口的底色。
+	/// </summary>
+	static RenderTargetBitmap RenderCard(SettingsWindow window, bool dark, int scale)
+	{
+		window.UpdateLayout();
+		var root = (FrameworkElement)window.Content;
+		var card = Find<Border>(window, "AboutCard");
+		var bounds = card.TransformToAncestor(root).TransformBounds(new Rect(card.RenderSize));
+		bounds.Inflate(12, 12);
+		var content = new RenderTargetBitmap((int)Math.Ceiling(root.ActualWidth * scale), (int)Math.Ceiling(root.ActualHeight * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32);
+		content.Render(root);
+		var visual = new DrawingVisual();
+		using (var dc = visual.RenderOpen())
+		{
+			var rect = new Rect(0, 0, bounds.Width, bounds.Height);
+			dc.DrawRectangle(new SolidColorBrush(dark ? Color.FromRgb(0x20, 0x20, 0x20) : Color.FromRgb(0xF3, 0xF3, 0xF3)), null, rect);
+			dc.PushClip(new RectangleGeometry(rect));
+			dc.DrawImage(content, new Rect(-Math.Round(bounds.X), -Math.Round(bounds.Y), content.Width, content.Height));
+		}
+		var bitmap = new RenderTargetBitmap((int)(bounds.Width * scale), (int)(bounds.Height * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32);
+		bitmap.Render(visual);
+		return bitmap;
+	}
+
+	static void Save(BitmapSource bitmap, string name)
+	{
+		var encoder = new PngBitmapEncoder();
+		encoder.Frames.Add(BitmapFrame.Create(bitmap));
+		using var output = File.Create(Path.Combine(_output, $"{name}-{_language}.png"));
+		encoder.Save(output);
+	}
+
 	static async Task WindowChecks(string report, Dictionary<int, byte[]> keys, SponsorCodeVerifier verifier, string[] sales)
 	{
 		SponsorLicense.Verifier = verifier;
@@ -569,6 +674,7 @@ internal static class SponsorCodeChecks
 		Check(!Shown(window, "ActivateCard") && !Shown(window, "SupportAuthorButton") && Shown(window, "SponsorBadge") && Shown(window, "SponsorActivatedText"), "reopened: activated");
 		Check(ChangedHandlers() == null, "activated window does not listen");
 		await Capture(window, "about-active");
+		await GlowChecks(report, window);
 		window.Close();
 
 		File.Delete(SponsorLicense.FilePath);

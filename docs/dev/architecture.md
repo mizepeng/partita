@@ -188,5 +188,6 @@ Partita/updates/v1
 - 拉黑名单 `Assets/sponsor-revoked.txt` 也是嵌入资源，按「批次/序号」「批次/起-止」「批次/*」「key 编号」停用公开传播的码，只对升级后的程序生效。格式不对的行记日志后跳过，测试要求仓库里的名单每行都有效。
 - 激活结果存在数据目录的 `sponsor-license.json`（`format`、`code`、`activatedAt`），不进 `settings.json`，恢复备份或导入配置都不影响它。文件里存的是码本身，每次启动第一次用到时重新验签、查名单，不缓存「已激活」标记；验不过按未激活处理，文件保留。写入同 `SettingsStore.Save`：临时文件刷盘后替换。
 - `Core/Sponsor.IsActive`：商店版或激活过就算赞助版。赞助版「关于」页显示感谢特效（`SettingsWindow.Sponsor.cs`），激活码激活的在版本号下面显示批次和序号；不是赞助版时「关于」页显示激活卡片，导航栏底部和托盘菜单显示「支持作者」，打开官网的 `#sponsor` 卡片，由官网链到爱发电，以后换渠道只改官网。在设置窗口里激活成功后，`SponsorLicense.Changed` 让窗口收起输入框、接上并播放感谢特效。
+- 感谢特效里图标下的柔光（`SponsorGlow`）和图标同样形状、同样的蓝紫色，下移 4，不透明度深色 0.5、浅色 0.35。它预先模糊好画成位图（`CreateIconGlow`）：彩虹描边每秒重画 30 次，直接加 `BlurEffect` 要跟着反复重算。开场时亮到 0.8、放大到 1.1 倍再落回，模糊半径 16 正好碰不到卡片描边，改大小前先跑下面的离线测试（会检查描边）。
 - 正式包要求 `sponsor-keys.txt` 里有 k1、k2（`Build-Installer.ps1` 检查），测试包可以没有，这时任何码都验不过。
 - 离线测试：`pwsh -NoProfile -File tests/SponsorCodes/Test-SponsorCodes.ps1`，在临时目录生成测试密钥和测试码，在非输入桌面上跑验签、容错、名单、激活文件和激活卡片，截图在 `artifacts/sponsor-codes`，结束时删除临时目录。

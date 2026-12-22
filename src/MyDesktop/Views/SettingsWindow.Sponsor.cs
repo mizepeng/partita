@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using MyDesktop.Core;
@@ -12,7 +13,7 @@ namespace MyDesktop.Views;
 
 /// <summary>
 /// 赞助版（商店版，或用激活码激活过）「关于」页的感谢特效，照定稿的演示页（sponsor-thanks-demo.html）做：
-/// 「♥ 赞助版」徽章、图标后的光晕、彩虹字「♥ 感谢你的赞助」和感谢语（不署名）、卡片的彩虹描边。
+/// 「♥ 赞助版」徽章、图标下的柔光、彩虹字「♥ 感谢你的赞助」和感谢语（不署名）、卡片的彩虹描边。
 /// 每次打开「关于」页播一次约 3 秒的动画，之后描边约 8 秒一圈慢慢转，只在「关于」页显示时转（切走、最小化、关闭都停）；
 /// 点图标再放一次光点；系统关闭了动画效果时只显示停住后的样子。
 /// 设置窗口是普通窗口，不涉及透明窗口的内存问题；播完时记一次内存，排查占用时对照。
@@ -30,10 +31,22 @@ internal partial class SettingsWindow
 	/// </summary>
 	static readonly Lazy<BitmapSource> ConicGradient = new(CreateConicGradient);
 
+	/// <summary>
+	/// 图标四周留给柔光的宽度，同 XAML 里 SponsorGlow 的负边距。
+	/// </summary>
+	const double GlowPad = 20;
+
+	/// <summary>
+	/// 图标下的柔光，深浅色共用一张，浓淡由 SponsorGlow 的不透明度控制。
+	/// </summary>
+	static readonly Lazy<BitmapSource> IconGlow = new(CreateIconGlow);
+
 	RotateTransform? _ringRotation;
 	ImageBrush? _ringBrush;
 	// 描边平时的不透明度：深色 0.6、浅色 0.85
 	double _ringOpacity;
+	// 柔光平时的不透明度
+	double _glowOpacity;
 	bool _ringFlowing;
 	// 开场动画里排着的光点、星点、收尾
 	readonly List<DispatcherTimer> _thanksTimers = [];
@@ -162,10 +175,11 @@ internal partial class SettingsWindow
 
 	void InitSponsorThanks()
 	{
-		foreach (var element in new UIElement[] { SponsorHalo, SponsorBadge, SponsorThanksPanel, SponsorRing, SponsorSparkles })
+		foreach (var element in new UIElement[] { SponsorGlow, SponsorBadge, SponsorThanksPanel, SponsorRing, SponsorSparkles })
 		{
 			element.Visibility = Visibility.Visible;
 		}
+		SponsorGlow.Source = IconGlow.Value;
 		_ringRotation = new RotateTransform();
 		_ringBrush = new ImageBrush(ConicGradient.Value)
 		{
@@ -175,7 +189,7 @@ internal partial class SettingsWindow
 		};
 		SponsorRing.BorderBrush = _ringBrush;
 		SponsorRing.SizeChanged += (_, e) => PlaceRingBrush(e.NewSize);
-		ApplySponsorTheme();
+		ApplySponsorTheme(SystemTheme.IsDark());
 		AboutIcon.Cursor = Cursors.Hand;
 		AboutIcon.MouseLeftButtonUp += AboutIcon_MouseLeftButtonUp;
 		AboutPage.IsVisibleChanged += (_, _) =>
@@ -206,18 +220,12 @@ internal partial class SettingsWindow
 	}
 
 	/// <summary>
-	/// 按系统深浅色设置光晕、彩虹字、描边和光点的配色（颜色同演示页）。
+	/// 按系统深浅色设置柔光、彩虹字、描边和光点的配色（彩虹字、描边和光点同演示页）。
 	/// </summary>
-	void ApplySponsorTheme()
+	void ApplySponsorTheme(bool dark)
 	{
-		bool dark = SystemTheme.IsDark();
-		// 演示页的光晕是 CSS 的 radial-gradient(circle)，半径取到角上（√2 倍），色标 42%、70% 换算到椭圆半径上是 0.594、0.99
-		SponsorHalo.Fill = Frozen(new RadialGradientBrush(new GradientStopCollection
-		{
-			new(dark ? Color.FromArgb(0x99, 0xFF, 0x78, 0xBE) : Color.FromArgb(0x73, 0xFF, 0x6E, 0xB4), 0),
-			new(dark ? Color.FromArgb(0x52, 0x96, 0x78, 0xFF) : Color.FromArgb(0x3D, 0x96, 0x78, 0xFF), 0.594),
-			new(Color.FromArgb(0, 0x5A, 0xB4, 0xFF), 0.99),
-		}));
+		_glowOpacity = dark ? 0.5 : 0.35;
+		SponsorGlow.Opacity = _glowOpacity;
 		uint[] rainbow = dark
 				? [0xFF8AB8, 0xFFC27A, 0xFFE98A, 0x8AFFC8, 0x8AD4FF, 0xC79AFF, 0xFF8AB8]
 				: [0xE2407E, 0xE57A12, 0xC49A00, 0x14A86A, 0x1A8AD8, 0x8A4FE0, 0xE2407E];
@@ -235,7 +243,7 @@ internal partial class SettingsWindow
 	{
 		if (lParam != IntPtr.Zero && Marshal.PtrToStringUni(lParam) == "ImmersiveColorSet")
 		{
-			ApplySponsorTheme();
+			ApplySponsorTheme(SystemTheme.IsDark());
 		}
 	}
 
@@ -262,10 +270,9 @@ internal partial class SettingsWindow
 		{
 			return;
 		}
-		// 0～0.7 秒：图标一弹，背后亮起光晕，光点从图标处散开
-		var halo = (ScaleTransform)SponsorHalo.RenderTransform;
-		Animate(SponsorHalo, OpacityProperty, 0.1, 1.2, EaseOut, (0, 0), (0.35, 1), (1, 0.55));
-		AnimateScale(halo, 0.1, 1.2, EaseOut, (0, 0.2), (0.35, 1.3), (1, 1));
+		// 0～1.4 秒：图标一弹，柔光跟着亮一下再慢慢落回平时的浓淡，光点从图标处散开。放大到 1.1 倍也碰不到卡片描边
+		Animate(SponsorGlow, OpacityProperty, 0.1, 1.3, EaseInOut, (0, 0), (0.3, 0.8), (1, _glowOpacity));
+		AnimateScale((ScaleTransform)SponsorGlow.RenderTransform, 0.1, 1.3, EaseInOut, (0, 0.85), (0.3, 1.1), (1, 1));
 		AnimateScale((ScaleTransform)AboutIconImage.RenderTransform, 0.08, 0.7, EaseOut, (0, 1), (0.22, 0.86), (0.55, 1.14), (0.78, 0.97), (1, 1));
 		After(0.12, () => SponsorSparkles.Burst(IconCenter()));
 		// 0.25～2.85 秒：描边亮起、快速转一圈后放慢，之后一直慢慢转；徽章弹出
@@ -419,6 +426,35 @@ internal partial class SettingsWindow
 			animation.KeyFrames.Add(new SplineDoubleKeyFrame(value, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(delay + at * duration)), spline));
 		}
 		return animation;
+	}
+
+	/// <summary>
+	/// 图标下的柔光：和图标同样大小、同样圆角的方块，取图标左上到右下的蓝紫色，模糊后画成位图。
+	/// 描边一直在转，卡片跟着每秒重画 30 次，把 BlurEffect 直接加在元素上就要每帧重算模糊，所以只在这里算一次。
+	/// 按两倍大小画，画面本来就是糊的，更高的缩放比例下放大也看不出来。
+	/// </summary>
+	static BitmapSource CreateIconGlow()
+	{
+		const int scale = 2;
+		// app.png 是 256 的画布，图形占中间 232，圆角约 52；这里换算到「关于」页的 56
+		const double icon = 56;
+		const double shape = icon * 232 / 256;
+		const double side = icon + GlowPad * 2;
+		var glow = new Border
+		{
+			Width = shape,
+			Height = shape,
+			CornerRadius = new CornerRadius(icon * 52 / 256),
+			Background = Frozen(new LinearGradientBrush(Color.FromRgb(0x6D, 0x93, 0xFF), Color.FromRgb(0x92, 0x61, 0xFF), new Point(0, 0), new Point(1, 1))),
+			Effect = new BlurEffect { Radius = 16, KernelType = KernelType.Gaussian },
+		};
+		var host = new Grid { Width = side, Height = side, Children = { glow } };
+		host.Measure(new Size(side, side));
+		host.Arrange(new Rect(0, 0, side, side));
+		var bitmap = new RenderTargetBitmap((int)side * scale, (int)side * scale, 96 * scale, 96 * scale, PixelFormats.Pbgra32);
+		bitmap.Render(host);
+		bitmap.Freeze();
+		return bitmap;
 	}
 
 	static BitmapSource CreateConicGradient()
