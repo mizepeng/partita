@@ -110,7 +110,7 @@ internal static class SponsorCodeChecks
 				CodeChecks(report, keys, verifier, sales, manual);
 				ToleranceChecks(report, verifier, sales);
 				RevocationChecks(report, keys, verifier, sales, manual);
-				RepositoryChecks(report);
+				RepositoryChecks(report, sales);
 				LicenseChecks(report, keys, verifier, sales);
 				await WindowChecks(report, keys, verifier, sales);
 				File.AppendAllText(report, $"PASS {_count}\n");
@@ -354,15 +354,20 @@ internal static class SponsorCodeChecks
 
 	/// <summary>
 	/// 仓库里的公钥表和拉黑名单：每一行都要有效，否则发版后某个码或某次停用会悄悄失效。
+	/// 正式公钥 k1、k2 的指纹固定写在这里：已发出的码依赖它们，被改动时测试要失败。
 	/// </summary>
-	static void RepositoryChecks(string report)
+	static void RepositoryChecks(string report, string[] sales)
 	{
 		var keys = Resource("MyDesktop.sponsor-keys.txt");
 		int keyLines = SponsorKeys.Lines(keys).Count();
 		Check(SponsorCodeVerifier.Default.KeyCount == keyLines, $"repository keys: {SponsorCodeVerifier.Default.KeyCount} of {keyLines} lines parsed");
+		var fingerprints = SponsorKeys.Parse(keys, "sponsor-keys.txt").ToDictionary(k => k.Key, k => Convert.ToHexStringLower(SHA256.HashData(k.Value))[..16]);
+		Check(fingerprints.GetValueOrDefault(1) == "60be98b58139dfdf" && fingerprints.GetValueOrDefault(2) == "41fc4cc86b92f429",
+				$"release keys: {string.Join(' ', fingerprints)}");
+		Expect(SponsorCodeVerifier.Default, sales[0], SponsorCodeStatus.Invalid, null, "test code rejected by release keys");
 		var revoked = SponsorRevocations.Parse(Resource("MyDesktop.sponsor-revoked.txt"), "sponsor-revoked.txt");
 		Check(revoked.Errors.Count == 0, $"repository revocations: {string.Join(';', revoked.Errors)}");
-		File.AppendAllText(report, $"repository OK keys={keyLines} revocations={revoked.Count}\n");
+		File.AppendAllText(report, $"repository OK keys={string.Join(' ', fingerprints)} revocations={revoked.Count}\n");
 	}
 
 	static void LicenseChecks(string report, Dictionary<int, byte[]> keys, SponsorCodeVerifier verifier, string[] sales)

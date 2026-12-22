@@ -284,7 +284,7 @@ Requires Partita X.Y.Z or later.
 | `Core/SponsorLicense.cs`（新） | 读写 `sponsor-license.json`。保存时先写临时文件再替换，失败时删掉临时文件。`Current` 第一次读取时重新验签。激活成功发 `Changed` 事件 |
 | `Core/Sponsor.cs`（新） | `IsActive = StoreEdition.IsStore \|\| SponsorLicense.Current != null`。`OpenPage()` 按界面语言打开官网 `#sponsor`（中文 `https://mizepeng.github.io/partita/#sponsor`，英文 `/partita/en/#sponsor`），打不开时把链接显示出来，替代 v1.21.0 的 `StoreEdition.OpenStorePage` |
 | `Core/L.Sponsor.cs`（新） | 本需求的全部双语文字，用 `T(中文, 英文)` |
-| `Assets/sponsor-keys.txt`（新） | 内置公钥表，每行「编号 SubjectPublicKeyInfo 的 Base64」，csproj 里加 `EmbeddedResource`。开发时为空，Max 运行 `-Init` 后填入 |
+| `Assets/sponsor-keys.txt`（新） | 内置公钥表，每行「编号 SubjectPublicKeyInfo 的 Base64」，csproj 里加 `EmbeddedResource`。2026-12-22 已填入正式公钥 `k1`、`k2` |
 | `Assets/sponsor-revoked.txt`（新） | 拉黑名单，csproj 里加 `EmbeddedResource` |
 | `installer/Build-Installer.ps1` | 正式包要求公钥表里有 `k1`、`k2`，测试包缺了只提醒 |
 | `Views/SettingsWindow.xaml` | 「关于」页加激活卡片。恢复导航栏底部的「支持作者」按钮 |
@@ -399,7 +399,7 @@ Requires Partita X.Y.Z or later.
 | 步骤 | 谁做 | 说明 |
 | --- | --- | --- |
 | 确认本方案和待定问题 | Max | 回复后开始开发 |
-| 运行 `New-SponsorCodes.ps1 -Init` | Max | 在自己的终端运行，设置口令，把 `sponsor\` 目录和口令分别离线备份。把打印出来的 `k1`、`k2` 公钥发给开发会话 |
+| 运行 `New-SponsorCodes.ps1 -Init`（**已完成**，2026-12-22） | Max | 密钥已生成，公钥已填进程序。把 `sponsor\` 目录和口令分别离线备份，再把 `sponsor-k2.p8` 移出本机，见第 3 节 |
 | 在电铺建商品，先不公开 | Max | 一次性 ¥18，一个型号。确认四件事：随机回复能放多少条，商品隐藏时能否凭链接购买，电铺商品是否会发随机回复，私信是什么样子 |
 | 提供商品页网址 | Max → 开发会话 | 供官网卡片使用 |
 | 生成第 1 批 | Max | `-Batch 1 -Count 1000`，必要时加 `-ChunkSize`。码文件留在本机，不发给 agent |
@@ -530,7 +530,8 @@ Max 2026-12-21 确认，都按推荐：1 用 Crockford Base32、每 8 个一组�
 
 - 客户端、生成脚本、打包检查、离线测试和文档都已完成，见本分支的提交。
 - 离线测试 `tests/SponsorCodes/Test-SponsorCodes.ps1` 中英文各一轮通过：脚本在临时目录生成测试密钥、1000 个销售码和 3 个 `k2` 手动码，程序逐个验签通过；伪造、篡改、换签名、未知密钥、格式 0 和 2、批次或序号为 0 都是 `Invalid`；容错、拉黑、激活文件和激活卡片各状态都按预期，截图在 `artifacts/sponsor-codes`。临时目录在测试结束时删除。
-- 公钥表 `Assets/sponsor-keys.txt` 还是空的，等 Max 运行 `-Init` 后填入；在那之前只能打测试包，正式包会被 `Build-Installer.ps1` 拦下。
+- Max 已运行 `-Init`，正式公钥已填进 `Assets/sponsor-keys.txt`：`k1` 指纹 `60be98b58139dfdf`，`k2` 指纹 `41fc4cc86b92f429`。离线测试固定检查这两个指纹，`Build-Installer.ps1` 的公钥检查能通过。
+- 还没有用正式私钥签的码试过激活，要等 Max 生成第 1 批后，由 Max 在测试包里粘贴一个码确认。
 - 没有自动化覆盖、要实机或端到端确认的：商店版里的显示（需要包身份）；真实剪贴板粘贴和 Shift+回车换行；系统深浅色切换时特效换色；托盘菜单的显示；爱发电私信的实际样式（自动回复和随机码是一条还是两条）。
 
 ## 参考资料
