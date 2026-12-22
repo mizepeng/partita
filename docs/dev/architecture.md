@@ -40,6 +40,7 @@
 - 分区松手时若压住其他分区（卷起时只算收起的那一条），滑到所在显示器最近的空位，放不下就滑回原处（`FenceManager.FindFreeSpot`、`FenceWindow.FinishMoveSize`）。调整大小时拖动的边止于相邻分区（`FenceWindow.StopAtNeighbors`）。旧布局已有的重叠等下次拖动时再处理。
 - 分区层级由 `DesktopHost` 维护。`BringAboveFences` 调整分区之间的次序。`RaiseExpanded` 将单独浮起的分区及其原生背景放到普通应用之上、任务栏等置顶窗口之下。`LowerExpanded` 放回桌面层。全体临时置顶（`Lift` / `Unlift`）优先，结束后恢复仍需单独浮起的分区。
 	- 卷起的分区悬停展开或拖放展开时浮起，收起动画结束后恢复层级。固定展开本身不触发置顶。
+	- 从浮起的分区打开项目或切到别的程序时，分区退回桌面层但保持展开，被别的窗口盖住时收起，鼠标离开再进来才重新浮起（`FenceWindow.YieldHoverRaise`、`IsCoveredBy`，`FenceManager.OnItemOpening`、`OnAppForeground`）。右键菜单等操作进行中先等结束。当前选用的第三方预览工具抢前台不算切走。开关 `AppSettings.YieldAfterOpen` 默认开启，关闭时一直浮到鼠标移开。
 	- [点击分区时临时置顶](requirements/20261215-click-raise/README.md) 默认开启。`FenceManager` 只跟踪一个点击目标，点分区外立即解除，仅移出等 300 毫秒。分区菜单和关联预览仍受保护。`FenceWindow.SyncExpandedZOrder` 合并点击与临时展开两个原因。
 - 卷起与展开（包括悬停临时展开和收回）带动画（`FenceWindow.ApplyRollBounds`）：窗口先取展开时的范围，用 `UIElement.Clip` 从标题栏那一条伸展开或缩回，收起时动画结束后才缩小窗口。内容始终按展开的大小排好，不逐帧改窗口大小：透明窗口每改一次大小都要整窗重画，内容还会边动边重新排版。别处直接调 `ApplyBounds` 时动画跳到结束。标题栏在下边、右边时，展开开始和收起结束那一下要挪窗口左上角，由截图窗口（`Views/StandInWindow`）顶替（`FenceWindow.MoveBehindStandIn`，原因见「实测得出的约束」）。
 - 自动隐藏（默认关）：卷起的分区连标题栏也藏起来，全局 `AppSettings.AutoHide`，分区单独设置 `FenceSettings.AutoHide`（为空时跟随全局，标签组内同步）。收起动画播完后背景、标题栏和亚克力都不画，只留 1/255 底色的 `HiddenStrip` 接收鼠标（可选细线 `AutoHideShowLine`，颜色 `AutoHideLineColor`），鼠标在上面停 `AutoHideRevealDelay` 毫秒后走原来的悬停展开（不受「悬停展开」开关影响），移开后照常按 `CollapseDelay` 收回再藏起（`FenceWindow.UpdateAutoHideVisuals`）。

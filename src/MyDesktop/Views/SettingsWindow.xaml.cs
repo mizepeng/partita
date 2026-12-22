@@ -202,6 +202,7 @@ internal partial class SettingsWindow : Window
 		DrawToCreateBox.IsChecked = Settings.DrawToCreate;
 		DesktopMenuBox.IsChecked = Settings.DesktopContextMenu;
 		ExpandOnHoverBox.IsChecked = Settings.ExpandOnHover;
+		YieldAfterOpenBox.IsChecked = Settings.YieldAfterOpen;
 		RaiseFenceOnClickBox.IsChecked = Settings.RaiseFenceOnClick;
 		FenceSingleClickOpenBox.IsChecked = Settings.FenceSingleClickOpen;
 		DesktopSingleClickOpenBox.IsChecked = Settings.DesktopSingleClickOpen;
@@ -981,6 +982,7 @@ internal partial class SettingsWindow : Window
 		Settings.DoubleClickToHide = DoubleClickBox.IsChecked == true;
 		Settings.DrawToCreate = DrawToCreateBox.IsChecked == true;
 		Settings.ExpandOnHover = ExpandOnHoverBox.IsChecked == true;
+		Settings.YieldAfterOpen = YieldAfterOpenBox.IsChecked == true;
 		Settings.RaiseFenceOnClick = RaiseFenceOnClickBox.IsChecked == true;
 		Settings.FenceSingleClickOpen = FenceSingleClickOpenBox.IsChecked == true;
 		Settings.DesktopSingleClickOpen = DesktopSingleClickOpenBox.IsChecked == true;
@@ -1749,6 +1751,7 @@ internal partial class SettingsWindow : Window
 			case SettingsPage.Fences:
 				bool hiddenChanged = Settings.ShowHiddenFiles != defaults.ShowHiddenFiles;
 				Settings.ExpandOnHover = defaults.ExpandOnHover;
+				Settings.YieldAfterOpen = defaults.YieldAfterOpen;
 				Settings.RaiseFenceOnClick = defaults.RaiseFenceOnClick;
 				Settings.FenceSingleClickOpen = defaults.FenceSingleClickOpen;
 				Settings.CollapseDelay = defaults.CollapseDelay;

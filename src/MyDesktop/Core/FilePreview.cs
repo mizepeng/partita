@@ -5,6 +5,7 @@ using System.Security.Principal;
 using System.Text;
 using Microsoft.Win32;
 using MyDesktop.Models;
+using MyDesktop.Native;
 using MyDesktop.Views;
 
 namespace MyDesktop.Core;
@@ -455,6 +456,37 @@ internal static class FilePreview
 		catch (Exception)
 		{
 			// 程序正好退出或更新时可能已经读不到旧文件。
+			return false;
+		}
+	}
+
+	/// <summary>
+	/// 窗口是不是当前选用的第三方预览工具的。内置预览在本进程里，不用查。
+	/// </summary>
+	public static bool IsToolWindow(AppSettings settings, IntPtr hwnd)
+	{
+		string? name = settings.PreviewTool switch
+		{
+			PreviewProvider.QuickLook => "QuickLook",
+			PreviewProvider.PowerToysPeek => "PowerToys.Peek.UI",
+			PreviewProvider.Seer => "Seer",
+			PreviewProvider.Pulse => "pulse",
+			PreviewProvider.Custom => Path.GetFileNameWithoutExtension(TrimQuotes(settings.CustomPreviewPath)),
+			PreviewProvider.None or PreviewProvider.BuiltIn => null,
+		};
+		if (string.IsNullOrEmpty(name))
+		{
+			return false;
+		}
+		NativeMethods.GetWindowThreadProcessId(hwnd, out uint id);
+		try
+		{
+			using var process = Process.GetProcessById((int)id);
+			return string.Equals(process.ProcessName, name, StringComparison.OrdinalIgnoreCase);
+		}
+		catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+		{
+			// 进程正好退出
 			return false;
 		}
 	}

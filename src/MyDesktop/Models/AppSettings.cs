@@ -334,6 +334,11 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 	public bool ExpandOnHover { get; set; } = true;
 
 	/// <summary>
+	/// 从临时展开的分区里打开了项目，或切到了别的程序，分区就退到窗口后面，被盖住时收起。关闭时在鼠标移开前一直盖在应用上面。
+	/// </summary>
+	public bool YieldAfterOpen { get; set; } = true;
+
+	/// <summary>
 	/// 点击时把当前分区暂时放到普通窗口上方。与卷起分区的悬停展开相互独立。
 	/// </summary>
 	public bool RaiseFenceOnClick { get; set; } = true;

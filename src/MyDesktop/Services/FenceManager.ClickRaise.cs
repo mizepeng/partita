@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.Windows.Threading;
+using MyDesktop.Core;
 using MyDesktop.Native;
 using MyDesktop.Views;
+using static MyDesktop.Native.NativeMethods;
 
 namespace MyDesktop.Services;
 
@@ -12,6 +14,9 @@ internal sealed partial class FenceManager
 	FenceWindow? _clickRaised;
 	long? _clickLeftAt;
 	bool _releaseAfterInteraction;
+	// 切到别的程序时还在操作（右键菜单等）的临时展开分区，操作结束后再让位
+	readonly DispatcherTimer _hoverYieldTimer = new() { Interval = TimeSpan.FromMilliseconds(100) };
+	FenceWindow? _hoverYieldPending;
 
 	public bool IsClickRaised(FenceWindow window) => _clickRaised == window;
 
@@ -43,7 +48,7 @@ internal sealed partial class FenceManager
 	static void SyncClickRaise(FenceWindow window)
 	{
 		// DesktopHost 在批量排序中不能再次排序。等当前消息返回，再按当时的点击、悬停和显隐状态同步。
-		if (Core.DesktopHost.IsAdjustingZOrder)
+		if (DesktopHost.IsAdjustingZOrder)
 		{
 			window.Dispatcher.InvokeAsync(() => window.SyncExpandedZOrder());
 			return;
@@ -68,7 +73,7 @@ internal sealed partial class FenceManager
 		ReleaseClickRaise();
 	}
 
-	bool IsClickRaiseSurface(FenceWindow window, IntPtr hit)
+	public bool IsClickRaiseSurface(FenceWindow window, IntPtr hit)
 	{
 		if (hit == IntPtr.Zero)
 		{
@@ -136,7 +141,68 @@ internal sealed partial class FenceManager
 	void OnItemOpening()
 	{
 		ReleaseClickRaise();
+		// 鼠标还停在卷起后悬停展开的分区里，不让位的话它会一直盖在刚打开的窗口上面
+		if (Settings.YieldAfterOpen)
+		{
+			foreach (var window in _windows)
+			{
+				if (window.HoverRaised)
+				{
+					YieldHoverRaise(window);
+				}
+			}
+		}
 		EndPeek(false);
+	}
+
+	/// <summary>
+	/// 切到别的程序时，临时展开的分区同样让位。正在操作的先等操作结束。
+	/// 按空格弹出的第三方预览窗口也会抢前台，它是接着在分区里操作，不算切走。
+	/// </summary>
+	void OnAppForeground(IntPtr hwnd)
+	{
+		if (!Settings.YieldAfterOpen || !_windows.Any(w => w.HoverRaised) || FilePreview.IsToolWindow(Settings, hwnd))
+		{
+			return;
+		}
+		foreach (var window in _windows)
+		{
+			if (!window.HoverRaised)
+			{
+				continue;
+			}
+			if (window.HoldsClickRaise)
+			{
+				_hoverYieldPending = window;
+				_hoverYieldTimer.Start();
+				continue;
+			}
+			YieldHoverRaise(window);
+		}
+	}
+
+	void CheckHoverYield(object? sender, EventArgs e)
+	{
+		var hwnd = GetForegroundWindow();
+		// 等待期间已经收起，或又回到桌面（比如验证完身份），就不用让位了
+		bool wanted = _hoverYieldPending is { HoverRaised: true } && hwnd != IntPtr.Zero && !IsPrivacyDesktop(hwnd);
+		if (wanted && _hoverYieldPending!.HoldsClickRaise)
+		{
+			return;
+		}
+		var window = _hoverYieldPending;
+		_hoverYieldPending = null;
+		_hoverYieldTimer.Stop();
+		if (wanted)
+		{
+			YieldHoverRaise(window!);
+		}
+	}
+
+	static void YieldHoverRaise(FenceWindow window)
+	{
+		window.YieldHoverRaise();
+		SyncClickRaise(window);
 	}
 
 	public void ReleaseClickRaise(FenceWindow window)

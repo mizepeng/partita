@@ -100,6 +100,7 @@ internal sealed partial class FenceManager
 		ConfigureOverlays();
 		_dispatcher = Dispatcher.CurrentDispatcher;
 		_clickRaiseTimer.Tick += CheckClickRaise;
+		_hoverYieldTimer.Tick += CheckHoverYield;
 		_saveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
 		_saveTimer.Tick += (_, _) => SaveNow();
 		_watchdogTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
@@ -572,6 +573,7 @@ internal sealed partial class FenceManager
 		_shutdown = true;
 		ItemOps.Opening -= OnItemOpening;
 		ReleaseClickRaise();
+		_hoverYieldTimer.Stop();
 		_watchdogTimer.Stop();
 		Updater.Stop();
 		GlassEditor?.Close();
@@ -3442,6 +3444,10 @@ internal sealed partial class FenceManager
 			if (_clickRaised is { } window && hwnd == GetForegroundWindow() && !IsClickRaiseSurface(window, hwnd))
 			{
 				OnClickRaiseInterrupted();
+			}
+			if (hwnd == GetForegroundWindow() && !IsPrivacyDesktop(hwnd))
+			{
+				OnAppForeground(hwnd);
 			}
 			if (DesktopHost.IsDesktopSurface(hwnd))
 			{

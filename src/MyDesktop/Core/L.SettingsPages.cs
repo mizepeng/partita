@@ -118,6 +118,11 @@ internal static partial class L
 
 	public static string HoverExpandHint => T("双击分区标题栏可以卷起或展开分区", "Double-click a zone's title bar to roll it up or expand it");
 
+	public static string YieldAfterOpenLabel => T("打开图标后，悬停展开的分区自动退到后面", "Send a hover-expanded zone back after you open something");
+
+	public static string YieldAfterOpenHint => T("切换到其他窗口时也一样，被窗口盖住就收起。关闭后，分区会一直显示在最前面，直到鼠标移开",
+			"Also applies when you switch to another window. The zone rolls up once a window covers it. When this is off, the zone stays in front until the pointer leaves.");
+
 	public static string CollapseDelayLabel => T("鼠标移开后多久收起", "Roll up again after the pointer leaves for");
 
 	public static string ShowTitleBarsLabel => T("显示分区标题栏", "Show zone title bars");
