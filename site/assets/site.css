@@ -1053,7 +1053,7 @@ kbd {
 	color: transparent;
 }
 
-/* 赞助版卡片里的「关于」页感谢特效演示：片段截自 2026-12-08 的更新视频 */
+/* 赞助版卡片里的「关于」页感谢卡演示：用 tests/SponsorCodes/Test-SponsorCodes.ps1 -ClipFrames 从程序逐帧渲染 */
 .sponsor-demo {
 	margin-top: 22px;
 	border-radius: 14px;
@@ -1066,12 +1066,6 @@ kbd {
 	display: block;
 	width: 100%;
 	height: auto;
-}
-
-.sponsor-demo-note {
-	margin: 8px 0 0;
-	font-size: 13px;
-	color: var(--text-3);
 }
 
 @keyframes spin-border {

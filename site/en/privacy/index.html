@@ -19,7 +19,8 @@
 			<h1>Privacy policy</h1>
 			<p>In short: Partita doesn't collect or upload any personal information. This policy took effect on December 7, 2026.
 				The Alibaba Cloud update information applies from the first free release that uses this service.
-				The information about activation codes and Afdian purchases applies from the release of Partita 1.25.0.</p>
+				The information about activation codes and Afdian purchases applies from the release of Partita 1.25.0.
+				In December 2026, we added details about the search index, open history and when files are moved.</p>
 		</div>
 
 		<div class="page-body prose">
@@ -37,7 +38,16 @@
 			<h2>Data stored on your PC</h2>
 			<p>Your zone layouts, appearance, rules, settings and backups, plus the troubleshooting log <code>app.log</code>, are stored on your PC: for the free edition, and for the Store edition if the free edition was installed before, in the <code>%APPDATA%\MyDesktop</code> folder; otherwise the Store edition keeps them in its own app data folder (<code>LocalState</code> inside the folder under <code>%LOCALAPPDATA%\Packages</code> whose name starts with <code>A93170CA.MyDesktop</code>). Settings → About → "Settings and log folder" shows the actual location and opens it. The log may contain file names and paths, and paths may include your Windows user name. This data stays on your PC, and Partita never uploads it.</p>
 			<p>After you activate the supporter edition, your activation code is saved in <code>sponsor-license.json</code> in the <code>%APPDATA%\MyDesktop</code> folder. The log records the code's batch and serial numbers, but not the code itself.</p>
-			<p>A zone only records which icons belong to it. No files are ever moved.</p>
+			<p><strong>Open history</strong> is used to show what you use most first. It stays on your PC, in the same folder as the data above:</p>
+			<ul>
+				<li><code>usage.json</code>: the paths of desktop icons you've opened, a score based on how often you open them, and when you last opened them. It ranks the "Frequent" icons in the search box. It holds up to 500 entries, and ones you haven't opened for a long time are removed automatically. To clear it, quit Partita and delete this file.</li>
+				<li><code>file-search.json</code>: files you've opened from search results. Each entry has only a keyed hash of the path, a score and a time. Paths and search terms aren't saved. It holds up to 500 entries. To clear it, select "Clear file usage" in settings.</li>
+			</ul>
+			<p>A <strong>file search index</strong> exists only if you turn on "Search local files in Peek". Partita's built-in copy of Everything then indexes the folders you choose, or your PC's fixed NTFS drives if you turn on fast indexing. The index holds details such as file and folder names, paths, sizes and dates, but not file contents. It's stored with the search settings in <code>%LOCALAPPDATA%\MyDesktop\Everything</code> and is never uploaded. Turning this search off doesn't delete the index. See "Deleting your data" below for how to remove it.</p>
+
+			<h2>When your files are moved</h2>
+			<p>Putting desktop icons in a desktop zone, tidying up with one click and automatic tidying only change which zone an icon belongs to. The files stay in your desktop folder.</p>
+			<p>Files are moved or copied only when you do it yourself, following the same rules as File Explorer. Dragging or pasting files into a folder zone moves or copies them to that folder. Dragging or pasting files from elsewhere into a desktop zone moves or copies them to the desktop. Actions such as renaming and deleting also apply to the files themselves.</p>
 
 			<h2>When Partita goes online</h2>
 			<ul>
@@ -62,7 +72,8 @@
 			<p>Only when you report a problem on GitHub Issues yourself, and attach <code>app.log</code> yourself, does that content become public on GitHub. Feedback sent as Bilibili comments or messages is kept or made public according to Bilibili's rules. Logs may contain file names and paths, so take a look before sending and remove anything you'd rather not share.</p>
 
 			<h2>Deleting your data</h2>
-			<p>Quit Partita, then delete the data folder described above to remove all data Partita has saved. Uninstalling the free edition asks whether to delete <code>%APPDATA%\MyDesktop</code>. If you choose to delete it, your supporter edition activation is deleted too, and you can activate again later with the same code. Uninstalling the Store edition removes its own app data folder automatically, but leaves the <code>%APPDATA%\MyDesktop</code> folder shared with the free edition, so delete that yourself if you want to.</p>
+			<p>Quit Partita, then delete the data folder described above. If you've used file search, also delete <code>%LOCALAPPDATA%\MyDesktop\Everything</code>. That removes all data Partita has saved.</p>
+			<p>Uninstalling the free edition removes the search index automatically and asks whether to delete <code>%APPDATA%\MyDesktop</code>. If you choose to delete it, your supporter edition activation is deleted too, and you can activate again later with the same code. Uninstalling the Store edition removes its own app data folder automatically, but leaves the <code>%APPDATA%\MyDesktop</code> folder shared with the free edition, so delete that yourself if you want to.</p>
 
 			<h2>This website</h2>
 			<p>The China mirror links take you to Alibaba Cloud OSS and GitHub downloads take you to GitHub. The supporter edition's buy button takes you to Afdian.</p>
