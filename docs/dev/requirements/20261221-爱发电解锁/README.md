@@ -227,7 +227,7 @@ PARTITA-04AB12CD-EF34GH56-…（共 14 组）
 
 激活不需要联网，也不限电脑台数。重装或换电脑时，用同一个激活码再激活一次即可，请保留这条私信。
 请不要公开分享激活码，公开传播的激活码会在之后的版本中停用。
-需要格律 X.Y.Z 或更高版本，旧版本请先在「关于」页检查更新。遇到问题可以私信我。
+需要格律 1.25.0 或更高版本，旧版本请先在「关于」页检查更新。遇到问题可以私信我。
 ```
 
 ### 自动回复（英文）
@@ -241,10 +241,10 @@ To activate:
 
 Activation works offline and on as many PCs as you like. Keep this message so you can activate again after reinstalling or on a new PC.
 Please don't share your code publicly. Codes that are shared publicly will be disabled in later versions.
-Requires Partita X.Y.Z or later. If you're on an older version, check for updates on the About page first. If anything goes wrong, send me a message.
+Requires Partita 1.25.0 or later. If you're on an older version, check for updates on the About page first. If anything goes wrong, send me a message.
 ```
 
-`X.Y.Z` 在发版时填上带激活功能的版本号。端到端测试看到私信的实际样式后，再调整第一句的说法。
+最低版本暂按 1.25.0 写。发版时版本号有变，要同时改商品描述、自动回复和官网赞助卡片（中英文）。端到端测试看到私信的实际样式后，再调整第一句的说法。
 
 ### 商品描述的措辞
 
@@ -254,7 +254,7 @@ Requires Partita X.Y.Z or later. If you're on an older version, check for update
 - 「复制私信里的激活码」：改成「付款后爱发电会**自动**私信你一个激活码」，让买家知道不用等人工发码。
 - 「设置 → 关于」：补全入口，写成「通知区格律图标右键 → 设置… → 关于」。
 - 「不限设备」：可以，建议补一句「激活不需要联网，重装或换电脑时用同一个码再激活一次」。
-- 补上最低版本「需要格律 X.Y.Z 或更高版本」。
+- 补上最低版本「需要格律 1.25.0 或更高版本」。
 - 建议补一句「请不要公开分享激活码，公开传播的激活码会在之后的版本中停用」。这为以后拉黑留个说法，也避免说成「永久有效」。
 - 不要再提微软商店。退款怎么处理由 Max 决定，描述里可以不写。
 
@@ -264,14 +264,14 @@ Requires Partita X.Y.Z or later. If you're on an older version, check for update
 格律赞助版和免费版是同一个程序，功能完全相同，只在「关于」页多一份专属的感谢特效。喜欢格律的话，这是支持作者继续做下去的方式。
 付款后，爱发电会自动私信你一个激活码。打开格律，在通知区右键格律图标 →「设置…」→「关于」，粘贴激活码，点「激活」。
 激活不需要联网，不限电脑台数，重装或换电脑时用同一个激活码再激活一次即可。请不要公开分享激活码，公开传播的激活码会在之后的版本中停用。
-需要格律 X.Y.Z 或更高版本。
+需要格律 1.25.0 或更高版本。
 ```
 
 ```text
 Partita Supporter Edition is the same app as the free edition, with exactly the same features. The only extra is a thank-you effect on the About page. If you enjoy Partita, this is a way to support its development.
 After you pay, Afdian automatically sends you an activation code in a private message. In Partita, right-click its icon in the notification area → "Settings…" → "About", paste the code and click "Activate".
 Activation works offline and on as many PCs as you like. Use the same code again after reinstalling or on a new PC. Please don't share your code publicly. Codes that are shared publicly will be disabled in later versions.
-Requires Partita X.Y.Z or later.
+Requires Partita 1.25.0 or later.
 ```
 
 ## 6. 客户端
@@ -369,10 +369,13 @@ Requires Partita X.Y.Z or later.
 ## 7. 官网
 
 - 恢复首屏的「赞助版 ¥18」按钮（`href="#sponsor"`），以及下载区的赞助版卡片和对比表。样式和 `sponsor.mp4` 都还在，结构参考 `ad2f66b` 的 `site/index.html`。中英两版（`site/index.html`、`site/en/index.html`）都要改。
-- 卡片的按钮链到电铺的商品页，域名用 `ifdian.net`，替换原来的商店徽章。商品网址等 Max 建好后提供。
+- 卡片的按钮链到电铺的商品页，域名用 `ifdian.net`，替换原来的商店徽章。商品网址：<https://ifdian.net/item/30ebd84afd5711f1a25552540083324c>（2026-12-22 建好，目前隐藏，没登录打开会跳到登录页。管家用别人已公开的电铺商品对比过，公开后不登录也能看）。
 - 文案改成：「在爱发电购买，付款后自动收到激活码，在程序『关于』页粘贴激活，不联网、不限电脑台数」。去掉「商店一键安装、自动更新」「商店签名」这两条。
 - 对比表里「更新」「从哪里装」「安全提示」几行两版已经相同，只保留有差异的行。
-- 激活不联网，隐私政策不用为此改动。
+- 已在 `claude/afdian-site`（ce7c068，起点为 `main` 的 2833b3f）做完，未推送。单独建分支，是因为 `site/**` 一推到 `main` 就会自动部署，要等程序发版、商品公开之后再合入。
+	- 对比表最后留「激活」「专属感谢」「价格」三行，「功能」「系统要求」两版也已相同，一并去掉。
+	- 顺带修正了带 `#sponsor` 打开时停偏的问题：卡片顶部会被顶栏盖住；版本信息在滚动途中读到时，窄屏还会差两百多像素。
+- 激活不联网，隐私政策不用为此改动。但「购买」一节现在写着赞助版的付款由 Microsoft 处理，「适用范围」也只提到在 Microsoft Store 发布的赞助版，卡片上线后对爱发电买家不准确。要不要补一句，等 Max 定。
 - README 目前没有赞助信息，本需求不改。
 
 ## 8. 上线顺序（同一天完成）
@@ -400,8 +403,8 @@ Requires Partita X.Y.Z or later.
 | --- | --- | --- |
 | 确认本方案和待定问题 | Max | 回复后开始开发 |
 | 运行 `New-SponsorCodes.ps1 -Init`（**已完成**，2026-12-22） | Max | 密钥已生成，公钥已填进程序。把 `sponsor\` 目录和口令分别离线备份，再把 `sponsor-k2.p8` 移出本机，见第 3 节 |
-| 在电铺建商品，先不公开 | Max | 一次性 ¥18，一个型号。确认四件事：随机回复能放多少条，商品隐藏时能否凭链接购买，电铺商品是否会发随机回复，私信是什么样子 |
-| 提供商品页网址 | Max → 开发会话 | 供官网卡片使用 |
+| 在电铺建商品，先不公开（**已完成**，2026-12-22） | Max | 一次性 ¥18，一个型号。描述要换成第 5 节的激活码版。还要确认四件事：随机回复能放多少条，商品隐藏时能否凭链接购买，电铺商品是否会发随机回复，私信是什么样子 |
+| 提供商品页网址（**已完成**，2026-12-22） | Max → 开发会话 | <https://ifdian.net/item/30ebd84afd5711f1a25552540083324c>，已用在官网卡片上 |
 | 生成第 1 批 | Max | `-Batch 1 -Count 1000`，必要时加 `-ChunkSize`。码文件留在本机，不发给 agent |
 | 端到端测试 | Max 配合 | 见第 10 节 |
 | 发版当天放码、设库存、公开商品 | Max | 见第 8 节 |
@@ -531,7 +534,9 @@ Max 2026-12-21 确认，都按推荐：1 用 Crockford Base32、每 8 个一组�
 - 客户端、生成脚本、打包检查、离线测试和文档都已完成，见本分支的提交。
 - 离线测试 `tests/SponsorCodes/Test-SponsorCodes.ps1` 中英文各一轮通过：脚本在临时目录生成测试密钥、1000 个销售码和 3 个 `k2` 手动码，程序逐个验签通过；伪造、篡改、换签名、未知密钥、格式 0 和 2、批次或序号为 0 都是 `Invalid`；容错、拉黑、激活文件和激活卡片各状态都按预期，截图在 `artifacts/sponsor-codes`。临时目录在测试结束时删除。
 - Max 已运行 `-Init`，正式公钥已填进 `Assets/sponsor-keys.txt`：`k1` 指纹 `60be98b58139dfdf`，`k2` 指纹 `41fc4cc86b92f429`。离线测试固定检查这两个指纹，`Build-Installer.ps1` 的公钥检查能通过。
+- 签名测试包已从 3d54bec 打好：`dist/测试/Partita-Setup-1.24.4-测试-sponsor-activation.exe`，SHA-256 `b8cfbcb782e566970d2b3b982b750b9fcb06d608c439468d69ff997a61dedb2f`。签名有效，证书与 `installer/MyDesktop.cer` 一致，从包里解出的程序含 `k1`、`k2` 两把公钥。没有安装过。
 - 还没有用正式私钥签的码试过激活，要等 Max 生成第 1 批后，由 Max 在测试包里粘贴一个码确认。
+- 商品已建好（隐藏），官网赞助卡片已在 `claude/afdian-site` 做完，见第 7 节。
 - 没有自动化覆盖、要实机或端到端确认的：商店版里的显示（需要包身份）；真实剪贴板粘贴和 Shift+回车换行；系统深浅色切换时特效换色；托盘菜单的显示；爱发电私信的实际样式（自动回复和随机码是一条还是两条）。
 
 ## 参考资料
