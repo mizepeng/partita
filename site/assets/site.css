@@ -827,12 +827,6 @@ kbd {
 	align-items: stretch;
 }
 
-/* 只有一张下载卡片时居中 */
-.editions-single {
-	grid-template-columns: minmax(0, 640px);
-	justify-content: center;
-}
-
 .edition {
 	position: relative;
 	display: flex;
@@ -979,6 +973,8 @@ kbd {
 }
 
 .edition-sponsor {
+	/* 入场前卡片下移 24px，锚点会按下移后的位置停。补上这段距离，入场后卡片顶部才不会被顶栏盖住 */
+	scroll-margin-top: 24px;
 	border: none;
 	background: linear-gradient(160deg, #141a36 0%, #120f2c 100%);
 	isolation: isolate;
@@ -1119,6 +1115,57 @@ kbd {
 		opacity: 1;
 		scale: 1.2;
 	}
+}
+
+/* 两个版本对比表 */
+.compare {
+	width: 100%;
+	margin-top: 40px;
+	border-collapse: separate;
+	border-spacing: 0;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	overflow: hidden;
+	font-size: 15px;
+	table-layout: fixed;
+}
+
+.compare th,
+.compare td {
+	padding: 14px 20px;
+	text-align: left;
+	border-bottom: 1px solid var(--border);
+}
+
+.compare tr:last-child th,
+.compare tr:last-child td {
+	border-bottom: none;
+}
+
+.compare thead th {
+	background: var(--surface-2);
+	font-weight: 600;
+}
+
+.compare tbody th {
+	font-weight: 500;
+	color: var(--text-2);
+}
+
+.compare th:first-child {
+	width: 24%;
+}
+
+.compare th:not(:first-child) {
+	width: 38%;
+}
+
+.compare td {
+	color: var(--text);
+}
+
+.compare-wrap {
+	overflow-x: auto;
 }
 
 /* 安装步骤 */
@@ -1779,6 +1826,11 @@ html:not(.js) .faq[open] summary::after {
 
 	.latest {
 		padding: 24px 20px;
+	}
+
+	.compare th,
+	.compare td {
+		padding: 12px 14px;
 	}
 }
 

@@ -213,6 +213,24 @@ function loadRelease() {
 	return releasePromise;
 }
 
+/*
+ * 打开带锚点的网址（程序里的「支持作者」会打开 #sponsor）时，浏览器按当时的布局平滑滚动过去。
+ * 版本信息在滚动途中读到的话，下载卡片会变高，窄屏时排在它下面的赞助版卡片跟着下移，滚动就停偏了。
+ * 所以布局变化后再对准一次锚点；用户已经自己滚动过就不动。
+ */
+let userScrolled = false;
+for (const type of ["wheel", "touchmove", "keydown"]) {
+	window.addEventListener(type, () => {
+		userScrolled = true;
+	}, { once: true, passive: true });
+}
+
+function realignAnchor() {
+	if (location.hash && !userScrolled) {
+		document.getElementById(location.hash.slice(1))?.scrollIntoView();
+	}
+}
+
 async function applyRelease() {
 	const targets = document.querySelectorAll("[data-rel]");
 	if (targets.length === 0) {
@@ -273,6 +291,7 @@ async function applyRelease() {
 	document.querySelectorAll("[data-rel-ready]").forEach(el => {
 		el.hidden = false;
 	});
+	realignAnchor();
 }
 
 function applyConfigLinks() {
