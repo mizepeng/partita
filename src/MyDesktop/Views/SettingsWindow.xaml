@@ -1279,101 +1279,26 @@
 				<!-- 关于 -->
 				<StackPanel x:Name="AboutPage" Visibility="Collapsed">
 					<TextBlock Style="{StaticResource PageTitle}" Text="{x:Static core:L.PageAbout}" />
-					<!-- 赞助版（商店版或激活过）多出图标下的柔光、徽章、感谢语和彩虹描边，免费版都折叠着；动画见 SettingsWindow.Sponsor.cs -->
+					<!-- 免费版用 AboutCard；赞助版（商店版或激活过）换成 SponsorCard，刚激活时在同一个位置交替（见 SettingsWindow.Sponsor.cs） -->
 					<Grid Margin="0,12,0,4">
-						<Border x:Name="AboutCard" Margin="0" Style="{StaticResource Card}">
-							<StackPanel>
-								<StackPanel Orientation="Horizontal">
-									<!-- 柔光比图标四周各大 20，用负边距伸出去、排在图标后面，画面是预先模糊好的位图（见 CreateIconGlow）；
-										下移 4，像图标在下方投出的光。Background 透明让整块图标都能点 -->
-									<Grid x:Name="AboutIcon" Width="56" Height="56" Background="Transparent">
-										<Image x:Name="SponsorGlow" Margin="-20,-16,-20,-24" IsHitTestVisible="False" Stretch="Fill" Visibility="Collapsed" RenderTransformOrigin="0.5,0.5">
-											<Image.RenderTransform>
-												<ScaleTransform />
-											</Image.RenderTransform>
-										</Image>
-										<Image x:Name="AboutIconImage" Source="/Assets/app.png" RenderOptions.BitmapScalingMode="HighQuality" RenderTransformOrigin="0.5,0.5">
-											<Image.RenderTransform>
-												<ScaleTransform />
-											</Image.RenderTransform>
-										</Image>
-									</Grid>
-									<StackPanel Margin="16,0,0,0" VerticalAlignment="Center">
-										<StackPanel Orientation="Horizontal">
-											<TextBlock FontSize="18" FontWeight="SemiBold" Text="{x:Static core:L.ProductFullName}" />
-											<!-- 徽章的投影单独放在文字下面一层：效果加在含文字的元素上，文字要先画进中间位图，笔画发虚 -->
-											<Grid x:Name="SponsorBadge" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Collapsed" RenderTransformOrigin="0.5,0.5">
-												<Grid.RenderTransform>
-													<ScaleTransform />
-												</Grid.RenderTransform>
-												<Border CornerRadius="10" Background="#FF5C97">
-													<Border.Effect>
-														<DropShadowEffect Color="#FF5C97" Opacity="0.35" BlurRadius="10" ShadowDepth="2" Direction="270" />
-													</Border.Effect>
-												</Border>
-												<Border Padding="9,1" CornerRadius="10">
-													<Border.Background>
-														<LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.5">
-															<GradientStop Offset="0" Color="#FF5C97" />
-															<GradientStop Offset="0.55" Color="#B65CFF" />
-															<GradientStop Offset="1" Color="#4FB6FF" />
-														</LinearGradientBrush>
-													</Border.Background>
-													<TextBlock FontSize="12" FontWeight="SemiBold" Foreground="White" Text="{x:Static core:L.SponsorBadge}" />
-												</Border>
-											</Grid>
-										</StackPanel>
-										<TextBlock x:Name="VersionText" Style="{StaticResource Hint}" />
-										<!-- 用激活码激活的赞助版：显示批次和序号，买家反馈问题时能说清是哪个码；商店版不显示 -->
-										<TextBlock x:Name="SponsorActivatedText" Style="{StaticResource Hint}" Visibility="Collapsed" />
-										<TextBlock Margin="0,4,0,0" FontSize="12">
-											<Hyperlink Click="Website_Click"><Run Text="{x:Static core:L.WebsiteLink}" /></Hyperlink><Run Text="  ·  " /><Hyperlink Click="ThanksLink_Click"><Run x:Name="ThanksLinkText" /></Hyperlink>
-										</TextBlock>
-									</StackPanel>
-								</StackPanel>
-								<StackPanel x:Name="SponsorThanksPanel" Visibility="Collapsed">
-									<Border x:Name="SponsorDivider" Height="1" Margin="0,14,0,12" RenderTransformOrigin="0,0.5">
-										<Border.Background>
-											<LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.5">
-												<GradientStop Offset="0" Color="#B3FF6B9D" />
-												<GradientStop Offset="0.5" Color="#80B86BFF" />
-												<GradientStop Offset="1" Color="#006BC8FF" />
-											</LinearGradientBrush>
-										</Border.Background>
-										<Border.RenderTransform>
-											<ScaleTransform />
-										</Border.RenderTransform>
-									</Border>
-									<StackPanel x:Name="SponsorTitle" Orientation="Horizontal">
-										<StackPanel.RenderTransform>
-											<TranslateTransform />
-										</StackPanel.RenderTransform>
-										<TextBlock x:Name="SponsorHeart" VerticalAlignment="Center" FontSize="17" Foreground="#FF5C97" Text="♥" RenderTransformOrigin="0.5,0.5">
-											<TextBlock.RenderTransform>
-												<ScaleTransform />
-											</TextBlock.RenderTransform>
-										</TextBlock>
-										<!-- 彩虹字：渐变铺两倍宽、重复，扫光时平移一整段，停下后和开始时一样 -->
-										<TextBlock Margin="8,0,0,0" VerticalAlignment="Center" FontSize="16" FontWeight="SemiBold" Text="{x:Static core:L.SponsorThanksTitle}">
-											<TextBlock.Foreground>
-												<LinearGradientBrush x:Name="SponsorRainbowText" StartPoint="-1,0.5" EndPoint="1,0.5" SpreadMethod="Repeat">
-													<LinearGradientBrush.RelativeTransform>
-														<TranslateTransform />
-													</LinearGradientBrush.RelativeTransform>
-												</LinearGradientBrush>
-											</TextBlock.Foreground>
-										</TextBlock>
-									</StackPanel>
-									<TextBlock x:Name="SponsorNote" Margin="0,6,0,0" LineHeight="24.5" TextWrapping="Wrap" Text="{x:Static core:L.SponsorThanksNote}">
-										<TextBlock.RenderTransform>
-											<TranslateTransform />
-										</TextBlock.RenderTransform>
+						<local:SponsorCard x:Name="SponsorCard"
+								ThanksClick="ThanksLink_Click"
+								ThanksLink="{Binding Text, ElementName=ThanksLinkText}"
+								Version="{Binding Text, ElementName=VersionText}"
+								Visibility="Collapsed"
+								WebsiteClick="Website_Click" />
+						<Border x:Name="AboutCard" Margin="0" VerticalAlignment="Top" Style="{StaticResource Card}">
+							<StackPanel Orientation="Horizontal">
+								<Image Width="56" Height="56" RenderOptions.BitmapScalingMode="HighQuality" Source="/Assets/app.png" />
+								<StackPanel Margin="16,0,0,0" VerticalAlignment="Center">
+									<TextBlock HorizontalAlignment="Left" FontSize="18" FontWeight="SemiBold" Text="{x:Static core:L.ProductFullName}" />
+									<TextBlock x:Name="VersionText" Style="{StaticResource Hint}" />
+									<TextBlock Margin="0,4,0,0" FontSize="12">
+										<Hyperlink Click="Website_Click"><Run Text="{x:Static core:L.WebsiteLink}" /></Hyperlink><Run Text="  ·  " /><Hyperlink Click="ThanksLink_Click"><Run x:Name="ThanksLinkText" /></Hyperlink>
 									</TextBlock>
 								</StackPanel>
 							</StackPanel>
 						</Border>
-						<!-- 彩虹描边：比卡片外扩 1、宽 1.5，画笔是转动的圆锥渐变位图 -->
-						<Border x:Name="SponsorRing" Margin="-1" BorderThickness="1.5" CornerRadius="7" IsHitTestVisible="False" Visibility="Collapsed" />
 					</Grid>
 					<!-- 免费版未激活时显示：粘贴爱发电私信里的激活码，离线验签（见 SettingsWindow.Sponsor.cs、Core/SponsorCode.cs）。
 						输入框是多行的：粘贴整条私信时内容也能完整进来；回车直接激活，Shift+回车换行 -->
@@ -1522,7 +1447,5 @@
 
 			</Grid>
 		</ScrollViewer>
-		<!-- 赞助版「关于」页的光点和星点，盖在右侧整个内容区上、不接收鼠标 -->
-		<local:SparkleLayer x:Name="SponsorSparkles" Grid.Column="1" ClipToBounds="True" IsHitTestVisible="False" Visibility="Collapsed" />
 	</Grid>
 </Window>

@@ -11,10 +11,10 @@ internal static partial class L
 	public static string SupportAuthor => T("支持作者", "Support the author");
 
 	public static string SupportAuthorTip => T($"赞助版和免费版是同一个程序，功能完全一样。喜欢{ProductName}的话，可以在爱发电购买赞助版支持作者，"
-			+ "付款后用私信里的激活码在「关于」页解锁专属的感谢特效。",
+			+ "付款后用私信里的激活码在「关于」页解锁一张专属的感谢卡，上面有你的赞助编号。",
 			$"The supporter edition is the same app as the free edition, with exactly the same features. If you like {ProductName}, "
 			+ "you can support the author by buying it on Afdian, then use the activation code from your Afdian message on the About page "
-			+ "to unlock a special thank-you effect.");
+			+ "to unlock a special thank-you card with your own supporter number.");
 
 	/// <summary>
 	/// 托盘菜单里打开爱发电赞助版商品页的一项。
@@ -52,7 +52,7 @@ internal static partial class L
 	public static string SponsorSaveFailed(string reason) => T($"激活码有效，但没能保存：{reason}", $"The activation code is valid, but it couldn't be saved: {reason}");
 
 	/// <summary>
-	/// 激活后「关于」页版本号下面的一行：买家反馈问题时能说清是哪个码。
+	/// 赞助版卡片右下角编号上面的小字；编号是激活码的批次和序号，例如 1-0001。
 	/// </summary>
-	public static string SponsorActivatedLabel(int batch, int serial) => T($"赞助版已激活 · 批次 {batch} · 第 {serial} 号", $"Supporter edition activated · batch {batch} · #{serial}");
+	public static string SponsorNumberLabel => T("赞助编号", "SUPPORTER NO.");
 }

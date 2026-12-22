@@ -530,11 +530,7 @@ internal partial class SettingsWindow : Window
 		{
 			handled = true;
 		}
-		// 系统切换深浅色时，赞助版「关于」页的感谢特效跟着换配色
-		if (msg == NativeMethods.WM_SETTINGCHANGE && _sponsorThanksReady)
-		{
-			OnSponsorSettingChange(lParam);
-		}
+		OnSponsorThemeMessage(msg, lParam);
 		return IntPtr.Zero;
 	}
 

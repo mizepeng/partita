@@ -451,7 +451,7 @@ internal static partial class L
 
 	public static string PageAbout => T("关于", "About");
 
-	public static string SponsorBadge => T("♥ 赞助版", "♥ Supporter edition");
+	public static string SponsorBadge => T("赞助版", "Supporter edition");
 
 	public static string SponsorThanksTitle => T("感谢你的赞助", "Thank you for your support");
 

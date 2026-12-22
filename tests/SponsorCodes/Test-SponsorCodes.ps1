@@ -6,9 +6,12 @@
 	pwsh -NoProfile -File tests/SponsorCodes/Test-SponsorCodes.ps1
 	1. 在 %TEMP% 的新目录里用 tools/New-SponsorCodes.ps1 生成测试密钥、1000 个销售批次的码和 3 个 k2 手动批次的码，检查脚本的拒绝条件和输出。
 	2. 编译只含测试入口的 MyDesktop（SponsorCodeChecks），在测试自己的非输入桌面上按中文、英文各跑一遍：
-	   验签、容错读码、拉黑名单、激活文件、「关于」页激活卡片的各个状态，以及图标柔光（glow-A 没有柔光，glow-B 有）。截图和结果日志在 artifacts/sponsor-codes。
+	   验签、容错读码、拉黑名单、激活文件、「关于」页激活卡片的各个状态，以及赞助版卡片（card-* 是各种宽度、主题和缩放下的静止图，card-frame-* 是动效过程，activating-* 是刚激活时的过渡）。截图和结果日志在 artifacts/sponsor-codes。
+	   加 -ClipFrames 再把官网演示片段逐帧画到 clip-zh 和 clip-en（30 帧每秒），用 ffmpeg 合成，封面用最后一帧：
+	   ffmpeg -framerate 30 -i clip-zh/%04d.png -c:v libx264 -preset slow -crf 14 -x264-params aq-mode=3 -pix_fmt yuv420p -movflags +faststart sponsor.mp4
 	3. 无论成败，最后删除临时目录（测试私钥、测试码和测试数据目录都在里面）。
 #>
+param([switch]$ClipFrames)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $output = Join-Path $root 'artifacts\sponsor-codes'
@@ -43,6 +46,7 @@ try {
 	New-Item -ItemType Directory -Path $work | Out-Null
 	New-Item -ItemType Directory -Force -Path $output | Out-Null
 	Get-ChildItem -LiteralPath $output -File | Remove-Item
+	Get-ChildItem -LiteralPath $output -Directory -Filter 'clip-*' | Remove-Item -Recurse
 
 	$init = Invoke-Codes @{ Init = $true; Passphrase = $passphrase }
 	Assert-Condition (@($init | Where-Object { $_ -match '^[12] [A-Za-z0-9+/=]{124}  # k[12] sha256:[0-9a-f]{16}$' }).Count -eq 2) 'Init 打印两行公钥'
@@ -85,9 +89,9 @@ try {
 			"-p:OutDir=$build\" "-p:IntermediateOutputPath=$build\obj\" -p:NuGetAudit=false -v:q --nologo
 	if ($LASTEXITCODE) { throw '赞助版测试编译失败' }
 	foreach ($lang in 'zh', 'en') {
-		$process = Start-Process -FilePath (Join-Path $build 'MyDesktop.exe') -ArgumentList @("`"$work`"", $lang, "`"$output`"") `
+		$process = Start-Process -FilePath (Join-Path $build 'MyDesktop.exe') -ArgumentList @("`"$work`"", $lang, "`"$output`"", $(if ($ClipFrames) { 'clip' } else { 'checks' })) `
 				-WorkingDirectory $build -WindowStyle Hidden -PassThru
-		if (-not $process.WaitForExit(120000)) { $process.Kill(); throw "赞助版测试超时 $lang" }
+		if (-not $process.WaitForExit(300000)) { $process.Kill(); throw "赞助版测试超时 $lang" }
 		$report = Join-Path $output "result-$lang.log"
 		if (Test-Path -LiteralPath $report) { Get-Content -LiteralPath $report -Encoding UTF8 }
 		if ($process.ExitCode -ne 0) { throw "赞助版测试失败 $lang ($($process.ExitCode))" }

@@ -34,7 +34,7 @@ internal static class SponsorLicense
 	}
 
 	/// <summary>
-	/// 激活状态变了（刚激活）：设置窗口收起激活卡片、播放感谢特效，「支持作者」入口隐藏。在界面线程触发。
+	/// 激活状态变了（刚激活）：设置窗口收起激活卡片、换上赞助版卡片，「支持作者」入口隐藏。在界面线程触发。
 	/// </summary>
 	public static event Action? Changed;
 

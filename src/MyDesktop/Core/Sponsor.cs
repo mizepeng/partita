@@ -6,7 +6,7 @@ namespace MyDesktop.Core;
 
 /// <summary>
 /// 赞助版身份：商店版（已停售，老用户仍在用）或在「关于」页用爱发电私信里的激活码激活过（见 SponsorLicense）。
-/// 两者功能和免费版完全相同，只多「关于」页的感谢特效，并隐藏「支持作者」入口。
+/// 两者功能和免费版完全相同，「关于」页换成专属的赞助版卡片，并隐藏「支持作者」入口。
 /// </summary>
 internal static class Sponsor
 {

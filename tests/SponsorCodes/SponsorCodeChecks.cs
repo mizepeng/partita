@@ -54,15 +54,17 @@ internal static class SponsorCodeChecks
 	static int _count;
 	static string _output = "";
 	static string _language = "";
+	static bool _clip;
 
 	[STAThread]
 	static int Main(string[] args)
 	{
-		if (args is not [var work, var language, var output] || !Directory.Exists(work))
+		if (args is not [var work, var language, var output, ..] || !Directory.Exists(work))
 		{
 			return 2;
 		}
 		_language = language;
+		_clip = args is [.., "clip"];
 		_output = Directory.CreateDirectory(output).FullName;
 		var data = Directory.CreateDirectory(Path.Combine(work, $"data-{language}")).FullName;
 		AppPaths.UseDataDir(data);
@@ -255,11 +257,12 @@ internal static class SponsorCodeChecks
 
 	static void ToleranceChecks(string report, SponsorCodeVerifier verifier, string[] sales)
 	{
-		var code = sales[0];
-		var next = sales[1];
+		// 码是随机的，偶尔没有 0 或 1，挑一个两者都有的，后面要试 O 当 0、I 和 l 当 1
+		int sample = Array.FindIndex(sales, sale => SymbolsOf(sale) is var s && s.Contains('0') && s.Contains('1'));
+		var code = sales[sample];
+		var next = sales[sample + 1];
 		var symbols = SymbolsOf(code);
-		var info = new SponsorCodeInfo(1, 1, 1);
-		Check(symbols.Contains('0') && symbols.Contains('1'), "sample has 0 and 1");
+		var info = new SponsorCodeInfo(1, 1, sample + 1);
 		var groups = code["PARTITA-".Length..];
 		var valid = new (string Input, string Name)[]
 		{
@@ -456,6 +459,8 @@ internal static class SponsorCodeChecks
 
 	static bool Shown(Window window, string name) => Find<UIElement>(window, name).Visibility == Visibility.Visible;
 
+	static string Number(SponsorCard card) => System.Windows.Automation.AutomationProperties.GetName((TextBlock)card.FindName("NumberText"));
+
 	static async Task Capture(Window window, string name)
 	{
 		await Task.Delay(200);
@@ -499,100 +504,209 @@ internal static class SponsorCodeChecks
 	static Delegate? ChangedHandlers() => (Delegate?)typeof(SponsorLicense).GetField(nameof(SponsorLicense.Changed), BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null);
 
 	/// <summary>
-	/// 图标柔光：开场亮一下，落回平时的浓淡，最亮时也碰不到卡片描边。另存 A（没有柔光）、B（有柔光）和开场几帧的对比图。
+	/// 赞助版卡片：播完完全静止，各种宽度、主题和编号长度下纹样都不压到文字，并存静止图和动效过程的几帧。
 	/// </summary>
-	static async Task GlowChecks(string report, SettingsWindow window)
+	static async Task CardChecks(string report, SettingsWindow window)
 	{
-		var glow = Find<Image>(window, "SponsorGlow");
-		var scaling = (ScaleTransform)glow.RenderTransform;
+		var card = Find<SponsorCard>(window, "SponsorCard");
+		var score = (SponsorCardScore)card.FindName("Score");
+		var info = new SponsorCodeInfo(1, 1, 1);
 		foreach (bool dark in new[] { true, false })
 		{
 			string theme = dark ? "dark" : "light";
-			// 切换主题会重播开场
+			// 切换主题会重播动效
 			window.UseTheme(dark);
-			double rest = (double)glow.GetAnimationBaseValue(UIElement.OpacityProperty);
-			var clock = System.Diagnostics.Stopwatch.StartNew();
-			double peak = 0;
-			for (int i = 1; i <= 8; i++)
+			await Task.Delay(500);
+			Check(!SystemParameters.ClientAreaAnimation || score.HasAnimatedProperties, $"card {theme} plays");
+			await Task.Delay(2600);
+			Check(!score.HasAnimatedProperties && !card.HasAnimatedProperties && score.Played == SponsorCardScore.PlayedSeconds && score.Sweep == 1,
+					$"card {theme} settles within 3.1 s");
+			foreach (var (name, width) in new[] { ("min", window.MinWidth), ("default", 840.0), ("design", 0.0), ("wide", 1500.0) })
 			{
-				await Task.Delay(Math.Max(1, i * 200 - (int)clock.ElapsedMilliseconds));
-				peak = Math.Max(peak, glow.Opacity);
-				File.AppendAllText(report, $"glow {theme} {clock.ElapsedMilliseconds} ms opacity={glow.Opacity:F3} scale={scaling.ScaleX:F3}\n");
-				Save(RenderCard(window, dark, 2), $"glow-opening-{theme}-{i}");
+				window.Width = width > 0 ? width : window.Width + 612 - card.ActualWidth;
+				window.UpdateLayout();
+				if (name == "design")
+				{
+					window.Width += 612 - card.ActualWidth;
+					window.UpdateLayout();
+				}
+				File.AppendAllText(report,
+						$"card {theme} {name}: window {window.ActualWidth:F0}, card {card.ActualWidth:F0}x{card.ActualHeight:F0}, header {score.HeaderCorner}\n");
+				foreach (var number in new[] { info, new SponsorCodeInfo(1, 9000, 12) })
+				{
+					card.ShowNumber(number);
+					window.UpdateLayout();
+					NoOverlap(card, score, $"{theme} {name} {number.Batch}");
+				}
+				card.ShowNumber(info);
+				foreach (int percent in name == "wide" ? [100] : new[] { 100, 125, 150, 200 })
+				{
+					Save(RenderCard(window, dark, percent / 100.0), $"card-{theme}-{name}-{percent}");
+				}
 			}
-			await Task.Delay(Math.Max(1, 4200 - (int)clock.ElapsedMilliseconds));
-			Check(!glow.HasAnimatedProperties && glow.Opacity == rest && scaling.ScaleX == 1, $"glow {theme} settles: {glow.Opacity} {scaling.ScaleX}");
-			Check(!SystemParameters.ClientAreaAnimation || peak > rest, $"glow {theme} flashes: {peak} over {rest}");
-
-			// 描边一直在转，比较像素前先停住
-			window.StopThanksForTest();
-			foreach (int scale in new[] { 1, 2 })
-			{
-				glow.Opacity = rest;
-				var b = RenderCard(window, dark, scale);
-				Save(b, $"glow-B-{theme}-{scale}00");
-				glow.Opacity = 0;
-				var a = RenderCard(window, dark, scale);
-				Save(a, $"glow-A-{theme}-{scale}00");
-				Check(Difference(a, b, 12 * scale, 80 * scale) > 0, $"glow {theme} visible at rest");
-				glow.Opacity = 1;
-				scaling.ScaleX = scaling.ScaleY = 1.1;
-				int edge = Difference(a, RenderCard(window, dark, scale), 0, 14 * scale);
-				Check(edge <= 1, $"glow {theme} reaches the card border: {edge}");
-				scaling.ScaleX = scaling.ScaleY = 1;
-			}
-			glow.Opacity = rest;
+			window.Width = 840;
+			card.ShowNumber(new SponsorCodeInfo(1, 9000, 12));
+			Save(RenderCard(window, dark, 2), $"card-{theme}-long-number-200");
+			card.ShowNumber(null);
+			window.UpdateLayout();
+			NoOverlap(card, score, $"{theme} store");
+			Save(RenderCard(window, dark, 2), $"card-{theme}-store-200");
+			card.ShowNumber(info);
 		}
-		File.AppendAllText(report, $"glow OK {_count}\n");
-	}
-
-	/// <summary>
-	/// 两张同样大小的图在 left 到 right 几列之间，以及上边同样宽的几行（right 不超过描边时）里，单个通道的最大差别。
-	/// </summary>
-	static int Difference(BitmapSource a, BitmapSource b, int left, int right)
-	{
-		int width = a.PixelWidth;
-		int height = a.PixelHeight;
-		var first = new byte[width * height * 4];
-		var second = new byte[width * height * 4];
-		a.CopyPixels(first, width * 4, 0);
-		b.CopyPixels(second, width * 4, 0);
-		int max = 0;
-		for (int i = 0; i < first.Length; i++)
+		var icon = (Image)card.FindName("Icon");
+		icon.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0, System.Windows.Input.MouseButton.Left)
 		{
-			int x = i / 4 % width;
-			int y = i / 4 / width;
-			if ((x >= left && x < right) || (y >= left && y < right))
-			{
-				max = Math.Max(max, Math.Abs(first[i] - second[i]));
-			}
+			RoutedEvent = UIElement.MouseLeftButtonUpEvent,
+		});
+		await Task.Delay(200);
+		Check(!SystemParameters.ClientAreaAnimation || (score.HasAnimatedProperties && score.Played == SponsorCardScore.PlayedSeconds && score.Sweep < 1),
+				"icon click sweeps only the light");
+		await Task.Delay(1400);
+		Check(!score.HasAnimatedProperties, "light sweep ends");
+		var links = ((TextBlock)card.FindName("Links")).Inlines.OfType<System.Windows.Documents.Hyperlink>().ToArray();
+		Check(links.Length == 2 && links.All(link => link.Focusable && link.FocusVisualStyle != null && System.Windows.Input.KeyboardNavigation.GetIsTabStop(link)),
+				"links are tab stops");
+		// 测试桌面收不到真的键盘输入，直接让 WPF 画出焦点框
+		var navigation = typeof(System.Windows.Input.KeyboardNavigation);
+		var internals = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+		var current = navigation.GetProperty("Current", internals)!.GetValue(null);
+		var always = navigation.GetProperty("AlwaysShowFocusVisual", internals)!;
+		always.SetValue(null, true);
+		navigation.GetMethod("ShowFocusVisual", internals, [typeof(DependencyObject)])!.Invoke(current, [links[1]]);
+		window.UpdateLayout();
+		var ring = navigation.GetField("_focusVisualAdornerCache", internals)?.GetValue(current) as System.Windows.Documents.Adorner;
+		Check(ring != null && !VisualTreeHelper.GetDescendantBounds(ring).IsEmpty, "focus ring drawn");
+		Save(RenderCard(window, false, 2), "card-focus-200");
+		navigation.GetMethod("HideFocusVisual", internals, [])!.Invoke(current, []);
+		always.SetValue(null, false);
+		window.UseTheme(true);
+		foreach (var (played, sweep) in new[] { (0.3, 0.0), (0.6, 0.0), (0.85, 0.0), (1.05, 0.0), (1.25, 0.0), (1.6, 0.0), (1.9, 0.3), (1.9, 0.5), (1.9, 0.7) })
+		{
+			score.BeginAnimation(SponsorCardScore.PlayedProperty, null);
+			score.BeginAnimation(SponsorCardScore.SweepProperty, null);
+			score.Played = played;
+			score.Sweep = sweep;
+			Save(RenderCard(window, true, 2), $"card-frame-{played * 100:000}-{sweep * 100:00}");
 		}
-		return max;
+		score.ClearValue(SponsorCardScore.PlayedProperty);
+		score.ClearValue(SponsorCardScore.SweepProperty);
+		// 不改系统设置，只看高对比度下的布局：系统没开高对比度时，这里的系统颜色是普通的白底黑字
+		window.UseTheme(false);
+		card.ApplyAppearance(dark: false, highContrast: true);
+		Check(score.Visibility == Visibility.Collapsed, "high contrast hides the score");
+		Save(RenderCard(window, false, 2), "card-high-contrast-200");
+		File.AppendAllText(report, $"card OK {_count}\n");
 	}
 
 	/// <summary>
-	/// 整张卡片（连同彩虹描边和四周 12 的空白），按倍数渲染，底下垫窗口的底色。
+	/// 官网演示片段的逐帧图（30 帧每秒，深色，卡片宽 612，1.5 倍）：开场动效、停住、再扫一次光、停住。版本号写赞助版开始提供的版本。
 	/// </summary>
-	static RenderTargetBitmap RenderCard(SettingsWindow window, bool dark, int scale)
+	static async Task SaveClip(SettingsWindow window)
+	{
+		const double scale = 1.5;
+		const double opening = 0.3;
+		const double again = 5.4;
+		var card = Find<SponsorCard>(window, "SponsorCard");
+		var score = (SponsorCardScore)card.FindName("Score");
+		// 切换主题会重播动效，等它播完，之后每一帧直接设数值
+		window.UseTheme(true);
+		await Task.Delay(3600);
+		Check(!score.HasAnimatedProperties, "clip starts from a settled card");
+		card.Version = L.VersionLabel("1.25.0");
+		card.ShowNumber(new SponsorCodeInfo(1, 1, 1));
+		for (int i = 0; i < 3; i++)
+		{
+			window.Width += 612 - card.ActualWidth;
+			window.UpdateLayout();
+		}
+		var root = (FrameworkElement)window.Content;
+		var bounds = card.TransformToAncestor(root).TransformBounds(new Rect(card.RenderSize));
+		const int width = 1016;
+		int height = (int)Math.Round((bounds.Height + 34.67) * scale / 2) * 2;
+		var crop = new Int32Rect((int)Math.Round(bounds.X * scale) - (width - (int)Math.Round(bounds.Width * scale)) / 2,
+				(int)Math.Round(bounds.Y * scale) - (height - (int)Math.Round(bounds.Height * scale)) / 2, width, height);
+		// 卡片右边到窗口边缘比画面留的边窄，画布宽出来的部分补上底色
+		var canvas = new Size(root.ActualWidth + 40, root.ActualHeight);
+		var back = new DrawingVisual();
+		using (var dc = back.RenderOpen())
+		{
+			dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(0x20, 0x20, 0x20)), null, new Rect(canvas));
+		}
+		Directory.CreateDirectory(Path.Combine(_output, $"clip-{_language}"));
+		for (int frame = 0; frame < 225; frame++)
+		{
+			double time = frame / 30.0;
+			score.Played = Math.Clamp(time - opening, 0, SponsorCardScore.PlayedSeconds);
+			score.Sweep = SponsorCard.SheenEase.GetSplineProgress(Math.Clamp((time - (time < again ? opening + SponsorCard.SheenStart : again)) / SponsorCard.SheenSeconds, 0, 1));
+			window.UpdateLayout();
+			var bitmap = new RenderTargetBitmap((int)Math.Ceiling(canvas.Width * scale), (int)Math.Ceiling(canvas.Height * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32);
+			bitmap.Render(back);
+			bitmap.Render(root);
+			var encoder = new PngBitmapEncoder { Frames = { BitmapFrame.Create(new CroppedBitmap(bitmap, crop)) } };
+			using var stream = File.Create(Path.Combine(_output, $"clip-{_language}", $"{frame:D4}.png"));
+			encoder.Save(stream);
+		}
+	}
+
+	/// <summary>
+	/// 单独画出纹样，看每块文字、徽章和编号实际占的范围里有没有谱线或音符。
+	/// </summary>
+	static void NoOverlap(SponsorCard card, SponsorCardScore score, string name)
+	{
+		int width = (int)Math.Ceiling(score.ActualWidth);
+		int height = (int)Math.Ceiling(score.ActualHeight);
+		var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+		bitmap.Render(score);
+		var pixels = new byte[width * height * 4];
+		bitmap.CopyPixels(pixels, width * 4, 0);
+		var texts = new List<(string Part, Rect Bounds)>();
+		foreach (var part in new[] { "NameText", "Badge", "VersionLine", "Links", "ThanksTitle", "ThanksNote", "NumberLabel", "NumberText" })
+		{
+			var element = (FrameworkElement)card.FindName(part);
+			if (!element.IsVisible)
+			{
+				continue;
+			}
+			var bounds = element.TransformToVisual(score).TransformBounds(VisualTreeHelper.GetDescendantBounds(element));
+			int strongest = 0;
+			for (int y = Math.Max(0, (int)bounds.Top); y < Math.Min(height, bounds.Bottom); y++)
+			{
+				for (int x = Math.Max(0, (int)bounds.Left); x < Math.Min(width, bounds.Right); x++)
+				{
+					strongest = Math.Max(strongest, pixels[(y * width + x) * 4 + 3]);
+				}
+			}
+			Check(strongest <= 8, $"score overlaps {part} ({name}): alpha {strongest}, bounds {bounds}");
+			var clash = texts.FirstOrDefault(t => Rect.Intersect(t.Bounds, bounds) is { IsEmpty: false, Width: > 1, Height: > 1 }).Part;
+			Check(clash == null, $"{part} overlaps {clash} ({name})");
+			texts.Add((part, bounds));
+			Check(bounds.Left >= 0 && bounds.Right <= card.ActualWidth && bounds.Bottom <= card.ActualHeight, $"{part} fits the card ({name}): {bounds}");
+		}
+	}
+
+	/// <summary>
+	/// 整张卡片连同四周的投影，按倍数渲染，底下垫窗口的底色。按像素裁，不能重新采样，否则细边会糊。
+	/// </summary>
+	static CroppedBitmap RenderCard(SettingsWindow window, bool dark, double scale)
 	{
 		window.UpdateLayout();
 		var root = (FrameworkElement)window.Content;
-		var card = Find<Border>(window, "AboutCard");
+		var card = Find<SponsorCard>(window, "SponsorCard");
 		var bounds = card.TransformToAncestor(root).TransformBounds(new Rect(card.RenderSize));
-		bounds.Inflate(12, 12);
-		var content = new RenderTargetBitmap((int)Math.Ceiling(root.ActualWidth * scale), (int)Math.Ceiling(root.ActualHeight * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32);
-		content.Render(root);
-		var visual = new DrawingVisual();
-		using (var dc = visual.RenderOpen())
+		int width = (int)Math.Ceiling(root.ActualWidth * scale);
+		int height = (int)Math.Ceiling(root.ActualHeight * scale);
+		var bitmap = new RenderTargetBitmap(width, height, 96 * scale, 96 * scale, PixelFormats.Pbgra32);
+		var back = new DrawingVisual();
+		using (var dc = back.RenderOpen())
 		{
-			var rect = new Rect(0, 0, bounds.Width, bounds.Height);
-			dc.DrawRectangle(new SolidColorBrush(dark ? Color.FromRgb(0x20, 0x20, 0x20) : Color.FromRgb(0xF3, 0xF3, 0xF3)), null, rect);
-			dc.PushClip(new RectangleGeometry(rect));
-			dc.DrawImage(content, new Rect(-Math.Round(bounds.X), -Math.Round(bounds.Y), content.Width, content.Height));
+			dc.DrawRectangle(new SolidColorBrush(dark ? Color.FromRgb(0x20, 0x20, 0x20) : Color.FromRgb(0xF3, 0xF3, 0xF3)), null, new Rect(root.RenderSize));
 		}
-		var bitmap = new RenderTargetBitmap((int)(bounds.Width * scale), (int)(bounds.Height * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32);
-		bitmap.Render(visual);
-		return bitmap;
+		bitmap.Render(back);
+		bitmap.Render(root);
+		int left = Math.Max(0, (int)Math.Round((bounds.X - 18) * scale));
+		int top = Math.Max(0, (int)Math.Round((bounds.Y - 18) * scale));
+		return new CroppedBitmap(bitmap, new Int32Rect(left, top, Math.Min(width - left, (int)Math.Round((bounds.Width + 36) * scale)),
+				Math.Min(height - top, (int)Math.Round((bounds.Height + 66) * scale))));
 	}
 
 	static void Save(BitmapSource bitmap, string name)
@@ -623,7 +737,7 @@ internal static class SponsorCodeChecks
 		var button = Find<Button>(window, "ActivateButton");
 		var status = Find<TextBlock>(window, "ActivateStatusText");
 		Check(Shown(window, "ActivateCard") && Shown(window, "ActivateInputPanel") && Shown(window, "SupportAuthorButton"), "inactive: card and support entry");
-		Check(!Shown(window, "SponsorBadge") && !Shown(window, "SponsorRing") && !Shown(window, "SponsorActivatedText") && !Shown(window, "ActivateStatusText"), "inactive: no thanks");
+		Check(!Shown(window, "SponsorCard") && Shown(window, "AboutCard") && !Shown(window, "ActivateStatusText"), "inactive: plain card");
 		Check(!button.IsEnabled && Shown(window, "ActivateCodePlaceholder") && box.AcceptsReturn, "empty input: button disabled, placeholder");
 		Check(ChangedHandlers() != null, "window listens for activation");
 		await Capture(window, "about-inactive");
@@ -663,19 +777,31 @@ internal static class SponsorCodeChecks
 		Check(SponsorLicense.Current == info && Sponsor.IsActive, "activated from the window");
 		Check(Shown(window, "ActivateCard") && !Shown(window, "ActivateInputPanel") && Shown(window, "ActivateStatusText") && status.Text == L.SponsorActivated
 				&& status.ReadLocalValue(TextBlock.ForegroundProperty) == DependencyProperty.UnsetValue, "success message, input hidden");
-		Check(Shown(window, "SponsorActivatedText") && Find<TextBlock>(window, "SponsorActivatedText").Text == L.SponsorActivatedLabel(1, 7), "batch and serial shown");
-		Check(Shown(window, "SponsorBadge") && Shown(window, "SponsorRing") && Shown(window, "SponsorThanksPanel") && !Shown(window, "SupportAuthorButton"), "thanks effect on, support hidden");
+		var card = Find<SponsorCard>(window, "SponsorCard");
+		Check(Shown(window, "SponsorCard") && Number(card) == "1-0007", $"batch and serial shown: {Number(card)}");
+		Check(!Shown(window, "SupportAuthorButton"), "support hidden");
+		for (int i = 1; i <= 6; i++)
+		{
+			await Task.Delay(60);
+			Save(RenderCard(window, SystemTheme.IsDark(), 1), $"activating-{i}");
+		}
 		Check(ChangedHandlers() == null, "window stops listening after activation");
 		await Task.Delay(3600);
+		Check(!Shown(window, "AboutCard") && !card.HasAnimatedProperties && card.ActualHeight >= 212, $"plain card replaced: {card.ActualHeight}");
 		await Capture(window, "about-activated");
 		window.Close();
 
 		window = Open();
 		await Task.Delay(3600);
-		Check(!Shown(window, "ActivateCard") && !Shown(window, "SupportAuthorButton") && Shown(window, "SponsorBadge") && Shown(window, "SponsorActivatedText"), "reopened: activated");
+		Check(!Shown(window, "ActivateCard") && !Shown(window, "SupportAuthorButton") && Shown(window, "SponsorCard") && !Shown(window, "AboutCard")
+				&& Number(Find<SponsorCard>(window, "SponsorCard")) == "1-0007", "reopened: activated");
 		Check(ChangedHandlers() == null, "activated window does not listen");
 		await Capture(window, "about-active");
-		await GlowChecks(report, window);
+		await CardChecks(report, window);
+		if (_clip)
+		{
+			await SaveClip(window);
+		}
 		window.Close();
 
 		File.Delete(SponsorLicense.FilePath);

@@ -20,6 +20,7 @@ internal partial class SettingsWindow
 		LoadGlassMaterial();
 		UpdateBlurControls();
 		VersionText.Text = L.VersionLabel(typeof(App).Assembly.GetName().Version?.ToString(3) ?? string.Empty);
+		LoadThanks();
 		if (sponsorOnly)
 		{
 			InitSponsor();
@@ -36,8 +37,6 @@ internal partial class SettingsWindow
 #pragma warning disable WPF0001
 		ThemeMode = dark ? ThemeMode.Dark : ThemeMode.Light;
 #pragma warning restore WPF0001
-		ApplySponsorTheme(dark);
+		SponsorCard.ApplyAppearance(dark, highContrast: false);
 	}
-
-	internal void StopThanksForTest() => StopThanks();
 }
