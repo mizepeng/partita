@@ -17,40 +17,50 @@
 	<main class="wrap">
 		<div class="page-head">
 			<h1>隐私策略</h1>
-			<p>一句话：格律不收集、不上传任何个人信息。原策略于 2026 年 12 月 7 日生效。下述阿里云更新服务的说明自支持该服务的免费版发布之日起生效。</p>
+			<p>一句话：格律不收集、不上传任何个人信息。原策略于 2026 年 12 月 7 日生效。下述阿里云更新服务的说明自支持该服务的免费版发布之日起生效，激活码和爱发电购买的说明自格律 1.25.0 发布之日起生效。</p>
 		</div>
 
 		<div class="page-body prose">
 			<h2>适用范围</h2>
-			<p>本隐私策略适用于格律的免费版（在 GitHub 发布）和赞助版（在 Microsoft Store 发布），以及本网站。</p>
+			<p>本隐私策略适用于格律的以下版本，以及本网站：</p>
+			<ul>
+				<li><strong>免费版</strong>：在本网站和 GitHub 发布。</li>
+				<li><strong>赞助版</strong>：在爱发电购买激活码，在程序的「关于」页激活。它和免费版是同一个程序，下文关于免费版的说明同样适用。</li>
+				<li><strong>商店版</strong>：以前在 Microsoft Store 发布的赞助版，现已下架。已经安装的，适用下文关于商店版的说明。</li>
+			</ul>
 
 			<h2>不收集个人信息</h2>
 			<p>格律没有账号，没有统计或遥测，没有广告，不收集、不上传任何个人信息。</p>
 
 			<h2>保存在你电脑上的数据</h2>
-			<p>分区的布局、外观、整理规则、设置和备份，以及排查问题用的日志 <code>app.log</code>，都保存在你的电脑上：免费版，以及装过免费版的赞助版，在 <code>%APPDATA%\MyDesktop</code> 文件夹；没装过免费版的赞助版，在赞助版自己的应用数据文件夹（<code>%LOCALAPPDATA%\Packages</code> 下以 <code>A93170CA.MyDesktop</code> 开头的文件夹里的 <code>LocalState</code>）。实际位置可以在设置 →「关于」→「配置与日志目录」里看到并打开。日志里可能有文件名和路径，路径里可能带 Windows 用户名。这些数据只在你的电脑上，格律不会上传。</p>
+			<p>分区的布局、外观、整理规则、设置和备份，以及排查问题用的日志 <code>app.log</code>，都保存在你的电脑上：免费版，以及装过免费版的商店版，在 <code>%APPDATA%\MyDesktop</code> 文件夹；没装过免费版的商店版，在商店版自己的应用数据文件夹（<code>%LOCALAPPDATA%\Packages</code> 下以 <code>A93170CA.MyDesktop</code> 开头的文件夹里的 <code>LocalState</code>）。实际位置可以在设置 →「关于」→「配置与日志目录」里看到并打开。日志里可能有文件名和路径，路径里可能带 Windows 用户名。这些数据只在你的电脑上，格律不会上传。</p>
+			<p>激活赞助版后，激活码保存在 <code>%APPDATA%\MyDesktop</code> 文件夹的 <code>sponsor-license.json</code> 里。日志会记下激活码的批次和序号，不会记下激活码本身。</p>
 			<p>分区只记录哪些图标归它，不会移动任何文件。</p>
 
 			<h2>格律什么时候联网</h2>
 			<ul>
-				<li><strong>赞助版</strong>：程序自己不联网，更新由 Microsoft Store 负责。</li>
-				<li><strong>免费版</strong>优先通过阿里云对象存储（OSS）检查版本、获取更新日志和下载在线安装包。镜像不可用或校验失败时改用 GitHub。旧版本仍直接访问 GitHub。
+				<li><strong>免费版</strong>（包括用激活码激活的赞助版）优先通过阿里云对象存储（OSS）检查版本、获取更新日志和下载在线安装包。镜像不可用或校验失败时改用 GitHub。旧版本仍直接访问 GitHub。
 					请求会携带软件版本号，不会上传桌面文件、设置或日志。提供下载的服务会收到 IP 地址等常规网络信息。可以在设置里关闭自动检查更新。</li>
 				<li><strong>免费版安装包</strong>需要安装 .NET 10 桌面运行时时，在线包会从微软（<code>builds.dotnet.microsoft.com</code>）下载，离线包使用内置的运行时。</li>
+				<li><strong>激活赞助版</strong>不联网：激活码在你的电脑上验证，不会上传激活码或其他任何信息，激活状态也只保存在你的电脑上。</li>
+				<li><strong>商店版</strong>：程序自己不联网，更新由 Microsoft Store 负责。</li>
 			</ul>
 			<p>除此之外，格律不联网。</p>
 
 			<h2>购买</h2>
-			<p>赞助版的购买和付款由 Microsoft 处理，适用 <a href="https://privacy.microsoft.com/zh-cn/privacystatement">Microsoft 隐私声明</a>。开发者拿不到你的支付信息。</p>
+			<ul>
+				<li><strong>在爱发电购买激活码</strong>：付款由爱发电处理，适用<a href="https://ifdian.net/privacy">爱发电的隐私政策</a>。开发者拿不到你的支付账号，但能在爱发电看到你的订单信息，例如订单号、购买的商品、金额、订单留言和你的爱发电用户 ID，用来发放激活码和处理售后。</li>
+				<li><strong>以前在 Microsoft Store 购买的商店版</strong>：购买和付款由 Microsoft 处理，适用 <a href="https://privacy.microsoft.com/zh-cn/privacystatement">Microsoft 隐私声明</a>。开发者拿不到你的支付信息。</li>
+			</ul>
 
 			<h2>反馈</h2>
 			<p>只有你自己在 GitHub Issues 提交问题、自己附上 <code>app.log</code> 时，这些内容才会公开在 GitHub 上。在 B 站评论或私信反馈时，内容按 B 站的规则保存或公开。日志里可能有文件名和路径，发之前可以先看一眼，删掉不想公开的部分。</p>
 
 			<h2>删除数据</h2>
-			<p>退出格律后，删除上面说的数据文件夹即可删除格律保存的全部数据。卸载免费版时会询问是否删除 <code>%APPDATA%\MyDesktop</code>；卸载赞助版时，系统会一并删除赞助版自己的应用数据文件夹，和免费版共用的 <code>%APPDATA%\MyDesktop</code> 不会删除，需要的话请手动删除。</p>
+			<p>退出格律后，删除上面说的数据文件夹即可删除格律保存的全部数据。卸载免费版时会询问是否删除 <code>%APPDATA%\MyDesktop</code>，选择删除的话，赞助版的激活状态也会一起删除，以后可以用同一个激活码重新激活；卸载商店版时，系统会一并删除商店版自己的应用数据文件夹，和免费版共用的 <code>%APPDATA%\MyDesktop</code> 不会删除，需要的话请手动删除。</p>
 
 			<h2>本网站</h2>
-			<p>点击国内下载链接时会访问阿里云 OSS，点击 GitHub 下载链接时会访问 GitHub。</p>
+			<p>点击国内下载链接时会访问阿里云 OSS，点击 GitHub 下载链接时会访问 GitHub，点击赞助版的购买按钮时会访问爱发电。</p>
 			<p>本网站托管在 GitHub Pages，是纯静态页面，不使用 Cookie 和统计脚本，也不加载第三方资源。网站只在你浏览器的本地存储里记一下是否已经提示过切换语言，不会发送到任何地方。</p>
 			<p>GitHub 作为托管方，会按<a href="https://docs.github.com/zh/site-policy/privacy-policies/github-general-privacy-statement">它的隐私声明</a>记录访问日志。</p>
 
