@@ -12,7 +12,7 @@ internal static class Sponsor
 {
 	/// <summary>
 	/// 赞助版在爱发电的商品页，中英文界面都用它，程序里只在这里写一次。
-	/// 发布后的旧版本改不了这个网址：商品上架后不能删掉重建，补激活码只增加型号库存；网址变了要发新版。
+	/// 发布后的旧版本改不了这个网址：商品上架后不能删掉重建，补激活码只在原商品里新建型号；网址变了要发新版。
 	/// </summary>
 	internal const string PageUrl = "https://ifdian.net/item/30ebd84afd5711f1a25552540083324c";
 

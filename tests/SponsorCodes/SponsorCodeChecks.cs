@@ -37,17 +37,17 @@ internal static class SponsorCodeChecks
 
 	const string Alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
-	const string ZhReply = "感谢支持格律！爱发电会随私信发给你一个激活码，以 PARTITA- 开头。\n\n激活方法：\n"
+	const string ZhReply = "感谢支持格律！你的激活码在下面单独的私信里，以 PARTITA- 开头，买几份就有几个。\n\n激活方法：\n"
 			+ "1. 打开格律，在任务栏右下角的通知区右键格律图标（可能收在「^」里），点「设置…」，再点左侧的「关于」。\n"
 			+ "2. 把激活码完整复制、粘贴到「激活赞助版」，点「激活」。\n\n"
-			+ "激活不需要联网，也不限电脑台数。重装或换电脑时，用同一个激活码再激活一次即可，请保留这条私信。\n"
+			+ "激活不需要联网，也不限电脑台数。重装或换电脑时，用同一个激活码再激活一次即可，请保留激活码那条私信。\n"
 			+ "请不要公开分享激活码，公开传播的激活码会在之后的版本中停用。\n需要格律 1.30.0 或更高版本，旧版本请先在「关于」页检查更新。遇到问题可以私信我。";
 
-	const string EnReply = "Thank you for supporting Partita! Afdian sends you an activation code in a private message. It starts with PARTITA-.\n\n"
+	const string EnReply = "Thank you for supporting Partita! Your activation code is in a separate message below. It starts with PARTITA-, and you get one code for each copy you buy.\n\n"
 			+ "To activate:\n1. Open Partita, right-click its icon in the notification area at the bottom right of the taskbar "
 			+ "(it may be hidden under \"^\"), click \"Settings…\", then \"About\" on the left.\n"
 			+ "2. Copy the whole code, paste it into \"Activate supporter edition\", and click \"Activate\".\n\n"
-			+ "Activation works offline and on as many PCs as you like. Keep this message so you can activate again after reinstalling or on a new PC.\n"
+			+ "Activation works offline and on as many PCs as you like. Keep the message with your code so you can activate again after reinstalling or on a new PC.\n"
 			+ "Please don't share your code publicly. Codes that are shared publicly will be disabled in later versions.\n"
 			+ "Requires Partita 1.30.0 or later. If you're on an older version, check for updates on the About page first. If anything goes wrong, send me a message.";
 
