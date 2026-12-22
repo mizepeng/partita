@@ -11,27 +11,27 @@ namespace MyDesktop.Core;
 internal static class Sponsor
 {
 	/// <summary>
-	/// 官网的赞助版卡片。程序里的「支持作者」只指向官网，由官网链到爱发电，以后换渠道只改官网。
+	/// 赞助版在爱发电的商品页，中英文界面都用它，程序里只在这里写一次。
+	/// 发布后的旧版本改不了这个网址：商品上架后不能删掉重建，补激活码只增加型号库存；网址变了要发新版。
 	/// </summary>
-	static string PageUrl => L.Current == UiLanguage.Chinese ? "https://mizepeng.github.io/partita/#sponsor" : "https://mizepeng.github.io/partita/en/#sponsor";
+	internal const string PageUrl = "https://ifdian.net/item/30ebd84afd5711f1a25552540083324c";
 
 	public static bool IsActive => StoreEdition.IsStore || SponsorLicense.Current != null;
 
 	/// <summary>
-	/// 「支持作者」入口（设置窗口导航栏底部、托盘菜单）和激活卡片的「购买赞助版」：打开官网的赞助版卡片，打不开时把链接显示出来。
+	/// 「支持作者」入口（设置窗口导航栏底部、托盘菜单）和激活卡片的「购买赞助版」：直接打开爱发电的商品页，打不开时把链接显示出来。
 	/// </summary>
 	public static void OpenPage()
 	{
-		var url = PageUrl;
 		try
 		{
-			Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })?.Dispose();
-			Log.Info("已打开官网的赞助版介绍");
+			Process.Start(new ProcessStartInfo(PageUrl) { UseShellExecute = true })?.Dispose();
+			Log.Info("已打开爱发电的赞助版商品页");
 		}
 		catch (Win32Exception ex)
 		{
-			Log.Warn("打开官网的赞助版介绍失败", ex);
-			MessageDialog.Show(L.SupportAuthor, L.SponsorPageOpenFailed(url), L.Ok);
+			Log.Warn("打开爱发电的赞助版商品页失败", ex);
+			MessageDialog.Show(L.SupportAuthor, L.SponsorPageOpenFailed(PageUrl), L.Ok);
 		}
 	}
 }

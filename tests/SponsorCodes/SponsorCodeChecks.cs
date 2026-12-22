@@ -367,6 +367,7 @@ internal static class SponsorCodeChecks
 		Expect(SponsorCodeVerifier.Default, sales[0], SponsorCodeStatus.Invalid, null, "test code rejected by release keys");
 		var revoked = SponsorRevocations.Parse(Resource("MyDesktop.sponsor-revoked.txt"), "sponsor-revoked.txt");
 		Check(revoked.Errors.Count == 0, $"repository revocations: {string.Join(';', revoked.Errors)}");
+		Check(Sponsor.PageUrl == "https://ifdian.net/item/30ebd84afd5711f1a25552540083324c" && L.SponsorPageOpenFailed(Sponsor.PageUrl).Contains(Sponsor.PageUrl), $"sponsor page: {Sponsor.PageUrl}");
 		File.AppendAllText(report, $"repository OK keys={string.Join(' ', fingerprints)} revocations={revoked.Count}\n");
 	}
 

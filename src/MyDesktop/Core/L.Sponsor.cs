@@ -6,7 +6,7 @@ namespace MyDesktop.Core;
 internal static partial class L
 {
 	/// <summary>
-	/// 设置窗口导航栏底部的入口，点了打开官网的赞助版介绍。
+	/// 设置窗口导航栏底部的入口，点了打开爱发电的赞助版商品页。
 	/// </summary>
 	public static string SupportAuthor => T("支持作者", "Support the author");
 
@@ -17,7 +17,7 @@ internal static partial class L
 			+ "to unlock a special thank-you effect.");
 
 	/// <summary>
-	/// 托盘菜单里打开官网赞助版介绍的一项。
+	/// 托盘菜单里打开爱发电赞助版商品页的一项。
 	/// </summary>
 	public static string SupportAuthorMenu => T("支持作者（赞助版）…", "Support the author (supporter edition)…");
 

@@ -171,7 +171,7 @@ Partita/updates/v1
 - 赞助版曾通过 Microsoft Store 分发，2026-12-16 停售，已购买的用户仍可使用和重新下载。主包清单为 `installer/Store/AppxManifest.xml`。`Build-StorePackage.ps1` 自带运行时，使用 makepri 和 makeappx。旁加载测试包由本机签名，`-Store` 上传包由商店签名。
 - `Core/StoreEdition` 依靠 `GetCurrentPackageFullName` 识别商店主包。免费版的右键菜单服务进程也有包身份，需要排除 `MyDesktop.DesktopMenu`。
 - 商店版由 Microsoft Store 更新，不启动免费版的 `Updater`，不通过 OSS 或 GitHub 检查更新。托盘移除「检查更新…」，「关于」页显示「由 Microsoft Store 自动更新」。
-- 免费版原来在设置窗口导航栏底部和托盘菜单有「支持作者」入口，打开赞助版的商店页。商店停售后移除，2026-12 改成打开官网的赞助版卡片后加回，见下面的「爱发电赞助版（激活码）」。
+- 免费版原来在设置窗口导航栏底部和托盘菜单有「支持作者」入口，打开赞助版的商店页。商店停售后移除，2026-12 改成打开爱发电的商品页后加回，见下面的「爱发电赞助版（激活码）」。
 - 右键菜单和 `fileExplorerContextMenus` 直接写在商店主包清单里，不注册免费版的扩展包或右键菜单注册表项。
 - 清单关着文件和注册表的写入虚拟化（`desktop6:FileSystemWriteVirtualization`、`RegistryWriteVirtualization` 设为 disabled，要受限功能 `unvirtualizedResources`）：分区里的文件用的右键菜单和「属性」对话框在本进程里运行，开着虚拟化时它们写的 HKCU、AppData 进了包私有的注册表和目录，包外不生效（2026-12-07 实测：Start11 的「固定到 Start11」、「兼容性」页的「以管理员身份运行」都不生效；在包里注册的注册表变更通知也收不到包外的改动）。2026-12-07 第一次申请按 10.6.3 没批，1.17、1.18 开着虚拟化上架；第二次申请（1.18.1）2026-12-16 仍按 10.6.3 没批，商店版随即停售，赞助改用爱发电。双击和右键菜单启动的程序没有包身份，在包外运行，开不开虚拟化都不受影响。
 - 配置与日志和免费版共用 `%APPDATA%\MyDesktop`，卸载商店版不删（`StoreEdition.ChooseDataDir`）。1.17、1.18 开着虚拟化时，包内新建的目录整个落到包的私有目录 `LocalCache\Roaming`，包外按原路径找不到，所以那时没装过免费版的放在包的 `LocalState`；`LocalState` 里已有配置的一直用它，不搬文件，卸载商店版时随包删除。应用装在别的盘时，包的数据目录是通到 `X:\WpSystem` 的联接，在那里 `File.Replace` 合并权限会报「参数错误」，所以 `SettingsStore.Save` 替换时忽略元数据错误。单实例互斥体按 `%APPDATA%\MyDesktop` 命名（`--data` 时按指定目录），两个版本互相认得。两个版本不能同时装：启动时（占互斥体之前）发现免费版的卸载项就提示卸载，经资源管理器打开它的卸载程序，本次不启动（`StoreEdition.EnsureFreeEditionRemoved`）。
@@ -187,7 +187,7 @@ Partita/updates/v1
 - 容错读码（`SponsorCodeVerifier.Normalize`）：NFKC 规范化、去零宽字符、转大写；空白、换行、`-`、`_`、`.` 是分隔符，O 当 0，I、L 当 1。私信里的说明文字也带 `PARTITA`，所以逐个前缀尝试，取第一个读得出完整码的；读满 112 个后隔着分隔符的内容不算码（两个码分行粘贴时取第一个），紧跟着的字母数字报「多余的字符」。
 - 拉黑名单 `Assets/sponsor-revoked.txt` 也是嵌入资源，按「批次/序号」「批次/起-止」「批次/*」「key 编号」停用公开传播的码，只对升级后的程序生效。格式不对的行记日志后跳过，测试要求仓库里的名单每行都有效。
 - 激活结果存在数据目录的 `sponsor-license.json`（`format`、`code`、`activatedAt`），不进 `settings.json`，恢复备份或导入配置都不影响它。文件里存的是码本身，每次启动第一次用到时重新验签、查名单，不缓存「已激活」标记；验不过按未激活处理，文件保留。写入同 `SettingsStore.Save`：临时文件刷盘后替换。
-- `Core/Sponsor.IsActive`：商店版或激活过就算赞助版。赞助版「关于」页显示感谢特效（`SettingsWindow.Sponsor.cs`），激活码激活的在版本号下面显示批次和序号；不是赞助版时「关于」页显示激活卡片，导航栏底部和托盘菜单显示「支持作者」，打开官网的 `#sponsor` 卡片，由官网链到爱发电，以后换渠道只改官网。在设置窗口里激活成功后，`SponsorLicense.Changed` 让窗口收起输入框、接上并播放感谢特效。
+- `Core/Sponsor.IsActive`：商店版或激活过就算赞助版。赞助版「关于」页显示感谢特效（`SettingsWindow.Sponsor.cs`），激活码激活的在版本号下面显示批次和序号；不是赞助版时「关于」页显示激活卡片，导航栏底部和托盘菜单显示「支持作者」，和激活卡片的「购买赞助版」一样直接打开爱发电的商品页。网址只写在 `Sponsor.PageUrl`，发布后的旧版本改不了，所以商品上架后不能删除重建，网址变了要发新版。在设置窗口里激活成功后，`SponsorLicense.Changed` 让窗口收起输入框、接上并播放感谢特效。
 - 感谢特效里图标下的柔光（`SponsorGlow`）和图标同样形状、同样的蓝紫色，下移 4，不透明度深色 0.5、浅色 0.35。它预先模糊好画成位图（`CreateIconGlow`）：彩虹描边每秒重画 30 次，直接加 `BlurEffect` 要跟着反复重算。开场时亮到 0.8、放大到 1.1 倍再落回，模糊半径 16 正好碰不到卡片描边，改大小前先跑下面的离线测试（会检查描边）。
 - 正式包要求 `sponsor-keys.txt` 里有 k1、k2（`Build-Installer.ps1` 检查），测试包可以没有，这时任何码都验不过。
 - 离线测试：`pwsh -NoProfile -File tests/SponsorCodes/Test-SponsorCodes.ps1`，在临时目录生成测试密钥和测试码，在非输入桌面上跑验签、容错、名单、激活文件和激活卡片，截图在 `artifacts/sponsor-codes`，结束时删除临时目录。

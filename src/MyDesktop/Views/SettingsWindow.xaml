@@ -65,7 +65,7 @@
 				<Image Width="30" Height="30" Source="/Assets/app.png" RenderOptions.BitmapScalingMode="HighQuality" />
 				<TextBlock Margin="10,0,0,0" VerticalAlignment="Center" FontSize="18" FontWeight="SemiBold" Text="{x:Static core:L.ProductName}" />
 			</StackPanel>
-			<!-- 常驻在导航栏底部的「支持作者」：不是导航页，点了打开官网的赞助版介绍；商店版和已激活的折叠（见 SettingsWindow.Sponsor.cs）。
+			<!-- 常驻在导航栏底部的「支持作者」：不是导航页，点了打开爱发电的赞助版商品页；商店版和已激活的折叠（见 SettingsWindow.Sponsor.cs）。
 				要写在列表前面：DockPanel 由最后一个子元素填满剩下的地方 -->
 			<Button x:Name="SupportAuthorButton"
 					Margin="0,8,16,0"

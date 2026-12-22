@@ -70,6 +70,15 @@ try {
 	Assert-Condition ((Invoke-Codes @{ Decode = $tampered }) -join "`n" -match '签名无效') 'Decode 发现篡改'
 	Write-Host '生成脚本检查通过'
 
+	# 「支持作者」的几个入口都走 Sponsor.OpenPage，商品网址在源码里只写一次，也不再经过官网
+	$sources = Get-ChildItem -LiteralPath (Join-Path $root 'src\MyDesktop') -Recurse -File -Include *.cs, *.xaml | Where-Object FullName -NotMatch '\\(obj|bin)\\'
+	$urls = @($sources | Select-String -SimpleMatch 'ifdian.net', 'afdian.', '#sponsor')
+	Assert-Condition ($urls.Count -eq 1 -and $urls[0].Path -like '*\Core\Sponsor.cs') "赞助网址应只写在 Core/Sponsor.cs：$($urls -join '; ')"
+	$entries = @($sources | Select-String -SimpleMatch 'Sponsor.OpenPage')
+	Assert-Condition (($entries | Where-Object Line -Match 'menu\.Add\(L\.SupportAuthorMenu, Sponsor\.OpenPage\)').Count -eq 1) '托盘菜单的「支持作者」打开商品页'
+	Assert-Condition (($entries | Where-Object Line -Match 'void (SupportAuthor|BuySponsor)_Click\(.*=> Sponsor\.OpenPage\(\)').Count -eq 2) '导航栏的「支持作者」和激活卡片的「购买赞助版」打开商品页'
+	Write-Host "赞助入口检查通过：$($entries.Count) 个入口共用一个网址"
+
 	$targets = Join-Path $PSScriptRoot 'Harness.targets'
 	$project = Join-Path $root 'src\MyDesktop\MyDesktop.csproj'
 	dotnet build $project -c Release "-p:CustomAfterMicrosoftCommonTargets=$targets" "-p:StartupObject=MyDesktop.Tests.SponsorCodeChecks" `
