@@ -108,7 +108,7 @@ internal sealed partial class FenceManager
 		RaisePeekSearch();
 		check(Order(search, zone.Handle, zone.BackdropHandle, other.Handle).SequenceEqual([search, zone.Handle, zone.BackdropHandle, other.Handle]), "glass stays behind its zone");
 		DesktopHost.SetGlassFront(zone.BackdropHandle, IntPtr.Zero, false);
-		CheckPeekCapture(zone, search, check);
+		CheckPeekCapture(zone, other, search, check);
 
 		// 打字时搜索框回来，鼠标不动就不再被盖住
 		Away();
@@ -131,7 +131,7 @@ internal sealed partial class FenceManager
 	/// <summary>
 	/// 液态玻璃的取景要留着搜索框：分区盖住它时透出它，它盖住分区时也不让分区退回静态材质。只核对窗口遍历，不建立取景。
 	/// </summary>
-	void CheckPeekCapture(FenceWindow zone, IntPtr search, Action<bool, string> check)
+	void CheckPeekCapture(FenceWindow zone, FenceWindow other, IntPtr search, Action<bool, string> check)
 	{
 		var bounds = zone.GetBounds();
 		SetWindowPos(search, 0, bounds.Left + 40, bounds.Top + 40, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -154,7 +154,30 @@ internal sealed partial class FenceManager
 		PeekPointerMoved(zone);
 		check(DesktopHost.TopToBottom([search, zone.Handle])[0] == zone.Handle, "zone above search");
 		Scan("zone above", true);
+
+		// 搜索框夹在两个重叠的分区之间：上层要补画的下层里去掉搜索框盖住的部分。搜索框在最上面时整块都补画
+		var lower = frame with { Fence = other.Handle, Backdrop = other.BackdropHandle };
+		var box = GetWindowRect(search).Inflate(-(int)Math.Ceiling(SearchWindow.ShadowMargin.Left * GetDpiForWindow(search) / 96));
+		long time = 0;
+		GlassSlice[] Below()
+		{
+			view.Scan(display, [frame, lower]);
+			view.Finish(false, ++time, time + 1);
+			view.Finish(false, ++time, time + 1);
+			return view.Layers(display, zone.Handle, ++time, null)?.Slices ?? [];
+		}
+		DesktopHost.SetGlassFront(zone.BackdropHandle, zone.Handle, false);
 		RaisePeekSearch();
+		Away();
+		PeekPointerMoved(zone);
+		check(DesktopHost.TopToBottom([search, zone.Handle, zone.BackdropHandle, other.Handle]).SequenceEqual([zone.Handle, zone.BackdropHandle, search, other.Handle]),
+				"search between the zones");
+		var slices = Below();
+		check(box.IntersectsWith(bounds) && slices.Length > 1 && slices.All(s => s.Window == other.Handle && !s.Area.IntersectsWith(box)), $"lower zone hidden behind search: {slices.Length}");
+		RaisePeekSearch();
+		slices = Below();
+		check(slices is [var whole] && whole.Area.Equals(bounds), $"lower zone whole when search is on top: {slices.Length}");
+		DesktopHost.SetGlassFront(zone.BackdropHandle, IntPtr.Zero, false);
 
 		void Away() => _peekPointer = new POINT(NativeMethods.GetCursorPos().X - 50, NativeMethods.GetCursorPos().Y);
 	}

@@ -19,6 +19,11 @@ namespace MyDesktop.Views;
 internal partial class SearchWindow : Window
 {
 	/// <summary>
+	/// 四周给阴影留的宽度。
+	/// </summary>
+	public static readonly Thickness ShadowMargin = new(16);
+
+	/// <summary>
 	/// 还没输入时：常用最多列 4 个，常用和全部合起来最多 10 行，全部只列前面一部分。
 	/// </summary>
 	const int MaxFrequent = 4;
