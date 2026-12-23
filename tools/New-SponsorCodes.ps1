@@ -10,12 +10,15 @@
 	pwsh -NoProfile -File tools/New-SponsorCodes.ps1 -Batch 1 -Count 1000 [-Key k1] [-Note 爱发电第1批] [-ChunkSize 100]
 		用指定密钥生成一批码，序号 1 到 Count；每个码都用公钥验一遍再写文件，写进 codes\b0001-k1.txt（每行一个），
 		登记 ledger.csv。批次号已用过时拒绝。-ChunkSize 另外按条数拆成 part 文件，供随机回复分次粘贴。终端不打印码。
+	pwsh -NoProfile -File tools/New-SponsorCodes.ps1 -Batch 9000 -Count 1 -Note 商店版老用户
+		手动批次（9000 起）可以反复运行：第一次从 1 号开始，以后接着台账里的最后一号往下编，新码追加在同一个码文件末尾。
 	pwsh -NoProfile -File tools/New-SponsorCodes.ps1 -PublicKeys
 		再次打印公钥和指纹。
 	pwsh -NoProfile -File tools/New-SponsorCodes.ps1 -Decode <码>
 		不用私钥，显示码的密钥、批次和序号并验签，给出拉黑名单 src/MyDesktop/Assets/sponsor-revoked.txt 里要加的一行。
 
-	批次号：爱发电销售批次从 1 起递增，手动发放的从 9000 起（9000 = 商店版老用户）。开发和测试只用测试密钥和临时目录。
+	批次号：爱发电销售批次从 1 起递增，每个只能生成一次；手动发放的从 9000 起（9000 = 商店版老用户），同一批次可以接着编号。
+	开发和测试只用测试密钥和临时目录。
 	目录默认 %LOCALAPPDATA%\Programs\PartitaRelease\sponsor\，可用 -Dir 改；目录在 Git 工作区里时拒绝运行，防止私钥和码进仓库。
 	私钥、口令和码都不打印、不写日志；-Passphrase 只给自动测试用，平时在提示时输入。
 #>
@@ -55,6 +58,9 @@ $ByteCount = 70
 $HeaderLength = 6
 $SignaturePrefix = [Text.Encoding]::ASCII.GetBytes("Partita/sponsor-code/v1`n")
 $Iterations = 600000
+# 从这个批次号起是手动发放的，同一批次可以分多次生成，序号接着往下编
+$ManualBatchStart = 9000
+$MaxSerial = 65535
 # 码文件是纯 ASCII；台账的备注可能有中文，按 UTF-8 追加（表头带 BOM，Excel 直接打开不乱码）
 $Utf8 = [Text.UTF8Encoding]::new($false)
 
@@ -174,10 +180,10 @@ function New-Verifiers([hashtable]$PublicKeys) {
 	return $verifiers
 }
 
-function Write-AsciiLines([string]$File, [string[]]$Lines) {
+function Write-AsciiLines([string]$File, [string[]]$Lines, [switch]$Overwrite) {
 	$temp = "$File.tmp"
 	[IO.File]::WriteAllText($temp, (($Lines -join "`n") + "`n"), $Utf8)
-	Move-Item -LiteralPath $temp -Destination $File
+	Move-Item -LiteralPath $temp -Destination $File -Force:$Overwrite
 }
 
 function ConvertTo-CsvField([string]$Value) {
@@ -251,11 +257,18 @@ switch ($PSCmdlet.ParameterSetName) {
 		$privateFile = Join-Path $keysDir "sponsor-k$keyId.p8"
 		if (-not (Test-Path -LiteralPath $privateFile)) { throw "找不到私钥 $privateFile，请先运行 -Init" }
 		if (-not (Test-Path -LiteralPath $ledger)) { throw "找不到台账 $ledger，请先运行 -Init" }
-		$used = Import-Csv -LiteralPath $ledger | Where-Object { [int]$_.batch -eq $Batch }
-		if ($used) { throw "批次 $Batch 已经生成过（$($used.key)，$($used.createdAt)），换一个批次号" }
+		$used = @(Import-Csv -LiteralPath $ledger | Where-Object { [int]$_.batch -eq $Batch })
+		$manual = $Batch -ge $ManualBatchStart
+		if ($used -and -not $manual) { throw "批次 $Batch 已经生成过（$($used[0].key)，$($used[0].createdAt)），换一个批次号" }
+		if ($manual -and $ChunkSize) { throw "手动批次（$ManualBatchStart 起）不分段，去掉 -ChunkSize" }
+		# 手动批次接着编号：不分密钥，取这一批登记过的最大序号，保证（批次, 序号）不重复
+		$first = 1
+		foreach ($row in $used) { $first = [Math]::Max($first, [int]$row.last + 1) }
+		$last = $first + $Count - 1
+		if ($last -gt $MaxSerial) { throw "批次 $Batch 只能编到第 $MaxSerial 号，这次要编到第 $last 号，换一个批次号" }
 		$name = 'b{0:D4}-k{1}' -f $Batch, $keyId
 		$codeFile = Join-Path $codesDir "$name.txt"
-		if (Test-Path -LiteralPath $codeFile) { throw "$codeFile 已存在" }
+		if (-not $used -and (Test-Path -LiteralPath $codeFile)) { throw "$codeFile 已存在" }
 		if (Get-ChildItem -LiteralPath $codesDir -Filter "$name-part*.txt" -ErrorAction SilentlyContinue) { throw "$codesDir 里已有 $name 的分段文件" }
 		$keys = Read-PublicKeys $publicFile
 		if (-not $keys.ContainsKey($keyId)) { throw "公钥文件里没有 k$keyId" }
@@ -270,7 +283,7 @@ switch ($PSCmdlet.ParameterSetName) {
 		}
 		$codes = [string[]]::new($Count)
 		$seen = [Collections.Generic.HashSet[string]]::new()
-		for ($serial = 1; $serial -le $Count; $serial++) {
+		for ($serial = $first; $serial -le $last; $serial++) {
 			$symbols = New-Code $signer $keyId $Batch $serial
 			# 用公钥按程序同样的规则读回来再验一遍，任何一个不过就整批不写
 			$data = Read-Code (Format-Code $symbols)
@@ -280,10 +293,14 @@ switch ($PSCmdlet.ParameterSetName) {
 				throw "第 $serial 号自检没有通过，整批作废，没有写任何文件"
 			}
 			if (-not $seen.Add($symbols)) { throw "第 $serial 号和前面的码重复，整批作废" }
-			$codes[$serial - 1] = Format-Code $symbols
+			$codes[$serial - $first] = Format-Code $symbols
 		}
 		$signer.Dispose()
-		Write-AsciiLines $codeFile $codes
+		# 先登记台账再写码文件：台账写不进去（例如正被 Excel 打开）时什么都不留下，不会出现没登记的码，下次也就不会编出重复的序号
+		$row = @($Batch, "k$keyId", $first, $last, $Count, (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'), $Note) | ForEach-Object { ConvertTo-CsvField ([string]$_) }
+		[IO.File]::AppendAllText($ledger, ($row -join ',') + "`n", $Utf8)
+		$existing = @(if (Test-Path -LiteralPath $codeFile) { Get-Content -LiteralPath $codeFile | Where-Object { $_ } })
+		Write-AsciiLines $codeFile ($existing + $codes) -Overwrite:($used.Count -gt 0)
 		$parts = @()
 		if ($ChunkSize -and $ChunkSize -lt $Count) {
 			$width = [Math]::Max(2, ([string][Math]::Ceiling($Count / $ChunkSize)).Length)
@@ -293,10 +310,12 @@ switch ($PSCmdlet.ParameterSetName) {
 				$parts += $part
 			}
 		}
-		$row = @($Batch, "k$keyId", 1, $Count, $Count, (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'), $Note) | ForEach-Object { ConvertTo-CsvField ([string]$_) }
-		[IO.File]::AppendAllText($ledger, ($row -join ',') + "`n", $Utf8)
-		Write-Host "已生成批次 $Batch（k$keyId）第 1 到第 $Count 号，共 $Count 个，全部自检通过"
+		Write-Host "已生成批次 $Batch（k$keyId）第 $first 到第 $last 号，共 $Count 个，全部自检通过"
 		Write-Host "码文件：$codeFile"
+		if ($manual) {
+			Write-Host "这次的码在文件最后 $Count 行，复制到剪贴板："
+			Write-Host "Get-Content -LiteralPath '$codeFile' -Tail $Count | Set-Clipboard"
+		}
 		foreach ($part in $parts) { Write-Host "分段：$part" }
 		Write-Host "台账：$ledger"
 	}

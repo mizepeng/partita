@@ -4,7 +4,7 @@
 	赞助版激活码的离线测试，不联网、不接管桌面、不碰真实密钥目录。
 .DESCRIPTION
 	pwsh -NoProfile -File tests/SponsorCodes/Test-SponsorCodes.ps1
-	1. 在 %TEMP% 的新目录里用 tools/New-SponsorCodes.ps1 生成测试密钥、1000 个销售批次的码和 3 个 k2 手动批次的码，检查脚本的拒绝条件和输出。
+	1. 在 %TEMP% 的新目录里用 tools/New-SponsorCodes.ps1 生成测试密钥、1000 个销售批次的码和 3 个 k2 手动批次的码，检查手动批次接着编号、脚本的拒绝条件和输出。
 	2. 编译只含测试入口的 MyDesktop（SponsorCodeChecks），在测试自己的非输入桌面上按中文、英文各跑一遍：
 	   验签、容错读码、拉黑名单、激活文件、「关于」页激活卡片的各个状态，以及赞助版卡片（card-* 是各种宽度、主题和缩放下的静止图，card-frame-* 是动效过程，activating-* 是刚激活时的过渡）。截图和结果日志在 artifacts/sponsor-codes。
 	   加 -ClipFrames 再把官网演示片段逐帧画到 clip-zh 和 clip-en（30 帧每秒），用 ffmpeg 合成，封面用最后一帧：
@@ -62,6 +62,33 @@ try {
 	Assert-Condition ($ledger.Count -eq 2 -and $ledger[0].batch -eq '1' -and $ledger[0].count -eq '1000' -and $ledger[1].key -eq 'k2' -and $ledger[1].note -eq '测试手动批次') '台账两行'
 
 	Assert-Refused @{ Batch = 1; Count = 5; Passphrase = $passphrase } '已经生成过'
+
+	# 手动批次接着编号：换密钥也不重号，新码追加在码文件末尾，台账每次一行
+	$manualFile = Join-Path $work 'codes\b9000-k1.txt'
+	Invoke-Codes @{ Batch = 9000; Count = 1; Note = '测试接着编号'; Passphrase = $passphrase } | Out-Null
+	$firstManual = @(Get-Content -LiteralPath $manualFile)
+	$appended = Invoke-Codes @{ Batch = 9000; Count = 2; Note = '测试接着编号'; Passphrase = $passphrase }
+	$manual = @(Get-Content -LiteralPath $manualFile)
+	Assert-Condition (($appended -join "`n") -match '第 5 到第 6 号，共 2 个' -and ($appended -join "`n") -match '-Tail 2 \| Set-Clipboard') '接着编号的输出'
+	Assert-Condition ($firstManual.Count -eq 1 -and $manual.Count -eq 3 -and $manual[0] -ceq $firstManual[0]) '新码追加在末尾，旧码不变'
+	foreach ($i in 0..2) {
+		Assert-Condition ((Invoke-Codes @{ Decode = $manual[$i] }) -join "`n" -match "密钥 k1，批次 9000，第 $($i + 4) 号，签名有效") "手动批次第 $($i + 4) 号"
+	}
+	$ledgerFile = Join-Path $work 'ledger.csv'
+	$ranges = @(Import-Csv -LiteralPath $ledgerFile | Where-Object batch -EQ '9000' | ForEach-Object { "$($_.key):$($_.first)-$($_.last)/$($_.count)" }) -join ' '
+	Assert-Condition ($ranges -eq 'k2:1-3/3 k1:4-4/1 k1:5-6/2') "手动批次的台账：$ranges"
+	Assert-Refused @{ Batch = 9000; Count = 65535; Passphrase = $passphrase } '只能编到第 65535 号'
+	Assert-Refused @{ Batch = 9000; Count = 2; ChunkSize = 1; Passphrase = $passphrase } '不分段'
+	# 台账被别的程序占着写不进去时，码文件不能变
+	$lock = [IO.File]::Open($ledgerFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+	try { Assert-Refused @{ Batch = 9000; Count = 1; Passphrase = $passphrase } 'ledger.csv' }
+	finally { $lock.Dispose() }
+	Assert-Condition ((Get-Content -LiteralPath $manualFile -Raw) -ceq (($manual -join "`n") + "`n")) '台账写不进去时码文件不变'
+	# 发出去的码从文件里删掉后，照样按台账接着编
+	Clear-Content -LiteralPath $manualFile
+	Invoke-Codes @{ Batch = 9000; Count = 1; Passphrase = $passphrase } | Out-Null
+	$afterClear = @(Get-Content -LiteralPath $manualFile)
+	Assert-Condition ($afterClear.Count -eq 1 -and (Invoke-Codes @{ Decode = $afterClear[0] }) -join "`n" -match '批次 9000，第 7 号，签名有效') '清空码文件后接着编号'
 	Assert-Refused @{ Batch = 2; Count = 5; Passphrase = (ConvertTo-SecureString 'wrong-passphrase-0' -AsPlainText -Force) } '口令不对'
 	Assert-Refused @{ Init = $true; Passphrase = $passphrase } '不覆盖已有密钥'
 	$refused = $false
