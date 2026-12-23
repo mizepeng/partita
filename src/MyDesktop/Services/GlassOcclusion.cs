@@ -506,11 +506,16 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 			return null;
 		}
 		var front = _zones[fence];
-		// 调整层级途中前景可能已经换位，背板还没跟上。只有真正位于背板下面的前景才需要再合成。
+		// 调整层级途中前景可能已经换位，背板还没跟上。只有同时位于前景和背板下面的分区才需要再合成。
+		// 悬停展开的分区收起后先放下前景，背板随后才跟上，这期间下面的分区仍要透出，免得闪一下。
 		int lens = _positions[fence];
-		if (front.Backdrop != 0 && (!_positions.TryGetValue(front.Backdrop, out lens) || lens <= _positions[fence]))
+		if (front.Backdrop != 0)
 		{
-			return null;
+			if (!_positions.TryGetValue(front.Backdrop, out int backdrop))
+			{
+				return null;
+			}
+			lens = Math.Max(lens, backdrop);
 		}
 		_slices.Clear();
 		for (int i = _fronts.Count - 1; i >= front.Order; i--)

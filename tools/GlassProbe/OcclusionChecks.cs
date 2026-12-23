@@ -366,18 +366,20 @@ internal sealed unsafe partial class GlassDevice
 		Require(view.Layers(screen, 1, 62, plan) == null && view.Layers(screen, 2, 62, null) is { Slices: [{ Window: 1 }] },
 				"交换层级后立即清除旧方向，不产生双向递归");
 
-		GlassLayers? CheckLens(bool behind)
+		GlassLayers? CheckLens(params nint[] order)
 		{
 			view.Begin(screen, [a with { Backdrop = 17 }, lower]);
-			view.OwnWindow(1, true);
-			view.OwnWindow(behind ? 17 : 2, true);
-			view.OwnWindow(behind ? 2 : 17, true);
+			foreach (nint window in order)
+			{
+				view.OwnWindow(window, true);
+			}
 			view.Complete(true);
 			view.Finish(true, 70, 70);
 			return view.Layers(screen, 1, 70, plan);
 		}
-		Require(CheckLens(true) != null && CheckLens(false) == null,
+		Require(CheckLens(1, 17, 2) != null && CheckLens(1, 2, 17) == null && CheckLens(17, 2, 1) == null,
 				"实际前景位于上层玻璃背板之前时不重复折射，位于背板之后才允许合成");
+		Require(ReferenceEquals(CheckLens(17, 1, 2), plan), "收起后分区先放下、背板还没跟上时，仍透出两者下面的分区");
 
 		// 让前景重绘落后渲染一帧，模拟移动消息和 WPF 绘制交错。图标固定在屏幕坐标上，始终位于两分区交集内。
 		GlassOverlay IconImage(GlassLayers layers)
