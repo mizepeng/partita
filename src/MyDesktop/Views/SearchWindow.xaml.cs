@@ -19,6 +19,11 @@ namespace MyDesktop.Views;
 internal partial class SearchWindow : Window
 {
 	/// <summary>
+	/// 四周给阴影留的宽度。
+	/// </summary>
+	public static readonly Thickness ShadowMargin = new(GlassOcclusion.FloatingMargin);
+
+	/// <summary>
 	/// 还没输入时：常用最多列 4 个，常用和全部合起来最多 10 行，全部只列前面一部分。
 	/// </summary>
 	const int MaxFrequent = 4;
@@ -114,6 +119,7 @@ internal partial class SearchWindow : Window
 		TextCompositionManager.AddPreviewTextInputHandler(QueryBox, FinishComposition);
 		Closed += (_, _) =>
 		{
+			_manager.Glass.SetFloatingWindow(0);
 			StopSession();
 			_everything.Dispose();
 		};
@@ -128,6 +134,9 @@ internal partial class SearchWindow : Window
 			}
 		});
 		SizeChanged += (_, _) => KeepOnScreen();
+		// 分区盖着搜索框时，鼠标移到露出来的部分或接着打字就让搜索框回到上面
+		MouseEnter += (_, _) => _manager.RaisePeekSearch();
+		PreviewKeyDown += (_, _) => _manager.RaisePeekSearch();
 		Privacy.ApplyShared(this, Privacy.Current);
 		Privacy.Changed += ApplyPrivacy;
 		Closed += (_, _) => Privacy.Changed -= ApplyPrivacy;
@@ -155,6 +164,8 @@ internal partial class SearchWindow : Window
 		// 不出现在任务栏和 Alt+Tab 里
 		long exStyle = GetWindowLongPtr(_hwnd, GWL_EXSTYLE).ToInt64();
 		SetWindowLongPtr(_hwnd, GWL_EXSTYLE, new IntPtr((exStyle | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW));
+		// 分区盖在搜索框上时，液态玻璃要透出搜索框，而不是它后面的程序
+		_manager.Glass.SetFloatingWindow(_hwnd);
 	}
 
 	/// <summary>
@@ -183,6 +194,11 @@ internal partial class SearchWindow : Window
 		SetForegroundWindow(_hwnd);
 		QueryBox.Focus();
 	}
+
+	/// <summary>
+	/// 回到所有置顶窗口之上，不改变焦点。
+	/// </summary>
+	public void BringToTop() => SetWindowPos(_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 
 	/// <summary>
 	/// 窗口高度随结果变化：放得下时停在原来的位置，屏幕矮、结果多时往上挪，底边不伸出工作区。

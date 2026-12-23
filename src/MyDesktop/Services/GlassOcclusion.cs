@@ -84,6 +84,18 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 
 	public nint[] ContentWindows { get; set; } = [];
 
+	// 速览的搜索框会在分区上面和下面来回换，始终留在画面里：分区盖住它时要透出它，它盖住分区时也不算遮挡，
+	// 否则一换层级就要重建排除名单、等新画面，被它压着一角的分区还会整块退回静态材质。
+	public nint FloatingWindow { get; set; }
+
+	// 搜索框窗口四周给阴影留的宽度（DIP），SearchWindow 按它排版。
+	public const int FloatingMargin = 16;
+
+	// 搜索框实际显示的范围，和上次检查时它上面有几个自有窗口。夹在两个分区之间时，下层被它盖住的部分不能画进上层。
+	RECT _floating;
+	int _floatingAt;
+	readonly List<RECT> _uncovered = [];
+
 	// 显示器取景时，设置页和普通分区的前景与其他应用遵循相同层级。壁纸窗口模式始终只取壁纸。
 	internal bool IsContent(GlassSource source, nint hwnd) =>
 			source.Monitor && !_zones.ContainsKey(hwnd) && !_tabs.Contains(hwnd) && ContentWindows.Contains(hwnd);
@@ -148,6 +160,7 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 		_visited.Clear();
 		_areas.Clear();
 		_complete = false;
+		_floating = default;
 		(_reuse, _zones) = (_zones, _reuse);
 		_zones.Clear();
 		foreach (var f in frames)
@@ -211,6 +224,15 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 		if (_tabs.Contains(hwnd))
 		{
 			_own.Add(hwnd);
+		}
+	}
+
+	void Floating(nint hwnd)
+	{
+		if (GetWindowRect(hwnd, out var bounds))
+		{
+			_floating = bounds.Inflate(-(int)Math.Ceiling(FloatingMargin * GetDpiForWindow(hwnd) / 96.0));
+			_floatingAt = _visible.Count;
 		}
 	}
 
@@ -363,6 +385,11 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 					continue;
 				}
 				bool known = GetWindowThreadProcessId(hwnd, out uint pid) != 0;
+				if (known && pid == Environment.ProcessId && hwnd == FloatingWindow && source.Monitor && _previewLayers.Count == 0)
+				{
+					Floating(hwnd);
+					continue;
+				}
 				if (known && pid == Environment.ProcessId && (_previewLayers.Count == 0 ? !IsContent(source, hwnd) : _previewLayers.Contains(hwnd)))
 				{
 					bool anchor = _zones.ContainsKey(hwnd);
@@ -523,7 +550,20 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 			}
 			// 前景纹理锚定下层可见块。上层平移只改变取样位置，不再每一帧撤下静止图标等待 WPF 重画。
 			// 每个下层块只画一次。上层仍由 DrawVisible 和 liveClip 限制在当前允许的交集内。
-			foreach (var lowerArea in lower.Tiles.Visible)
+			_uncovered.Clear();
+			bool between = _floating.Width > 0 && _floatingAt >= lens && _floatingAt < _positions[handle];
+			foreach (var area in lower.Tiles.Visible)
+			{
+				if (between && area.IntersectsWith(_floating))
+				{
+					GlassTiles.Split(area, _floating, _uncovered);
+				}
+				else
+				{
+					_uncovered.Add(area);
+				}
+			}
+			foreach (var lowerArea in _uncovered)
 			{
 				foreach (var upperArea in front.Tiles.Visible)
 				{
@@ -614,23 +654,7 @@ internal sealed class GlassTiles
 				continue;
 			}
 			_parts.RemoveAt(i);
-			int top = Math.Max(a.Top, cut.Top), bottom = Math.Min(a.Bottom, cut.Bottom);
-			if (top > a.Top)
-			{
-				_parts.Add(new(a.Left, a.Top, a.Right, top));
-			}
-			if (bottom < a.Bottom)
-			{
-				_parts.Add(new(a.Left, bottom, a.Right, a.Bottom));
-			}
-			if (cut.Left > a.Left)
-			{
-				_parts.Add(new(a.Left, top, cut.Left, bottom));
-			}
-			if (cut.Right < a.Right)
-			{
-				_parts.Add(new(cut.Right, top, a.Right, bottom));
-			}
+			Split(a, cut, _parts);
 			if (_parts.Count > Limit)
 			{
 				_parts.Clear();
@@ -638,6 +662,30 @@ internal sealed class GlassTiles
 			}
 		}
 		return _parts.Count > 0;
+	}
+
+	/// <summary>
+	/// 从 a 里去掉相交的 cut，剩下的最多四块加进 parts。
+	/// </summary>
+	public static void Split(RECT a, RECT cut, List<RECT> parts)
+	{
+		int top = Math.Max(a.Top, cut.Top), bottom = Math.Min(a.Bottom, cut.Bottom);
+		if (top > a.Top)
+		{
+			parts.Add(new(a.Left, a.Top, a.Right, top));
+		}
+		if (bottom < a.Bottom)
+		{
+			parts.Add(new(a.Left, bottom, a.Right, a.Bottom));
+		}
+		if (cut.Left > a.Left)
+		{
+			parts.Add(new(a.Left, top, cut.Left, bottom));
+		}
+		if (cut.Right < a.Right)
+		{
+			parts.Add(new(cut.Right, top, a.Right, bottom));
+		}
 	}
 
 	static bool Same(List<RECT> parts, RECT[] snapshot) => MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(parts))

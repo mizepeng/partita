@@ -13,6 +13,7 @@ internal interface IGlassDisplayFeed : IDisposable
 	bool BorderRequired { get; }
 	GlassImage? Image { get; }
 	nint[] ContentWindows { set; }
+	nint FloatingWindow { set; }
 	// 渲染循环的帧间隔（毫秒），0 表示跟随刷新率。
 	int FrameInterval { set; }
 	void Prepare(GlassSource source);
@@ -151,6 +152,8 @@ internal sealed class GlassLive : IGlassDisplayFeed
 	}
 
 	public nint[] ContentWindows { set => _visibility.ContentWindows = value; }
+
+	public nint FloatingWindow { set => _visibility.FloatingWindow = value; }
 
 	public int FrameInterval { private get; set; }
 

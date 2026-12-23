@@ -73,6 +73,41 @@ internal static class ShortcutTargets
 	}
 
 	/// <summary>
+	/// 快捷方式启动的是什么：目标文件、目标在外壳里的解析名（商店应用没有文件路径，靠它认）和参数，没有的为空字符串。
+	/// </summary>
+	internal static (string File, string Item, string Arguments) ReadLaunch(string path)
+	{
+		var link = (IShellLinkW)new ShellLink();
+		var pidl = IntPtr.Zero;
+		try
+		{
+			((IPersistFile)link).Load(path, 0);
+			var file = new StringBuilder(MaxPath);
+			link.GetPath(file, file.Capacity, IntPtr.Zero, 0);
+			var arguments = new StringBuilder(MaxPath);
+			link.GetArguments(arguments, arguments.Capacity);
+			var item = string.Empty;
+			if (file.Length == 0)
+			{
+				link.GetIDList(out pidl);
+				if (pidl != IntPtr.Zero && NativeMethods.SHGetNameFromIDList(pidl, NativeMethods.SIGDN_PARENTRELATIVEPARSING, out var name) == 0)
+				{
+					item = name;
+				}
+			}
+			return (file.ToString(), item, arguments.ToString());
+		}
+		finally
+		{
+			if (pidl != IntPtr.Zero)
+			{
+				NativeMethods.ILFree(pidl);
+			}
+			Marshal.ReleaseComObject(link);
+		}
+	}
+
+	/// <summary>
 	/// .url 是 INI 格式，[InternetShortcut] 节下的 URL= 就是网址。
 	/// </summary>
 	static string? ReadUrl(string path)

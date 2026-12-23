@@ -86,7 +86,7 @@
 	</Window.Resources>
 
 	<!-- 四周留出阴影的位置 -->
-	<Border Margin="16" Background="{DynamicResource SearchBackground}" BorderBrush="{DynamicResource SearchBorder}" BorderThickness="1" CornerRadius="10">
+	<Border Margin="{x:Static local:SearchWindow.ShadowMargin}" Background="{DynamicResource SearchBackground}" BorderBrush="{DynamicResource SearchBorder}" BorderThickness="1" CornerRadius="10">
 		<Border.Effect>
 			<DropShadowEffect BlurRadius="24" Direction="270" Opacity="0.35" ShadowDepth="4" Color="Black" />
 		</Border.Effect>

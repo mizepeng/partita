@@ -399,6 +399,14 @@
 						</CheckBox>
 					</Border>
 					<Border Style="{StaticResource Card}">
+						<CheckBox x:Name="YieldAfterOpenBox" Click="Setting_Changed">
+							<StackPanel>
+								<TextBlock Text="{x:Static core:L.YieldAfterOpenLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.YieldAfterOpenHint}" />
+							</StackPanel>
+						</CheckBox>
+					</Border>
+					<Border Style="{StaticResource Card}">
 						<StackPanel>
 							<TextBlock Text="{x:Static core:L.CollapseDelayLabel}" />
 							<DockPanel Margin="0,8,0,0">

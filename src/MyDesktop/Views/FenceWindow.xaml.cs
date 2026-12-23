@@ -92,6 +92,8 @@ internal partial class FenceWindow : Window
 	long _crumbClickedAt;
 	bool _allowClose;
 	bool _tempExpanded;
+	// 临时展开期间打开了项目或切到了别的程序：展开照旧，但不再盖在应用上面，鼠标离开后再进来才重新浮起
+	bool _hoverYielded;
 	// 只有悬停展开后的收回动画需要保持置顶。手动卷起期间仍可立即解除或交接点击置顶。
 	bool _collapsingHover;
 	// 详细信息视图里名称列至少留的宽度，后三列拖动调整时至少留的宽度，类型、大小两列在 12 号字时的自动宽度
@@ -2148,7 +2150,7 @@ internal partial class FenceWindow : Window
 				CarryTabReveal();
 			}
 			// 仅靠点击置顶的标签等换手时再一起抬高，避免等待期间点击已解除，隐藏的新标签却被留在置顶层。
-			if (_tempExpanded || !_manager.IsClickRaised(current))
+			if (HoverRaised || !_manager.IsClickRaised(current))
 			{
 				DesktopHost.PlaceBelow(_hwnd, current.Handle);
 			}
@@ -3066,6 +3068,7 @@ internal partial class FenceWindow : Window
 	{
 		base.OnMouseEnter(e);
 		_manager.ClickPointerChanged(this, true);
+		_manager.PeekPointerMoved(this);
 		if (AnimateGlass)
 		{
 			if (Material.HoverSweep > 0 && !_deferTabGlass && Age(_tabAt, 1) > 0.35f)
@@ -3080,8 +3083,14 @@ internal partial class FenceWindow : Window
 		_buttonsTimer.Stop();
 		_collapseTimer.Stop();
 		ShowTitleButtons(true);
-		if (!Model.RolledUp || _tempExpanded)
+		if (!Model.RolledUp || HoverRaised)
 		{
+			return;
+		}
+		// 让位后还没收起又移了回来，重新浮起，不用再等
+		if (_tempExpanded)
+		{
+			HoverExpand();
 			return;
 		}
 		// 藏起来的分区不管「悬停展开」开没开都要能呼出来，停一会儿再展开，免得鼠标路过时误弹出
@@ -3104,6 +3113,7 @@ internal partial class FenceWindow : Window
 	void HoverExpand()
 	{
 		_tempExpanded = true;
+		_hoverYielded = false;
 		// 展开的部分盖住普通应用和旁边的分区，鼠标才点得到被挡住的图标
 		SyncExpandedZOrder();
 		_manager.BringToFront(this);
@@ -3160,6 +3170,7 @@ internal partial class FenceWindow : Window
 	protected override void OnPreviewMouseMove(MouseEventArgs e)
 	{
 		base.OnPreviewMouseMove(e);
+		_manager.PeekPointerMoved(this);
 		if (_backdrop is GlassBackdrop && (Material.Pointer != 0 || Material.Glow != 0))
 		{
 			_pointer = NativeMethods.GetCursorPos();
@@ -3172,6 +3183,7 @@ internal partial class FenceWindow : Window
 	{
 		base.OnMouseLeave(e);
 		_manager.ClickPointerChanged(this, false);
+		_manager.PeekPointerLeft(this);
 		RefreshGlass();
 		SetTitlePeek(false);
 		if (_unlocked)
@@ -3208,7 +3220,7 @@ internal partial class FenceWindow : Window
 			return;
 		}
 		// 鼠标仍在窗口内、正在移动或调整大小（吸附时边框与鼠标会错开）、菜单打开、拖放或重命名进行中时保持展开，稍后再检查
-		if (_manager.Preview.IsFrom(this) || GetBounds().Contains(NativeMethods.GetCursorPos()) || _inSizeMove || _menuOpen || _dragInside || IsEditing())
+		if (_manager.Preview.IsFrom(this) || IsPointerInside() || _inSizeMove || _menuOpen || _dragInside || IsEditing())
 		{
 			RestartTimer(_collapseTimer);
 			return;
@@ -3220,13 +3232,43 @@ internal partial class FenceWindow : Window
 		SyncExpandedZOrder();
 	}
 
+	/// <summary>
+	/// 让位后分区可能被刚打开的窗口盖住，鼠标还在原来的范围里，但已经不在分区上，按移开处理。
+	/// </summary>
+	bool IsPointerInside()
+	{
+		var cursor = NativeMethods.GetCursorPos();
+		return GetBounds().Contains(cursor) && !(_hoverYielded && IsCoveredBy(GetAncestor(WindowFromPoint(cursor), GA_ROOT)));
+	}
+
+	/// <summary>
+	/// 鼠标命中的顶层窗口是不是盖在分区上面的别的窗口。命中失败，或透过分区的透明处点到自己的背景、桌面，都不算。
+	/// </summary>
+	bool IsCoveredBy(IntPtr hit) => hit != IntPtr.Zero && hit != BackdropHandle && !_manager.IsClickRaiseSurface(this, hit) && !DesktopHost.IsDesktopSurface(hit);
+
 	public bool CanRaiseOnClick => IsVisible && !_autoHidden && !_preparingTab && !_allowClose;
 
 	public bool ProtectsOutsidePress => _inSizeMove || _dragInside || IsMouseCaptureWithin || DesktopDrag.Current != null || _verifyingLock;
 
-	public bool HoldsClickRaise => ProtectsOutsidePress || _menuOpen || _manager.Preview.IsFrom(this) || _clickRename.IsPending || IsEditing();
+	public bool HoldsClickRaise => IsOperating || _manager.Preview.IsFrom(this);
 
-	bool RaisedAboveApps => _tempExpanded || _manager.IsClickRaised(this);
+	/// <summary>
+	/// 正在拖动、重命名、开着菜单等，这时换前台窗口会打断操作。
+	/// </summary>
+	public bool IsOperating => ProtectsOutsidePress || _menuOpen || _clickRename.IsPending || IsEditing();
+
+	public bool HoverRaised => _tempExpanded && !_hoverYielded;
+
+	bool RaisedAboveApps => HoverRaised || _manager.IsClickRaised(this);
+
+	/// <summary>
+	/// 临时展开的分区不再盖在应用上面，由调用方同步层级。鼠标没有移动时收不到离开事件，靠收起的定时器复查是否被盖住。
+	/// </summary>
+	public void YieldHoverRaise()
+	{
+		_hoverYielded = true;
+		RestartTimer(_collapseTimer);
+	}
 
 	/// <summary>
 	/// 点击和临时展开共用同一层级，最后一个原因消失时才放回桌面。隐藏和关闭始终撤销置顶。
@@ -3259,6 +3301,7 @@ internal partial class FenceWindow : Window
 	public void CopyExpandStateFrom(FenceWindow current)
 	{
 		_tempExpanded = current._tempExpanded;
+		_hoverYielded = current._hoverYielded;
 		if (_tempExpanded)
 		{
 			RestartTimer(_collapseTimer);
@@ -5454,6 +5497,7 @@ internal partial class FenceWindow : Window
 			// 末尾补上分隔符，明确是目录
 			var folder = CurrentFolder;
 			_manager.ReleaseClickRaise(this);
+			LaunchForeground.Begin(folder);
 			ExplorerShell.Open(Path.EndsInDirectorySeparator(folder) ? folder : folder + Path.DirectorySeparatorChar, folder);
 		}
 		catch (Exception ex)
@@ -5773,12 +5817,9 @@ internal partial class FenceWindow : Window
 			_dropFiles = drag?.Files.ToArray() ?? _dropKeys ?? [];
 			_dropFromDesktop = drag?.FromDesktop == true;
 			SetDropHighlight(true);
-			if (Model.RolledUp && !_tempExpanded)
+			if (Model.RolledUp && !HoverRaised)
 			{
-				_tempExpanded = true;
-				SyncExpandedZOrder();
-				_manager.BringToFront(this);
-				ApplyRollBounds();
+				HoverExpand();
 			}
 		}
 		e.Effects = ComputeEffect(e);

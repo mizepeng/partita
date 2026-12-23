@@ -24,6 +24,7 @@ internal static partial class PreviewTests
 		public bool BorderRequired => false;
 		public GlassImage? Image { get; private set; }
 		public nint[] ContentWindows { private get; set; } = [];
+		public nint FloatingWindow { private get; set; }
 		public int FrameInterval { set => Interval = value; }
 
 		public void Prepare(GlassSource source)
