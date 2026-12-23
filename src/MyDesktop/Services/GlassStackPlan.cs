@@ -84,15 +84,33 @@ internal sealed class GlassStackPlan
 		}
 		if (_links.TryGetValue(window, out var links))
 		{
+			bool stale = !_layers.ContainsKey(window);
 			foreach (var slice in links.Slices)
 			{
-				if (_fences.TryGetValue(slice.Window, out var lower))
+				if (_fences.TryGetValue(slice.Window, out var lower) && !(stale && Below(lower, links.Fence)))
 				{
 					Place(lower);
 				}
 			}
 		}
 		_order.Add(window);
+	}
+
+	// 刚调换层级时，原来的上层还留着旧名单，会和新的上层互相列为下层。以新名单为准，
+	// 否则新的上层可能先画，把另一个分区里还带着它自己的旧画面叠进来，出现重影。
+	bool Below(GlassBackdrop upper, nint fence)
+	{
+		if (_layers.TryGetValue(upper, out var layers))
+		{
+			foreach (var slice in layers.Slices)
+			{
+				if (slice.Window == fence)
+				{
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	// 下层已呈现的画面必须与名单里的位置一致。刚移动、还没重画的下层不叠加，免得画到别处。

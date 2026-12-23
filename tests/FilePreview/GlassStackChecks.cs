@@ -707,13 +707,30 @@ namespace MyDesktop.Tests
 				Check(chain.Any(s => s.Window == mid) && chain.Last().Window == top, "最下层变化逐层传到最上层");
 				renderer.Submit(low, lower);
 				await Settle("最下层复原");
+				// 内容和位置都没变，调换层级后画出的每一帧都应与最终画面一致。先画上层会把它自己的旧画面叠进来，出现重影。
+				async Task Swap(string name, params nint[] order)
+				{
+					Take();
+					Change(() => scene.Order = order);
+					await Settle(name);
+					List<StackShot> shots;
+					lock (scene.Gate)
+					{
+						shots = scene.Shots.ToList();
+					}
+					int worst = shots.GroupBy(s => s.Window).Max(g => g.Max(s => Gap(s.Pixels!, g.Last().Pixels!)));
+					Check(shots.Count > 0 && worst <= 1, $"{name}途中没有重影，相差 {worst}");
+				}
 				// 调换上下次序后，原来的下层改为透出原来的上层。
-				Change(() => scene.Order = [lower.Fence, low.Handle, upper.Fence, top.Handle, middle.Fence, mid.Handle]);
-				await Settle("调换层级");
+				await Swap("调换层级", lower.Fence, low.Handle, upper.Fence, top.Handle, middle.Fence, mid.Handle);
 				Check(Last(mid) is { Bytes: 0, Frame.Layers: null } && Last(low) is { Bytes: > 0, Frame.Layers.Slices.Length: 2 }, "层级调换后重新安排绘制次序");
+				await Swap("中间一层置顶", upper.Fence, top.Handle, lower.Fence, low.Handle, middle.Fence, mid.Handle);
+				await Swap("最下层置顶", middle.Fence, mid.Handle, upper.Fence, top.Handle, lower.Fence, low.Handle);
 				renderer.Remove(top);
-				Change(() => scene.Order = [middle.Fence, mid.Handle, lower.Fence, low.Handle]);
-				await Settle("恢复两层");
+				await Settle("撤下一层");
+				// 两个分区轮流置顶，登记次序不能影响结果。
+				await Swap("下层置顶", lower.Fence, low.Handle, middle.Fence, mid.Handle);
+				await Swap("恢复两层", middle.Fence, mid.Handle, lower.Fence, low.Handle);
 				Check(Gap(Last(mid).Pixels!, stacked.Pixels!) <= 1, "恢复层级后画面一致");
 			}
 
