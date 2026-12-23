@@ -54,8 +54,10 @@ internal sealed class SponsorCardFace : FrameworkElement
 		dc.DrawImage(CreateShadow(width, height, _dark), Rect.Inflate(card, ShadowPad, ShadowPad));
 		dc.DrawRoundedRectangle(Linear(card, 118, (Color.FromRgb(0x12, 0x14, 0x2B), 0), (Color.FromRgb(0x1A, 0x18, 0x40), 0.52), (Color.FromRgb(0x25, 0x1C, 0x55), 1)),
 				null, card, Radius, Radius);
-		dc.DrawRoundedRectangle(Glow(new Point(width * 0.08, height * 1.18), 266, 168, Color.FromArgb(0x61, 56, 92, 220)), null, card, Radius, Radius);
-		dc.DrawRoundedRectangle(Glow(new Point(width * 0.88, height * -0.12), 294, 182, Color.FromArgb(0x8C, 126, 104, 255)), null, card, Radius, Radius);
+		// 卡片比设计稿（612）宽时两处光跟着铺开，中间不会空出一大片平的底色
+		double spread = Math.Sqrt(Math.Max(1, width / 612));
+		dc.DrawRoundedRectangle(Glow(new Point(width * 0.08, height * 1.18), 266 * spread, 168, Color.FromArgb(0x61, 56, 92, 220)), null, card, Radius, Radius);
+		dc.DrawRoundedRectangle(Glow(new Point(width * 0.88, height * -0.12), 294 * spread, 182, Color.FromArgb(0x8C, 126, 104, 255)), null, card, Radius, Radius);
 		var gold = Color.FromRgb(255, 232, 190);
 		var stroke = Linear(card, 120, (Alpha(gold, 0.75), 0), (Alpha(gold, 0.12), 0.32), (Alpha(gold, 0.08), 0.62), (Alpha(gold, 0.62), 1));
 		dc.DrawRoundedRectangle(null, new Pen(stroke, line), edge, Radius - line / 2, Radius - line / 2);

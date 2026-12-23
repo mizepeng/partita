@@ -34,6 +34,7 @@ internal partial class SponsorCard : UserControl
 		ApplyAppearance(SystemTheme.IsDark(), SystemParameters.HighContrast);
 		SizeChanged += (_, _) => PlaceScore();
 		Links.SizeChanged += (_, _) => PlaceScore();
+		ThanksTitle.SizeChanged += (_, _) => PlaceScore();
 		IsVisibleChanged += (_, _) =>
 		{
 			if (IsVisible)
@@ -181,9 +182,13 @@ internal partial class SponsorCard : UserControl
 	}
 
 	/// <summary>
-	/// 告诉纹样左上角的文字占到哪里，谱线从它下面和右边绕开。
+	/// 告诉纹样左上角的文字和感谢语占到哪里，谱线从它们中间和右边绕开。
 	/// </summary>
-	void PlaceScore() => Score.HeaderCorner = Links.TranslatePoint(new Point(Links.ActualWidth, Links.ActualHeight), Score);
+	void PlaceScore()
+	{
+		Score.HeaderCorner = Links.TranslatePoint(new Point(Links.ActualWidth, Links.ActualHeight), Score);
+		Score.TitleCorner = ThanksTitle.TranslatePoint(new Point(ThanksTitle.ActualWidth, 0), Score);
+	}
 
 	void Play(double delay)
 	{

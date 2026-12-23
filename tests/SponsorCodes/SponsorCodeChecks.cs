@@ -521,7 +521,7 @@ internal static class SponsorCodeChecks
 			await Task.Delay(2600);
 			Check(!score.HasAnimatedProperties && !card.HasAnimatedProperties && score.Played == SponsorCardScore.PlayedSeconds && score.Sweep == 1,
 					$"card {theme} settles within 3.1 s");
-			foreach (var (name, width) in new[] { ("min", window.MinWidth), ("default", 840.0), ("design", 0.0), ("wide", 1500.0) })
+			foreach (var (name, width) in new[] { ("min", window.MinWidth), ("default", 840.0), ("design", 0.0), ("wider", 950.0), ("medium", 1000.0), ("large", 1120.0), ("wide", 1500.0), ("full", 2780.0) })
 			{
 				window.Width = width > 0 ? width : window.Width + 612 - card.ActualWidth;
 				window.UpdateLayout();
@@ -539,7 +539,7 @@ internal static class SponsorCodeChecks
 					NoOverlap(card, score, $"{theme} {name} {number.Batch}");
 				}
 				card.ShowNumber(info);
-				foreach (int percent in name == "wide" ? [100] : new[] { 100, 125, 150, 200 })
+				foreach (int percent in name is "wider" or "medium" or "large" or "wide" or "full" ? [100] : new[] { 100, 125, 150, 200 })
 				{
 					Save(RenderCard(window, dark, percent / 100.0), $"card-{theme}-{name}-{percent}");
 				}
@@ -588,6 +588,15 @@ internal static class SponsorCodeChecks
 			score.Sweep = sweep;
 			Save(RenderCard(window, true, 2), $"card-frame-{played * 100:000}-{sweep * 100:00}");
 		}
+		// 铺满宽卡片时，谱线先画到，音符再落下
+		window.Width = 1500;
+		score.Sweep = 1;
+		foreach (double played in new[] { 0.4, 0.6, 0.8, 1.1, 1.5 })
+		{
+			score.Played = played;
+			Save(RenderCard(window, true, 1), $"card-wide-frame-{played * 100:000}");
+		}
+		window.Width = 840;
 		score.ClearValue(SponsorCardScore.PlayedProperty);
 		score.ClearValue(SponsorCardScore.SweepProperty);
 		// 不改系统设置，只看高对比度下的布局：系统没开高对比度时，这里的系统颜色是普通的白底黑字
