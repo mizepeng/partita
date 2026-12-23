@@ -59,7 +59,7 @@ internal sealed unsafe partial class GlassDevice
 	Picture PaintStack(GlassImage screen, GlassFrame frame, params GlassLower[] lowers)
 	{
 		using var stack = new Stack(this);
-		if (lowers.Length != 0)
+		if (lowers.Length != 0 || frame.Overlay != null)
 		{
 			stack.Compose(frame, lowers);
 		}
@@ -165,7 +165,8 @@ internal sealed unsafe partial class GlassDevice
 			}
 		}
 		var plan = new GlassLayers(new GlassSource(1, true, 0, 0, 1, 1, 0, false), 1, [new(2, lower.Bounds, lower.Bounds)]);
-		var overlay = new GlassOverlay(plan, new RECT(-60, 60, 60, 120), label);
+		var written = new RECT(-60, 60, 60, 120);
+		var overlay = new GlassOverlay(plan, written, label, [new(0, written, 0, 0)]);
 		var text = lower with { Left = -60, Top = 60, Width = 120, Height = 60 };
 		using (var labelled = gpu.PaintStack(screen, upper with { Overlay = overlay }, below.Below()))
 		using (var expected = gpu.PaintStack(Flatten(screen, (lower, below.Pixels, 1), (text, label.Pixels, 1)), upper))
@@ -186,6 +187,19 @@ internal sealed unsafe partial class GlassDevice
 		{
 			error = Difference(three.Pixels, expected.Pixels);
 			Require(error.Max <= 3, $"三层依次叠加，最大差 {error.Max}");
+		}
+		// 最下层的文字排在中间玻璃之前，被它盖住的部分只剩折射后的样子，不会再直接画一遍。
+		var shifted = overlay with { Area = written.Offset(500, 40), Patches = [new(0, written, -500, -40)] };
+		using (var three = gpu.PaintStack(screen, top with { Overlay = shifted }, below.Below(), stacked.Below() with { Slice = 1 }))
+		using (var expected = gpu.PaintStack(Flatten(screen, (lower, below.Pixels, 1), (text, label.Pixels, 1), (upper, stacked.Pixels, 1)), top))
+		{
+			error = Difference(three.Pixels, expected.Pixels);
+			Require(error.Max <= 3, $"下层文字由中间玻璃盖住，最大差 {error.Max}");
+		}
+		using (var orphan = gpu.PaintStack(screen, upper with { Overlay = overlay }))
+		using (var expected = gpu.PaintStack(Flatten(screen, (text, label.Pixels, 1)), upper))
+		{
+			Require(Difference(orphan.Pixels, expected.Pixels).Max <= 3, "下层玻璃暂时不可用时仍单独叠加图标和文字");
 		}
 		// 夹在两层之间的应用切掉下层的一部分。
 		var cut = new RECT(-130, 20, 10, 160);

@@ -237,7 +237,7 @@ namespace MyDesktop.Tests
 			return max;
 		}
 
-		// 用真实分区窗口核对界面线程画出的前景：三层时不重复画被中间玻璃折射过的内容，下层移动途中也能画。
+		// 用真实分区窗口核对界面线程画出的前景：几个下层互相重叠时各占一格、都画完整，下层移动途中也能画。
 		static async Task StackForegroundTest(string report)
 		{
 			if (SystemParameters.HighContrast)
@@ -295,37 +295,39 @@ namespace MyDesktop.Tests
 				var mid = Paint(new GlassSlice(middle.Handle, b, b));
 				var both = Paint(new GlassSlice(bottom.Handle, a, a), new GlassSlice(middle.Handle, b, b));
 				Check(low != null && mid != null && both != null && both.Image.Width == both.Area.Width && both.Image.Height == both.Area.Height, "三层前景可绘制");
-				static int At(GlassOverlay overlay, int x, int y) => x < overlay.Area.Left || y < overlay.Area.Top || x >= overlay.Area.Right || y >= overlay.Area.Bottom
-						? 0 : BitConverter.ToInt32(overlay.Image.Pixels, ((y - overlay.Area.Top) * overlay.Area.Width + x - overlay.Area.Left) * 4);
-				// 避开中间玻璃的圆角和边缘一像素的抗锯齿。
-				double Measure(string name) => (double)typeof(FenceWindow).GetProperty(name, Private)!.GetValue(middle)!;
-				int corner = (int)Math.Ceiling(Measure("Radius") * Measure("ScaleFactor")) + 2;
-				int hidden = 0, twice = 0, kept = 0, lost = 0;
-				for (int y = a.Top; y < a.Bottom; y++)
+				// 图中属于第 slice 个下层的一格，与单独画它时逐像素比较。
+				static (int Painted, int Wrong) Compare(GlassOverlay all, int slice, GlassOverlay single)
 				{
-					for (int x = a.Left; x < a.Right; x++)
+					int painted = 0, wrong = 0;
+					var patch = all.Patches[slice];
+					for (int y = 0; y < single.Area.Height; y++)
 					{
-						bool painted = At(low!, x, y) != 0;
-						if (x > b.Left + corner && y > b.Top + corner)
+						for (int x = 0; x < single.Area.Width; x++)
 						{
-							hidden += painted ? 1 : 0;
-							twice += At(both!, x, y) != At(mid!, x, y) ? 1 : 0;
-						}
-						else if (x < b.Left - 1 || y < b.Top - 1)
-						{
-							kept += painted ? 1 : 0;
-							lost += At(both!, x, y) != At(low!, x, y) ? 1 : 0;
+							int expected = BitConverter.ToInt32(single.Image.Pixels, (y * single.Area.Width + x) * 4);
+							int cx = patch.Area.Left - patch.X - all.Area.Left + x, cy = patch.Area.Top - patch.Y - all.Area.Top + y;
+							painted += expected != 0 ? 1 : 0;
+							wrong += BitConverter.ToInt32(all.Image.Pixels, (cy * all.Area.Width + cx) * 4) != expected ? 1 : 0;
 						}
 					}
+					return (painted, wrong);
 				}
-				Check(hidden > 100 && twice == 0, $"中间玻璃下面的图标和文字不重复画，原有 {hidden} 像素，多画 {twice}");
-				Check(kept > 100 && lost == 0, $"中间玻璃以外的图标和文字照常，原有 {kept} 像素，缺少 {lost}");
+				var under = Compare(both!, 0, low!);
+				var over = Compare(both!, 1, mid!);
+				Check(under.Painted > 100 && under.Wrong == 0 && over.Painted > 100 && over.Wrong == 0,
+						$"互相重叠的两个下层都画完整，{under.Painted}、{over.Painted} 像素，不符 {under.Wrong}、{over.Wrong}");
+				// 同一分区被切成几块时保持相对位置，各分区的格子互不重叠。
+				var pieces = new GlassSlice[] { new(1, new(0, 0, 90, 20), new(0, 0, 90, 60)), new(1, new(0, 20, 30, 60), new(0, 0, 90, 60)), new(2, new(50, 10, 120, 70), new(50, 10, 120, 70)) };
+				var (packed, parts) = GlassStackPlan.Pack(pieces);
+				var spots = parts.Select(q => q.Area.Offset(-q.X, -q.Y)).ToArray();
+				Check(spots[0].Left == spots[1].Left && spots[0].Bottom == spots[1].Top && !spots[2].IntersectsWith(spots[0]) && !spots[2].IntersectsWith(spots[1])
+						&& spots.All(q => q.Left >= packed.Left && q.Top >= packed.Top && q.Right <= packed.Right && q.Bottom <= packed.Bottom), "前景图的格子互不重叠，也不越界");
 				var stale = a.Offset(-12, -7);
 				var moving = Paint(new GlassSlice(bottom.Handle, stale, stale));
 				Check(moving != null && moving.Area.Equals(stale) && moving.Image.Pixels.AsSpan().SequenceEqual(low!.Image.Pixels), "名单落后于下层移动时仍画出同一块内容");
 				var grown = new RECT(a.Left, a.Top, a.Right, a.Bottom + 20);
 				Check(Paint(new GlassSlice(bottom.Handle, grown, grown)) == null, "下层大小与名单不符时不重画，由渲染线程沿用");
-				File.AppendAllText(report, $"stacked glass foreground OK hidden={hidden} kept={kept}\n");
+				File.AppendAllText(report, $"stacked glass foreground OK under={under.Painted} over={over.Painted}\n");
 			}
 			finally
 			{
@@ -556,7 +558,7 @@ namespace MyDesktop.Tests
 						}
 					}
 				}
-				return new GlassOverlay(layers, area, new GlassImage(area.Left, area.Top, area.Width, area.Height, pixels));
+				return new GlassOverlay(layers, area, new GlassImage(area.Left, area.Top, area.Width, area.Height, pixels), [new(0, area, 0, 0)]);
 			}
 
 			async Task StackMotion()
@@ -735,44 +737,36 @@ namespace MyDesktop.Tests
 				Check(Gap(Last(mid).Pixels!, stacked.Pixels!) <= 1, "恢复层级后画面一致");
 			}
 
-			// 下面两层互相重叠时，界面线程交来的前景是一整张图。压住的层数变化或其中一层移动后不再重画，全靠渲染线程沿用。
+			// 下面两层互相重叠。压住的层数变化或其中一层移动后界面线程不再重画，全靠渲染线程沿用原来的前景。
 			async Task StackCrossing()
 			{
-				// 每层的文字锚定在自己的左上角，被上面一层盖住的部分挖空，与界面线程的画法一致。
+				// 每层的文字锚定在自己的左上角，各占一格，与界面线程的画法一致。
 				GlassOverlay Labels(GlassLayers layers)
 				{
-					var area = layers.Slices.Select(s => s.Area).Aggregate((a, b) =>
-							new RECT(Math.Min(a.Left, b.Left), Math.Min(a.Top, b.Top), Math.Max(a.Right, b.Right), Math.Max(a.Bottom, b.Bottom)));
+					var (area, patches) = GlassStackPlan.Pack(layers.Slices);
 					var pixels = new byte[area.Width * area.Height * 4];
-					foreach (var slice in layers.Slices)
+					foreach (var patch in patches)
 					{
+						var slice = layers.Slices[patch.Slice];
 						for (int y = slice.Area.Top; y < slice.Area.Bottom; y++)
 						{
 							for (int x = slice.Area.Left; x < slice.Area.Right; x++)
 							{
 								int u = x - slice.Bounds.Left, v = y - slice.Bounds.Top;
 								bool ink = slice.Window == lower.Fence ? v % 30 is > 10 and < 18 && u % 14 < 8 : u % 26 is > 8 and < 15 && v % 18 < 11;
-								pixels.AsSpan(((y - area.Top) * area.Width + x - area.Left) * 4, 4).Fill(ink ? (byte)255 : (byte)0);
+								pixels.AsSpan(((y - patch.Y - area.Top) * area.Width + x - patch.X - area.Left) * 4, 4).Fill(ink ? (byte)255 : (byte)0);
 							}
 						}
 					}
-					return new GlassOverlay(layers, area, new GlassImage(area.Left, area.Top, area.Width, area.Height, pixels));
+					return new GlassOverlay(layers, area, new GlassImage(area.Left, area.Top, area.Width, area.Height, pixels), patches);
 				}
-				// 标准答案按层直接叠好再折射一次。前景画在所有玻璃之后，中间层的外投影不压暗它。bare 是下层文字应当空出来的范围。
-				async Task<byte[]> Truth(GlassFrame front, GlassFrame between, byte[] glass, bool labelled, params RECT[] bare)
+				// 标准答案按真实叠放顺序逐层画好再折射一次。
+				async Task<byte[]> Truth(GlassFrame front, GlassFrame between, byte[] glass, bool labelled)
 				{
 					var source = new GlassSource(1, true, 0, 0, 900, 700, 0, false);
 					var bottom = Labels(new(source, front.Fence, [new(lower.Fence, lower.Bounds, lower.Bounds)]));
-					foreach (var cut in bare)
-					{
-						var part = cut.Intersect(bottom.Area);
-						for (int y = part.Top; y < part.Bottom; y++)
-						{
-							bottom.Image.Pixels.AsSpan(((y - bottom.Area.Top) * bottom.Area.Width + part.Left - bottom.Area.Left) * 4, part.Width * 4).Clear();
-						}
-					}
-					var flat = Flatten(Flatten(scene.Screen, below.Pixels!, Whole(lower)), glass, Whole(between));
-					flat = Flatten(flat, bottom.Image.Pixels, bottom.Area);
+					var flat = Flatten(Flatten(scene.Screen, below.Pixels!, Whole(lower)), bottom.Image.Pixels, bottom.Area);
+					flat = Flatten(flat, glass, Whole(between));
 					if (labelled)
 					{
 						var middleText = Labels(new(source, front.Fence, [new(between.Fence, between.Bounds, between.Bounds)]));
@@ -806,7 +800,7 @@ namespace MyDesktop.Tests
 				var opening = Take();
 				var shown = opening.Last(s => s.Window == top);
 				Check(shown.Frame.Layers is { Slices: [{ Window: 9001 }, { Window: 9002 }] } && Whole3(opening), "展开后多压住一层，原有的图标和文字不消失");
-				truth = await Truth(open, middle, stacked.Pixels!, false, middle.Bounds);
+				truth = await Truth(open, middle, stacked.Pixels!, false);
 				Check(Gap(shown.Pixels!, truth) <= 3, $"新压住的一层下面不重复画，相差 {Gap(shown.Pixels!, truth)}");
 				renderer.Submit(top, open with { Overlay = single });
 				await Settle("恢复展开");
@@ -825,7 +819,7 @@ namespace MyDesktop.Tests
 				shown = closing.Last(s => s.Window == top);
 				Check(Whole3(closing) && Gap(shown.Pixels!, closed) <= 3, $"收起后少压住一层，图标和文字不消失也没有残影，相差 {Gap(shown.Pixels!, closed)}");
 
-				// 中间一层移动时，它的图标跟着走，最下层只空出它原来和现在盖住的部分。
+				// 中间一层移动时，它的图标跟着走，让开的地方立刻露出最下层的图标。
 				renderer.Submit(top, upper);
 				await Settle("回到三层");
 				both = Labels(top.Layers!);
@@ -842,12 +836,49 @@ namespace MyDesktop.Tests
 				await Settle("移动中间层");
 				var drag = Take();
 				Check(Whole3(drag), "移动中间层时最上层的图标和文字不消失");
-				truth = await Truth(upper, moved, drag.Last(s => s.Window == mid).Pixels!, true, middle.Bounds, moved.Bounds);
-				Check(Gap(drag.Last(s => s.Window == top).Pixels!, truth) <= 3, $"移动中间层后没有残影，相差 {Gap(drag.Last(s => s.Window == top).Pixels!, truth)}");
+				truth = await Truth(upper, moved, drag.Last(s => s.Window == mid).Pixels!, true);
+				Check(Gap(drag.Last(s => s.Window == top).Pixels!, truth) <= 3, $"移动中间层后没有残影，让开处的图标都在，相差 {Gap(drag.Last(s => s.Window == top).Pixels!, truth)}");
 				renderer.Submit(mid, middle);
+				await StackTabs(both);
 				renderer.Submit(top, upper);
 				await Task.Delay(420);
 				await Settle("重叠检查结束");
+			}
+
+			// 切换标签后前景窗口换了句柄，新标签画好之前沿用原来的图标和文字。不是同一组的窗口不能沿用。
+			async Task StackTabs(GlassOverlay overlay)
+			{
+				async Task Switch(string name, bool grouped, bool front)
+				{
+					const nint next = 9101;
+					var (window, frame) = front ? (top, upper with { Overlay = overlay }) : (mid, middle);
+					nint[]? tabs = grouped ? [frame.Fence, window.Handle, next, window.Handle] : null;
+					renderer.Submit(top, upper with { Overlay = overlay });
+					renderer.Submit(window, frame with { TabWindows = tabs });
+					await Settle(name + "之前");
+					var before = Last(top).Pixels!;
+					var order = scene.Order;
+					Take();
+					Change(() => scene.Order = order.Select(w => w == frame.Fence ? next : w).ToArray());
+					renderer.Submit(window, frame with { Fence = next, TabWindows = tabs });
+					if (!front)
+					{
+						// 界面线程发现名单变了、新标签还没画好时交来的是空前景。
+						renderer.Submit(top, upper);
+					}
+					await Settle(name);
+					var shots = Take();
+					var final = shots.Last(s => s.Window == top);
+					bool kept = shots.Where(s => s.Window == top).All(s => s.Frame.Layers == null || Gap(s.Pixels!, before) <= 1);
+					Check(final.Frame.Layers != null && kept == grouped, $"{name}时{(grouped ? "图标和文字不消失" : "不沿用别的窗口的图标和文字")}");
+					Change(() => scene.Order = order);
+					renderer.Submit(window, frame);
+					renderer.Submit(top, upper with { Overlay = overlay });
+					await Settle(name + "之后");
+				}
+				await Switch("下层切换标签", true, false);
+				await Switch("上层切换标签", true, true);
+				await Switch("下层换成别的窗口", false, false);
 			}
 
 			async Task StackDisplays()

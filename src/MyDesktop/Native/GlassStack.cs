@@ -3,9 +3,9 @@ using System.Numerics;
 namespace MyDesktop.Native;
 
 /// <summary>
-/// 上层玻璃下面的一块下层可见区域。View 是下层最近一次呈现的画面，Opacity 是下层背板窗口的整体透明度。
+/// 上层玻璃下面的一块下层可见区域。View 是下层最近一次呈现的画面，Opacity 是下层背板窗口的整体透明度，Slice 是名单里的序号。
 /// </summary>
-internal readonly record struct GlassLower(nint View, GlassFrame Frame, RECT Area, float Opacity)
+internal readonly record struct GlassLower(nint View, GlassFrame Frame, RECT Area, float Opacity, int Slice = 0)
 {
 	// 与 GlassDevice.DrawVisible 相同，只有贴着分区外缘的可见块才带上外投影。
 	public RECT Within(RECT upper)
@@ -102,15 +102,16 @@ internal sealed unsafe partial class GlassDevice
 		{
 			Ready = false;
 			var upper = frame.Bounds;
+			var overlay = frame.Overlay;
+			ReadOnlySpan<GlassPatch> labels = overlay?.Patches;
 			RECT region = default;
 			foreach (var lower in lowers)
 			{
-				var part = lower.Within(upper);
-				if (part.Width > 0 && part.Height > 0)
-				{
-					region = region.Width == 0 ? part : new(Math.Min(region.Left, part.Left), Math.Min(region.Top, part.Top),
-							Math.Max(region.Right, part.Right), Math.Max(region.Bottom, part.Bottom));
-				}
+				Extend(lower.Within(upper));
+			}
+			foreach (var label in labels)
+			{
+				Extend(label.Area.Intersect(upper));
 			}
 			if (region.Width <= 0 || region.Height <= 0)
 			{
@@ -132,33 +133,40 @@ internal sealed unsafe partial class GlassDevice
 				owner.Bind(10, owner._sampler);
 				owner.Bind(16, owner._constants);
 				owner.SetBlend(owner._blend);
+				// 与真实叠放相同，从下到上依次画每一层的玻璃和图标。中间的玻璃已经折射过更下层的图标，画上去正好把它们盖住。
+				nint text = overlay == null ? 0 : owner.Texture(overlay.Image);
+				int next = 0;
 				foreach (var lower in lowers)
 				{
+					while (next < labels.Length && labels[next].Slice < lower.Slice)
+					{
+						Label(labels[next++]);
+					}
 					var f = lower.Frame;
 					Add(lower.View, lower.Within(upper), new RECT(f.Left, f.Top, f.Left + f.Width, f.Top + f.Height), lower.Opacity);
 				}
-				if (frame.Overlay is { } overlay)
+				while (next < labels.Length)
 				{
-					nint view = owner.Texture(overlay.Image);
-					if (overlay.Patches is { } patches)
-					{
-						foreach (var patch in patches)
-						{
-							Add(view, patch.Area.Intersect(region), overlay.Area.Offset(patch.X, patch.Y), 1);
-						}
-					}
-					else
-					{
-						Add(view, overlay.Area.Intersect(region), overlay.Area, 1);
-					}
+					Label(labels[next++]);
 				}
 				Ready = true;
+
+				void Label(in GlassPatch label) => Add(text, label.Area.Intersect(region), overlay!.Area.Offset(label.X, label.Y), 1);
 			}
 			finally
 			{
 				owner.SetBlend(0);
 				owner.Bind(8, 0);
 				owner.SetTarget(0);
+			}
+
+			void Extend(RECT part)
+			{
+				if (part.Width > 0 && part.Height > 0)
+				{
+					region = region.Width == 0 ? part : new(Math.Min(region.Left, part.Left), Math.Min(region.Top, part.Top),
+							Math.Max(region.Right, part.Right), Math.Max(region.Bottom, part.Bottom));
+				}
 			}
 
 			void Add(nint view, RECT part, RECT whole, float opacity)

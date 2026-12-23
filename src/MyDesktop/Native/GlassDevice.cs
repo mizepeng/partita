@@ -14,14 +14,14 @@ internal sealed record GlassImage(int Left, int Top, int Width, int Height, byte
 internal readonly record struct GlassPanel(GlassImage Image, RECT[] Areas);
 internal readonly record struct GlassSlice(nint Window, RECT Area, RECT Bounds);
 internal sealed record GlassLayers(GlassSource Source, nint Fence, GlassSlice[] Slices);
-internal sealed record GlassOverlay(GlassLayers Layers, RECT Area, GlassImage Image)
+// 各下层分区的图标和文字。每个分区在图中单独占一格，Patches 按从下到上的顺序列出各块，与下层玻璃逐层交替绘制。
+internal sealed record GlassOverlay(GlassLayers Layers, RECT Area, GlassImage Image, GlassPatch[] Patches)
 {
-	// 下层移动或改变大小时沿用的前景。Target 是当前名单，Patches 逐块给出要画的屏幕范围。为空时按 Area 整张绘制。
+	// 沿用旧前景时对应的当前名单。
 	public GlassLayers? Target { get; init; }
-	public GlassPatch[]? Patches { get; init; }
 }
-// X、Y 是这一块相对绘制前景时的位移。
-internal readonly record struct GlassPatch(RECT Area, int X, int Y);
+// Slice 是名单里的序号，Area 是要画的屏幕范围。整张图从 GlassOverlay.Area 移动 X、Y 后，这一块正好落在 Area 上。
+internal readonly record struct GlassPatch(int Slice, RECT Area, int X, int Y);
 
 internal readonly record struct GlassFrame(int Left, int Top, int Width, int Height, float Radius, float Scale, float Strength, float Softness,
 		float Dispersion, float Shine, float PointerX, float PointerY, float Hover, GlassImage[] Screens)
@@ -690,13 +690,11 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 		waveCount += f.Landings.Sample(f.ClickTime, m, q.Motion, waves[waveCount..]);
 		int lampCount = f.Flights.Sample(frame, f.ClickTime, m, q.Motion, lamps);
 		Vector4 layer = default;
-		if ((_stack != null || frame.Overlay is { Patches: null }) && _monitorSource && ReferenceEquals(image, _live) && image != null && clip.Width > 0)
+		if (_stack != null && _monitorSource && ReferenceEquals(image, _live) && image != null && clip.Width > 0)
 		{
-			// 下层玻璃和前景已按顺序合成时整张取用。下层画面不可用时仍单独叠加前景。
-			var r = frame.Overlay?.Area ?? default;
-			var area = _stack?.Area ?? new Vector4(r.Left, r.Top, r.Width, r.Height);
+			var area = _stack.Area;
 			layer = new Vector4(image.Width / area.Z, image.Height / area.W, (image.Left - area.X) / area.Z, (image.Top - area.Y) / area.W);
-			Bind(8, _stack?.View ?? Texture(frame.Overlay!.Image), 1);
+			Bind(8, _stack.View, 1);
 		}
 		ReadOnlySpan<float> settings = stackalloc float[BaseConstantCount]
 		{
@@ -862,7 +860,7 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 			{
 				_view = View(0, 9);
 			}
-			if (lowers.IsEmpty)
+			if (lowers.IsEmpty && frame.Overlay == null)
 			{
 				_stack?.Dispose();
 				_stack = null;

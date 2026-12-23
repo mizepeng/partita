@@ -343,7 +343,7 @@ internal sealed unsafe partial class GlassDevice
 
 		var area = plan.Slices[0].Area;
 		var layer = new GlassImage(area.Left, area.Top, 1, 1, [0, 0, 150, 150]);
-		var decorated = a with { Overlay = new(plan, area, layer) };
+		var decorated = a with { Overlay = new(plan, area, layer, [new(0, area, 0, 0)]) };
 		var layeredFrame = decorated with { LiveAreas = view.Regions(1) };
 		Require(Keep(layeredFrame, decorated, 60, 16) && !view.CanKeepPresentation(screen with { }, layeredFrame, decorated, 60, 16),
 				"同源且下层交集不变时保留已合成的分区，换源不保留");
@@ -394,7 +394,7 @@ internal sealed unsafe partial class GlassDevice
 					pixels[pixel + 2] = pixels[pixel + 3] = 255;
 				}
 			}
-			return new(layers, r, new GlassImage(r.Left, r.Top, r.Width, r.Height, pixels));
+			return new(layers, r, new GlassImage(r.Left, r.Top, r.Width, r.Height, pixels), [new(0, r, 0, 0)]);
 		}
 
 		view.Reset();

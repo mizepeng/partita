@@ -670,14 +670,10 @@ internal partial class FenceWindow
 		}
 		try
 		{
-			var area = layers.Slices[0].Area;
-			foreach (var slice in layers.Slices)
-			{
-				var r = slice.Area;
-				area = new RECT(Math.Min(area.Left, r.Left), Math.Min(area.Top, r.Top), Math.Max(area.Right, r.Right), Math.Max(area.Bottom, r.Bottom));
-			}
-			// 大块交叠限制到约一兆字节的预乘纹理，不随屏幕分辨率无界增长。
-			double ratio = Math.Min(1, Math.Min(2048.0 / Math.Max(area.Width, area.Height), 512 / Math.Sqrt((double)area.Width * area.Height)));
+			var (area, patches) = GlassStackPlan.Pack(layers.Slices);
+			// 每个下层分区约一兆字节的预乘纹理，最多按三个计，不随分区数量和屏幕分辨率无界增长。
+			int count = Math.Min(3, layers.Slices.Select(s => s.Window).Distinct().Count());
+			double ratio = Math.Min(1, Math.Min(2048.0 / Math.Max(area.Width, area.Height), 512 * Math.Sqrt(count / ((double)area.Width * area.Height))));
 			int width = Math.Max(1, (int)(area.Width * ratio));
 			int height = Math.Max(1, (int)(area.Height * ratio));
 			if (_overlay == null || !ReferenceEquals(_overlay.Layers, layers))
@@ -716,16 +712,7 @@ internal partial class FenceWindow
 						Stretch = Stretch.Fill,
 						Opacity = other.Opacity,
 					};
-					var target = new Rect(slice.Area.Left - area.Left, slice.Area.Top - area.Top, r.Width, r.Height);
-					var covered = CoveredBy(layers.Slices, i, area);
-					if (covered == null)
-					{
-						dc.DrawRectangle(brush, null, target);
-					}
-					else
-					{
-						dc.DrawGeometry(brush, null, Geometry.Combine(new RectangleGeometry(target), covered, GeometryCombineMode.Exclude, null));
-					}
+					dc.DrawRectangle(brush, null, new Rect(slice.Area.Left - patches[i].X - area.Left, slice.Area.Top - patches[i].Y - area.Top, r.Width, r.Height));
 				}
 				dc.Pop();
 			}
@@ -737,7 +724,7 @@ internal partial class FenceWindow
 				return cache.Image;
 			}
 			var image = new GlassImage(area.Left, area.Top, width, height, (byte[])cache.Pixels.Clone());
-			return cache.Image = new GlassOverlay(layers, area, image);
+			return cache.Image = new GlassOverlay(layers, area, image, patches);
 		}
 		catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or System.Runtime.InteropServices.COMException)
 		{
@@ -748,29 +735,6 @@ internal partial class FenceWindow
 			}
 			return null;
 		}
-	}
-
-	// 三层以上叠放时，夹在中间的玻璃已在自己的画面里折射过更下层的图标和文字。这里按它的轮廓挖空，否则同一段文字会再直接画一遍。
-	Geometry? CoveredBy(GlassSlice[] slices, int index, RECT origin)
-	{
-		Geometry? result = null;
-		var lower = slices[index];
-		for (int i = index + 1; i < slices.Length; i++)
-		{
-			var upper = slices[i];
-			if (upper.Window == lower.Window || !upper.Area.IntersectsWith(lower.Area)
-					|| _manager.Windows.FirstOrDefault(w => w.Handle == upper.Window) is not { } window)
-			{
-				continue;
-			}
-			var b = upper.Bounds.Offset(-origin.Left, -origin.Top);
-			var r = upper.Area.Offset(-origin.Left, -origin.Top);
-			double radius = Math.Min(window.Radius * window.ScaleFactor, Math.Min(b.Width, b.Height) / 2.0);
-			var shape = Geometry.Combine(new RectangleGeometry(new Rect(b.Left, b.Top, b.Width, b.Height), radius, radius),
-					new RectangleGeometry(new Rect(r.Left, r.Top, r.Width, r.Height)), GeometryCombineMode.Intersect, null);
-			result = result == null ? shape : Geometry.Combine(result, shape, GeometryCombineMode.Union, null);
-		}
-		return result;
 	}
 
 	// 液桥只在同屏、相距较近的合法目标间出现，窗口只占两端附近，不干预拖放命中。
