@@ -707,6 +707,7 @@ namespace MyDesktop.Tests
 				Check(chain.Any(s => s.Window == mid) && chain.Last().Window == top, "最下层变化逐层传到最上层");
 				renderer.Submit(low, lower);
 				await Settle("最下层复原");
+				await StackCrossing();
 				// 内容和位置都没变，调换层级后画出的每一帧都应与最终画面一致。先画上层会把它自己的旧画面叠进来，出现重影。
 				async Task Swap(string name, params nint[] order)
 				{
@@ -732,6 +733,121 @@ namespace MyDesktop.Tests
 				await Swap("下层置顶", lower.Fence, low.Handle, middle.Fence, mid.Handle);
 				await Swap("恢复两层", middle.Fence, mid.Handle, lower.Fence, low.Handle);
 				Check(Gap(Last(mid).Pixels!, stacked.Pixels!) <= 1, "恢复层级后画面一致");
+			}
+
+			// 下面两层互相重叠时，界面线程交来的前景是一整张图。压住的层数变化或其中一层移动后不再重画，全靠渲染线程沿用。
+			async Task StackCrossing()
+			{
+				// 每层的文字锚定在自己的左上角，被上面一层盖住的部分挖空，与界面线程的画法一致。
+				GlassOverlay Labels(GlassLayers layers)
+				{
+					var area = layers.Slices.Select(s => s.Area).Aggregate((a, b) =>
+							new RECT(Math.Min(a.Left, b.Left), Math.Min(a.Top, b.Top), Math.Max(a.Right, b.Right), Math.Max(a.Bottom, b.Bottom)));
+					var pixels = new byte[area.Width * area.Height * 4];
+					foreach (var slice in layers.Slices)
+					{
+						for (int y = slice.Area.Top; y < slice.Area.Bottom; y++)
+						{
+							for (int x = slice.Area.Left; x < slice.Area.Right; x++)
+							{
+								int u = x - slice.Bounds.Left, v = y - slice.Bounds.Top;
+								bool ink = slice.Window == lower.Fence ? v % 30 is > 10 and < 18 && u % 14 < 8 : u % 26 is > 8 and < 15 && v % 18 < 11;
+								pixels.AsSpan(((y - area.Top) * area.Width + x - area.Left) * 4, 4).Fill(ink ? (byte)255 : (byte)0);
+							}
+						}
+					}
+					return new GlassOverlay(layers, area, new GlassImage(area.Left, area.Top, area.Width, area.Height, pixels));
+				}
+				// 标准答案按层直接叠好再折射一次。前景画在所有玻璃之后，中间层的外投影不压暗它。bare 是下层文字应当空出来的范围。
+				async Task<byte[]> Truth(GlassFrame front, GlassFrame between, byte[] glass, bool labelled, params RECT[] bare)
+				{
+					var source = new GlassSource(1, true, 0, 0, 900, 700, 0, false);
+					var bottom = Labels(new(source, front.Fence, [new(lower.Fence, lower.Bounds, lower.Bounds)]));
+					foreach (var cut in bare)
+					{
+						var part = cut.Intersect(bottom.Area);
+						for (int y = part.Top; y < part.Bottom; y++)
+						{
+							bottom.Image.Pixels.AsSpan(((y - bottom.Area.Top) * bottom.Area.Width + part.Left - bottom.Area.Left) * 4, part.Width * 4).Clear();
+						}
+					}
+					var flat = Flatten(Flatten(scene.Screen, below.Pixels!, Whole(lower)), glass, Whole(between));
+					flat = Flatten(flat, bottom.Image.Pixels, bottom.Area);
+					if (labelled)
+					{
+						var middleText = Labels(new(source, front.Fence, [new(between.Fence, between.Bounds, between.Bounds)]));
+						flat = Flatten(flat, middleText.Image.Pixels, middleText.Area);
+					}
+					var result = await Alone(top, front, flat, [low, mid]);
+					renderer.Submit(low, lower);
+					renderer.Submit(mid, between);
+					return result;
+				}
+				bool Whole3(List<StackShot> shots) => shots.Any(s => s.Window == top) && shots.Where(s => s.Window == top).All(s => s.Frame is { Layers: not null, Overlay: not null });
+
+				// 上层先只压住最下面一层，展开后同时压住两层，再收起。
+				var rolled = upper with { Left = 100, Top = 86, Width = 260, Height = 80 };
+				var open = rolled with { Height = 230 };
+				renderer.Submit(top, rolled);
+				await Settle("只压住一层");
+				Check(top.Layers is { Slices: [{ Window: 9001 }] }, "收起时只压住最下层");
+				var single = Labels(top.Layers!);
+				renderer.Submit(top, rolled with { Overlay = single });
+				await Settle("收起时的前景");
+				var closed = Last(top).Pixels!;
+				Take();
+				for (int height = 80; height <= 230; height += 6)
+				{
+					renderer.Submit(top, open with { Height = height, Overlay = single });
+					await Task.Delay(7);
+				}
+				renderer.Submit(top, open with { Overlay = single });
+				await Settle("展开压住两层");
+				var opening = Take();
+				var shown = opening.Last(s => s.Window == top);
+				Check(shown.Frame.Layers is { Slices: [{ Window: 9001 }, { Window: 9002 }] } && Whole3(opening), "展开后多压住一层，原有的图标和文字不消失");
+				truth = await Truth(open, middle, stacked.Pixels!, false, middle.Bounds);
+				Check(Gap(shown.Pixels!, truth) <= 3, $"新压住的一层下面不重复画，相差 {Gap(shown.Pixels!, truth)}");
+				renderer.Submit(top, open with { Overlay = single });
+				await Settle("恢复展开");
+				var both = Labels(top.Layers!);
+				renderer.Submit(top, open with { Overlay = both });
+				await Settle("展开后的前景");
+				Take();
+				for (int height = 230; height >= 80; height -= 6)
+				{
+					renderer.Submit(top, open with { Height = height, Overlay = both });
+					await Task.Delay(7);
+				}
+				renderer.Submit(top, rolled with { Overlay = both });
+				await Settle("收起只压住一层");
+				var closing = Take();
+				shown = closing.Last(s => s.Window == top);
+				Check(Whole3(closing) && Gap(shown.Pixels!, closed) <= 3, $"收起后少压住一层，图标和文字不消失也没有残影，相差 {Gap(shown.Pixels!, closed)}");
+
+				// 中间一层移动时，它的图标跟着走，最下层只空出它原来和现在盖住的部分。
+				renderer.Submit(top, upper);
+				await Settle("回到三层");
+				both = Labels(top.Layers!);
+				renderer.Submit(top, upper with { Overlay = both });
+				await Settle("三层前景");
+				Take();
+				var moved = middle;
+				for (int i = 1; i <= 20; i++)
+				{
+					moved = middle with { Left = middle.Left + i, Top = middle.Top + i * 2 };
+					renderer.Submit(mid, moved);
+					await Task.Delay(7);
+				}
+				await Settle("移动中间层");
+				var drag = Take();
+				Check(Whole3(drag), "移动中间层时最上层的图标和文字不消失");
+				truth = await Truth(upper, moved, drag.Last(s => s.Window == mid).Pixels!, true, middle.Bounds, moved.Bounds);
+				Check(Gap(drag.Last(s => s.Window == top).Pixels!, truth) <= 3, $"移动中间层后没有残影，相差 {Gap(drag.Last(s => s.Window == top).Pixels!, truth)}");
+				renderer.Submit(mid, middle);
+				renderer.Submit(top, upper);
+				await Task.Delay(420);
+				await Settle("重叠检查结束");
 			}
 
 			async Task StackDisplays()

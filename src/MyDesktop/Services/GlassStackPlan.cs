@@ -23,6 +23,8 @@ internal sealed class GlassStackPlan
 	readonly List<GlassBackdrop> _order = [];
 	readonly List<GlassLower> _lowers = [];
 	readonly List<GlassPatch> _patches = [];
+	readonly GlassTiles _tiles = new();
+	readonly List<RECT> _areas = [];
 	readonly Dictionary<GlassBackdrop, (GlassOverlay Overlay, long Time)> _foregrounds = [];
 
 	public bool Stacked => _links.Count != 0;
@@ -194,16 +196,19 @@ internal sealed class GlassStackPlan
 		{
 			return null;
 		}
-		// 几个下层互相重叠时，前景图里已经混在一起，不能分开移动。位置都没变才能沿用。
-		if (Crossed(before.Slices) || Crossed(layers.Slices))
+		if (before.Slices.AsSpan().SequenceEqual(layers.Slices))
 		{
-			return before.Slices.AsSpan().SequenceEqual(layers.Slices) ? requested with { Target = layers } : null;
+			return requested with { Target = layers };
 		}
+		// 几个下层互相重叠时，它们的前景画在同一张图里。每层只取没有被上面其他层盖住的部分，画图时盖住的和现在盖住的都不取，
+		// 免得留下别层的旧图标，或同一个图标既被中间层折射、又直接画一遍。空出的部分等界面线程重画。
 		_patches.Clear();
-		foreach (var slice in layers.Slices)
+		for (int i = 0; i < layers.Slices.Length; i++)
 		{
-			foreach (var old in before.Slices)
+			var slice = layers.Slices[i];
+			for (int j = 0; j < before.Slices.Length; j++)
 			{
+				var old = before.Slices[j];
 				if (old.Window != slice.Window)
 				{
 					continue;
@@ -211,13 +216,37 @@ internal sealed class GlassStackPlan
 				int x = Shift(old.Bounds.Left, old.Bounds.Right, slice.Bounds.Left, slice.Bounds.Right);
 				int y = Shift(old.Bounds.Top, old.Bounds.Bottom, slice.Bounds.Top, slice.Bounds.Bottom);
 				var area = old.Area.Offset(x, y).Intersect(slice.Area);
-				if (area.Width > 0 && area.Height > 0)
+				if (area.Width <= 0 || area.Height <= 0)
 				{
-					_patches.Add(new(area, x, y));
+					continue;
+				}
+				_tiles.Begin(area);
+				if (!Uncover(before.Slices, j, x, y) || !Uncover(layers.Slices, i, 0, 0))
+				{
+					continue;
+				}
+				_areas.Clear();
+				_tiles.CopyAreas(_areas);
+				foreach (var part in _areas)
+				{
+					_patches.Add(new(part, x, y));
 				}
 			}
 		}
 		return _patches.Count == 0 ? null : requested with { Target = layers, Patches = _patches.ToArray() };
+	}
+
+	// 从当前块里去掉第 index 块上面其他分区盖住的部分。全被盖住，或切得太碎时返回 false。
+	bool Uncover(GlassSlice[] slices, int index, int x, int y)
+	{
+		for (int i = index + 1; i < slices.Length; i++)
+		{
+			if (slices[i].Window != slices[index].Window && !_tiles.Subtract(slices[i].Area.Offset(x, y)))
+			{
+				return false;
+			}
+		}
+		return true;
 	}
 
 	// 展开收起和拖动边框时有一条边不动，内容留在原位。两条边都变了才是移动。
