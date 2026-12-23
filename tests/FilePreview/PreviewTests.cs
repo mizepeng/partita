@@ -100,6 +100,7 @@ internal static partial class PreviewTests
 				await Files(report);
 				await WindowTest(report);
 				await PreviewDeviceChecks(report);
+				await GlassStackTest(report);
 				await FlightLayerTest(report);
 				await FenceTest(report);
 				await VisualTest(report);
@@ -602,6 +603,7 @@ internal static partial class PreviewTests
 		var resources = new ResourceDictionary { Source = new Uri("pack://application:,,,/MyDesktop;component/Themes/FenceStyles.xaml") };
 		Application.Current.Resources.MergedDictionaries.Add(resources);
 		await SelectionLightTest(report);
+		await StackForegroundTest(report);
 		await GlassStudioChecks(report);
 		var settings = new AppSettings { PreviewTool = PreviewProvider.BuiltIn, GlassAutoCapture = false };
 #if PARTITA_CLICK_RAISE

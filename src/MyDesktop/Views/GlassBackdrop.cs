@@ -34,6 +34,8 @@ internal sealed class GlassBackdrop : NativeBackdrop
 
 	public bool Closed => _closed;
 
+	protected override void OnAlphaChanged() => _renderer.OpacityChanged();
+
 	// 渲染线程公布可见交集，界面线程按需绘制前景。此处不保留像素。
 	public volatile GlassLayers? Layers;
 

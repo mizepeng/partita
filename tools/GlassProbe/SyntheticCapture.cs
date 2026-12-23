@@ -95,7 +95,9 @@ internal sealed unsafe partial class GlassDevice
 			var create = (delegate* unmanaged[Stdcall]<nint, TextureDesc*, void*, nint*, int>)Slot(_device, 5);
 			Check(create(_device, &desc, null, &output));
 			view = CreateView(output, 9);
-			Draw(view, frame);
+			using var stack = new Stack(this);
+			stack.Compose(frame, default);
+			Draw(view, frame, stack);
 			desc.Bind = 0;
 			desc.Usage = 3;
 			desc.Cpu = 0x20000;

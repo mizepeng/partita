@@ -95,6 +95,7 @@ internal static class Program
 			}
 			Console.WriteLine("通过 隐藏窗口合成、交换链缩放与重复重建");
 			GlassChecks.Surfaces(gpu, window, frame);
+			GlassDevice.VerifyStack(window);
 			if (args is ["--capture-test"])
 			{
 				GlassDevice.CheckSyntheticFeed();

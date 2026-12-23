@@ -533,11 +533,16 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 			return null;
 		}
 		var front = _zones[fence];
-		// 调整层级途中前景可能已经换位，背板还没跟上。只有真正位于背板下面的前景才需要再合成。
+		// 调整层级途中前景可能已经换位，背板还没跟上。只有同时位于前景和背板下面的分区才需要再合成。
+		// 悬停展开的分区收起后先放下前景，背板随后才跟上，这期间下面的分区仍要透出，免得闪一下。
 		int lens = _positions[fence];
-		if (front.Backdrop != 0 && (!_positions.TryGetValue(front.Backdrop, out lens) || lens <= _positions[fence]))
+		if (front.Backdrop != 0)
 		{
-			return null;
+			if (!_positions.TryGetValue(front.Backdrop, out int backdrop))
+			{
+				return null;
+			}
+			lens = Math.Max(lens, backdrop);
 		}
 		_slices.Clear();
 		for (int i = _fronts.Count - 1; i >= front.Order; i--)
@@ -603,8 +608,9 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 		{
 			return false;
 		}
-		// 已合成下层图标的分区还要核对叠放方向和每块交集，避免短暂留下已移开的内容。
-		if (previous.Overlay is { Layers: var layers } && !ReferenceEquals(layers, Layers(source, next.Fence, frameTime, layers)))
+		// 已合成下层玻璃或图标的分区还要核对叠放方向和每块交集，避免短暂留下已移开的内容。
+		// 下层画面是否重画过由 GlassStackPlan.Version 另行核对。
+		if ((previous.Layers ?? previous.Overlay?.Layers) is { } layers && !ReferenceEquals(layers, Layers(source, next.Fence, frameTime, layers)))
 		{
 			return false;
 		}
@@ -612,6 +618,8 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 		{
 			Panels = previous.Panels,
 			LiveAreas = Regions(next.Fence),
+			Layers = previous.Layers,
+			Below = previous.Below,
 			PointerX = previous.PointerX, PointerY = previous.PointerY, Hover = previous.Hover, Motion = previous.Motion,
 		});
 	}

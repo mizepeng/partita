@@ -343,17 +343,21 @@ internal sealed unsafe partial class GlassDevice
 
 		var area = plan.Slices[0].Area;
 		var layer = new GlassImage(area.Left, area.Top, 1, 1, [0, 0, 150, 150]);
-		var decorated = a with { Overlay = new(plan, area, layer) };
+		var decorated = a with { Overlay = new(plan, area, layer, [new(0, area, 0, 0)]) };
 		var layeredFrame = decorated with { LiveAreas = view.Regions(1) };
 		Require(Keep(layeredFrame, decorated, 60, 16) && !view.CanKeepPresentation(screen with { }, layeredFrame, decorated, 60, 16),
 				"同源且下层交集不变时保留已合成的分区，换源不保留");
+		// 下层没有图标和文字时只透出玻璃，同样依赖下层的位置和可见范围。
+		var glassOnly = a with { Layers = plan, Below = 7, LiveAreas = view.Regions(1) };
+		Require(Keep(glassOnly, a, 60, 16) && !view.CanKeepPresentation(screen with { }, glassOnly, a, 60, 16),
+				"只透出下层玻璃时同样核对下层交集");
 		var plain = TabPixels(a, 60, 60);
 		var result = TabPixels(decorated, 60, 60);
 		int outside = 4 * (160 * 60 + 36);
 		Require(result[center + 2] > plain[center + 2] + 100 && result[center] < plain[center]
 				&& result.AsSpan(outside, 4).SequenceEqual(plain.AsSpan(outside, 4)), "预乘前景仅在交集内进入真实着色器，保留下方透射色");
 		Stack(61, covered: true);
-		Require(!Keep(layeredFrame, decorated, 60, 32), "下层被部分遮挡时立即撤掉旧的图标折射");
+		Require(!Keep(layeredFrame, decorated, 60, 32) && !Keep(glassOnly, a, 60, 32), "下层被部分遮挡时立即撤掉旧的下层玻璃和图标折射");
 		var cut = view.Layers(screen, 1, 61, plan)!;
 		Require(!ReferenceEquals(cut, plan) && cut.Slices.Length == 2 && cut.Slices.All(x => x.Area.Right <= -245 || x.Area.Left >= -232),
 				"上下分区之间插入窗口时切掉被挡部分并作废旧图");
@@ -362,18 +366,20 @@ internal sealed unsafe partial class GlassDevice
 		Require(view.Layers(screen, 1, 62, plan) == null && view.Layers(screen, 2, 62, null) is { Slices: [{ Window: 1 }] },
 				"交换层级后立即清除旧方向，不产生双向递归");
 
-		GlassLayers? CheckLens(bool behind)
+		GlassLayers? CheckLens(params nint[] order)
 		{
 			view.Begin(screen, [a with { Backdrop = 17 }, lower]);
-			view.OwnWindow(1, true);
-			view.OwnWindow(behind ? 17 : 2, true);
-			view.OwnWindow(behind ? 2 : 17, true);
+			foreach (nint window in order)
+			{
+				view.OwnWindow(window, true);
+			}
 			view.Complete(true);
 			view.Finish(true, 70, 70);
 			return view.Layers(screen, 1, 70, plan);
 		}
-		Require(CheckLens(true) != null && CheckLens(false) == null,
+		Require(CheckLens(1, 17, 2) != null && CheckLens(1, 2, 17) == null && CheckLens(17, 2, 1) == null,
 				"实际前景位于上层玻璃背板之前时不重复折射，位于背板之后才允许合成");
+		Require(ReferenceEquals(CheckLens(17, 1, 2), plan), "收起后分区先放下、背板还没跟上时，仍透出两者下面的分区");
 
 		// 让前景重绘落后渲染一帧，模拟移动消息和 WPF 绘制交错。图标固定在屏幕坐标上，始终位于两分区交集内。
 		GlassOverlay IconImage(GlassLayers layers)
@@ -388,7 +394,7 @@ internal sealed unsafe partial class GlassDevice
 					pixels[pixel + 2] = pixels[pixel + 3] = 255;
 				}
 			}
-			return new(layers, r, new GlassImage(r.Left, r.Top, r.Width, r.Height, pixels));
+			return new(layers, r, new GlassImage(r.Left, r.Top, r.Width, r.Height, pixels), [new(0, r, 0, 0)]);
 		}
 
 		view.Reset();

@@ -18,7 +18,7 @@ internal abstract class NativeBackdrop : IDisposable
 
 	readonly IntPtr _hwnd;
 	readonly IntPtr _previewAnchor;
-	byte _alpha = 255;
+	volatile byte _alpha = 255;
 	// 正在预热（见 WarmUpAsync）
 	bool _warming;
 
@@ -94,6 +94,7 @@ internal abstract class NativeBackdrop : IDisposable
 		{
 			_alpha = alpha;
 			SetLayeredWindowAttributes(_hwnd, 0, alpha, LWA_ALPHA);
+			OnAlphaChanged();
 		}
 		// 调整层级的过程中（比如这一批正把亚克力窗口和分区一起摆好），分区收到 WM_WINDOWPOSCHANGED 就会来这里：只改位置，
 		// 否则它会按那一批的要求再插一次，跑到刚摆好的分区上面
@@ -126,6 +127,15 @@ internal abstract class NativeBackdrop : IDisposable
 	}
 
 	public IntPtr Handle => _hwnd;
+
+	/// <summary>
+	/// 窗口的整体透明度，渲染线程也会读取。
+	/// </summary>
+	public byte Alpha => _alpha;
+
+	protected virtual void OnAlphaChanged()
+	{
+	}
 
 	public virtual void Hide() => SetWindowPos(_hwnd, IntPtr.Zero, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW);
 

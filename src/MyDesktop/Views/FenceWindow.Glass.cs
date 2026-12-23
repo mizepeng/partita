@@ -10,6 +10,7 @@ using System.Windows.Threading;
 using MyDesktop.Core;
 using MyDesktop.Models;
 using MyDesktop.Native;
+using MyDesktop.Services;
 
 namespace MyDesktop.Views;
 
@@ -661,20 +662,18 @@ internal partial class FenceWindow
 
 	GlassOverlay? PaintForeground(GlassLayers layers)
 	{
-		if (_overlay is { } previous && ReferenceEquals(previous.Layers, layers) && Now < previous.Next)
+		// 下层只是移动时前景内容不变，渲染线程会按位移沿用，仍按原来的节奏重画。
+		if (_overlay is { } previous && Now < previous.Next
+				&& (ReferenceEquals(previous.Layers, layers) || previous.Image != null && GlassStackPlan.Moved(previous.Layers, layers)))
 		{
 			return previous.Image;
 		}
 		try
 		{
-			var area = layers.Slices[0].Area;
-			foreach (var slice in layers.Slices)
-			{
-				var r = slice.Area;
-				area = new RECT(Math.Min(area.Left, r.Left), Math.Min(area.Top, r.Top), Math.Max(area.Right, r.Right), Math.Max(area.Bottom, r.Bottom));
-			}
-			// 大块交叠限制到约一兆字节的预乘纹理，不随屏幕分辨率无界增长。
-			double ratio = Math.Min(1, Math.Min(2048.0 / Math.Max(area.Width, area.Height), 512 / Math.Sqrt((double)area.Width * area.Height)));
+			var (area, patches) = GlassStackPlan.Pack(layers.Slices);
+			// 每个下层分区约一兆字节的预乘纹理，最多按三个计，不随分区数量和屏幕分辨率无界增长。
+			int count = Math.Min(3, layers.Slices.Select(s => s.Window).Distinct().Count());
+			double ratio = Math.Min(1, Math.Min(2048.0 / Math.Max(area.Width, area.Height), 512 * Math.Sqrt(count / ((double)area.Width * area.Height))));
 			int width = Math.Max(1, (int)(area.Width * ratio));
 			int height = Math.Max(1, (int)(area.Height * ratio));
 			if (_overlay == null || !ReferenceEquals(_overlay.Layers, layers))
@@ -687,8 +686,9 @@ internal partial class FenceWindow
 			using (var dc = visual.RenderOpen())
 			{
 				dc.PushTransform(new ScaleTransform((double)width / area.Width, (double)height / area.Height));
-				foreach (var slice in layers.Slices)
+				for (int i = 0; i < layers.Slices.Length; i++)
 				{
+					var slice = layers.Slices[i];
 					var other = _manager.Windows.FirstOrDefault(w => w.Handle == slice.Window);
 					if (other == null || other == this || !other.IsVisible || !other.UsesGlass || other.IsLockedAway || other._autoHidden
 							|| other._preparingTab || other._deferTabGlass || other.Opacity <= 0 || _glassTabs?.Contains(other) == true)
@@ -697,8 +697,10 @@ internal partial class FenceWindow
 					}
 					var bounds = other.GetBounds();
 					var visible = other._glassRect.Inflate(-other._glassPadding);
-					var r = slice.Area;
-					if (!visible.Equals(slice.Bounds) || r.Left < visible.Left || r.Right > visible.Right || r.Top < visible.Top || r.Bottom > visible.Bottom)
+					// 名单公布后下层可能又移动了。大小没变时取同一块内容，不必等它停下。
+					var r = slice.Area.Offset(visible.Left - slice.Bounds.Left, visible.Top - slice.Bounds.Top);
+					if (visible.Width != slice.Bounds.Width || visible.Height != slice.Bounds.Height
+							|| r.Left < visible.Left || r.Right > visible.Right || r.Top < visible.Top || r.Bottom > visible.Bottom)
 					{
 						return cache.Image = null;
 					}
@@ -710,7 +712,7 @@ internal partial class FenceWindow
 						Stretch = Stretch.Fill,
 						Opacity = other.Opacity,
 					};
-					dc.DrawRectangle(brush, null, new Rect(r.Left - area.Left, r.Top - area.Top, r.Width, r.Height));
+					dc.DrawRectangle(brush, null, new Rect(slice.Area.Left - patches[i].X - area.Left, slice.Area.Top - patches[i].Y - area.Top, r.Width, r.Height));
 				}
 				dc.Pop();
 			}
@@ -722,7 +724,7 @@ internal partial class FenceWindow
 				return cache.Image;
 			}
 			var image = new GlassImage(area.Left, area.Top, width, height, (byte[])cache.Pixels.Clone());
-			return cache.Image = new GlassOverlay(layers, area, image);
+			return cache.Image = new GlassOverlay(layers, area, image, patches);
 		}
 		catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or System.Runtime.InteropServices.COMException)
 		{
