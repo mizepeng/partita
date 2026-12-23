@@ -157,7 +157,7 @@ internal sealed partial class FenceManager
 
 		// 搜索框夹在两个重叠的分区之间：上层要补画的下层里去掉搜索框盖住的部分。搜索框在最上面时整块都补画
 		var lower = frame with { Fence = other.Handle, Backdrop = other.BackdropHandle };
-		var box = GetWindowRect(search).Inflate(-(int)Math.Ceiling(SearchWindow.ShadowMargin.Left * GetDpiForWindow(search) / 96));
+		var box = GetWindowRect(search).Inflate(-(int)Math.Ceiling(GlassOcclusion.FloatingMargin * GetDpiForWindow(search) / 96.0));
 		long time = 0;
 		GlassSlice[] Below()
 		{

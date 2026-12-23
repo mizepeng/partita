@@ -88,6 +88,9 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 	// 否则一换层级就要重建排除名单、等新画面，被它压着一角的分区还会整块退回静态材质。
 	public nint FloatingWindow { get; set; }
 
+	// 搜索框窗口四周给阴影留的宽度（DIP），SearchWindow 按它排版。
+	public const int FloatingMargin = 16;
+
 	// 搜索框实际显示的范围，和上次检查时它上面有几个自有窗口。夹在两个分区之间时，下层被它盖住的部分不能画进上层。
 	RECT _floating;
 	int _floatingAt;
@@ -228,7 +231,7 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 	{
 		if (GetWindowRect(hwnd, out var bounds))
 		{
-			_floating = bounds.Inflate(-(int)Math.Ceiling(Views.SearchWindow.ShadowMargin.Left * GetDpiForWindow(hwnd) / 96));
+			_floating = bounds.Inflate(-(int)Math.Ceiling(FloatingMargin * GetDpiForWindow(hwnd) / 96.0));
 			_floatingAt = _visible.Count;
 		}
 	}
