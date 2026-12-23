@@ -225,10 +225,10 @@ internal sealed unsafe partial class GlassDevice
 			var big = lower with { Left = 0, Top = 0, Width = 6000, Height = 4000 };
 			stack.Compose(big with { Left = 500, Fence = 1 }, [below.Below() with { Frame = big, Area = big.Bounds }]);
 			Require(stack.Ready && stack.Bytes <= 4L * Stack.Limit * 11 / 10, $"超大交集缩小合成，显存 {stack.Bytes / 1048576.0:F1} MB");
-			nint view = stack.View;
 			stack.Compose(upper, [below.Below()]);
-			Require(stack.Bytes < 1 << 20 && stack.View != view, $"交集变小后收回显存，剩 {stack.Bytes / 1024} KB");
-			view = stack.View;
+			// 释放后驱动可能把同一地址分给新纹理，不能靠地址判断是否重建，只看尺寸。
+			Require(stack.Bytes < 1 << 20, $"交集变小后收回显存，剩 {stack.Bytes / 1024} KB");
+			nint view = stack.View;
 			for (int i = 0; i < 12; i++)
 			{
 				stack.Compose(upper with { Left = upper.Left + i }, [below.Below()]);
