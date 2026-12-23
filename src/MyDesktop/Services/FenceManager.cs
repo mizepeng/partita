@@ -101,6 +101,8 @@ internal sealed partial class FenceManager
 		_dispatcher = Dispatcher.CurrentDispatcher;
 		_clickRaiseTimer.Tick += CheckClickRaise;
 		_hoverYieldTimer.Tick += CheckHoverYield;
+		_peekLeaveTimer.Tick += CheckPeekLeave;
+		LaunchForeground.Busy = () => _windows.Any(w => w.IsOperating) || _takeover?.IsRenaming == true || DesktopDrag.Current != null;
 		_saveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
 		_saveTimer.Tick += (_, _) => SaveNow();
 		_watchdogTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
@@ -574,6 +576,7 @@ internal sealed partial class FenceManager
 		ItemOps.Opening -= OnItemOpening;
 		ReleaseClickRaise();
 		_hoverYieldTimer.Stop();
+		LaunchForeground.Stop();
 		_watchdogTimer.Stop();
 		Updater.Stop();
 		GlassEditor?.Close();
@@ -3520,6 +3523,7 @@ internal sealed partial class FenceManager
 		if (search)
 		{
 			_searchWindow ??= new SearchWindow(OpenFromSearch, this);
+			_peekPointer = NativeMethods.GetCursorPos();
 			_searchWindow.Popup(SearchEntries());
 		}
 		Log.Info($"进入速览：{_windows.Count(w => w.IsVisible)} 个分区{(search ? "" : "，不弹搜索框")}");
@@ -3550,6 +3554,8 @@ internal sealed partial class FenceManager
 		// 拖动中按 Esc 交给拖放取消拖动，不再是退出速览
 		_tray?.SetEscapeHotkey(false);
 		_searchWindow?.Dismiss();
+		_peekRaised = null;
+		_peekLeaveTimer.Stop();
 		_peekBackdrop?.Hide();
 		DesktopHost.LowerLayers();
 		Log.Info("速览中开始拖动，遮罩和图标层让开");
@@ -3566,6 +3572,8 @@ internal sealed partial class FenceManager
 			return;
 		}
 		_peeking = false;
+		_peekRaised = null;
+		_peekLeaveTimer.Stop();
 		RefreshPreviewSelection();
 		foreach (var window in _windows)
 		{

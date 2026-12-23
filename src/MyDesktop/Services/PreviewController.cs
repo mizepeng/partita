@@ -43,8 +43,7 @@ internal sealed record PreviewSource(Window Owner, FenceItem[] Items, FenceItem[
 
 	static void OpenWithShell(string path)
 	{
-		// 打开由资源管理器执行，把前台权限转让出去，被打开的程序才能到前台。
-		AllowSetForegroundWindow(ASFW_ANY);
+		LaunchForeground.Begin(path);
 		try
 		{
 			ExplorerShell.Open(path, Path.GetDirectoryName(path)!);

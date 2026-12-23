@@ -3068,6 +3068,7 @@ internal partial class FenceWindow : Window
 	{
 		base.OnMouseEnter(e);
 		_manager.ClickPointerChanged(this, true);
+		_manager.PeekPointerMoved(this);
 		if (AnimateGlass)
 		{
 			if (Material.HoverSweep > 0 && !_deferTabGlass && Age(_tabAt, 1) > 0.35f)
@@ -3169,6 +3170,7 @@ internal partial class FenceWindow : Window
 	protected override void OnPreviewMouseMove(MouseEventArgs e)
 	{
 		base.OnPreviewMouseMove(e);
+		_manager.PeekPointerMoved(this);
 		if (_backdrop is GlassBackdrop && (Material.Pointer != 0 || Material.Glow != 0))
 		{
 			_pointer = NativeMethods.GetCursorPos();
@@ -3181,6 +3183,7 @@ internal partial class FenceWindow : Window
 	{
 		base.OnMouseLeave(e);
 		_manager.ClickPointerChanged(this, false);
+		_manager.PeekPointerLeft(this);
 		RefreshGlass();
 		SetTitlePeek(false);
 		if (_unlocked)
@@ -3247,7 +3250,12 @@ internal partial class FenceWindow : Window
 
 	public bool ProtectsOutsidePress => _inSizeMove || _dragInside || IsMouseCaptureWithin || DesktopDrag.Current != null || _verifyingLock;
 
-	public bool HoldsClickRaise => ProtectsOutsidePress || _menuOpen || _manager.Preview.IsFrom(this) || _clickRename.IsPending || IsEditing();
+	public bool HoldsClickRaise => IsOperating || _manager.Preview.IsFrom(this);
+
+	/// <summary>
+	/// 正在拖动、重命名、开着菜单等，这时换前台窗口会打断操作。
+	/// </summary>
+	public bool IsOperating => ProtectsOutsidePress || _menuOpen || _clickRename.IsPending || IsEditing();
 
 	public bool HoverRaised => _tempExpanded && !_hoverYielded;
 
@@ -5489,6 +5497,7 @@ internal partial class FenceWindow : Window
 			// 末尾补上分隔符，明确是目录
 			var folder = CurrentFolder;
 			_manager.ReleaseClickRaise(this);
+			LaunchForeground.Begin(folder);
 			ExplorerShell.Open(Path.EndsInDirectorySeparator(folder) ? folder : folder + Path.DirectorySeparatorChar, folder);
 		}
 		catch (Exception ex)

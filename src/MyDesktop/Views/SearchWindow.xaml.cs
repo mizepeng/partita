@@ -128,6 +128,9 @@ internal partial class SearchWindow : Window
 			}
 		});
 		SizeChanged += (_, _) => KeepOnScreen();
+		// 分区盖着搜索框时，鼠标移到露出来的部分或接着打字就让搜索框回到上面
+		MouseEnter += (_, _) => _manager.RaisePeekSearch();
+		PreviewKeyDown += (_, _) => _manager.RaisePeekSearch();
 		Privacy.ApplyShared(this, Privacy.Current);
 		Privacy.Changed += ApplyPrivacy;
 		Closed += (_, _) => Privacy.Changed -= ApplyPrivacy;
@@ -183,6 +186,11 @@ internal partial class SearchWindow : Window
 		SetForegroundWindow(_hwnd);
 		QueryBox.Focus();
 	}
+
+	/// <summary>
+	/// 回到所有置顶窗口之上，不改变焦点。
+	/// </summary>
+	public void BringToTop() => SetWindowPos(_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 
 	/// <summary>
 	/// 窗口高度随结果变化：放得下时停在原来的位置，屏幕矮、结果多时往上挪，底边不伸出工作区。

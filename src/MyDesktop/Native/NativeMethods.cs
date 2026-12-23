@@ -689,6 +689,11 @@ internal static class NativeMethods
 	[DllImport("shell32.dll")]
 	public static extern void ILFree(IntPtr pidl);
 
+	public const uint SIGDN_PARENTRELATIVEPARSING = 0x80018001;
+
+	[DllImport("shell32.dll")]
+	public static extern int SHGetNameFromIDList(IntPtr pidl, uint form, [MarshalAs(UnmanagedType.LPWStr)] out string name);
+
 	[DllImport("shell32.dll", CharSet = CharSet.Unicode)]
 	public static extern int SHCreateItemFromParsingName(string path, IntPtr bindContext, ref Guid riid, out IntPtr item);
 

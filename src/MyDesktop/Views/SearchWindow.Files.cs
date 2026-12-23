@@ -398,6 +398,8 @@ internal partial class SearchWindow
 			}
 			executing = true;
 			_manager.FinishFileSearch();
+			// 定位时打开的是资源管理器，不能把文件本身的程序提上来
+			LaunchForeground.Begin(locate ? [] : new[] { file.Path });
 			if (locate)
 			{
 				ExplorerShell.Locate(file.Path);

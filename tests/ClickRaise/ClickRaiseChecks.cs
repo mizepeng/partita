@@ -25,8 +25,13 @@ internal sealed partial class FenceManager
 	static extern bool CloseDesktop(IntPtr desktop);
 
 	[STAThread]
-	static int Main()
+	static int Main(string[] args)
 	{
+		if (args.Contains("--launched"))
+		{
+			RunLaunchedApp();
+			return 0;
+		}
 		string id = $"ClickRaise-{Guid.NewGuid():N}";
 		var desktop = CreateDesktop(id, 0, 0, 0, 0x01ff, 0);
 		string report = Path.Combine(AppContext.BaseDirectory, "result.log");
@@ -40,7 +45,7 @@ internal sealed partial class FenceManager
 					throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
 				}
 				RunPrivateChecks(id);
-				File.WriteAllText(report, $"PASS {id} 128 handoffs, 128 leave cycles, reentrant release, renewal and replacement, disable and close; hover yield on open, app switch, menu, setting off");
+				File.WriteAllText(report, $"PASS {id} 128 handoffs, 128 leave cycles, reentrant release, renewal and replacement, disable and close; hover yield on open, app switch, menu, setting off; 32 peek handoffs; launched window lookup");
 				result = 0;
 			}
 			catch (Exception ex)
@@ -64,6 +69,13 @@ internal sealed partial class FenceManager
 		var settings = new AppSettings { HardwareAcceleration = false, DoubleClickToHide = false, DrawToCreate = false };
 		typeof(AppSettings).GetProperty("GlassAutoCapture")?.SetValue(settings, false);
 		new FenceManager(settings).CheckClickRaiseLifecycle();
+		CheckLaunch(id, (ok, message) =>
+		{
+			if (!ok)
+			{
+				throw new InvalidOperationException(message);
+			}
+		});
 	}
 
 	void CheckClickRaiseLifecycle()
@@ -161,6 +173,8 @@ internal sealed partial class FenceManager
 			CheckIdle();
 		}
 		CheckHoverYieldLifecycle(CreateZone(900), raised, Check);
+		CheckIdle();
+		CheckPeekLayers(a, b, Check);
 		CheckIdle();
 		RaiseOnClick(a);
 		Settings.RaiseFenceOnClick = false;

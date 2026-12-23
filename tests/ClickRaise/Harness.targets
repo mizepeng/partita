@@ -3,5 +3,6 @@
 	<Target Name="PackDesktopMenu" />
 	<ItemGroup>
 		<Compile Include="$(MSBuildThisFileDirectory)ClickRaiseChecks.cs" />
+		<Compile Include="$(MSBuildThisFileDirectory)LaunchChecks.cs" />
 	</ItemGroup>
 </Project>

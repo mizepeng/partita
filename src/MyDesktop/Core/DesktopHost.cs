@@ -294,6 +294,45 @@ internal static class DesktopHost
 		SetZOrder(_layers.Windows.Concat(Backdrops).Concat(BottomToTop(fences)), TopOfZones);
 		_lifted = true;
 		_layersLowered = false;
+		_raisedBackdrop = IntPtr.Zero;
+	}
+
+	// 临时置顶期间跟着分区提到其他分区上面的亚克力窗口
+	static IntPtr _raisedBackdrop;
+
+	/// <summary>
+	/// 临时置顶期间把一个分区连同背景提到所有窗口之上，不激活它：速览中鼠标移进分区时盖住搜索框。
+	/// </summary>
+	/// <param name="backdrop">该分区的背景窗口，没有时为 0。</param>
+	/// <param name="fences">全部分区，用来把上一个分区的亚克力放回它们下面。</param>
+	public static void RaiseLifted(IntPtr fence, IntPtr backdrop, IEnumerable<IntPtr> fences)
+	{
+		if (!_lifted || _lifting || !IsWindow(fence))
+		{
+			return;
+		}
+		SettleLifted(fences);
+		SetZOrder([backdrop, fence], TopOfZones);
+		// 玻璃始终夹在自己的分区和下层之间，不用放回
+		_raisedBackdrop = GlassFronts.ContainsKey(backdrop) ? IntPtr.Zero : backdrop;
+	}
+
+	/// <summary>
+	/// 把跟着提上来的亚克力放回所有分区下面，免得它的阴影一直落在旁边的分区上。
+	/// </summary>
+	public static void SettleLifted(IEnumerable<IntPtr> fences)
+	{
+		var backdrop = _raisedBackdrop;
+		_raisedBackdrop = IntPtr.Zero;
+		if (!_lifted || _lifting || backdrop == IntPtr.Zero || !IsWindow(backdrop))
+		{
+			return;
+		}
+		var lowest = TopToBottom(fences).LastOrDefault();
+		if (lowest != IntPtr.Zero)
+		{
+			SetZOrder([backdrop], lowest);
+		}
 	}
 
 	/// <summary>
@@ -885,7 +924,7 @@ internal static class DesktopHost
 		_ => labels.GetValueOrDefault(hwnd) ?? (hwnd == desktop ? "桌面" : _layers.Windows.Contains(hwnd) ? "图标层" : $"{GetClassName(hwnd)}(0x{hwnd.ToInt64():X})"),
 	};
 
-	static bool IsCloaked(IntPtr hwnd) => DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0;
+	public static bool IsCloaked(IntPtr hwnd) => DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0;
 
 	/// <summary>
 	/// 在本程序窗口（分区、图标层、亚克力窗口）的 WM_WINDOWPOSCHANGING 里最先调用：SetZOrder 要求的插入位置写进去。
