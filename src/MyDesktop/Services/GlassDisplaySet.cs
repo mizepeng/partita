@@ -61,7 +61,7 @@ internal sealed class GlassDisplaySet(Func<GlassSource, IGlassDisplayFeed> creat
 	}
 
 	// 单屏失败只影响自己的区域。暂时不可用时降频重试，系统缺少接口时等重新选择或重新进入。
-	bool Advance(Channel c, IEnumerable<GlassFrame> frames, long now, bool changed, nint[] content, Func<bool> layoutChanged, int interval)
+	bool Advance(Channel c, IEnumerable<GlassFrame> frames, long now, bool changed, nint[] content, nint floating, Func<bool> layoutChanged, int interval)
 	{
 		if (now < c.Due && (!changed || c.Failure != null))
 		{
@@ -72,6 +72,7 @@ internal sealed class GlassDisplaySet(Func<GlassSource, IGlassDisplayFeed> creat
 		try
 		{
 			c.Feed.ContentWindows = content;
+			c.Feed.FloatingWindow = floating;
 			c.Feed.FrameInterval = interval;
 			if (c.Feed.Tick(c.Source, frames, layoutChanged, changed) is not bool fresh)
 			{
@@ -100,7 +101,7 @@ internal sealed class GlassDisplaySet(Func<GlassSource, IGlassDisplayFeed> creat
 	}
 
 	public bool Tick(GlassSource[] sources, IEnumerable<GlassFrame> frames, bool pause, Func<bool> layoutChanged, (int Layout, int Bounds) version,
-			nint[] content, int interval)
+			nint[] content, int interval, nint floating = 0)
 	{
 		if (layoutChanged())
 		{
@@ -144,7 +145,7 @@ internal sealed class GlassDisplaySet(Func<GlassSource, IGlassDisplayFeed> creat
 				Wake(220);
 				continue;
 			}
-			if (!Advance(c, frames, now, _version != version, content, layoutChanged, interval) || layoutChanged())
+			if (!Advance(c, frames, now, _version != version, content, floating, layoutChanged, interval) || layoutChanged())
 			{
 				return false;
 			}

@@ -108,6 +108,7 @@ internal sealed partial class FenceManager
 		RaisePeekSearch();
 		check(Order(search, zone.Handle, zone.BackdropHandle, other.Handle).SequenceEqual([search, zone.Handle, zone.BackdropHandle, other.Handle]), "glass stays behind its zone");
 		DesktopHost.SetGlassFront(zone.BackdropHandle, IntPtr.Zero, false);
+		CheckPeekCapture(zone, search, check);
 
 		// 打字时搜索框回来，鼠标不动就不再被盖住
 		Away();
@@ -125,6 +126,37 @@ internal sealed partial class FenceManager
 		check(!Topmost(zone.Handle) && !Topmost(other.Handle) && !Topmost(zone.BackdropHandle) && !Topmost(other.BackdropHandle), "end lowers everything");
 		_searchWindow.Close();
 		_searchWindow = null;
+	}
+
+	/// <summary>
+	/// 液态玻璃的取景要留着搜索框：分区盖住它时透出它，它盖住分区时也不让分区退回静态材质。只核对窗口遍历，不建立取景。
+	/// </summary>
+	void CheckPeekCapture(FenceWindow zone, IntPtr search, Action<bool, string> check)
+	{
+		var bounds = zone.GetBounds();
+		SetWindowPos(search, 0, bounds.Left + 40, bounds.Top + 40, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+		var monitor = MonitorFromRect(ref bounds, MONITOR_DEFAULTTONEAREST);
+		var display = GlassLive.Choices().Single(s => s.Handle == monitor);
+		var frame = new GlassFrame(bounds.Left, bounds.Top, bounds.Width, bounds.Height, 0, 1, 0, 0, 0, 0, 0, 0, 0, []) { Fence = zone.Handle, Backdrop = zone.BackdropHandle };
+		var view = new GlassOcclusion();
+		void Scan(string stage, bool kept)
+		{
+			view.Scan(display, [frame]);
+			check(view.Own.Contains(zone.Handle) && view.Own.Contains(zone.BackdropHandle) && view.Own.Contains(search) != kept, $"{stage}: exclusions");
+			check(view.CanCapture(false) && view.Copies(false) is [var area] && area.Equals(bounds), $"{stage}: whole zone stays live");
+		}
+
+		check(GetWindowRect(search).IntersectsWith(bounds), "search must overlap the zone");
+		Scan("unregistered", false);
+		view.FloatingWindow = search;
+		Scan("search above", true);
+		Away();
+		PeekPointerMoved(zone);
+		check(DesktopHost.TopToBottom([search, zone.Handle])[0] == zone.Handle, "zone above search");
+		Scan("zone above", true);
+		RaisePeekSearch();
+
+		void Away() => _peekPointer = new POINT(NativeMethods.GetCursorPos().X - 50, NativeMethods.GetCursorPos().Y);
 	}
 
 	static void CheckLaunch(string desktop, Action<bool, string> check)

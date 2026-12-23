@@ -84,6 +84,10 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 
 	public nint[] ContentWindows { get; set; } = [];
 
+	// 速览的搜索框会在分区上面和下面来回换，始终留在画面里：分区盖住它时要透出它，它盖住分区时也不算遮挡，
+	// 否则一换层级就要重建排除名单、等新画面，被它压着一角的分区还会整块退回静态材质。
+	public nint FloatingWindow { get; set; }
+
 	// 显示器取景时，设置页和普通分区的前景与其他应用遵循相同层级。壁纸窗口模式始终只取壁纸。
 	internal bool IsContent(GlassSource source, nint hwnd) =>
 			source.Monitor && !_zones.ContainsKey(hwnd) && !_tabs.Contains(hwnd) && ContentWindows.Contains(hwnd);
@@ -363,6 +367,10 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 					continue;
 				}
 				bool known = GetWindowThreadProcessId(hwnd, out uint pid) != 0;
+				if (known && pid == Environment.ProcessId && hwnd == FloatingWindow && source.Monitor && _previewLayers.Count == 0)
+				{
+					continue;
+				}
 				if (known && pid == Environment.ProcessId && (_previewLayers.Count == 0 ? !IsContent(source, hwnd) : _previewLayers.Contains(hwnd)))
 				{
 					bool anchor = _zones.ContainsKey(hwnd);

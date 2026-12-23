@@ -19,6 +19,7 @@ internal sealed class GlassRenderer
 	int _layoutVersion;
 	int _boundsVersion;
 	nint[] _contentWindows = [];
+	nint _floatingWindow;
 
 	AutoResetEvent? _signal;
 	readonly Dispatcher _dispatcher = Dispatcher.CurrentDispatcher;
@@ -168,6 +169,23 @@ internal sealed class GlassRenderer
 				return;
 			}
 			_contentWindows = include ? [.. _contentWindows, handle] : _contentWindows.Where(w => w != handle).ToArray();
+			Interlocked.Increment(ref _layoutVersion);
+			_signal?.Set();
+		}
+	}
+
+	/// <summary>
+	/// 登记速览的搜索框，见 <see cref="GlassOcclusion.FloatingWindow"/>。关闭时传 0。
+	/// </summary>
+	public void SetFloatingWindow(nint handle)
+	{
+		lock (_gate)
+		{
+			if (_floatingWindow == handle)
+			{
+				return;
+			}
+			_floatingWindow = handle;
 			Interlocked.Increment(ref _layoutVersion);
 			_signal?.Set();
 		}
@@ -402,6 +420,7 @@ internal sealed class GlassRenderer
 				// 等待刷新期间分区可能已移动。临绘制时再取最新的坐标和授权状态，避免落后一帧。
 				GlassSource[] sources;
 				nint[] content;
+				nint floating;
 				int boundsVersion;
 				snapshot.Clear();
 				lock (_gate)
@@ -414,6 +433,7 @@ internal sealed class GlassRenderer
 					snapshotVersion = _layoutVersion;
 					boundsVersion = _boundsVersion;
 					content = _contentWindows;
+					floating = _floatingWindow;
 					foreach (var entry in _frames)
 					{
 						snapshot.Add(entry.Key, entry.Value);
@@ -428,7 +448,7 @@ internal sealed class GlassRenderer
 					}
 				}
 				deferCapture = FlyingIcon.DeferCapture;
-				if (!feed.Tick(sources, snapshot.Values, pause || deferCapture, layoutChanged, (snapshotVersion, boundsVersion), content, (int)interval))
+				if (!feed.Tick(sources, snapshot.Values, pause || deferCapture, layoutChanged, (snapshotVersion, boundsVersion), content, (int)interval, floating))
 				{
 					delay = 0;
 					continue;

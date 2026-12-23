@@ -114,6 +114,7 @@ internal partial class SearchWindow : Window
 		TextCompositionManager.AddPreviewTextInputHandler(QueryBox, FinishComposition);
 		Closed += (_, _) =>
 		{
+			_manager.Glass.SetFloatingWindow(0);
 			StopSession();
 			_everything.Dispose();
 		};
@@ -158,6 +159,8 @@ internal partial class SearchWindow : Window
 		// 不出现在任务栏和 Alt+Tab 里
 		long exStyle = GetWindowLongPtr(_hwnd, GWL_EXSTYLE).ToInt64();
 		SetWindowLongPtr(_hwnd, GWL_EXSTYLE, new IntPtr((exStyle | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW));
+		// 分区盖在搜索框上时，液态玻璃要透出搜索框，而不是它后面的程序
+		_manager.Glass.SetFloatingWindow(_hwnd);
 	}
 
 	/// <summary>
