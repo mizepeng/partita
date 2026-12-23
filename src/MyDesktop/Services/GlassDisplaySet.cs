@@ -241,7 +241,7 @@ internal sealed class GlassDisplaySet(Func<GlassSource, IGlassDisplayFeed> creat
 
 	public bool CanKeepPresentation(in GlassFrame previous, in GlassFrame frame)
 	{
-		if (previous.Panels is not { Length: > 0 } panels || panels.Length > 1 && previous.Overlay != null)
+		if (previous.Panels is not { Length: > 0 } panels || panels.Length > 1 && (previous.Layers != null || previous.Overlay != null))
 		{
 			return false;
 		}

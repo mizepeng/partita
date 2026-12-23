@@ -18,8 +18,10 @@
 		<Compile Include="../../src/MyDesktop/Native/GlassCapture.cs" Link="GlassCapture.cs" />
 		<Compile Include="../../src/MyDesktop/Native/GlassFlights.cs" Link="GlassFlights.cs" />
 		<Compile Include="../../src/MyDesktop/Native/GlassDevice.cs" Link="GlassDevice.cs" />
+		<Compile Include="../../src/MyDesktop/Native/GlassStack.cs" Link="GlassStack.cs" />
 		<EmbeddedResource Include="../../src/MyDesktop/Assets/Shaders/LiquidGlass.vs" LogicalName="LiquidGlass.vs" />
 		<EmbeddedResource Include="../../src/MyDesktop/Assets/Shaders/LiquidGlass.ps" LogicalName="LiquidGlass.ps" />
 		<EmbeddedResource Include="../../src/MyDesktop/Assets/Shaders/Frosted.ps" LogicalName="Frosted.ps" />
+		<EmbeddedResource Include="../../src/MyDesktop/Assets/Shaders/GlassLayer.ps" LogicalName="GlassLayer.ps" />
 	</ItemGroup>
 </Project>

@@ -994,6 +994,9 @@ internal struct RECT
 	public readonly RECT Inflate(int size) => new(Left - size, Top - size, Right + size, Bottom + size);
 
 	public readonly RECT Offset(int dx, int dy) => new(Left + dx, Top + dy, Right + dx, Bottom + dy);
+
+	// 不相交时宽或高不大于 0。
+	public readonly RECT Intersect(RECT other) => new(Math.Max(Left, other.Left), Math.Max(Top, other.Top), Math.Min(Right, other.Right), Math.Min(Bottom, other.Bottom));
 }
 
 [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]

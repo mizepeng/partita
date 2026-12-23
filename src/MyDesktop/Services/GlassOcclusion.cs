@@ -563,8 +563,9 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 		{
 			return false;
 		}
-		// 已合成下层图标的分区还要核对叠放方向和每块交集，避免短暂留下已移开的内容。
-		if (previous.Overlay is { Layers: var layers } && !ReferenceEquals(layers, Layers(source, next.Fence, frameTime, layers)))
+		// 已合成下层玻璃或图标的分区还要核对叠放方向和每块交集，避免短暂留下已移开的内容。
+		// 下层画面是否重画过由 GlassStackPlan.Version 另行核对。
+		if ((previous.Layers ?? previous.Overlay?.Layers) is { } layers && !ReferenceEquals(layers, Layers(source, next.Fence, frameTime, layers)))
 		{
 			return false;
 		}
@@ -572,6 +573,8 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 		{
 			Panels = previous.Panels,
 			LiveAreas = Regions(next.Fence),
+			Layers = previous.Layers,
+			Below = previous.Below,
 			PointerX = previous.PointerX, PointerY = previous.PointerY, Hover = previous.Hover, Motion = previous.Motion,
 		});
 	}

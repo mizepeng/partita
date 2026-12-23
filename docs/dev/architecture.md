@@ -24,6 +24,7 @@
 - 背景效果有半透明、毛玻璃、系统亚克力、液态玻璃。通过 `AppSettings.DefaultEffect` 和 `FenceSettings.Effect` 读写有效值，兼容旧版的 `DefaultBlur`、`Blur` 及玻璃标志。
 	- 系统亚克力画在分区下面的独立原生窗口，由 DWM 实时模糊。卷起展开时逐帧跟着改大小，淡入淡出时跟着调整透明度，显示桌面时的临时置顶也一起置顶。
 	- 液态玻璃的遮挡判断见[液态玻璃方案](requirements/20261214-liquid-glass/README.md)。实时来源现已统一为[显示器取景](requirements/20261214-builtin-file-preview/README.md)。分区与文件预览共用来源、授权和着色器，各自持有取景会话。
+	- 液态玻璃分区重叠时，`GlassStackPlan` 从下到上安排绘制，上层直接读取下层交换链里最近呈现的画面，与下层图标和文字一起合成进取样范围（`Native/GlassStack.cs`）。没有重叠时不合成。见[重叠方案](requirements/20261223-glass-stack/README.md)。
 - 字号跟随系统文本大小（`AppSettings.FollowTextScale`，默认开，设置「外观」页）：「设置 → 辅助功能 → 文本大小」存在 `HKCU\Software\Microsoft\Accessibility` 的 `TextScaleFactor`（100～225，没设过时没有这个值），和显示缩放是两回事，WPF 不会自动跟随。启动时读一次（`TextFont.Scale`），`TextFont.Apply` 把设置里的字号乘上它；用 `RegistryWatcher` 监视这个键，改了立即重新套用字号（`FenceManager.WatchTextScale`）。分区标题仍最大 16，标题栏高度固定。
 - 图标和文字跟着变淡（`AppSettings.ContentFollowsOpacity`，默认关，设置「外观」页「背景不透明度」下）：开着时分区的内容区和标题栏文字的 `Opacity` 取分区背景的不透明度（分区单独设置的也算），最低 10%（`FenceWindow.ApplyAppearance`）；关着时不透明度只管背景。
 - 五线谱装饰（`Views/StaffDecoration`，设置「外观」页三个开关，默认都关，取值见 docs/dev/brand.md）：开关和线的颜色（`FenceForeground`）是往下继承的附加属性，`FenceWindow.ApplyAppearance` 设在窗口上。单分区标题后面的谱线是 `StaffLines`（跟着 `SingleTitleHost` 显示、隐藏，改名、筛选时一起藏起来）；按钮淡出后，`FenceWindow.UpdateTitleWidth` 让单分区横排标题和谱线一起跨到按钮列。标签、面包屑和竖排标题保持原位，谱线靠 `StaffDecoration.TitleOverhang` 伸过按钮列。按钮出现时标题和谱线一起让回位置。标签页的谱线和标签之间的小节线由 `TabStripPanel` 画。图标后面的谱线由图标视图的 `StaffWrapPanel` 和自由摆放的 `FreeGridPanel` 在 `OnRender` 里画，排列后行的位置变了才要求重画。都是静态的线，不加动画；面板没有背景时跳过自己的命中测试，谱线不接收鼠标。

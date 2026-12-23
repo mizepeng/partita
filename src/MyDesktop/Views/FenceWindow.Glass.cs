@@ -10,6 +10,7 @@ using System.Windows.Threading;
 using MyDesktop.Core;
 using MyDesktop.Models;
 using MyDesktop.Native;
+using MyDesktop.Services;
 
 namespace MyDesktop.Views;
 
@@ -661,7 +662,9 @@ internal partial class FenceWindow
 
 	GlassOverlay? PaintForeground(GlassLayers layers)
 	{
-		if (_overlay is { } previous && ReferenceEquals(previous.Layers, layers) && Now < previous.Next)
+		// 下层只是移动时前景内容不变，渲染线程会按位移沿用，仍按原来的节奏重画。
+		if (_overlay is { } previous && Now < previous.Next
+				&& (ReferenceEquals(previous.Layers, layers) || previous.Image != null && GlassStackPlan.Moved(previous.Layers, layers)))
 		{
 			return previous.Image;
 		}
@@ -687,8 +690,9 @@ internal partial class FenceWindow
 			using (var dc = visual.RenderOpen())
 			{
 				dc.PushTransform(new ScaleTransform((double)width / area.Width, (double)height / area.Height));
-				foreach (var slice in layers.Slices)
+				for (int i = 0; i < layers.Slices.Length; i++)
 				{
+					var slice = layers.Slices[i];
 					var other = _manager.Windows.FirstOrDefault(w => w.Handle == slice.Window);
 					if (other == null || other == this || !other.IsVisible || !other.UsesGlass || other.IsLockedAway || other._autoHidden
 							|| other._preparingTab || other._deferTabGlass || other.Opacity <= 0 || _glassTabs?.Contains(other) == true)
@@ -697,8 +701,10 @@ internal partial class FenceWindow
 					}
 					var bounds = other.GetBounds();
 					var visible = other._glassRect.Inflate(-other._glassPadding);
-					var r = slice.Area;
-					if (!visible.Equals(slice.Bounds) || r.Left < visible.Left || r.Right > visible.Right || r.Top < visible.Top || r.Bottom > visible.Bottom)
+					// 名单公布后下层可能又移动了。大小没变时取同一块内容，不必等它停下。
+					var r = slice.Area.Offset(visible.Left - slice.Bounds.Left, visible.Top - slice.Bounds.Top);
+					if (visible.Width != slice.Bounds.Width || visible.Height != slice.Bounds.Height
+							|| r.Left < visible.Left || r.Right > visible.Right || r.Top < visible.Top || r.Bottom > visible.Bottom)
 					{
 						return cache.Image = null;
 					}
@@ -710,7 +716,16 @@ internal partial class FenceWindow
 						Stretch = Stretch.Fill,
 						Opacity = other.Opacity,
 					};
-					dc.DrawRectangle(brush, null, new Rect(r.Left - area.Left, r.Top - area.Top, r.Width, r.Height));
+					var target = new Rect(slice.Area.Left - area.Left, slice.Area.Top - area.Top, r.Width, r.Height);
+					var covered = CoveredBy(layers.Slices, i, area);
+					if (covered == null)
+					{
+						dc.DrawRectangle(brush, null, target);
+					}
+					else
+					{
+						dc.DrawGeometry(brush, null, Geometry.Combine(new RectangleGeometry(target), covered, GeometryCombineMode.Exclude, null));
+					}
 				}
 				dc.Pop();
 			}
@@ -733,6 +748,29 @@ internal partial class FenceWindow
 			}
 			return null;
 		}
+	}
+
+	// 三层以上叠放时，夹在中间的玻璃已在自己的画面里折射过更下层的图标和文字。这里按它的轮廓挖空，否则同一段文字会再直接画一遍。
+	Geometry? CoveredBy(GlassSlice[] slices, int index, RECT origin)
+	{
+		Geometry? result = null;
+		var lower = slices[index];
+		for (int i = index + 1; i < slices.Length; i++)
+		{
+			var upper = slices[i];
+			if (upper.Window == lower.Window || !upper.Area.IntersectsWith(lower.Area)
+					|| _manager.Windows.FirstOrDefault(w => w.Handle == upper.Window) is not { } window)
+			{
+				continue;
+			}
+			var b = upper.Bounds.Offset(-origin.Left, -origin.Top);
+			var r = upper.Area.Offset(-origin.Left, -origin.Top);
+			double radius = Math.Min(window.Radius * window.ScaleFactor, Math.Min(b.Width, b.Height) / 2.0);
+			var shape = Geometry.Combine(new RectangleGeometry(new Rect(b.Left, b.Top, b.Width, b.Height), radius, radius),
+					new RectangleGeometry(new Rect(r.Left, r.Top, r.Width, r.Height)), GeometryCombineMode.Intersect, null);
+			result = result == null ? shape : Geometry.Combine(result, shape, GeometryCombineMode.Union, null);
+		}
+		return result;
 	}
 
 	// 液桥只在同屏、相距较近的合法目标间出现，窗口只占两端附近，不干预拖放命中。

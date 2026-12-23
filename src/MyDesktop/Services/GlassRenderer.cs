@@ -238,6 +238,25 @@ internal sealed class GlassRenderer
 		}
 	}
 
+	// 有分区压在其他玻璃上面。渲染线程写入，下层淡入淡出时据此决定要不要唤醒渲染。
+	volatile bool _stacked;
+
+	// 背板窗口的整体透明度由系统合成，下层自己不必重画。只有上层正透出它时才需要跟着重画上层。
+	public void OpacityChanged()
+	{
+		if (_stacked)
+		{
+			lock (_gate)
+			{
+				_signal?.Set();
+			}
+		}
+	}
+
+	// 隔离测试注入合成画面用，正式运行始终使用屏幕取景。
+	internal Func<GlassDevice, GlassDisplaySet>? CreateFeed { get; init; }
+	internal Action<GlassBackdrop, GlassDevice.Surface, GlassFrame>? Presented { get; init; }
+
 	internal PreviewDevicePool? PreviewDevices { get; init; }
 	bool _endPreviewSession;
 
@@ -337,6 +356,7 @@ internal sealed class GlassRenderer
 		var surfaces = new Dictionary<GlassBackdrop, (GlassDevice.Surface Surface, GlassFrame Frame)>();
 		var snapshot = new Dictionary<GlassBackdrop, GlassFrame>();
 		var used = new HashSet<GlassImage>(ReferenceEqualityComparer.Instance);
+		var stack = new GlassStackPlan();
 		bool failed = false;
 		GlassDisplaySet? feed = null;
 		int delay = Timeout.Infinite;
@@ -366,7 +386,7 @@ internal sealed class GlassRenderer
 					fullscreen = _frames.Values.All(v => v.Motion.State.Z != 0);
 				}
 				gpu ??= new GlassDevice();
-				feed ??= new GlassDisplaySet(gpu, Startup);
+				feed ??= CreateFeed?.Invoke(gpu) ?? new GlassDisplaySet(gpu, Startup);
 				if (Environment.TickCount64 >= powerCheck)
 				{
 					saving = GetSystemPowerStatus(out var power) && power.Saver != 0;
@@ -425,6 +445,7 @@ internal sealed class GlassRenderer
 					{
 						previous.Surface.Dispose();
 						surfaces.Remove(window);
+						stack.Forget(window);
 					}
 				}
 				deferCapture = FlyingIcon.DeferCapture;
@@ -455,8 +476,12 @@ internal sealed class GlassRenderer
 				invalidate = false;
 				used.Clear();
 				long renderTime = Stopwatch.GetTimestamp();
-				foreach (var (window, requested) in snapshot)
+				// 重叠的分区先画下层。上层要用下层本轮的画面。
+				var order = stack.Arrange(snapshot, feed, surfaces);
+				_stacked = stack.Stacked;
+				foreach (var window in order)
 				{
+					var requested = snapshot[window];
 					if (!ReferenceEquals(Sources, sources) || layoutChanged())
 					{
 						delay = 0;
@@ -476,7 +501,9 @@ internal sealed class GlassRenderer
 						var frame = requested.Resolve(renderTime, out bool running);
 						bool suspend = pause || !allowed && frame.Motion.State.Z != 0 && frame.Quality?.Fullscreen == 2;
 						used.UnionWith(frame.Screens);
-						if (!redraw && !allowed && !suspend && shown.Surface != null && feed.CanKeepPresentation(shown.Frame, frame))
+						// 下层若没能保留，上层里透出的旧下层也不能留下。
+						if (!redraw && !allowed && !suspend && shown.Surface != null && feed.CanKeepPresentation(shown.Frame, frame)
+								&& stack.Version(shown.Frame.Layers, surfaces) == shown.Frame.Below)
 						{
 							if (shown.Frame.Overlay != null)
 							{
@@ -484,9 +511,9 @@ internal sealed class GlassRenderer
 							}
 							continue;
 						}
-						var layers = allowed ? feed.Layers(requested.Fence, window.Layers) : null;
+						var layers = allowed ? stack.Layers(window) : null;
 						window.Layers = layers;
-						var overlay = layers != null && ReferenceEquals(requested.Overlay?.Layers, layers) ? requested.Overlay : null;
+						var overlay = stack.Foreground(window, requested.Overlay, layers, shown.Frame.Overlay);
 						if (overlay != null)
 						{
 							used.Add(overlay.Image);
@@ -495,6 +522,8 @@ internal sealed class GlassRenderer
 						{
 							SuppressLive = !allowed,
 							Overlay = overlay,
+							Layers = layers,
+							Below = stack.Version(layers, surfaces),
 							Panels = panels,
 							LiveAreas = panels is [var single] ? single.Areas : null,
 						};
@@ -514,17 +543,25 @@ internal sealed class GlassRenderer
 						{
 							if (update || previous.Frame != frame)
 							{
-								previous.Surface.Present(frame);
+								if (!update && GlassStackPlan.Wait(previous.Surface.PresentedAt, previous.Frame, frame) is > 0 and var wait)
+								{
+									delay = delay < 0 ? wait : Math.Min(delay, wait);
+									continue;
+								}
+								previous.Surface.Present(frame, stack.Lowers(layers, surfaces));
 								window.RecordPresentation(frame);
 								Interlocked.Increment(ref _presents);
 								surfaces[window] = (previous.Surface, frame);
+								Presented?.Invoke(window, previous.Surface, frame);
 							}
 						}
 						else
 						{
-							surfaces.Add(window, (new GlassDevice.Surface(gpu, window.Handle, frame), frame));
+							var surface = new GlassDevice.Surface(gpu, window.Handle, frame, stack.Lowers(layers, surfaces));
+							surfaces.Add(window, (surface, frame));
 							window.RecordPresentation(frame);
 							Interlocked.Increment(ref _presents);
+							Presented?.Invoke(window, surface, frame);
 						}
 						if (fresh && allowed && !suspend)
 						{

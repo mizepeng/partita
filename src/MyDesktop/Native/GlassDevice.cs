@@ -14,7 +14,14 @@ internal sealed record GlassImage(int Left, int Top, int Width, int Height, byte
 internal readonly record struct GlassPanel(GlassImage Image, RECT[] Areas);
 internal readonly record struct GlassSlice(nint Window, RECT Area, RECT Bounds);
 internal sealed record GlassLayers(GlassSource Source, nint Fence, GlassSlice[] Slices);
-internal sealed record GlassOverlay(GlassLayers Layers, RECT Area, GlassImage Image);
+internal sealed record GlassOverlay(GlassLayers Layers, RECT Area, GlassImage Image)
+{
+	// 下层移动或改变大小时沿用的前景。Target 是当前名单，Patches 逐块给出要画的屏幕范围。为空时按 Area 整张绘制。
+	public GlassLayers? Target { get; init; }
+	public GlassPatch[]? Patches { get; init; }
+}
+// X、Y 是这一块相对绘制前景时的位移。
+internal readonly record struct GlassPatch(RECT Area, int X, int Y);
 
 internal readonly record struct GlassFrame(int Left, int Top, int Width, int Height, float Radius, float Scale, float Strength, float Softness,
 		float Dispersion, float Shine, float PointerX, float PointerY, float Hover, GlassImage[] Screens)
@@ -37,6 +44,9 @@ internal readonly record struct GlassFrame(int Left, int Top, int Width, int Hei
 	public bool Moving { get; init; }
 	public RECT Bounds => new RECT(Left, Top, Left + Width, Top + Height).Inflate(-(int)Margin);
 	public GlassOverlay? Overlay { get; init; }
+	// 压在其他玻璃上面时的下层名单，以及合成所用的各层画面版本。下层重画或淡入淡出时版本变化，本区随之重画。
+	public GlassLayers? Layers { get; init; }
+	public long Below { get; init; }
 	public float Ratio => FrostScale > 0 ? FrostScale : (Quality?.Percent ?? 100) * 0.01f;
 	public GlassTransition Transition { get; init; }
 
@@ -497,8 +507,9 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 		((delegate* unmanaged[Stdcall]<nint, int, nint*, nint, void>)Slot(_context, 33))(_context, 1, &target, 0);
 	}
 
-	void Draw(nint target, GlassFrame frame)
+	void Draw(nint target, GlassFrame frame, Stack? stack = null)
 	{
+		_stack = stack is { Ready: true } ? stack : null;
 		SetTarget(target);
 		try
 		{
@@ -588,6 +599,7 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 			{
 				UseLive(null, 0, false);
 			}
+			_stack = null;
 			Bind(8, 0);
 			Bind(8, 0, 1);
 			SetTarget(0);
@@ -678,12 +690,13 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 		waveCount += f.Landings.Sample(f.ClickTime, m, q.Motion, waves[waveCount..]);
 		int lampCount = f.Flights.Sample(frame, f.ClickTime, m, q.Motion, lamps);
 		Vector4 layer = default;
-		if (frame.Overlay is { } overlay && _monitorSource && ReferenceEquals(image, _live) && image != null && clip.Width > 0)
+		if ((_stack != null || frame.Overlay is { Patches: null }) && _monitorSource && ReferenceEquals(image, _live) && image != null && clip.Width > 0)
 		{
-			var r = overlay.Area;
-			layer = new Vector4((float)image.Width / r.Width, (float)image.Height / r.Height,
-					(float)(image.Left - r.Left) / r.Width, (float)(image.Top - r.Top) / r.Height);
-			Bind(8, Texture(overlay.Image), 1);
+			// 下层玻璃和前景已按顺序合成时整张取用。下层画面不可用时仍单独叠加前景。
+			var r = frame.Overlay?.Area ?? default;
+			var area = _stack?.Area ?? new Vector4(r.Left, r.Top, r.Width, r.Height);
+			layer = new Vector4(image.Width / area.Z, image.Height / area.W, (image.Left - area.X) / area.Z, (image.Top - area.Y) / area.W);
+			Bind(8, _stack?.View ?? Texture(frame.Overlay!.Image), 1);
 		}
 		ReadOnlySpan<float> settings = stackalloc float[BaseConstantCount]
 		{
@@ -739,10 +752,17 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 		nint _target;
 		nint _visual;
 		nint _view;
+		nint _shown;
+		Stack? _stack;
 		int _width, _height;
 		int _logicalWidth, _logicalHeight;
 
-		public Surface(GlassDevice owner, nint hwnd, GlassFrame frame)
+		// 每次呈现各不相同，供上层判断下层是否重画过。
+		public long Version { get; private set; }
+		public long PresentedAt { get; private set; }
+		internal long StackBytes => _stack?.Bytes ?? 0;
+
+		public Surface(GlassDevice owner, nint hwnd, GlassFrame frame, ReadOnlySpan<GlassLower> lowers = default)
 		{
 			_owner = owner;
 			try
@@ -750,8 +770,8 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 				var desc = new SwapDesc
 				{
 					Width = Scaled(frame.Width, frame.Ratio), Height = Scaled(frame.Height, frame.Ratio), Format = Bgra8, Samples = 1,
-					// 渲染目标，双缓冲、顺序翻转、预乘透明度。
-					Usage = 0x20, Buffers = 2, Effect = 3, Alpha = 1,
+					// 渲染目标兼着色器输入，双缓冲、顺序翻转、预乘透明度。
+					Usage = 0x30, Buffers = 2, Effect = 3, Alpha = 1,
 				};
 				nint chain;
 				var create = (delegate* unmanaged[Stdcall]<nint, nint, SwapDesc*, nint, nint*, int>)Slot(owner._factory, 24);
@@ -759,7 +779,7 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 				_chain = chain;
 				_width = desc.Width;
 				_height = desc.Height;
-				Present(frame);
+				Present(frame, lowers);
 
 				nint dc = owner._composition;
 				nint target, visual;
@@ -779,12 +799,42 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 			}
 		}
 
-		public void Present(GlassFrame frame)
+		// 顺序翻转的交换链会保留刚呈现的画面，从 1 号缓冲只读访问。引用随翻转自动指向最近一帧，
+		// 上层直接取用，不为下层另存画面，也不必为了取图重画下层。
+		public nint Shown
+		{
+			get
+			{
+				if (_shown == 0)
+				{
+					_shown = View(1, 7);
+				}
+				return _shown;
+			}
+		}
+
+		nint View(int index, int slot)
+		{
+			Guid textureId = new("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
+			nint buffer;
+			Check(((delegate* unmanaged[Stdcall]<nint, int, Guid*, nint*, int>)Slot(_chain, 9))(_chain, index, &textureId, &buffer));
+			try
+			{
+				return _owner.CreateView(buffer, slot);
+			}
+			finally
+			{
+				Release(ref buffer);
+			}
+		}
+
+		public void Present(GlassFrame frame, ReadOnlySpan<GlassLower> lowers = default)
 		{
 			int width = Scaled(frame.Width, frame.Ratio), height = Scaled(frame.Height, frame.Ratio);
 			if (_width != width || _height != height)
 			{
 				Release(ref _view);
+				Release(ref _shown);
 				var resize = (delegate* unmanaged[Stdcall]<nint, int, int, int, int, int, int>)Slot(_chain, 13);
 				Check(resize(_chain, 0, width, height, 0, 0));
 				_width = width;
@@ -810,20 +860,21 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 			}
 			if (_view == 0)
 			{
-				Guid textureId = new("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
-				nint buffer;
-				Check(((delegate* unmanaged[Stdcall]<nint, int, Guid*, nint*, int>)Slot(_chain, 9))(_chain, 0, &textureId, &buffer));
-				try
-				{
-					_view = _owner.CreateView(buffer, 9);
-				}
-				finally
-				{
-					Release(ref buffer);
-				}
+				_view = View(0, 9);
 			}
-			_owner.Draw(_view, frame);
+			if (lowers.IsEmpty)
+			{
+				_stack?.Dispose();
+				_stack = null;
+			}
+			else
+			{
+				(_stack ??= new Stack(_owner)).Compose(frame, lowers);
+			}
+			_owner.Draw(_view, frame, _stack);
 			Check(((delegate* unmanaged[Stdcall]<nint, int, int, int>)Slot(_chain, 8))(_chain, 0, 0));
+			Version = ++_owner._version;
+			PresentedAt = Stopwatch.GetTimestamp();
 		}
 
 		public void Dispose()
@@ -831,6 +882,9 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 			Release(ref _target);
 			Release(ref _visual);
 			Release(ref _view);
+			Release(ref _shown);
+			_stack?.Dispose();
+			_stack = null;
 			Release(ref _chain);
 		}
 	}
@@ -862,6 +916,8 @@ internal sealed unsafe partial class GlassDevice : IDisposable
 		Release(ref _constants);
 		Release(ref _pixel);
 		Release(ref _frost);
+		Release(ref _layer);
+		Release(ref _blend);
 		Release(ref _vertex);
 		Release(ref _composition);
 		Release(ref _factory);

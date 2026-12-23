@@ -347,13 +347,17 @@ internal sealed unsafe partial class GlassDevice
 		var layeredFrame = decorated with { LiveAreas = view.Regions(1) };
 		Require(Keep(layeredFrame, decorated, 60, 16) && !view.CanKeepPresentation(screen with { }, layeredFrame, decorated, 60, 16),
 				"同源且下层交集不变时保留已合成的分区，换源不保留");
+		// 下层没有图标和文字时只透出玻璃，同样依赖下层的位置和可见范围。
+		var glassOnly = a with { Layers = plan, Below = 7, LiveAreas = view.Regions(1) };
+		Require(Keep(glassOnly, a, 60, 16) && !view.CanKeepPresentation(screen with { }, glassOnly, a, 60, 16),
+				"只透出下层玻璃时同样核对下层交集");
 		var plain = TabPixels(a, 60, 60);
 		var result = TabPixels(decorated, 60, 60);
 		int outside = 4 * (160 * 60 + 36);
 		Require(result[center + 2] > plain[center + 2] + 100 && result[center] < plain[center]
 				&& result.AsSpan(outside, 4).SequenceEqual(plain.AsSpan(outside, 4)), "预乘前景仅在交集内进入真实着色器，保留下方透射色");
 		Stack(61, covered: true);
-		Require(!Keep(layeredFrame, decorated, 60, 32), "下层被部分遮挡时立即撤掉旧的图标折射");
+		Require(!Keep(layeredFrame, decorated, 60, 32) && !Keep(glassOnly, a, 60, 32), "下层被部分遮挡时立即撤掉旧的下层玻璃和图标折射");
 		var cut = view.Layers(screen, 1, 61, plan)!;
 		Require(!ReferenceEquals(cut, plan) && cut.Slices.Length == 2 && cut.Slices.All(x => x.Area.Right <= -245 || x.Area.Left >= -232),
 				"上下分区之间插入窗口时切掉被挡部分并作废旧图");
