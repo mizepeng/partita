@@ -51,8 +51,8 @@ internal static class BundledEverything
 		}
 	}
 
-	// 仅在首次选择目录时写入初始配置。之后由原生选项管理，不在启动时重写。
-	public static void Initialize(string[] folders, bool fast)
+	// 仅在首次开启时写入初始配置，自动包含所有固定 NTFS 卷。之后由原生选项管理，不在启动时重写。
+	public static void Initialize()
 	{
 		lock (Lifecycle)
 		{
@@ -60,21 +60,13 @@ internal static class BundledEverything
 			{
 				return;
 			}
-			if (!fast && folders.Length == 0 || folders.Any(p => !SearchProtection.Local(p) || !Directory.Exists(p) || p.Contains('"')))
-			{
-				throw new InvalidDataException();
-			}
 			Directory.CreateDirectory(Data);
-			// 原生 INI 的列表使用双引号包住每个路径；引号内的反斜杠必须再转义一次。
-			string list = string.Join(",", folders.Select(p => "\"" + p.Replace("\\", "\\\\") + "\""));
 			var lines = new[]
 			{
 				"[Everything]", "app_data=0", "run_as_admin=0", "show_tray_icon=0", "check_for_updates_on_startup=0",
 				"search_history_enabled=0", "run_history_enabled=0", "http_server_enabled=0", "etp_server_enabled=0",
-				"auto_include_fixed_volumes=" + (fast ? "1" : "0"), "auto_include_removable_volumes=0",
+				"auto_include_fixed_volumes=1", "auto_include_removable_volumes=0",
 				"auto_include_fixed_refs_volumes=0", "auto_include_removable_refs_volumes=0",
-				"folders=" + list, "folder_monitor_changes=" + string.Join(",", folders.Select(_ => "1")),
-				"folder_update_types=" + string.Join(",", folders.Select(_ => "0")),
 			};
 			WriteConfig(lines, false);
 		}

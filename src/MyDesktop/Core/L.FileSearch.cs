@@ -4,8 +4,8 @@ internal static partial class L
 {
 	public static string FileSearchTitle => T("在速览中搜索本机文件", "Search local files in Peek");
 
-	public static string FileSearchHint => T("使用格律内置的 Everything。首次启用时选择要搜索的文件夹，输入至少两个字符后开始搜索。关闭后只搜桌面图标。",
-			"Uses Partita’s copy of Everything. Choose folders on first use, then type at least two characters. When off, only desktop icons are searched.");
+	public static string FileSearchHint => T("用格律内置的 Everything 搜索整台电脑，输入至少两个字符后开始。首次开启需要管理员授权一次。关闭后只搜桌面图标。",
+			"Searches the whole PC with Partita’s copy of Everything once you type two characters. Needs administrator approval the first time. When off, only desktop icons are searched.");
 
 	public static string BuiltInSearch => T("内置 Everything", "Built-in Everything");
 
@@ -13,8 +13,6 @@ internal static partial class L
 
 	public static string SearchOptionsHint => T("在内置版的原生选项中管理索引位置和排除规则，与单独安装的 Everything 相互独立。",
 			"Manage folders and exclusions in the built-in copy’s own options. Your separate Everything installation is unaffected.");
-
-	public static string SearchPickFolders => T("选择要搜索的本机文件夹（可多选）", "Choose local folders to search");
 
 	public static string SearchComponentMissing => T("内置组件缺失或校验失败，请重新安装格律", "Built-in component missing or invalid. Reinstall Partita.");
 
@@ -24,27 +22,30 @@ internal static partial class L
 
 	public static string SearchReadyToStart => T("将在首次搜索时启动", "Starts on the first search");
 
-	public static string SearchControlFailed => T("操作未完成。请检查内置组件、文件夹和权限后重试。", "Could not complete the operation. Check the component, folders and permissions.");
+	public static string SearchControlFailed => T("操作未完成。请检查内置组件和权限后重试。", "Could not complete the operation. Check the component and permissions.");
 
-	public static string SearchFastEnable => T("启用快速索引…", "Enable fast indexing…");
+	public static string SearchServiceUpgrade => T("改为搜索整台电脑…", "Search the whole PC…");
 
-	public static string SearchFastDisable => T("移除快速索引服务…", "Remove indexing service…");
+	public static string SearchServiceRemove => T("移除索引服务…", "Remove indexing service…");
 
-	public static string SearchFastStatus => T("快速索引服务已安装", "Fast indexing service installed");
+	public static string SearchServiceStatus => T("搜索整台电脑", "Whole PC");
 
-	public static string SearchNormalStatus => T("普通文件夹索引", "Folder indexing");
+	public static string SearchFolderStatus => T("只搜索之前选的文件夹", "Previously chosen folders only");
 
 	public static string SearchServiceRestricted => T("无法管理专属索引服务", "Dedicated service unavailable");
 
-	public static string SearchFastConsent => T("将请求管理员授权，安装格律专属的 Everything 服务，用于快速索引本机固定 NTFS 磁盘。"
-			+ "本机其他用户也可能通过服务获取文件名列表。你可以继续使用无需服务的普通文件夹索引。是否安装并启用文件搜索？",
-			"Administrator approval is needed to install Partita’s Everything service for fixed NTFS drives. Other local users may also obtain file names via the service. "
-			+ "Folder indexing works without it. Install the service and enable file search?");
+	public static string SearchServiceBlocked => T("格律的索引服务现在不能安装或使用，可能是已有同名服务，但不属于当前安装的格律。请重新安装格律后再试。",
+			"Partita’s indexing service cannot be installed or used right now. A service with the same name may belong to another copy of Partita. Reinstall Partita and try again.");
 
-	public static string SearchFastRemoveConsent => T("将请求管理员授权，只移除格律专属的快速索引服务。已设置的普通文件夹索引和排除规则会保留。继续吗？",
-			"Remove only Partita’s indexing service with administrator approval? Folder indexes and exclusions will be kept.");
+	public static string SearchServiceConsent => T("速览将搜索这台电脑所有固定磁盘（NTFS）上的文件。\n\n需要管理员授权一次，安装格律专属的 Everything 索引服务。"
+			+ "本机其他用户也可能通过这个服务看到文件名。以后可以随时在这里移除。",
+			"Peek will search files on all fixed NTFS drives of this PC.\n\nThis needs administrator approval once, to install Partita’s own Everything indexing service. "
+			+ "Other users of this PC may also be able to see file names through it. You can remove it here at any time.");
 
-	public static string SearchInstallService => T("授权安装", "Install service");
+	public static string SearchServiceRemoveConsent => T("将请求管理员授权，移除格律专属的索引服务，并关闭本机文件搜索。在「Everything 设置…」里改过的内容会保留。继续吗？",
+			"Remove Partita’s indexing service with administrator approval and turn off local file search? Changes made in Everything options will be kept.");
+
+	public static string SearchInstallService => T("授权并开启", "Approve and turn on");
 
 	public static string SearchRemoveService => T("授权移除", "Remove service");
 

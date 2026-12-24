@@ -113,6 +113,7 @@ internal sealed partial class FenceManager
 		Settings.FileSearchEnabled = false;
 		panel.LoadSearchForCheck();
 		Check(start.IsChecked == false, "reset startup off");
+		CheckFileSearchSwitch(panel, start);
 		var toggle = (CheckBox)panel.FindName("PeekSearchLockedBox");
 		var master = (CheckBox)panel.FindName("PeekSearchBox");
 		master.IsChecked = false;
@@ -198,6 +199,91 @@ internal sealed partial class FenceManager
 		Check(openCount == 1, "intentional open callback");
 		_searchWindow.Close();
 	}
+	/// <summary>
+	/// 开启本机文件搜索必须经过说明和管理员授权，任何一步没同意都不开启。索引服务是假的，不装卸真实服务。
+	/// </summary>
+	void CheckFileSearchSwitch(SettingsWindow panel, CheckBox box)
+	{
+		var service = EverythingIndexService.State.Restricted;
+		var changes = new List<bool>();
+		bool approve = false;
+		panel.UseService(() => service, (install, _) =>
+		{
+			changes.Add(install);
+			if (approve)
+			{
+				service = install ? EverythingIndexService.State.Installed : EverythingIndexService.State.Absent;
+			}
+			return Task.FromResult(approve);
+		});
+		var button = (Button)panel.FindName("SearchServiceButton");
+		var status = (TextBlock)panel.FindName("SearchActual");
+		// 点一下控件，在随后弹出的对话框里选第 choice 个按钮（负数表示直接关闭），返回对话框里的文字，没弹出就返回空
+		string Click(System.Windows.Controls.Primitives.ButtonBase control, int choice)
+		{
+			string shown = "";
+			var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
+			timer.Tick += (_, _) =>
+			{
+				if (Application.Current.Windows.OfType<MessageDialog>().FirstOrDefault(d => d.IsLoaded) is not { } dialog)
+				{
+					return;
+				}
+				timer.Stop();
+				shown = string.Join("\n", ((Panel)dialog.FindName("MessagePanel")).Children.OfType<TextBlock>().Select(t => t.Text));
+				var buttons = ((Panel)dialog.FindName("ButtonPanel")).Children.OfType<Button>().ToList();
+				if (choice < 0)
+				{
+					dialog.Close();
+				}
+				else
+				{
+					buttons[choice].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+				}
+			};
+			timer.Start();
+			if (control is CheckBox check)
+			{
+				check.IsChecked = check.IsChecked != true;
+			}
+			control.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+			Until(() => !panel.SearchBusy);
+			timer.Stop();
+			return shown;
+		}
+		panel.ShowActivated = false;
+		panel.Show();
+		panel.LoadSearchForCheck();
+		Until(() => !panel.SearchBusy);
+		Check(Click(box, 0).Length > 0 && box.IsChecked == false && !Settings.FileSearchEnabled && changes.Count == 0, "blocked service explains and stays off");
+		service = EverythingIndexService.State.Absent;
+		panel.LoadSearchForCheck();
+		Until(() => !panel.SearchBusy);
+		Check(button.Visibility == Visibility.Collapsed && status.Text == L.SearchComponentMissing, "no service button before turning on");
+		string consent = Click(box, 1);
+		Check(consent.Length > 0 && box.IsChecked == false && !Settings.FileSearchEnabled && changes.Count == 0, "cancel stays off without elevation");
+		Click(box, -1);
+		Check(box.IsChecked == false && !Settings.FileSearchEnabled && changes.Count == 0, "closing the notice stays off");
+		Click(box, 0);
+		Check(changes.SequenceEqual([true]) && box.IsChecked == false && !Settings.FileSearchEnabled, "declined administrator approval stays off");
+		approve = true;
+		Click(box, 0);
+		Check(changes.SequenceEqual([true, true]) && box.IsChecked == true && Settings.FileSearchEnabled, "approval turns on");
+		Check(button.Visibility == Visibility.Visible && Equals(button.Content, L.SearchServiceRemove) && status.Text.StartsWith(L.SearchServiceStatus), "service can be removed");
+		Check(Click(box, 0) == "" && box.IsChecked == false && !Settings.FileSearchEnabled && changes.Count == 2, "turning off keeps the service");
+		// 旧版本只选了文件夹、没装服务的用户：继续可用，给一个改搜整台电脑的入口
+		service = EverythingIndexService.State.Absent;
+		Settings.FileSearchEnabled = true;
+		panel.LoadSearchForCheck();
+		Until(() => !panel.SearchBusy);
+		Check(button.Visibility == Visibility.Visible && Equals(button.Content, L.SearchServiceUpgrade) && status.Text.StartsWith(L.SearchFolderStatus), "folder users can upgrade");
+		Check(Click(button, 1) == consent && Settings.FileSearchEnabled && changes.Count == 2, "declined upgrade keeps folder search");
+		Click(button, 0);
+		Check(changes.Count == 3 && Settings.FileSearchEnabled && service == EverythingIndexService.State.Installed, "upgrade to whole PC");
+		Click(button, 0);
+		Check(changes.Count == 4 && !changes[3] && !Settings.FileSearchEnabled && box.IsChecked == false && button.Visibility == Visibility.Collapsed, "removing the service turns off");
+		panel.Hide();
+	}
 	void CheckInitials()
 	{
 		const string title = "Internet Download Manager";
@@ -245,13 +331,15 @@ internal sealed partial class FenceManager
 		var unknown = new List<string> { "[Everything]", volumeLine, "ntfs_volume_includes=0,0,0" };
 		EverythingIndexService.ApplyMode(unknown, true);
 		Check(unknown[1] == "auto_include_fixed_volumes=1" && unknown.Contains("ntfs_volume_includes=1,1,1"), "offline volumes are restored like fixed volumes");
-		BundledEverything.Initialize([Path.Combine(AppPaths.DataDir, "names")], false);
+		BundledEverything.Initialize();
 		var originalIni = File.ReadAllText(BundledEverything.Config);
-		BundledEverything.Initialize([AppPaths.DataDir], false);
-		Check(File.ReadAllText(BundledEverything.Config) == originalIni && originalIni.Contains("show_tray_icon=0")
-				&& originalIni.Contains("auto_include_fixed_volumes=0"), "preserve managed settings");
-		// 首次启用普通索引后开启快速索引：初始配置没有卷列表，客户端运行后写的是空列表（2026-12-19 用独立实例实测）。
-		var first = File.ReadAllLines(BundledEverything.Config, new UTF8Encoding(false, true)).ToList();
+		Check(originalIni.Contains("show_tray_icon=0") && originalIni.Contains("auto_include_fixed_volumes=1")
+				&& originalIni.Contains("auto_include_removable_volumes=0") && !originalIni.Contains("folders="), "first config covers the whole PC");
+		File.WriteAllText(BundledEverything.Config, originalIni += "exclude_folders=keep\r\n");
+		BundledEverything.Initialize();
+		Check(File.ReadAllText(BundledEverything.Config) == originalIni, "preserve managed settings");
+		// 旧版本只选了文件夹的配置改搜整台电脑：初始配置没有卷列表，客户端运行后写的是空列表（2026-12-19 用独立实例实测）。
+		var first = new List<string> { "[Everything]", "show_tray_icon=0", "auto_include_fixed_volumes=0", @"folders=""C:\\Names""", "folder_monitor_changes=1" };
 		EverythingIndexService.ApplyMode(first, true, Removable);
 		Check(first.Contains("auto_include_fixed_volumes=1") && !first.Any(l => l.StartsWith("ntfs_volume_includes=")) && first.Contains("show_tray_icon=0")
 				&& first.Any(l => l.StartsWith("folders=\"")), "first enable without volume lines");
@@ -672,6 +760,11 @@ namespace MyDesktop.Views
 	internal partial class SettingsWindow
 	{
 		internal void LoadSearchForCheck() => LoadFileSearch();
+
+		internal bool SearchBusy => _fileScan != null || _fileAction != null;
+
+		internal void UseService(Func<EverythingIndexService.State> inspect, Func<bool, CancellationToken, Task<bool>> change) =>
+				(_inspectService, _changeService) = (inspect, change);
 
 		internal SettingsWindow(MyDesktop.Services.FenceManager manager, bool isolated)
 		{
