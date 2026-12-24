@@ -112,7 +112,7 @@
 - 运行时低于 `FenceManager.MinimumRuntime` 时，程序按 `RuntimeNoticeDate` 每天最多提示一次。点击通知经资源管理器用默认浏览器下载。
 - 升级运行时时同步核对 `RuntimeVersion`、`RuntimeSha256`、许可归档的 `NoticesSha512` 及 `FenceManager` 中的 `MinimumRuntime` 和 `RuntimeDownloadUrl`。构建缓存的下载与校验见开发环境文档。
 - 安装和卸载前先让运行中的实例正常退出。卸载会注销扩展包、清理证书和开机自启，并询问是否删除配置。默认及静默卸载都保留配置。
-- 升级会覆盖 `Components\Everything\Everything.exe`，快速索引服务 `Everything (PartitaSearch)` 开着时文件被占用，Restart Manager 停不掉它（1.23.0 手动安装停在「关闭应用程序」页）。`PrepareToInstall` 在 Restart Manager 检查之前核对服务 `ImagePath` 指向本安装目录且带 `-svc`，经服务控制管理器停止并等服务进程退出，最多约 30 秒。停不下来时中止安装并提示，自动更新会重新打开原程序。装完或中途退出时，只重新启动安装前在运行的服务。用户自己的 Everything 和其他实例不受影响。
+- 升级会覆盖 `Components\Everything\Everything.exe`，本机文件搜索必需的索引服务 `Everything (PartitaSearch)` 开着时文件被占用，Restart Manager 停不掉它（1.23.0 手动安装停在「关闭应用程序」页）。`PrepareToInstall` 在 Restart Manager 检查之前核对服务 `ImagePath` 指向本安装目录且带 `-svc`，经服务控制管理器停止并等服务进程退出，最多约 30 秒。停不下来时中止安装并提示，自动更新会重新打开原程序。装完或中途退出时，只重新启动安装前在运行的服务。用户自己的 Everything 和其他实例不受影响。
 
 ### 客户端如何选源
 

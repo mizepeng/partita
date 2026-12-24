@@ -76,11 +76,11 @@ Name: "chs"; MessagesFile: "ChineseSimplified.isl"
 en.ProductName=Partita
 chs.ProductName=格律
 en.IndexServiceRemoveFailed=Partita could not remove its dedicated indexing service. Please check the service before reinstalling.
-chs.IndexServiceRemoveFailed=格律专属快速索引服务移除失败，请在重新安装前检查服务状态。
+chs.IndexServiceRemoveFailed=格律专属索引服务移除失败，请在重新安装前检查服务状态。
 en.IndexServiceStopFailed=Setup couldn't stop Partita's dedicated indexing service "Everything (PartitaSearch)", so its files can't be updated. Stop the service in Services (services.msc), then run Setup again.
-chs.IndexServiceStopFailed=无法停止格律专属快速索引服务「Everything (PartitaSearch)」，它的文件无法更新。请在「服务」(services.msc) 里停止该服务，然后重新运行安装程序。
+chs.IndexServiceStopFailed=无法停止格律专属索引服务「Everything (PartitaSearch)」，它的文件无法更新。请在「服务」(services.msc) 里停止该服务，然后重新运行安装程序。
 en.IndexServiceStartFailed=Partita's dedicated indexing service "Everything (PartitaSearch)" couldn't be restarted after setup. Start it in Services (services.msc), or restart your PC.
-chs.IndexServiceStartFailed=安装后没能重新启动格律专属快速索引服务「Everything (PartitaSearch)」。请在「服务」(services.msc) 里启动它，或重启电脑。
+chs.IndexServiceStartFailed=安装后没能重新启动格律专属索引服务「Everything (PartitaSearch)」。请在「服务」(services.msc) 里启动它，或重启电脑。
 en.AutoStartTask=Start automatically when I sign in
 chs.AutoStartTask=开机自动启动
 en.SendToMap=Partita - Folder zone

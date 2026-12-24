@@ -7,7 +7,7 @@ using Microsoft.Win32;
 namespace MyDesktop.Core;
 
 /// <summary>
-/// 快速索引只操作 Everything 1.4 为 PartitaSearch 创建的服务。不要用默认服务名或更改其他实例。
+/// 本机文件搜索必需的索引服务，只操作 Everything 1.4 为 PartitaSearch 创建的那一个。不要用默认服务名或更改其他实例。
 /// </summary>
 internal static class EverythingIndexService
 {
@@ -89,11 +89,11 @@ internal static class EverythingIndexService
 		{
 			if (install)
 			{
-				BundledEverything.Initialize([], true);
+				BundledEverything.Initialize();
 			}
 			return true;
 		}
-		// 只改切换索引模式需要的字段，保留用户在原生选项中设置的文件夹、排除规则等内容。
+		// 只改卷的包含设置，保留用户在原生选项中设置的文件夹、排除规则等内容。
 		var lines = File.ReadAllLines(BundledEverything.Config, new UTF8Encoding(false, true)).ToList();
 		ApplyMode(lines, install);
 		BundledEverything.WriteConfig(lines, true);
@@ -103,8 +103,8 @@ internal static class EverythingIndexService
 	internal static void ApplyMode(List<string> lines, bool fast) => ApplyMode(lines, fast, Removable);
 
 	/// <summary>
-	/// 普通模式把已列出的 NTFS 卷全部设为不包含；Everything 对列表里不包含的卷视为排除，
-	/// 「自动包含新固定卷」不会把它们加回来，所以开启快速索引时要把这些卷恢复为包含。
+	/// 移除服务时把已列出的 NTFS 卷全部设为不包含；Everything 对列表里不包含的卷视为排除，
+	/// 「自动包含新固定卷」不会把它们加回来，所以装上服务时要把这些卷恢复为包含。
 	/// 可移动卷只在用户允许自动包含可移动卷时恢复，与 Everything 自己的自动包含规则一致。
 	/// </summary>
 	internal static void ApplyMode(List<string> lines, bool fast, Func<string, bool> removable)
@@ -166,7 +166,7 @@ internal static class EverythingIndexService
 		}
 	}
 
-	// 只认当前确定是可移动的卷；查不到类型（离线等）的卷按固定卷处理，与关闭快速索引前一致。
+	// 只认当前确定是可移动的卷；查不到类型（离线等）的卷按固定卷处理，与移除服务前一致。
 	static bool Removable(string volume)
 	{
 		try
