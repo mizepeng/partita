@@ -27,6 +27,8 @@ pub struct Fence {
 	/// 滚动动画，从哪里滚到哪里。
 	pub scrolling: Option<Roll>,
 	pub hover: Option<usize>,
+	/// 正拖着文件停在上面。
+	pub target: bool,
 	/// 内容每重画一次加一，叠放画面据此判断要不要重新合成。
 	revision: u64,
 	visual: IDCompositionVisual2,
@@ -48,7 +50,7 @@ impl Fence {
 	}
 
 	fn content(&self) -> Content<'_> {
-		Content { title: &self.group.title, items: &self.group.items, scroll: self.scroll, hover: self.hover, collapsed: self.collapsed }
+		Content { title: &self.group.title, items: &self.group.items, scroll: self.scroll, hover: self.hover, target: self.target, collapsed: self.collapsed }
 	}
 }
 
@@ -336,6 +338,7 @@ fn create_fence(gpu: &Gpu, metrics: &Metrics, number: usize, group: Group, bound
 		scroll: 0,
 		scrolling: None,
 		hover: None,
+				target: false,
 		revision: 0,
 		visual,
 		content_visual,

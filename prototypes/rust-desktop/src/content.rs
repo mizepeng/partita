@@ -55,6 +55,8 @@ pub struct Content<'a> {
 	pub scroll: i32,
 	/// 鼠标停在第几个图标上。
 	pub hover: Option<usize>,
+	/// 正拖着文件停在上面，松手就放进来。
+	pub target: bool,
 	/// 只影响标题栏右端箭头的方向。
 	pub collapsed: bool,
 }
@@ -192,6 +194,14 @@ impl Painter {
 			c.PushAxisAlignedClip(&float(clip), D2D1_ANTIALIAS_MODE_ALIASED);
 			if clear {
 				c.Clear(None);
+			}
+			// 卷起时只剩标题栏，高亮就画在标题栏上。
+			let title = Rect { left: 0, top: 0, right: size.0, bottom: metrics.title };
+			let highlight = content.target.then_some(if content.collapsed { title } else { metrics.body(size) });
+			if let Some(area) = highlight {
+				let (area, radius) = (area.inflate(-(3.0 * self.scale) as i32), 6.0 * self.scale);
+				self.block(area, radius, 0.08);
+				self.outline(area, radius, 0.46);
 			}
 			if clip.top < metrics.title {
 				let title_width = (size.0 - metrics.title - 2 * metrics.padding) as f32;

@@ -86,7 +86,7 @@ impl Drop for Helper {
 	}
 }
 
-fn write_request(to: &mut impl Write, kind: u8, path: &Path) -> std::io::Result<()> {
+pub fn write_request(to: &mut impl Write, kind: u8, path: &Path) -> std::io::Result<()> {
 	// 文件名可能含有不成对的代理项，按 UTF-16 原样传。
 	let wide: Vec<u8> = path.as_os_str().encode_wide().flat_map(u16::to_le_bytes).collect();
 	to.write_all(&[kind])?;
@@ -96,7 +96,7 @@ fn write_request(to: &mut impl Write, kind: u8, path: &Path) -> std::io::Result<
 }
 
 /// 读一条请求。管道关了返回空。
-fn read_request(from: &mut impl Read) -> std::io::Result<Option<(u8, PathBuf)>> {
+pub fn read_request(from: &mut impl Read) -> std::io::Result<Option<(u8, PathBuf)>> {
 	let mut head = [0; 5];
 	match from.read_exact(&mut head) {
 		Err(error) if error.kind() == ErrorKind::UnexpectedEof => return Ok(None),
@@ -111,6 +111,21 @@ fn read_request(from: &mut impl Read) -> std::io::Result<Option<(u8, PathBuf)>> 
 	from.read_exact(&mut wide)?;
 	let wide: Vec<u16> = wide.as_chunks::<2>().0.iter().map(|&c| u16::from_le_bytes(c)).collect();
 	Ok(Some((head[0], std::ffi::OsString::from_wide(&wide).into())))
+}
+
+/// 把一组路径交给子进程。
+pub fn write_paths(to: &mut impl Write, paths: &[PathBuf]) -> std::io::Result<()> {
+	paths.iter().try_for_each(|path| write_request(to, NAME, path))
+}
+
+/// 子进程从标准输入读一组路径，直到管道关闭。
+pub fn read_paths() -> std::io::Result<Vec<PathBuf>> {
+	let mut from = BufReader::new(std::io::stdin().lock());
+	let mut paths = Vec::new();
+	while let Some((_, path)) = read_request(&mut from)? {
+		paths.push(path);
+	}
+	Ok(paths)
 }
 
 /// 辅助进程这一侧：逐条应答，直到管道关闭。

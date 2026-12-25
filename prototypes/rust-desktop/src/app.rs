@@ -3,8 +3,9 @@
 use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
+use std::rc::Rc;
 
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::DirectComposition::{DCompositionBoostCompositorClock, DCompositionWaitForCompositorClock};
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
@@ -12,7 +13,8 @@ use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, IWICImagingFact
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::System::SystemServices::MK_CONTROL;
+use windows::Win32::System::Ole::{IDropTarget, OleInitialize};
+use windows::Win32::System::SystemServices::{MK_CONTROL, MK_SHIFT};
 use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_NORMAL};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
 	MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_Q,
@@ -23,10 +25,13 @@ use windows::core::{BOOL, Error, HRESULT, Result, w};
 use crate::content::Painter;
 use crate::files::{self, Update, Watcher};
 use crate::gpu::{DeviceOptions, Gpu, create_device};
+use crate::jobs::{self, Kind, Menu};
 use crate::metrics::{Frame, FrameLog, Memory, compositor_frame, cpu_seconds, largest_allocations, log, now, own_breakdown, process_age};
 use crate::model::{Hit, Metrics, Point, Rect, Roll, arrange, circle, drag, hit_test};
 use crate::scene::{self, Group, Item};
 use crate::screen::{Screen, Setup};
+use crate::transfer::{self, Action};
+use crate::menu::Request;
 use crate::{demo, helper, snapshot, wallpaper};
 
 const HOTKEY: i32 = 1;
@@ -36,6 +41,13 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 
 /// 动画期间每次刷新最多处理几条后台结果，剩下的留给后面的帧。
 const UPDATES_PER_FRAME: usize = 2;
+
+/// 鼠标在图标上停这么久，就提前准备右键菜单。快速划过的不算。
+const DWELL: f64 = 0.05;
+
+/// 准备好的菜单，鼠标离开图标多久、停着不动多久，就不要了。
+const UNUSED_AWAY: f64 = 5.0;
+const UNUSED_STILL: f64 = 30.0;
 
 /// 启动选项。
 #[derive(Default)]
@@ -98,6 +110,14 @@ pub enum Act {
 	Create(usize, &'static str),
 	Rename(usize, &'static str, &'static str),
 	Delete(usize, &'static str),
+	/// 在图标上按右键弹出菜单，最后一项是菜单进程要做的事，见 `menu` 里的说明。
+	Menu(usize, usize, &'static str),
+	/// 在后台一个接一个地弹出几次菜单，不等它做完。
+	Menus(usize),
+	/// 在分区的文件夹里生成一个这么多 MB 的文件。
+	Fill(usize, &'static str, u64),
+	/// 把一个分区里的文件拖到另一个分区。
+	Drop { from: usize, name: &'static str, to: usize, copy: bool, release: bool },
 }
 
 #[derive(Clone, Debug)]
@@ -110,6 +130,8 @@ pub enum Expect {
 	Has(usize, &'static str),
 	Lacks(usize, &'static str),
 	Opened(usize),
+	/// 结束了几个菜单进程、几个移动复制进程，其中几个没有正常结束。
+	Finished { menus: usize, transfers: usize, failed: usize },
 }
 
 enum Task {
@@ -132,6 +154,9 @@ enum Event {
 	Down(HWND, Point, bool),
 	Wheel(HWND, Point, i32),
 	Up(Point),
+	ContextDown(HWND, Point),
+	/// 右键松开，最后一项是有没有按住 Shift。
+	Context(HWND, Point, bool),
 	DoubleClick(HWND, Point),
 	Lost,
 	Quit,
@@ -149,6 +174,27 @@ struct Dragging {
 	from: Point,
 	/// 自动测试时按轨迹移动，不读真实鼠标：开始的时刻和半径。
 	scripted: Option<(f64, f64)>,
+}
+
+/// 在图标上按下了左键，还没有松开。
+struct Press {
+	window: HWND,
+	from: Point,
+	target: (usize, usize, usize),
+	/// 按下的是已经选中的图标。可能是要拖走全部选中的，松开时没有拖才只选它一个。
+	deferred: bool,
+}
+
+/// 处理完消息之后，消息循环接着做什么。拖放期间系统会反过来调用本程序，所以要先放开 `App` 再做。
+enum Next {
+	Again,
+	Quit,
+	/// 等到有消息、有后台结果，或者过了这么多毫秒。
+	Wait(u32, Option<HANDLE>),
+	/// 从这个窗口拖出这些文件。
+	DragOut(HWND, Vec<PathBuf>),
+	/// 自动测试：把文件拖到第一个窗口的这个位置。
+	Simulate { paths: Vec<PathBuf>, at: Point, copy: bool, release: bool },
 }
 
 /// 自动拖动的速度，单位像素每秒。240 Hz 下每次刷新走 5 像素。
@@ -170,6 +216,22 @@ pub struct App {
 	/// 隔离桌面上没有真实鼠标，也不真的打开文件。
 	isolated: bool,
 	opened: usize,
+	press: Option<Press>,
+	/// 拖着文件停在哪个显示器、哪个分区上面。
+	target: Option<(usize, usize)>,
+	next: Option<Next>,
+	/// 提前准备好的菜单，松开右键就弹出。
+	ready_menu: Option<Menu>,
+	/// 鼠标停的图标最近一次变化的时刻，和这之后有没有准备过菜单。
+	hover_since: f64,
+	prepared: bool,
+	/// 还开着几个菜单，和用来关掉它们的把手。
+	menus: usize,
+	open_menus: Vec<Menu>,
+	/// 结束了几个菜单进程、几个移动复制进程，其中几个没有正常结束。
+	finished: (usize, usize, usize),
+	/// 自动测试时下一次菜单要做的事。
+	probe: &'static str,
 	/// 画过还没提交。
 	dirty: bool,
 	plain_priority: bool,
@@ -198,8 +260,44 @@ pub fn describe_place() -> String {
 }
 
 pub fn run(options: Options) -> Result<()> {
-	let mut app = App::new(options)?;
-	app.run_loop()
+	unsafe { OleInitialize(None)? };
+	let app = Rc::new(RefCell::new(App::new(options)?));
+	let windows: Vec<HWND> = app.borrow().screens.iter().map(|s| s.input).collect();
+	let targets = transfer::attach(&app, &windows)?;
+	let result = run_loop(&app, &targets);
+	transfer::detach(&windows);
+	result
+}
+
+/// 消息循环。分派消息和等待的时候都不占着 `App`，放置目标可能在这些地方被系统调用。
+fn run_loop(app: &RefCell<App>, targets: &[IDropTarget]) -> Result<()> {
+	loop {
+		let mut message = MSG::default();
+		while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+			if message.message == WM_HOTKEY {
+				app.borrow_mut().quit = true;
+			}
+			unsafe {
+				let _ = TranslateMessage(&message);
+				DispatchMessageW(&message);
+			}
+			app.borrow_mut().handle_events()?;
+		}
+		let next = app.borrow_mut().step()?;
+		match next {
+			Next::Again => {}
+			Next::Quit => return Ok(()),
+			Next::Wait(timeout, ready) => {
+				unsafe { MsgWaitForMultipleObjectsEx(ready.as_ref().map(std::slice::from_ref), timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+			}
+			Next::DragOut(window, paths) => {
+				if let Err(error) = transfer::drag_out(window, &paths) {
+					log(format_args!("拖出文件失败：{error}"));
+				}
+			}
+			Next::Simulate { paths, at, copy, release } => transfer::simulate(&targets[0], &paths, at, copy, release)?,
+		}
+	}
 }
 
 impl App {
@@ -284,6 +382,16 @@ impl App {
 			hover: None,
 			isolated: options.isolated,
 			opened: 0,
+			press: None,
+			target: None,
+			next: None,
+			ready_menu: None,
+			hover_since: 0.0,
+			prepared: false,
+			menus: 0,
+			open_menus: Vec::new(),
+			finished: (0, 0, 0),
+			probe: "",
 			dirty: false,
 			plain_priority: options.plain_priority,
 			received: 0,
@@ -297,44 +405,35 @@ impl App {
 		})
 	}
 
-	fn run_loop(&mut self) -> Result<()> {
-		loop {
-			let mut message = MSG::default();
-			while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
-				if message.message == WM_HOTKEY {
-					self.quit = true;
-				}
-				unsafe {
-					let _ = TranslateMessage(&message);
-					DispatchMessageW(&message);
-				}
-				self.handle_events()?;
-			}
-			// 没有动画时先收后台结果，测量步骤才看得到最新的状态。动画期间由每一帧来收。
-			if !self.animating() {
-				self.receive(usize::MAX)?;
-				self.commit()?;
-			}
-			let deadline = self.advance()?;
-			if self.quit {
-				log("退出");
-				return Ok(());
-			}
-			if self.animating() {
-				self.set_running(true);
-				wait_for_compositor();
-				self.frame()?;
-				continue;
-			}
-			self.set_running(false);
-			for screen in &mut self.screens {
-				screen.release_below(&self.gpu)?;
-			}
-			// 没有动画时阻塞到有消息、有后台结果或测量步骤到点，不定时唤醒。
-			let timeout = deadline.map_or(u32::MAX, |at| ((at - now()).max(0.0) * 1000.0).ceil() as u32);
-			let ready = self.watcher.as_ref().map(|w| [w.ready]);
-			unsafe { MsgWaitForMultipleObjectsEx(ready.as_ref().map(|r| r.as_slice()), timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+	/// 走一步：处理后台结果、测量步骤和一帧动画，返回接着做什么。
+	fn step(&mut self) -> Result<Next> {
+		// 没有动画时先收后台结果，测量步骤才看得到最新的状态。动画期间由每一帧来收。
+		if !self.animating() {
+			self.receive(usize::MAX)?;
+			self.commit()?;
 		}
+		let deadline = self.advance()?;
+		if self.quit {
+			log("退出");
+			return Ok(Next::Quit);
+		}
+		if let Some(next) = self.next.take() {
+			return Ok(next);
+		}
+		if self.animating() {
+			self.set_running(true);
+			wait_for_compositor();
+			self.frame()?;
+			return Ok(Next::Again);
+		}
+		self.set_running(false);
+		for screen in &mut self.screens {
+			screen.release_below(&self.gpu)?;
+		}
+		// 没有动画时阻塞到有消息、有后台结果，或者测量步骤、准备菜单到点，不定时唤醒。
+		let deadline = [deadline, self.tend_menu()].into_iter().flatten().reduce(f64::min);
+		let timeout = deadline.map_or(u32::MAX, |at| ((at - now()).max(0.0) * 1000.0).ceil() as u32);
+		Ok(Next::Wait(timeout, self.watcher.as_ref().map(|w| w.ready)))
 	}
 
 	fn animating(&self) -> bool {
@@ -478,6 +577,23 @@ impl App {
 						self.refresh(screen, fence, Some(&[cell]))?;
 					}
 				}
+				Update::Finished { kind, ok, seconds } => {
+					match kind {
+						Kind::Menu => {
+							self.menus -= 1;
+							if self.menus == 0 {
+								self.open_menus.clear();
+							}
+							// 鼠标还停在图标上的话，接着准备下一次的。
+							(self.hover_since, self.prepared) = (now(), false);
+							self.finished.0 += 1;
+						}
+						Kind::Transfer => self.finished.1 += 1,
+					}
+					self.finished.2 += usize::from(!ok);
+					let name = if kind == Kind::Menu { "菜单" } else { "移动复制" };
+					log(format_args!("{name}进程{}，从启动到退出 {seconds:.2} 秒", if ok { "正常结束" } else { "异常结束" }));
+				}
 				Update::Done { loaded, failed, seconds } => {
 					let used: HashSet<usize> = self.screens.iter().flat_map(|s| &s.fences).flat_map(|f| &f.group.items).filter_map(|i| i.icon).collect();
 					self.painter.icons.retain(&used);
@@ -550,6 +666,7 @@ impl App {
 			return Ok(());
 		}
 		self.hover = found.map(|(s, f, _)| (s, f));
+		(self.hover_since, self.prepared) = (now(), false);
 		for (target, hover) in [(before, None), (found, found.map(|f| f.2))] {
 			if let Some((screen, fence, index)) = target {
 				self.screens[screen].fences[fence].hover = hover;
@@ -610,6 +727,119 @@ impl App {
 		Ok(())
 	}
 
+	/// 按着图标移动得够远，就开始拖出文件。
+	fn start_drag_out(&mut self, point: Point) -> Result<()> {
+		let Some(press) = &self.press else {
+			return Ok(());
+		};
+		let (dx, dy) = unsafe { (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG)) };
+		if (point.x - press.from.x).abs() <= dx && (point.y - press.from.y).abs() <= dy {
+			return Ok(());
+		}
+		let (window, (screen, fence, _)) = (press.window, press.target);
+		self.press = None;
+		let paths = self.selected_paths(screen, fence);
+		if !paths.is_empty() {
+			// 接下来鼠标归系统的拖放管，收不到移动和离开。
+			self.pointer = None;
+			self.update_hover()?;
+			self.next = Some(Next::DragOut(window, paths));
+		}
+		Ok(())
+	}
+
+	fn selected_paths(&self, screen: usize, fence: usize) -> Vec<PathBuf> {
+		self.screens[screen].fences[fence].group.items.iter().filter(|i| i.selected).filter_map(|i| i.path.clone()).collect()
+	}
+
+	/// 弹出右键菜单。点的图标没有选中时先只选它。
+	fn context_menu(&mut self, window: HWND, point: Point, extended: bool) -> Result<()> {
+		let started = now();
+		self.close_menus();
+		let Some(target @ (screen, fence, index)) = self.item_under(window, point) else {
+			return Ok(());
+		};
+		if !self.screens[screen].fences[fence].group.items[index].selected {
+			self.select(Some(target), false)?;
+		}
+		let paths = self.selected_paths(screen, fence);
+		if !paths.is_empty() {
+			let probe = std::mem::take(&mut self.probe).to_owned();
+			self.prepare_menu(target, true);
+			if let Some(menu) = self.ready_menu.take() {
+				self.menus += 1;
+				menu.show(Request { point, extended, started, probe, paths });
+				self.open_menus.push(menu);
+			}
+		}
+		Ok(())
+	}
+
+	/// 启动菜单进程，先按这个图标把扩展加载好。已经有准备好的就不再启动。
+	fn prepare_menu(&mut self, (screen, fence, index): (usize, usize, usize), urgent: bool) {
+		let path = self.screens[screen].fences[fence].group.items[index].path.clone();
+		if self.ready_menu.is_none()
+			&& let (Some(path), Some(watcher)) = (path, &self.watcher)
+		{
+			self.ready_menu = Some(Menu::prepare(path, urgent, watcher.reporter.clone()));
+			(self.hover_since, self.prepared) = (now(), true);
+		}
+	}
+
+	/// 鼠标停在图标上就提前准备菜单，太久没用就不要了。返回下次要看的时刻。
+	fn tend_menu(&mut self) -> Option<f64> {
+		let at = now();
+		let target = self.hover.and_then(|(s, f)| self.screens[s].fences[f].hover.map(|i| (s, f, i)));
+		if self.ready_menu.is_some() {
+			let until = self.hover_since + if target.is_some() { UNUSED_STILL } else { UNUSED_AWAY };
+			if at < until {
+				return Some(until);
+			}
+			self.ready_menu = None;
+			return None;
+		}
+		// 菜单还开着的时候不准备下一个。
+		let target = target.filter(|_| !self.prepared && self.menus == 0)?;
+		if at < self.hover_since + DWELL {
+			return Some(self.hover_since + DWELL);
+		}
+		self.prepare_menu(target, false);
+		Some(self.hover_since + UNUSED_STILL)
+	}
+
+	fn close_menus(&self) {
+		self.open_menus.iter().for_each(Menu::close);
+	}
+
+	/// 拖着文件停在这个位置时，松手会放进哪个分区的哪个文件夹。
+	pub fn folder_at(&self, window: HWND, point: Point) -> Option<((usize, usize), PathBuf)> {
+		let (screen, Hit::Title(fence) | Hit::Chevron(fence) | Hit::Body(fence)) = self.hit(window, point)? else {
+			return None;
+		};
+		self.screens[screen].fences[fence].group.folder.clone().map(|folder| ((screen, fence), folder))
+	}
+
+	/// 换一个分区高亮，马上提交：系统拖放期间没有别的机会。
+	pub fn highlight(&mut self, target: Option<(usize, usize)>) -> Result<()> {
+		if self.target == target {
+			return Ok(());
+		}
+		for (changed, on) in [(self.target, false), (target, true)] {
+			if let Some((screen, fence)) = changed {
+				self.screens[screen].fences[fence].target = on;
+				self.refresh(screen, fence, None)?;
+			}
+		}
+		self.target = target;
+		self.commit().map(|_| ())
+	}
+
+	pub fn transfer(&mut self, action: Action, folder: PathBuf, paths: Vec<PathBuf>) {
+		if let Some(watcher) = &self.watcher {
+			jobs::transfer(action, folder, paths, watcher.reporter.clone());
+		}
+	}
+
 	fn double_click(&mut self, window: HWND, point: Point) -> Result<()> {
 		if let Some((screen, Hit::Title(fence))) = self.hit(window, point) {
 			return self.toggle(screen, fence);
@@ -639,6 +869,7 @@ impl App {
 					}
 					self.pointer = Some((window, point));
 					self.update_hover()?;
+					self.start_drag_out(point)?;
 				}
 				Event::Leave => {
 					self.pointer = None;
@@ -647,6 +878,12 @@ impl App {
 				Event::Down(window, point, add) => self.press(window, point, add)?,
 				Event::Wheel(window, point, delta) => self.wheel(window, point, delta)?,
 				Event::Up(point) => self.release(Some(point))?,
+				Event::ContextDown(window, point) => {
+					if let Some(target) = self.item_under(window, point) {
+						self.prepare_menu(target, true);
+					}
+				}
+				Event::Context(window, point, extended) => self.context_menu(window, point, extended)?,
 				Event::DoubleClick(window, point) => self.double_click(window, point)?,
 				Event::Lost => self.release(None)?,
 				Event::Quit => self.quit = true,
@@ -666,6 +903,7 @@ impl App {
 	}
 
 	fn press(&mut self, window: HWND, point: Point, add: bool) -> Result<()> {
+		self.close_menus();
 		let Some((screen, hit)) = self.hit(window, point) else {
 			return Ok(());
 		};
@@ -687,8 +925,16 @@ impl App {
 			Hit::Chevron(_) => self.toggle(screen, fence)?,
 			Hit::Body(_) => {
 				let item = self.item_under(window, point);
+				let selected = item.is_some_and(|(s, f, i)| self.screens[s].fences[f].group.items[i].selected);
+				if let Some(target) = item {
+					// 捕获鼠标，拖出分区以后也收得到移动。
+					if !self.isolated {
+						unsafe { SetCapture(window) };
+					}
+					self.press = Some(Press { window, from: point, target, deferred: selected && !add });
+				}
 				// 按住 Ctrl 点空白处不改变选中。
-				if item.is_some() || !add {
+				if (item.is_some() || !add) && !(selected && !add) {
 					self.select(item, add)?;
 				}
 			}
@@ -699,6 +945,14 @@ impl App {
 
 	/// 结束拖动。松开时按松开的位置落定，而不是当时的鼠标位置。
 	fn release(&mut self, point: Option<Point>) -> Result<()> {
+		if let Some(press) = self.press.take()
+			&& point.is_some()
+		{
+			let _ = unsafe { ReleaseCapture() };
+			if press.deferred {
+				self.select(Some(press.target), false)?;
+			}
+		}
 		let Some(d) = self.drag.take() else {
 			return Ok(());
 		};
@@ -929,8 +1183,52 @@ impl App {
 		own.then_some(folders)
 	}
 
+	/// 要用到菜单进程和拖放的操作。不是这类操作时返回假。
+	fn act_on_files(&mut self, act: &Act) -> Result<bool> {
+		let (Act::Menu(..) | Act::Menus(_) | Act::Fill(..) | Act::Drop { .. }) = act else {
+			return Ok(false);
+		};
+		if let Act::Menu(_, _, probe) = act {
+			// 消息在 `act` 里发。
+			self.probe = probe;
+			return Ok(false);
+		}
+		let Some(folders) = self.own_folders() else {
+			return Ok(true);
+		};
+		match *act {
+			Act::Menus(times) => {
+				let first = std::fs::read_dir(&folders[0]).ok().and_then(|f| f.flatten().next()).map(|f| f.path());
+				if let (Some(path), Some(watcher)) = (first, &self.watcher) {
+					self.menus += times;
+					let request = move || Request { point: Point { x: 40, y: 1400 }, extended: false, started: now(), probe: "close".to_owned(), paths: vec![path.clone()] };
+					jobs::repeat_menu(times, request, watcher.reporter.clone());
+				}
+			}
+			Act::Fill(fence, name, size) => {
+				let made = std::fs::File::create(folders[fence].join(name)).and_then(|f| f.set_len(size << 20));
+				if let Err(error) = made {
+					log(format_args!("操作检查不符：生成大文件失败，{error}"));
+				}
+			}
+			Act::Drop { from, name, to, copy, release } => {
+				// 目标可能被前面拖动过的分区压住，先提到最上层。
+				let affected = self.screens[0].bring_to_front(to)?;
+				self.repaint_one(0, affected)?;
+				let bounds = self.screens[0].fences[to].visible();
+				let at = Point { x: (bounds.left + bounds.right) / 2, y: (bounds.top + bounds.bottom) / 2 };
+				self.next = Some(Next::Simulate { paths: vec![folders[from].join(name)], at, copy, release });
+			}
+			_ => {}
+		}
+		Ok(true)
+	}
+
 	/// 执行一次模拟的操作。
 	fn act(&mut self, act: &Act) -> Result<()> {
+		if self.act_on_files(act)? {
+			return Ok(());
+		}
 		let screen = &self.screens[0];
 		let middle = |r: Rect| Point { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 };
 		let on = |fence: usize, item: usize| {
@@ -949,6 +1247,11 @@ impl App {
 				let r = screen.fences[fence].visible();
 				post(screen, WM_LBUTTONDOWN, Point { x: r.left + 3, y: r.bottom - 20 })
 			}
+			Act::Menu(fence, item, _) => {
+				post(screen, WM_RBUTTONDOWN, on(fence, item))?;
+				post(screen, WM_RBUTTONUP, on(fence, item))
+			}
+			Act::Menus(_) | Act::Fill(..) | Act::Drop { .. } => Ok(()),
 			Act::DoubleClick(fence, item) => post(screen, WM_LBUTTONDBLCLK, on(fence, item)),
 			Act::Wheel(fence, notches) => {
 				let point = middle(screen.fences[fence].visible());
@@ -993,6 +1296,7 @@ impl App {
 			Expect::Has(fence, name) => has(*fence, name),
 			Expect::Lacks(fence, name) => !has(*fence, name),
 			Expect::Opened(times) => self.opened == *times,
+			Expect::Finished { menus, transfers, failed } => self.finished == (*menus, *transfers, *failed),
 		}
 	}
 
@@ -1194,6 +1498,8 @@ unsafe extern "system" fn input_procedure(window: HWND, message: u32, wparam: WP
 		WM_LBUTTONDOWN => push(Event::Down(window, point(), wparam.0 & MK_CONTROL.0 as usize != 0)),
 		WM_LBUTTONDBLCLK => push(Event::DoubleClick(window, point())),
 		WM_LBUTTONUP => push(Event::Up(point())),
+		WM_RBUTTONDOWN => push(Event::ContextDown(window, point())),
+		WM_RBUTTONUP => push(Event::Context(window, point(), wparam.0 & MK_SHIFT.0 as usize != 0)),
 		WM_CAPTURECHANGED => push(Event::Lost),
 		// 点击不抢前台，也不改变层级。
 		WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),

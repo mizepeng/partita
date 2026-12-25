@@ -18,6 +18,7 @@ use windows::Win32::UI::Shell::StrCmpLogicalW;
 use windows::core::{HSTRING, Result};
 
 use crate::helper::Helper;
+use crate::jobs::Kind;
 use crate::metrics::{log, now};
 use crate::scene::Group;
 
@@ -40,12 +41,31 @@ pub enum Update {
 	Icon { group: usize, path: PathBuf, key: u64, pixels: Vec<u8> },
 	/// 这一批都处理完了。
 	Done { loaded: usize, failed: usize, seconds: f64 },
+	/// 右键菜单或移动复制的子进程结束了。
+	Finished { kind: Kind, ok: bool, seconds: f64 },
+}
+
+/// 后台线程用它把结果交给界面线程。
+#[derive(Clone)]
+pub struct Reporter {
+	sender: Sender<Update>,
+	/// 句柄只是一个编号，进程结束前一直有效，可以交给别的线程用。
+	ready: isize,
+}
+
+impl Reporter {
+	pub fn send(&self, update: Update) -> std::result::Result<(), ()> {
+		self.sender.send(update).map_err(|_| ())?;
+		let _ = unsafe { SetEvent(HANDLE(self.ready as *mut _)) };
+		Ok(())
+	}
 }
 
 pub struct Watcher {
 	pub updates: Receiver<Update>,
 	/// 有新结果时置位，给界面线程的等待用。
 	pub ready: HANDLE,
+	pub reporter: Reporter,
 }
 
 /// 把 `root` 下的每个子文件夹当成一个分区，内容留空，等后台线程来填。
@@ -63,23 +83,22 @@ pub fn groups(root: &Path, most: usize) -> std::io::Result<Vec<Group>> {
 pub fn watch(folders: Vec<PathBuf>, size: i32) -> Result<Watcher> {
 	let (sender, updates) = channel();
 	let ready = unsafe { CreateEventW(None, false, false, None)? };
-	// 句柄只是一个编号，进程结束前一直有效，可以交给另一个线程用。
-	let signal = ready.0 as isize;
+	let reporter = Reporter { sender, ready: ready.0 as isize };
+	let own = reporter.clone();
 	std::thread::Builder::new()
 		.name("files".to_owned())
 		.spawn(move || {
-			let worker = Worker { folders, size, sender, ready: HANDLE(signal as *mut _), known: HashMap::new(), helper: None };
+			let worker = Worker { folders, size, reporter: own, known: HashMap::new(), helper: None };
 			worker.run();
 		})
 		.expect("系统无法创建线程");
-	Ok(Watcher { updates, ready })
+	Ok(Watcher { updates, ready, reporter })
 }
 
 struct Worker {
 	folders: Vec<PathBuf>,
 	size: i32,
-	sender: Sender<Update>,
-	ready: HANDLE,
+	reporter: Reporter,
 	/// 见过的文件。
 	known: HashMap<PathBuf, Known>,
 	helper: Option<Helper>,
@@ -139,7 +158,7 @@ impl Worker {
 			// 文件夹在前，再按名称排，数字按大小比。
 			files.sort_by(|a, b| b.folder.cmp(&a.folder).then_with(|| compare_names(&self.known[&a.path].name, &self.known[&b.path].name)));
 			let entries = files.iter().map(|f| Entry { name: self.known[&f.path].name.clone(), path: f.path.clone() }).collect();
-			self.send(Update::Listing { group, entries })?;
+			self.reporter.send(Update::Listing { group, entries })?;
 			wanted.extend(files.into_iter().filter(|f| self.known[&f.path].icon_of != Some(f.modified)).map(|f| (group, f)));
 		}
 		let (mut loaded, mut failed) = (0, 0);
@@ -155,9 +174,9 @@ impl Worker {
 			}
 			let mut hasher = DefaultHasher::new();
 			pixels.hash(&mut hasher);
-			self.send(Update::Icon { group, path, key: hasher.finish(), pixels })?;
+			self.reporter.send(Update::Icon { group, path, key: hasher.finish(), pixels })?;
 		}
-		self.send(Update::Done { loaded, failed, seconds: now() - start })
+		self.reporter.send(Update::Done { loaded, failed, seconds: now() - start })
 	}
 
 	/// 问一次辅助进程，没有就先启动。它中途出错时换一个新的，这个文件当作取不到，不反复试。
@@ -179,12 +198,6 @@ impl Worker {
 				None
 			}
 		}
-	}
-
-	fn send(&self, update: Update) -> std::result::Result<(), ()> {
-		self.sender.send(update).map_err(|_| ())?;
-		let _ = unsafe { SetEvent(self.ready) };
-		Ok(())
 	}
 }
 

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND};
@@ -22,20 +22,28 @@ use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes, Open
 
 const MB: f64 = 1024.0 * 1024.0;
 
+static LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
 static LOG: OnceLock<std::sync::Mutex<std::fs::File>> = OnceLock::new();
 
 /// 打开日志，之后的 `log` 都追加到这里。
 pub fn open_log(path: &Path) -> std::io::Result<()> {
 	let file = OpenOptions::new().create(true).append(true).open(path)?;
 	let _ = LOG.set(std::sync::Mutex::new(file));
+	let _ = LOG_PATH.set(std::path::absolute(path)?);
 	Ok(())
+}
+
+/// 日志的完整路径，子进程也写进同一个文件。
+pub fn log_path() -> &'static Path {
+	LOG_PATH.get().map(PathBuf::as_path).unwrap_or(Path::new("NUL"))
 }
 
 pub fn log(text: impl fmt::Display) {
 	if let Some(file) = LOG.get()
 		&& let Ok(mut file) = file.lock()
 	{
-		let _ = writeln!(file, "[{:>8.2}s] {text}", process_age());
+		// 几个进程写同一个文件，一行要一次写完才不会互相插进去。
+		let _ = file.write_all(format!("[{:>8.2}s] {text}\n", process_age()).as_bytes());
 	}
 }
 

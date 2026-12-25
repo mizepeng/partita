@@ -9,11 +9,14 @@ mod files;
 mod gpu;
 mod helper;
 mod isolate;
+mod jobs;
+mod menu;
 mod metrics;
 mod model;
 mod scene;
 mod screen;
 mod snapshot;
+mod transfer;
 mod wallpaper;
 
 use std::path::PathBuf;
@@ -55,6 +58,9 @@ fn main() -> ExitCode {
 	}
 	if let [mode @ ("--shell-helper" | "--open"), value] = arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
 		return serve(mode, value);
+	}
+	if let Some(mode @ ("--menu" | "--transfer")) = arguments.first().map(String::as_str) {
+		return serve_job(mode, &arguments[1..]);
 	}
 	let Parsed { mut options, log: log_path, made } = match parse(&arguments) {
 		Ok(parsed) => parsed,
@@ -122,6 +128,24 @@ fn serve(mode: &str, value: &str) -> ExitCode {
 	if done { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
+/// 右键菜单和移动复制的子进程的入口，路径从标准输入读。
+fn serve_job(mode: &str, arguments: &[String]) -> ExitCode {
+	if let [.., flag, path] = arguments
+		&& flag == "--log"
+	{
+		let _ = metrics::open_log(path.as_ref());
+	}
+	let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+	if mode == "--menu" {
+		return report(menu::serve());
+	}
+	let Ok(paths) = helper::read_paths() else {
+		return ExitCode::FAILURE;
+	};
+	let started = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.ok();
+	report(started.and_then(|()| transfer::serve(arguments.first().map_or("", String::as_str), &paths)))
+}
+
 struct Parsed {
 	options: Options,
 	log: PathBuf,
@@ -161,6 +185,10 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 			"--drag-files" => options.steps.extend(drag_files().into_iter().chain([Step::Quit])),
 			"--scroll-files" => options.steps.extend([Step::Loaded(20.0), Step::Wait(3.0), Step::Act(Act::Hover(0, 5)), Step::Scroll(40), Step::Wait(0.5), Step::Quit]),
 			"--check-files" => options.steps.extend(check_files()),
+			"--check-jobs" => options.steps.extend(check_jobs()),
+			"--time-menu" => options.steps.extend(time_menu()),
+			"--measure-jobs" => options.steps.extend(measure_jobs().into_iter().chain([Step::Quit])),
+			"--measure-jobs-long" => options.steps.extend(measure_jobs().into_iter().chain(settle(0.0, 60.0, 240.0)).chain([Step::Quit])),
 			"--still" => {
 				let path: PathBuf = value()?.into();
 				options.steps.extend([Step::Snapshot(path), Step::Quit]);
@@ -173,6 +201,15 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 			"--snapshot-files" => {
 				let path: PathBuf = value()?.into();
 				options.steps.extend(snapshot_files(path));
+			}
+			"--snapshot-drop" => {
+				// 拖着文件停在分区上，看高亮。
+				let path: PathBuf = value()?.into();
+				let hold = |to| Step::Act(Act::Drop { from: 1, name: "山谷.zip", to, copy: false, release: false });
+				let rolled = path.with_extension("rolled.png");
+				options.steps.extend([Step::Loaded(20.0), hold(3), Step::Wait(0.3), Step::Snapshot(path)]);
+				// 第一个分区卷起来以后再拖上去。
+				options.steps.extend([Step::Roll(1), Step::Wait(0.5), hold(0), Step::Wait(0.3), Step::Snapshot(rolled), Step::Quit]);
 			}
 			_ => return Err(argument.clone()),
 		}
@@ -265,6 +302,103 @@ fn check_files() -> Vec<Step> {
 	}
 	steps.push(Step::Quit);
 	steps
+}
+
+/// 右键菜单和拖放的检查。只在生成的测试文件夹里做，不删除也不碰剪贴板。
+fn check_jobs() -> Vec<Step> {
+	const FILE: &str = "拖放测试.txt";
+	let check = |act: Act, expects: Vec<Expect>| std::iter::once(Step::Act(act)).chain(expects.into_iter().map(|e| Step::Expect(e, 10.0)));
+	let finished = |menus, transfers, failed| Expect::Finished { menus, transfers, failed };
+	let drop = |from, to, copy| Act::Drop { from, name: FILE, to, copy, release: true };
+	let mut steps = vec![Step::Loaded(20.0)];
+	for (act, expects) in [
+		// 点没选中的图标，先只选它。点选中的，保持原来的选中。
+		(Act::Menu(0, 4, "close"), vec![Expect::Selected(vec![(0, 4)]), finished(1, 0, 0)]),
+		(Act::Click(0, 0, false), vec![Expect::Selected(vec![(0, 0)])]),
+		(Act::Click(0, 2, true), vec![Expect::Selected(vec![(0, 0), (0, 2)])]),
+		(Act::Menu(0, 2, "close"), vec![Expect::Selected(vec![(0, 0), (0, 2)]), finished(2, 0, 0)]),
+		(Act::Menu(2, 3, "close"), vec![Expect::Selected(vec![(2, 3)]), finished(3, 0, 0)]),
+		// 打开属性窗口，进程要等它关掉才退出。
+		(Act::Menu(0, 1, "properties"), vec![finished(4, 0, 0)]),
+		// 菜单进程中途崩溃，之后照常可用。
+		(Act::Menu(0, 1, "crash"), vec![finished(5, 0, 1)]),
+		(Act::Menu(0, 1, "close"), vec![finished(6, 0, 1)]),
+		// 开着一个菜单时又点出一个：前一个关掉，后一个照常出现。再点别处，后一个也关掉。
+		(Act::Menu(0, 1, "hold"), vec![Expect::Selected(vec![(0, 1)])]),
+		(Act::Menu(0, 2, "hold"), vec![finished(7, 0, 1)]),
+		(Act::Click(0, 0, false), vec![finished(8, 0, 1)]),
+		(Act::Create(1, FILE), vec![Expect::Has(1, FILE)]),
+		// 拖回原来的分区，什么也不做。
+		(drop(1, 1, false), vec![]),
+		(Act::Hover(0, 1), vec![Expect::Hover(Some((0, 1))), finished(8, 0, 1), Expect::Has(1, FILE)]),
+		(drop(1, 4, false), vec![Expect::Lacks(1, FILE), Expect::Has(4, FILE), finished(8, 1, 1)]),
+		(drop(4, 1, true), vec![Expect::Has(1, FILE), Expect::Has(4, FILE), finished(8, 2, 1)]),
+		(Act::Delete(1, FILE), vec![Expect::Lacks(1, FILE)]),
+		(Act::Delete(4, FILE), vec![Expect::Lacks(4, FILE)]),
+	] {
+		steps.extend(check(act, expects));
+	}
+	steps.push(Step::Quit);
+	steps
+}
+
+/// 菜单多久出现：鼠标在图标上停了 1.5 秒、停过以后换个图标点、只停 0.3 秒，以及一到就点。约 30 秒。
+fn time_menu() -> Vec<Step> {
+	let mut steps = vec![Step::Loaded(20.0)];
+	let cases = [
+		(1.5, (0, 1), (0, 1)),
+		(1.5, (2, 3), (2, 3)),
+		(1.5, (0, 1), (1, 1)),
+		(1.5, (0, 1), (2, 3)),
+		(0.3, (0, 1), (0, 1)),
+		(0.3, (1, 1), (1, 1)),
+		(0.3, (2, 3), (2, 3)),
+		(0.0, (0, 1), (0, 1)),
+		(0.0, (1, 1), (1, 1)),
+		(0.0, (2, 3), (2, 3)),
+	];
+	for (done, (stay, over, target)) in cases.into_iter().enumerate() {
+		steps.extend([
+			Step::Act(Act::Hover(over.0, over.1)),
+			Step::Wait(stay),
+			Step::Act(Act::Menu(target.0, target.1, "close")),
+			Step::Act(Act::Leave),
+			Step::Expect(Expect::Finished { menus: done + 1, transfers: 0, failed: 0 }, 10.0),
+		]);
+	}
+	// 停在图标上但没有点右键，离开以后准备好的进程要自己退出。
+	steps.extend([Step::Act(Act::Hover(0, 1)), Step::Wait(1.0), Step::Act(Act::Leave), Step::Wait(5.5), Step::Quit]);
+	steps
+}
+
+/// 菜单和拖放的完整测量，约 65 秒：菜单加载时拖动、文件复制时拖动，再静置 30 秒看内存。
+fn measure_jobs() -> Vec<Step> {
+	const FILE: &str = "复制测试.bin";
+	let finished = |menus, transfers| Step::Expect(Expect::Finished { menus, transfers, failed: 0 }, 20.0);
+	vec![
+		Step::Loaded(20.0),
+		Step::Act(Act::Menu(0, 1, "close")),
+		finished(1, 0),
+		Step::Act(Act::Menu(0, 1, "close")),
+		finished(2, 0),
+		Step::Act(Act::Menus(4)),
+		Step::Drag(1, 6.0, 250.0),
+		finished(6, 0),
+		Step::Act(Act::Fill(1, FILE, 4096)),
+		Step::Expect(Expect::Has(1, FILE), 5.0),
+		Step::Act(Act::Drop { from: 1, name: FILE, to: 4, copy: true, release: true }),
+		Step::Drag(3, 4.0, 250.0),
+		finished(6, 1),
+		Step::Expect(Expect::Has(4, FILE), 5.0),
+		Step::Act(Act::Delete(1, FILE)),
+		Step::Act(Act::Delete(4, FILE)),
+		Step::Expect(Expect::Lacks(4, FILE), 5.0),
+		Step::Wait(1.0),
+		Step::Idle(29.0),
+		Step::Memory("菜单和拖放之后静置 30 秒"),
+		Step::Until(60.0),
+		Step::Memory("启动后第一次"),
+	]
 }
 
 /// 做一串只重画局部的操作再存画面：存下的两张图一张是整块重画的，一张是窗口上实际的，应当一致。
