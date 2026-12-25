@@ -1,7 +1,7 @@
 //! 窗口、消息循环、拖动和卷起，以及自动测量的步骤。
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -12,19 +12,29 @@ use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, IWICImagingFact
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, ReleaseCapture, SetCapture, VK_Q};
+use windows::Win32::System::SystemServices::MK_CONTROL;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+	MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_Q,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, Error, Result, w};
+use windows::core::{BOOL, Error, HRESULT, Result, w};
 
 use crate::content::Painter;
+use crate::files::{self, Update, Watcher};
 use crate::gpu::{DeviceOptions, Gpu, create_device};
 use crate::metrics::{Frame, FrameLog, Memory, compositor_frame, cpu_seconds, largest_allocations, log, now, own_breakdown, process_age};
 use crate::model::{Hit, Metrics, Point, Rect, Roll, arrange, circle, drag, hit_test};
-use crate::scene::{FENCES, Sample};
+use crate::scene::{self, Group, Item};
 use crate::screen::{Screen, Setup};
-use crate::{snapshot, wallpaper};
+use crate::{demo, helper, snapshot, wallpaper};
 
 const HOTKEY: i32 = 1;
+
+/// 鼠标离开窗口。常量在 `Win32_UI_Controls` 里，为它一个不值得多开一项。
+const WM_MOUSELEAVE: u32 = 0x02A3;
+
+/// 动画期间每次刷新最多处理几条后台结果，剩下的留给后面的帧。
+const UPDATES_PER_FRAME: usize = 2;
 
 /// 启动选项。
 #[derive(Default)]
@@ -37,6 +47,8 @@ pub struct Options {
 	pub split: bool,
 	/// 每一步初始化之后记一次内存。
 	pub stages: bool,
+	/// 显示这个目录下的子文件夹，不给时用演示内容。
+	pub folder: Option<PathBuf>,
 	/// 逐帧数据写到这个文件。
 	pub frame_file: Option<PathBuf>,
 	pub steps: VecDeque<Step>,
@@ -53,6 +65,15 @@ pub enum Step {
 	Drag(usize, f64, f64),
 	/// 所有分区依次卷起、展开，共几次。
 	Roll(usize),
+	/// 上下来回滚动第一个分区，共几格。
+	Scroll(usize),
+	/// 等文件夹列完、图标取完，最多等几秒。
+	Loaded(f64),
+	/// 在后台不停改动文件夹，持续几秒，不等它做完。
+	Churn(f64),
+	Act(Act),
+	/// 等到符合预期，最多等几秒。
+	Expect(Expect, f64),
 	Idle(f64),
 	/// 连续重画最上层分区并等显卡做完，量一帧的实际耗时。
 	Bench(usize),
@@ -61,18 +82,52 @@ pub enum Step {
 	Quit,
 }
 
+/// 模拟的一次操作，和真实操作一样经过窗口消息。分区和图标都用序号。
+#[derive(Clone, Debug)]
+pub enum Act {
+	Hover(usize, usize),
+	Leave,
+	Click(usize, usize, bool),
+	ClickBlank(usize),
+	DoubleClick(usize, usize),
+	Wheel(usize, i32),
+	/// 在第几个分区的文件夹里新建、改名、删除一个文件。
+	Create(usize, &'static str),
+	Rename(usize, &'static str, &'static str),
+	Delete(usize, &'static str),
+}
+
+#[derive(Clone, Debug)]
+pub enum Expect {
+	Hover(Option<(usize, usize)>),
+	Selected(Vec<(usize, usize)>),
+	/// 滚到了顶端，或者底端。
+	Top(usize),
+	Bottom(usize),
+	Has(usize, &'static str),
+	Lacks(usize, &'static str),
+	Opened(usize),
+}
+
 enum Task {
 	None,
 	Until(f64),
 	Sampling { label: &'static str, left: u32, next: f64, max: Memory },
 	Dragging { until: f64 },
 	Rolling { left: usize, next: f64 },
+	Scrolling { left: usize, total: usize, next: f64 },
+	Loading { until: f64 },
+	Expecting { what: Expect, since: f64, until: f64 },
 	Idling { until: f64, commits: u64, cpu: f64, from: f64 },
 }
 
 #[derive(Clone, Copy)]
 enum Event {
-	Down(HWND, Point),
+	Move(HWND, Point),
+	Leave,
+	/// 最后一项是有没有按住 Ctrl。
+	Down(HWND, Point, bool),
+	Wheel(HWND, Point, i32),
 	Up(Point),
 	DoubleClick(HWND, Point),
 	Lost,
@@ -102,6 +157,20 @@ pub struct App {
 	screens: Vec<Screen>,
 	drag: Option<Dragging>,
 	script_radius: Option<f64>,
+	watcher: Option<Watcher>,
+	/// 后台还有没取完的图标。
+	loading: bool,
+	/// 鼠标最后的位置，滚动时底下的图标换了，要重新判断停在谁上面。
+	pointer: Option<(HWND, Point)>,
+	/// 鼠标停在哪个显示器、哪个分区。
+	hover: Option<(usize, usize)>,
+	/// 隔离桌面上没有真实鼠标，也不真的打开文件。
+	isolated: bool,
+	opened: usize,
+	/// 画过还没提交。
+	dirty: bool,
+	/// 这一段连续画面里处理了几条后台结果。
+	received: usize,
 	frames: FrameLog,
 	frame_file: Option<PathBuf>,
 	running: bool,
@@ -148,22 +217,32 @@ impl App {
 			monitors = monitors.into_iter().flat_map(|m| halves(&m)).collect();
 		}
 		register_classes()?;
-		let icons = FENCES[..options.fences].iter().map(|f| f.items.len()).sum();
-		let painter = Painter::new(&gpu, &wic, monitors[0].scale, icons)?;
+		let mut painter = Painter::new(&gpu, monitors[0].scale)?;
+		let mut groups = match &options.folder {
+			Some(folder) => files::groups(folder, options.fences).map_err(|error| Error::new(HRESULT(0x8007_0003_u32 as i32), format!("读不了目录：{error}")))?,
+			None => scene::demo(options.fences),
+		};
+		if groups.is_empty() {
+			return Err(Error::new(HRESULT(0x8007_0003_u32 as i32), "目录下没有子文件夹"));
+		}
+		for (i, item) in groups.iter_mut().flat_map(|g| &mut g.items).enumerate() {
+			item.icon = Some(painter.add_stock_icon(&wic, i)?);
+		}
+		let folders: Vec<PathBuf> = groups.iter().filter_map(|g| g.folder.clone()).collect();
 		stage("Direct2D、DirectWrite 和图标");
 		let mut screens: Vec<Screen> = Vec::new();
 		for (i, monitor) in monitors.iter().enumerate() {
 			let metrics = Metrics::new(monitor.scale);
 			// 分区按显示器轮流分，单屏时全在这一屏。
-			let samples: Vec<&'static Sample> = FENCES[..options.fences].iter().skip(i).step_by(monitors.len()).collect();
-			let places = arrange(monitor.work, &metrics, samples.len(), 4, 3);
-			let samples: Vec<(&'static Sample, Rect)> = samples.into_iter().zip(places).collect();
+			let numbers = (i..groups.len()).step_by(monitors.len());
+			let places = arrange(monitor.work, &metrics, numbers.len(), 4, 3);
+			let empty = || Group { title: String::new(), folder: None, items: Vec::new() };
+			let own = numbers.zip(places).map(|(n, place)| (n, std::mem::replace(&mut groups[n], empty()), place)).collect();
 			let paper = wallpaper::load(&gpu, &wic, monitor.area)?;
 			stage("壁纸");
 			let (canvas, input) = create_windows(monitor.area)?;
 			let setup = Setup { canvas, input, area: monitor.area, work: monitor.work, metrics };
-			let first = screens.iter().flat_map(|s| &s.fences).map(|f| f.sample.items.len()).sum();
-			screens.push(Screen::new(&gpu, &painter, setup, paper, &samples, first)?);
+			screens.push(Screen::new(&gpu, &painter, setup, paper, own)?);
 			stage("分区");
 		}
 		unsafe { gpu.composition.Commit()? };
@@ -181,11 +260,12 @@ impl App {
 				return Err(error);
 			}
 		}
+		let watcher = if folders.is_empty() { None } else { Some(files::watch(folders, screens[0].metrics.icon)?) };
 		log(format_args!(
-			"启动完成：{} 个显示器，{} 个分区，{} 个图标，设备选项 {:?}",
+			"启动完成：{} 个显示器，{} 个分区，{}，设备选项 {:?}",
 			screens.len(),
 			screens.iter().map(|s| s.fences.len()).sum::<usize>(),
-			screens.iter().flat_map(|s| &s.fences).map(|f| f.sample.items.len()).sum::<usize>(),
+			if watcher.is_some() { "内容在后台读取".to_owned() } else { format!("{} 个图标", painter.icons.len()) },
 			options.device,
 		));
 		Ok(Self {
@@ -194,6 +274,14 @@ impl App {
 			screens,
 			drag: None,
 			script_radius: None,
+			loading: watcher.is_some(),
+			watcher,
+			pointer: None,
+			hover: None,
+			isolated: options.isolated,
+			opened: 0,
+			dirty: false,
+			received: 0,
 			frames: FrameLog::default(),
 			frame_file: options.frame_file,
 			running: false,
@@ -217,6 +305,11 @@ impl App {
 				}
 				self.handle_events()?;
 			}
+			// 没有动画时先收后台结果，测量步骤才看得到最新的状态。动画期间由每一帧来收。
+			if !self.animating() {
+				self.receive(usize::MAX)?;
+				self.commit()?;
+			}
 			let deadline = self.advance()?;
 			if self.quit {
 				log("退出");
@@ -232,14 +325,15 @@ impl App {
 			for screen in &mut self.screens {
 				screen.release_below(&self.gpu)?;
 			}
-			// 没有动画时阻塞到有消息或测量步骤到点，不定时唤醒。
+			// 没有动画时阻塞到有消息、有后台结果或测量步骤到点，不定时唤醒。
 			let timeout = deadline.map_or(u32::MAX, |at| ((at - now()).max(0.0) * 1000.0).ceil() as u32);
-			unsafe { MsgWaitForMultipleObjectsEx(None, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+			let ready = self.watcher.as_ref().map(|w| [w.ready]);
+			unsafe { MsgWaitForMultipleObjectsEx(ready.as_ref().map(|r| r.as_slice()), timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
 		}
 	}
 
 	fn animating(&self) -> bool {
-		self.drag.is_some() || self.screens.iter().flat_map(|s| &s.fences).any(|f| f.roll.is_some())
+		self.drag.is_some() || self.screens.iter().flat_map(|s| &s.fences).any(|f| f.roll.is_some() || f.scrolling.is_some())
 	}
 
 	fn set_running(&mut self, running: bool) {
@@ -251,8 +345,9 @@ impl App {
 		let _ = unsafe { DCompositionBoostCompositorClock(running) };
 		if running {
 			self.frames.start();
+			self.received = 0;
 		} else {
-			log(format_args!("连续画面结束：{}", self.frames.summary()));
+			log(format_args!("连续画面结束：处理后台结果 {} 条，{}", self.received, self.frames.summary()));
 			if let Some(path) = &self.frame_file {
 				let _ = self.frames.dump(path);
 			}
@@ -294,47 +389,263 @@ impl App {
 				}
 			}
 		}
-		let committed = self.present(&changed)?;
+		self.scroll_step(input)?;
+		self.receive(UPDATES_PER_FRAME)?;
+		self.repaint(&changed)?;
+		let committed = self.commit()?;
 		self.frames.push(Frame { woke, input, done: now(), id, target, committed });
 		Ok(())
 	}
 
-	/// 重画列出的分区并统一提交一次。没有变化就不提交。
-	fn present(&mut self, changed: &[Vec<usize>]) -> Result<bool> {
-		let mut any = false;
+	/// 推进滚动动画。
+	fn scroll_step(&mut self, at: f64) -> Result<()> {
+		let mut moved = false;
+		for screen in 0..self.screens.len() {
+			for fence in 0..self.screens[screen].fences.len() {
+				let f = &mut self.screens[screen].fences[fence];
+				let Some(motion) = f.scrolling else {
+					continue;
+				};
+				let (scroll, finished) = motion.height(at);
+				if finished {
+					f.scrolling = None;
+				}
+				if scroll != f.scroll {
+					f.scroll = scroll;
+					let size = f.size();
+					let body = self.screens[screen].metrics.body(size);
+					self.refresh(screen, fence, Some(&[body]))?;
+					moved = true;
+				}
+			}
+		}
+		// 鼠标没动，底下的图标换了。
+		if moved { self.update_hover() } else { Ok(()) }
+	}
+
+	/// 处理后台线程的结果，最多 `limit` 条。
+	fn receive(&mut self, limit: usize) -> Result<()> {
+		for _ in 0..limit {
+			let Some(update) = self.watcher.as_ref().and_then(|w| w.updates.try_recv().ok()) else {
+				return Ok(());
+			};
+			self.received += 1;
+			match update {
+				Update::Listing { group, entries } => {
+					self.loading = true;
+					let (screen, fence) = self.locate(group);
+					let s = &mut self.screens[screen];
+					let f = &mut s.fences[fence];
+					let mut old: Vec<Item> = std::mem::take(&mut f.group.items);
+					// 原来就在的文件留着图标和选中状态，图标真变了会另外送来。
+					f.group.items = entries
+						.into_iter()
+						.map(|e| match old.iter().position(|o| o.path.as_deref() == Some(&e.path)) {
+							Some(i) => Item { name: e.name, ..old.swap_remove(i) },
+							None => Item { name: e.name, path: Some(e.path), icon: None, selected: false },
+						})
+						.collect();
+					let most = s.metrics.max_scroll(f.size(), f.group.items.len());
+					if f.scroll > most || f.scrolling.is_some_and(|m| m.to > most) {
+						f.scrolling = None;
+						f.scroll = f.scroll.min(most);
+					}
+					f.hover = None;
+					if self.hover == Some((screen, fence)) {
+						self.hover = None;
+					}
+					self.refresh(screen, fence, None)?;
+					self.update_hover()?;
+				}
+				Update::Icon { group, path, key, pixels } => {
+					let (screen, fence) = self.locate(group);
+					let place = self.painter.add_icon(key, &pixels)?;
+					let f = &mut self.screens[screen].fences[fence];
+					// 取图标的时候文件可能已经没了。
+					if let Some(index) = f.group.items.iter().position(|i| i.path.as_deref() == Some(&path))
+						&& f.group.items[index].icon.replace(place) != Some(place)
+					{
+						let cell = self.cell(screen, fence, index);
+						self.refresh(screen, fence, Some(&[cell]))?;
+					}
+				}
+				Update::Done { loaded, failed, seconds } => {
+					let used: HashSet<usize> = self.screens.iter().flat_map(|s| &s.fences).flat_map(|f| &f.group.items).filter_map(|i| i.icon).collect();
+					self.painter.icons.retain(&used);
+					self.loading = false;
+					// 测刷新时一秒好几次，只记第一次和出错的。
+					if self.commits < 200 || failed > 0 {
+						let files = self.screens.iter().flat_map(|s| &s.fences).map(|f| f.group.items.len()).sum::<usize>();
+						log(format_args!("文件夹已更新：共 {files} 个文件，{} 种图标，这次取了 {loaded} 个，失败 {failed} 个，用了 {seconds:.2} 秒", used.len()));
+					}
+				}
+			}
+		}
+		Ok(())
+	}
+
+	/// 第几个分区在哪个显示器、是那里的第几个。
+	fn locate(&self, group: usize) -> (usize, usize) {
+		let find = |s: &Screen| s.fences.iter().position(|f| f.number == group);
+		self.screens.iter().enumerate().find_map(|(i, s)| find(s).map(|f| (i, f))).expect("后台线程只会给出已有的分区")
+	}
+
+	/// 一个图标当前的格子，坐标相对分区左上角，只算内容区以内。
+	fn cell(&self, screen: usize, fence: usize, index: usize) -> Rect {
+		let s = &self.screens[screen];
+		let f = &s.fences[fence];
+		s.metrics.cell(f.size().0, index).offset(0, -f.scroll).intersect(s.metrics.body(f.size())).unwrap_or_default()
+	}
+
+	/// 重画一个分区的内容，`None` 是整个。提交另外做。
+	fn refresh(&mut self, screen: usize, fence: usize, dirty: Option<&[Rect]>) -> Result<()> {
+		let dragging = self.drag.as_ref().filter(|d| d.screen == screen).map(|d| d.fence);
+		self.dirty = true;
+		self.screens[screen].refresh_content(&self.gpu, &self.painter, fence, dirty, dragging)
+	}
+
+	/// 重画列出的分区的玻璃和位置。提交另外做。
+	fn repaint(&mut self, changed: &[Vec<usize>]) -> Result<()> {
 		for (i, changed) in changed.iter().enumerate() {
 			if !changed.is_empty() {
 				let dragging = self.drag.as_ref().filter(|d| d.screen == i).map(|d| d.fence);
 				self.screens[i].repaint(&self.gpu, &self.painter, changed, dragging)?;
-				any = true;
+				self.dirty = true;
 			}
 		}
-		if any {
-			unsafe { self.gpu.composition.Commit()? };
-			self.commits += 1;
-		}
-		Ok(any)
+		Ok(())
 	}
 
-	fn present_one(&mut self, screen: usize, changed: Vec<usize>) -> Result<bool> {
+	fn repaint_one(&mut self, screen: usize, changed: Vec<usize>) -> Result<()> {
 		let mut all = vec![Vec::new(); self.screens.len()];
 		all[screen] = changed;
-		self.present(&all)
+		self.repaint(&all)
+	}
+
+	/// 画过的东西统一提交一次。没有画过就不提交。
+	fn commit(&mut self) -> Result<bool> {
+		if !self.dirty {
+			return Ok(false);
+		}
+		unsafe { self.gpu.composition.Commit()? };
+		self.dirty = false;
+		self.commits += 1;
+		Ok(true)
+	}
+
+	/// 按鼠标当前的位置更新悬停的图标，只重画换掉的和新的两格。
+	fn update_hover(&mut self) -> Result<()> {
+		let found = self.pointer.filter(|_| self.drag.is_none()).and_then(|(window, point)| self.item_under(window, point));
+		let before = self.hover.and_then(|(s, f)| self.screens[s].fences[f].hover.map(|i| (s, f, i)));
+		if found == before {
+			return Ok(());
+		}
+		self.hover = found.map(|(s, f, _)| (s, f));
+		for (target, hover) in [(before, None), (found, found.map(|f| f.2))] {
+			if let Some((screen, fence, index)) = target {
+				self.screens[screen].fences[fence].hover = hover;
+				let cell = self.cell(screen, fence, index);
+				self.refresh(screen, fence, Some(&[cell]))?;
+			}
+		}
+		Ok(())
+	}
+
+	/// 这个位置上的图标：显示器、分区、第几个。
+	fn item_under(&self, window: HWND, point: Point) -> Option<(usize, usize, usize)> {
+		let (screen, Hit::Body(fence)) = self.hit(window, point)? else {
+			return None;
+		};
+		let s = &self.screens[screen];
+		let f = &s.fences[fence];
+		let local = Point { x: point.x - f.bounds.left, y: point.y - f.bounds.top };
+		s.metrics.item_at(f.size(), f.group.items.len(), f.scroll, local).map(|i| (screen, fence, i))
+	}
+
+	/// 选中一个图标，其余取消。`add` 为真时只切换这一个。`None` 是全部取消。
+	fn select(&mut self, target: Option<(usize, usize, usize)>, add: bool) -> Result<()> {
+		for screen in 0..self.screens.len() {
+			for fence in 0..self.screens[screen].fences.len() {
+				let mut dirty = Vec::new();
+				for index in 0..self.screens[screen].fences[fence].group.items.len() {
+					let hit = target == Some((screen, fence, index));
+					let item = &mut self.screens[screen].fences[fence].group.items[index];
+					let selected = if add { item.selected != hit } else { hit };
+					if item.selected != selected {
+						item.selected = selected;
+						dirty.push(self.cell(screen, fence, index));
+					}
+				}
+				if !dirty.is_empty() {
+					self.refresh(screen, fence, Some(&dirty))?;
+				}
+			}
+		}
+		Ok(())
+	}
+
+	/// 滚动 `delta`，正数往上，一格滚轮是 120。
+	fn wheel(&mut self, window: HWND, point: Point, delta: i32) -> Result<()> {
+		let Some((screen, Hit::Body(fence))) = self.hit(window, point) else {
+			return Ok(());
+		};
+		let s = &mut self.screens[screen];
+		let f = &mut s.fences[fence];
+		let most = s.metrics.max_scroll(f.size(), f.group.items.len());
+		// 连着滚时从上次的目标接着算，不丢格数。
+		let target = f.scrolling.map_or(f.scroll, |m| m.to);
+		let to = (target - delta * s.metrics.cell_height / WHEEL_DELTA as i32).clamp(0, most);
+		if to != target {
+			f.scrolling = Some(Roll { from: f.scroll, to, start: now() });
+		}
+		Ok(())
+	}
+
+	fn double_click(&mut self, window: HWND, point: Point) -> Result<()> {
+		if let Some((screen, Hit::Title(fence))) = self.hit(window, point) {
+			return self.toggle(screen, fence);
+		}
+		if let Some((screen, fence, index)) = self.item_under(window, point)
+			&& let Some(path) = self.screens[screen].fences[fence].group.items[index].path.clone()
+		{
+			self.opened += 1;
+			// 自动测试不启动任何文件。
+			if !self.isolated
+				&& let Err(error) = helper::open(&path)
+			{
+				log(format_args!("打开文件失败：{error}"));
+			}
+		}
+		Ok(())
 	}
 
 	fn handle_events(&mut self) -> Result<()> {
 		while let Some(event) = EVENTS.with_borrow_mut(VecDeque::pop_front) {
 			match event {
-				Event::Down(window, point) => self.press(window, point)?,
-				Event::Up(point) => self.release(Some(point))?,
-				Event::DoubleClick(window, point) => {
-					if let Some((screen, Hit::Title(fence))) = self.hit(window, point) {
-						self.toggle(screen, fence)?;
+				Event::Move(window, point) => {
+					// 隔离桌面上鼠标其实不在窗口里，登记以后会马上收到离开。
+					if !self.isolated {
+						let mut track = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: window, dwHoverTime: 0 };
+						let _ = unsafe { TrackMouseEvent(&mut track) };
 					}
+					self.pointer = Some((window, point));
+					self.update_hover()?;
 				}
+				Event::Leave => {
+					self.pointer = None;
+					self.update_hover()?;
+				}
+				Event::Down(window, point, add) => self.press(window, point, add)?,
+				Event::Wheel(window, point, delta) => self.wheel(window, point, delta)?,
+				Event::Up(point) => self.release(Some(point))?,
+				Event::DoubleClick(window, point) => self.double_click(window, point)?,
 				Event::Lost => self.release(None)?,
 				Event::Quit => self.quit = true,
 			}
+		}
+		// 动画期间留给下一帧一起提交，每次刷新只提交一次。
+		if !self.animating() {
+			self.commit()?;
 		}
 		Ok(())
 	}
@@ -345,7 +656,7 @@ impl App {
 		Some((index, hit_test(&screen.order, &screen.visible(), &screen.metrics, point)))
 	}
 
-	fn press(&mut self, window: HWND, point: Point) -> Result<()> {
+	fn press(&mut self, window: HWND, point: Point, add: bool) -> Result<()> {
 		let Some((screen, hit)) = self.hit(window, point) else {
 			return Ok(());
 		};
@@ -353,7 +664,7 @@ impl App {
 			return Ok(());
 		};
 		let affected = self.screens[screen].bring_to_front(fence)?;
-		self.present_one(screen, affected)?;
+		self.repaint_one(screen, affected)?;
 		match hit {
 			Hit::Title(_) => {
 				let scripted = self.script_radius.take().map(|radius| (now(), radius));
@@ -362,9 +673,17 @@ impl App {
 				}
 				let origin = self.screens[screen].fences[fence].bounds;
 				self.drag = Some(Dragging { screen, fence, origin, from: point, scripted });
+				self.update_hover()?;
 			}
 			Hit::Chevron(_) => self.toggle(screen, fence)?,
-			Hit::Body(_) | Hit::Desktop => {}
+			Hit::Body(_) => {
+				let item = self.item_under(window, point);
+				// 按住 Ctrl 点空白处不改变选中。
+				if item.is_some() || !add {
+					self.select(item, add)?;
+				}
+			}
+			Hit::Desktop => {}
 		}
 		Ok(())
 	}
@@ -382,8 +701,7 @@ impl App {
 			screen.fences[d.fence].bounds = drag_bounds(screen, &d, point);
 		}
 		// 拖动时的高光要去掉，位置没变也重画一次。
-		self.present_one(d.screen, vec![d.fence])?;
-		Ok(())
+		self.repaint_one(d.screen, vec![d.fence])
 	}
 
 	fn toggle(&mut self, screen: usize, fence: usize) -> Result<()> {
@@ -394,7 +712,7 @@ impl App {
 		let to = if f.collapsed { title } else { f.bounds.height() };
 		f.roll = Some(Roll { from: f.height, to, start: now() });
 		// 箭头换个方向，和动画的第一帧一起提交。
-		s.paint_content(&self.painter, fence)
+		self.refresh(screen, fence, None)
 	}
 
 	/// 推进自动测量，返回下一次需要醒来的时刻。
@@ -441,6 +759,9 @@ impl App {
 						// 和真实操作一样经过窗口消息松开。
 						let point = d.cursor(at);
 						post(&self.screens[d.screen], WM_LBUTTONUP, point)?;
+					} else {
+						self.script_radius = None;
+						log("自动拖动没有开始，这一段的数据无效");
 					}
 					self.task = Task::Until(at + 0.3);
 				}
@@ -467,6 +788,39 @@ impl App {
 						self.toggle(0, index)?;
 					}
 				}
+				Task::Scrolling { left, total, next } => {
+					if at < *next {
+						return Ok(Some(*next));
+					}
+					if *left == 0 {
+						self.task = Task::None;
+						continue;
+					}
+					// 前一半往下，后一半往上。
+					let delta = if *left * 2 > *total { -1 } else { 1 };
+					*left -= 1;
+					*next = at + 0.15;
+					self.act(&Act::Wheel(0, delta))?;
+				}
+				Task::Loading { until } => {
+					if self.loading && at < *until {
+						return Ok(Some(*until));
+					}
+					if self.loading {
+						log("文件夹没有在限定时间内读完");
+					}
+					self.task = Task::None;
+				}
+				Task::Expecting { what, since, until } => {
+					let (what, since, until) = (what.clone(), *since, *until);
+					let met = self.meets(&what);
+					if !met && at < until {
+						return Ok(Some(until));
+					}
+					let took = (at - since) * 1000.0;
+					log(format_args!("操作检查{}：{what:?}，{took:.0} 毫秒", if met { "通过" } else { "不符" }));
+					self.task = Task::None;
+				}
 				Task::Idling { until, commits, cpu, from } => {
 					if at < *until {
 						return Ok(Some(*until));
@@ -492,18 +846,42 @@ impl App {
 			Step::Until(age) => Task::Until(at + (age - process_age()).max(0.0)),
 			Step::Memory(label) => Task::Sampling { label, left: 5, next: at, max: Memory::default() },
 			Step::Drag(target, seconds, radius) => {
+				let target = target % self.screens[0].fences.len();
+				let bounds = self.screens[0].fences[target].bounds;
+				let point = Point { x: bounds.left + bounds.width() / 3, y: bounds.top + self.screens[0].metrics.title / 2 };
 				let screen = &self.screens[0];
-				let target = target % screen.fences.len();
-				let bounds = screen.fences[target].bounds;
-				log(format_args!("自动拖动「{}」{seconds} 秒，半径 {radius} 像素", screen.fences[target].sample.title));
+				if hit_test(&screen.order, &screen.visible(), &screen.metrics, point) != Hit::Title(target) {
+					// 标题栏被别的分区压住时点不到，先提到最上层。
+					let affected = self.screens[0].bring_to_front(target)?;
+					self.repaint_one(0, affected)?;
+					self.commit()?;
+				}
+				log(format_args!("自动拖动「{}」{seconds} 秒，半径 {radius} 像素", self.screens[0].fences[target].group.title));
 				self.script_radius = Some(radius);
-				post(screen, WM_LBUTTONDOWN, Point { x: bounds.left + bounds.width() / 3, y: bounds.top + screen.metrics.title / 2 })?;
+				post(&self.screens[0], WM_LBUTTONDOWN, point)?;
 				Task::Dragging { until: at + seconds }
 			}
 			Step::Roll(times) => {
 				log(format_args!("自动卷起和展开，共 {times} 次"));
 				Task::Rolling { left: times, next: at }
 			}
+			Step::Scroll(times) => {
+				log(format_args!("自动滚动第一个分区，共 {times} 格"));
+				Task::Scrolling { left: times, total: times, next: at }
+			}
+			Step::Loaded(seconds) => Task::Loading { until: at + seconds },
+			Step::Churn(seconds) => {
+				if let Some(folders) = self.own_folders() {
+					log(format_args!("在后台不停改动文件夹，持续 {seconds} 秒"));
+					demo::churn(folders, seconds);
+				}
+				Task::None
+			}
+			Step::Act(act) => {
+				self.act(&act)?;
+				Task::None
+			}
+			Step::Expect(what, seconds) => Task::Expecting { what, since: at, until: at + seconds },
 			Step::Idle(seconds) => Task::Idling { until: at + seconds, commits: self.commits, cpu: cpu_seconds(), from: at },
 			Step::Bench(times) => {
 				self.bench(times)?;
@@ -528,6 +906,85 @@ impl App {
 			}
 		};
 		Ok(())
+	}
+
+	/// 测试文件夹里各分区的目录。不是本程序生成的就不许改动，返回空。
+	fn own_folders(&self) -> Option<Vec<PathBuf>> {
+		let mut fences: Vec<&crate::screen::Fence> = self.screens.iter().flat_map(|s| &s.fences).collect();
+		fences.sort_by_key(|f| f.number);
+		let folders: Vec<PathBuf> = fences.iter().filter_map(|f| f.group.folder.clone()).collect();
+		let own = folders.first().and_then(|f| f.parent()).is_some_and(demo::is_demo);
+		if !own {
+			log("不是 --make-folder 生成的测试文件夹，跳过改动文件的步骤");
+		}
+		own.then_some(folders)
+	}
+
+	/// 执行一次模拟的操作。
+	fn act(&mut self, act: &Act) -> Result<()> {
+		let screen = &self.screens[0];
+		let middle = |r: Rect| Point { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 };
+		let on = |fence: usize, item: usize| {
+			let (cell, bounds) = (middle(self.cell(0, fence, item)), screen.fences[fence].bounds);
+			Point { x: bounds.left + cell.x, y: bounds.top + cell.y }
+		};
+		match *act {
+			Act::Hover(fence, item) => post(screen, WM_MOUSEMOVE, on(fence, item)),
+			Act::Leave => unsafe { PostMessageW(Some(screen.input), WM_MOUSELEAVE, WPARAM(0), LPARAM(0)) },
+			Act::Click(fence, item, add) => {
+				post_with(screen, WM_LBUTTONDOWN, if add { MK_CONTROL.0 as usize } else { 0 }, on(fence, item))?;
+				post(screen, WM_LBUTTONUP, on(fence, item))
+			}
+			Act::ClickBlank(fence) => {
+				// 左下角的内边距里没有图标。
+				let r = screen.fences[fence].visible();
+				post(screen, WM_LBUTTONDOWN, Point { x: r.left + 3, y: r.bottom - 20 })
+			}
+			Act::DoubleClick(fence, item) => post(screen, WM_LBUTTONDBLCLK, on(fence, item)),
+			Act::Wheel(fence, notches) => {
+				let point = middle(screen.fences[fence].visible());
+				let keys = ((notches * WHEEL_DELTA as i32) << 16) as u32 as usize;
+				// 滚轮消息带的是屏幕坐标，和其他鼠标消息不同。
+				let position = (point.x as u16 as u32 | (point.y as u16 as u32) << 16) as isize;
+				unsafe { PostMessageW(Some(screen.input), WM_MOUSEWHEEL, WPARAM(keys), LPARAM(position)) }
+			}
+			Act::Create(..) | Act::Rename(..) | Act::Delete(..) => {
+				let Some(folders) = self.own_folders() else {
+					return Ok(());
+				};
+				let result = match *act {
+					Act::Create(fence, name) => std::fs::write(folders[fence].join(name), ""),
+					Act::Rename(fence, from, to) => std::fs::rename(folders[fence].join(from), folders[fence].join(to)),
+					Act::Delete(fence, name) => std::fs::remove_file(folders[fence].join(name)),
+					_ => Ok(()),
+				};
+				if let Err(error) = result {
+					log(format_args!("操作检查不符：{act:?} 失败，{error}"));
+				}
+				Ok(())
+			}
+		}
+	}
+
+	fn meets(&self, what: &Expect) -> bool {
+		let fences = &self.screens[0].fences;
+		// 比较文件名而不是显示名，显示名会按系统设置隐藏扩展名。
+		let has = |fence: usize, name: &str| fences[fence].group.items.iter().any(|i| i.icon.is_some() && i.path.as_ref().is_some_and(|p| p.ends_with(name)));
+		match what {
+			Expect::Hover(at) => self.hover.and_then(|(_, f)| fences[f].hover.map(|i| (f, i))) == *at,
+			Expect::Selected(list) => {
+				let selected = fences.iter().enumerate().flat_map(|(f, fence)| fence.group.items.iter().enumerate().filter(|(_, i)| i.selected).map(move |(i, _)| (f, i)));
+				selected.eq(list.iter().copied())
+			}
+			Expect::Top(fence) => fences[*fence].scrolling.is_none() && fences[*fence].scroll == 0,
+			Expect::Bottom(fence) => {
+				let f = &fences[*fence];
+				f.scrolling.is_none() && f.scroll > 0 && f.scroll == self.screens[0].metrics.max_scroll(f.size(), f.group.items.len())
+			}
+			Expect::Has(fence, name) => has(*fence, name),
+			Expect::Lacks(fence, name) => !has(*fence, name),
+			Expect::Opened(times) => self.opened == *times,
+		}
 	}
 
 	/// 量最上层分区一帧的耗时：重画玻璃、复制、提交，并等显卡做完。
@@ -615,9 +1072,13 @@ fn wait_for_compositor() {
 }
 
 fn post(screen: &Screen, message: u32, point: Point) -> Result<()> {
+	post_with(screen, message, 0, point)
+}
+
+fn post_with(screen: &Screen, message: u32, keys: usize, point: Point) -> Result<()> {
 	let (x, y) = (point.x - screen.area.left, point.y - screen.area.top);
 	let position = (x as u16 as u32 | (y as u16 as u32) << 16) as isize;
-	unsafe { PostMessageW(Some(screen.input), message, WPARAM(0), LPARAM(position)) }
+	unsafe { PostMessageW(Some(screen.input), message, WPARAM(keys), LPARAM(position)) }
 }
 
 struct Monitor {
@@ -706,13 +1167,22 @@ unsafe extern "system" fn canvas_procedure(window: HWND, message: u32, wparam: W
 
 unsafe extern "system" fn input_procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
 	let push = |event| EVENTS.with_borrow_mut(|events| events.push_back(event));
+	let raw = POINT { x: i32::from(lparam.0 as i16), y: i32::from((lparam.0 >> 16) as i16) };
 	let point = || {
-		let mut p = POINT { x: i32::from(lparam.0 as i16), y: i32::from((lparam.0 >> 16) as i16) };
+		let mut p = raw;
 		let _ = unsafe { windows::Win32::Graphics::Gdi::ClientToScreen(window, &mut p) };
 		Point { x: p.x, y: p.y }
 	};
 	match message {
-		WM_LBUTTONDOWN => push(Event::Down(window, point())),
+		WM_MOUSEMOVE => EVENTS.with_borrow_mut(|events| {
+			// 只留最新的位置，免得积压。
+			events.pop_back_if(|last| matches!(last, Event::Move(..)));
+			events.push_back(Event::Move(window, point()));
+		}),
+		WM_MOUSELEAVE => push(Event::Leave),
+		// 滚轮带的是屏幕坐标，不用换算。
+		WM_MOUSEWHEEL => push(Event::Wheel(window, Point { x: raw.x, y: raw.y }, i32::from((wparam.0 >> 16) as i16))),
+		WM_LBUTTONDOWN => push(Event::Down(window, point(), wparam.0 & MK_CONTROL.0 as usize != 0)),
 		WM_LBUTTONDBLCLK => push(Event::DoubleClick(window, point())),
 		WM_LBUTTONUP => push(Event::Up(point())),
 		WM_CAPTURECHANGED => push(Event::Lost),

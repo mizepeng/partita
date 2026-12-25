@@ -1,4 +1,28 @@
-//! 演示用的分区。名称都是虚构的，不读取真实桌面。
+//! 分区里的内容，以及演示用的分区。演示的名称都是虚构的，不读取真实桌面。
+
+use std::path::PathBuf;
+
+pub struct Item {
+	pub name: String,
+	/// 演示内容没有对应的文件。
+	pub path: Option<PathBuf>,
+	/// 在图标大图里的序号，还没取到时为空。
+	pub icon: Option<usize>,
+	pub selected: bool,
+}
+
+/// 一个分区的内容。
+pub struct Group {
+	pub title: String,
+	pub folder: Option<PathBuf>,
+	pub items: Vec<Item>,
+}
+
+/// 前几个演示分区。图标由调用方按顺序填。
+pub fn demo(count: usize) -> Vec<Group> {
+	let item = |name: &&str| Item { name: (*name).to_owned(), path: None, icon: None, selected: false };
+	FENCES[..count].iter().map(|f| Group { title: f.title.to_owned(), folder: None, items: f.items.iter().map(item).collect() }).collect()
+}
 
 /// 一个分区的标题和图标名称。
 pub struct Sample {

@@ -7,21 +7,28 @@ use windows::Win32::Graphics::Dxgi::IDXGISurface;
 use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RGN_OR, SetWindowRgn};
 use windows::core::{Interface, Result};
 
-use crate::content::{Content, Painter};
+use crate::content::{Content, Painter, Region};
 use crate::gpu::{Gpu, Layer, Stack, Wallpaper};
 use crate::model::{Metrics, Rect, Roll, layers_below, raise, repaint_order};
-use crate::scene::Sample;
+use crate::scene::Group;
 
 pub struct Fence {
-	pub sample: &'static Sample,
+	pub group: Group,
+	/// 是全部分区里的第几个，后台线程用这个编号。
+	pub number: usize,
 	/// 展开时的屏幕范围。
 	pub bounds: Rect,
 	pub collapsed: bool,
 	pub roll: Option<Roll>,
 	/// 当前看得见的高度，卷起动画期间逐帧变化。
 	pub height: i32,
-	/// 图标在大图里的序号，从这里开始连续排。
-	first_icon: usize,
+	/// 内容向下滚了多少。
+	pub scroll: i32,
+	/// 滚动动画，从哪里滚到哪里。
+	pub scrolling: Option<Roll>,
+	pub hover: Option<usize>,
+	/// 内容每重画一次加一，叠放画面据此判断要不要重新合成。
+	revision: u64,
 	visual: IDCompositionVisual2,
 	content_visual: IDCompositionVisual2,
 	glass_surface: IDCompositionSurface,
@@ -35,8 +42,13 @@ impl Fence {
 		self.bounds.with_height(self.height)
 	}
 
+	/// 展开时的大小。
+	pub const fn size(&self) -> (i32, i32) {
+		(self.bounds.width(), self.bounds.height())
+	}
+
 	fn content(&self) -> Content<'_> {
-		Content { title: self.sample.title, items: self.sample.items, first_icon: self.first_icon, collapsed: self.collapsed }
+		Content { title: &self.group.title, items: &self.group.items, scroll: self.scroll, hover: self.hover, collapsed: self.collapsed }
 	}
 }
 
@@ -48,7 +60,7 @@ struct Below {
 	/// 整张纹理对应的屏幕范围。
 	area: Rect,
 	/// 由哪些分区、在什么状态下叠出来的。
-	parts: Vec<(usize, Rect, bool)>,
+	parts: Vec<(usize, Rect, u64)>,
 }
 
 pub struct Screen {
@@ -82,7 +94,7 @@ pub struct Setup {
 }
 
 impl Screen {
-	pub fn new(gpu: &Gpu, painter: &Painter, setup: Setup, wallpaper: Wallpaper, samples: &[(&'static Sample, Rect)], first: usize) -> Result<Self> {
+	pub fn new(gpu: &Gpu, painter: &Painter, setup: Setup, wallpaper: Wallpaper, groups: Vec<(usize, Group, Rect)>) -> Result<Self> {
 		let Setup { canvas, input, area, work, metrics } = setup;
 		let (target, root) = unsafe {
 			let target = gpu.composition.CreateTargetForHwnd(canvas, true)?;
@@ -90,11 +102,7 @@ impl Screen {
 			target.SetRoot(&root)?;
 			(target, root)
 		};
-		let fences = samples
-			.iter()
-			.enumerate()
-			.map(|(i, &(sample, bounds))| create_fence(gpu, &metrics, sample, bounds, first + samples[..i].iter().map(|s| s.0.items.len()).sum::<usize>()))
-			.collect::<Result<Vec<_>>>()?;
+		let fences = groups.into_iter().map(|(number, group, bounds)| create_fence(gpu, &metrics, number, group, bounds)).collect::<Result<Vec<_>>>()?;
 		let mut screen = Self {
 			canvas,
 			input,
@@ -114,7 +122,7 @@ impl Screen {
 			_target: target,
 		};
 		for i in 0..screen.fences.len() {
-			screen.paint_content(painter, i)?;
+			screen.paint_content(painter, i, None)?;
 			screen.put_on_top(i, i.checked_sub(1))?;
 		}
 		let all: Vec<usize> = (0..screen.fences.len()).collect();
@@ -127,18 +135,35 @@ impl Screen {
 		self.fences.iter().map(Fence::visible).collect()
 	}
 
-	/// 重画内容。只在内容或卷起状态变化时调用。
-	pub fn paint_content(&self, painter: &Painter, index: usize) -> Result<()> {
-		let f = &self.fences[index];
-		let size = (f.bounds.width(), f.bounds.height());
-		let area = RECT { left: 0, top: 0, right: size.0, bottom: size.1 };
-		let mut origin = POINT::default();
-		unsafe {
-			let surface: IDXGISurface = f.content_surface.BeginDraw(Some(&area), &mut origin)?;
-			let painted = painter.paint(&surface, (origin.x, origin.y), size, true, &self.metrics, &f.content());
-			f.content_surface.EndDraw()?;
-			painted
+	/// 重画内容里的几块，`None` 是整个重画。只在内容、滚动或卷起状态变化时调用。
+	pub fn paint_content(&mut self, painter: &Painter, index: usize, dirty: Option<&[Rect]>) -> Result<()> {
+		let f = &mut self.fences[index];
+		f.revision += 1;
+		let size = f.size();
+		let whole = [Rect::new(0, 0, size.0, size.1)];
+		for clip in dirty.unwrap_or(&whole).iter().filter_map(|r| r.intersect(whole[0])) {
+			let area = RECT { left: clip.left, top: clip.top, right: clip.right, bottom: clip.bottom };
+			let mut origin = POINT::default();
+			unsafe {
+				let surface: IDXGISurface = f.content_surface.BeginDraw(Some(&area), &mut origin)?;
+				let painted = painter.paint(&surface, &Region { at: (origin.x, origin.y), size, clip }, true, &self.metrics, &f.content());
+				f.content_surface.EndDraw()?;
+				painted?;
+			}
 		}
+		Ok(())
+	}
+
+	/// 重画内容，连同能透出它的上层玻璃。
+	pub fn refresh_content(&mut self, gpu: &Gpu, painter: &Painter, index: usize, dirty: Option<&[Rect]>, dragging: Option<usize>) -> Result<()> {
+		self.paint_content(painter, index, dirty)?;
+		let visible = self.visible();
+		for upper in repaint_order(&self.order, &visible, &visible, &[index]) {
+			if upper != index {
+				self.paint_glass(gpu, painter, &visible, upper, dragging == Some(upper))?;
+			}
+		}
+		Ok(())
 	}
 
 	/// 重画变化了的分区的玻璃，以及能透出它们的上层玻璃，并更新位置。提交由调用方统一做一次。
@@ -181,7 +206,7 @@ impl Screen {
 
 	/// 备好 `lowers` 叠在一起的画面，没有变化就沿用上次的。
 	fn prepare_below(&mut self, gpu: &Gpu, painter: &Painter, visible: &[Rect], lowers: &[usize]) -> Result<()> {
-		let parts: Vec<_> = lowers.iter().map(|&i| (i, visible[i], self.fences[i].collapsed)).collect();
+		let parts: Vec<_> = lowers.iter().map(|&i| (i, visible[i], self.fences[i].revision)).collect();
 		if self.below.as_ref().is_some_and(|b| b.parts == parts) {
 			return Ok(());
 		}
@@ -204,7 +229,10 @@ impl Screen {
 			let below = Stack { view: &layer.view, area };
 			gpu.draw_glass(&self.scratch, visible[i], &self.metrics, &self.wallpaper, Some(&below), false);
 			gpu.draw_layer(layer, &self.scratch.view, (self.scratch.width, self.scratch.height), (outer.left, outer.top), outer);
-			painter.paint(&surface, (inner.left, inner.top), (inner.width(), inner.height()), false, &self.metrics, &self.fences[i].content())?;
+			let f = &self.fences[i];
+			// 卷起一半时只画看得见的高度，布局仍按展开时的大小算。
+			let region = Region { at: (inner.left, inner.top), size: f.size(), clip: Rect::new(0, 0, inner.width(), inner.height()) };
+			painter.paint(&surface, &region, false, &self.metrics, &f.content())?;
 		}
 		Ok(())
 	}
@@ -282,7 +310,7 @@ fn reserve(gpu: &Gpu, old: Option<Layer>, width: i32, height: i32) -> Result<Lay
 	}
 }
 
-fn create_fence(gpu: &Gpu, metrics: &Metrics, sample: &'static Sample, bounds: Rect, first_icon: usize) -> Result<Fence> {
+fn create_fence(gpu: &Gpu, metrics: &Metrics, number: usize, group: Group, bounds: Rect) -> Result<Fence> {
 	let outer = bounds.inflate(metrics.margin);
 	let glass_surface = gpu.create_surface(outer.width(), outer.height())?;
 	let content_surface = gpu.create_surface(bounds.width(), bounds.height())?;
@@ -299,12 +327,16 @@ fn create_fence(gpu: &Gpu, metrics: &Metrics, sample: &'static Sample, bounds: R
 		(visual, content_visual)
 	};
 	Ok(Fence {
-		first_icon,
-		sample,
+		number,
+		group,
 		bounds,
 		collapsed: false,
 		roll: None,
 		height: bounds.height(),
+		scroll: 0,
+		scrolling: None,
+		hover: None,
+		revision: 0,
 		visual,
 		content_visual,
 		glass_surface,

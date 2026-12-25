@@ -1,11 +1,12 @@
 //! 用 Direct2D 和 DirectWrite 画标题、图标和文字。只在内容变化时画，拖动时不重画。
 
+use std::collections::{HashMap, HashSet};
 use std::mem::ManuallyDrop;
 
-use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT};
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D_RECT_U, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT};
 use windows::Win32::Graphics::Direct2D::{
 	D2D1_ANTIALIAS_MODE_ALIASED, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
-	D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory,
+	D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory,
 	ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::*;
@@ -21,10 +22,14 @@ use windows::core::{Interface, PCWSTR, Result, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::gpu::Gpu;
-use crate::model::{Metrics, tile};
+use crate::model::{Metrics, Rect, tile};
+use crate::scene::Item;
 
 /// 图标大图每行放几个。
 const ICON_COLUMNS: usize = 8;
+
+/// 图标大图一开始能放几个，不够时加倍。
+const ICON_CAPACITY: usize = 64;
 
 /// 演示用的系统通用图标。
 const STOCK: [SHSTOCKICONID; 12] = [
@@ -45,10 +50,23 @@ const STOCK: [SHSTOCKICONID; 12] = [
 /// 一个分区要画的内容。
 pub struct Content<'a> {
 	pub title: &'a str,
-	pub items: &'a [&'a str],
-	pub first_icon: usize,
+	pub items: &'a [Item],
+	/// 向下滚了多少。
+	pub scroll: i32,
+	/// 鼠标停在第几个图标上。
+	pub hover: Option<usize>,
 	/// 只影响标题栏右端箭头的方向。
 	pub collapsed: bool,
+}
+
+/// 画到表面的哪里、画分区的哪一块。
+pub struct Region {
+	/// `clip` 的左上角落在表面的这个位置。
+	pub at: (i32, i32),
+	/// 分区展开时的大小，布局按它算。
+	pub size: (i32, i32),
+	/// 要画的部分，相对分区左上角。
+	pub clip: Rect,
 }
 
 pub struct Painter {
@@ -58,13 +76,53 @@ pub struct Painter {
 	title_format: IDWriteTextFormat,
 	white: ID2D1SolidColorBrush,
 	black: ID2D1SolidColorBrush,
-	/// 全部图标合在一张大图里。
-	icons: ID2D1Bitmap1,
+	/// 悬停和选中的底色，用之前再设透明度。
+	tint: ID2D1SolidColorBrush,
+	pub icons: Icons,
 	scale: f32,
 }
 
+/// 全部图标合在一张大图里，相同的图标只存一份。
+///
+/// 不给每个图标单独建位图：显存纹理最小也要占 64 KB，72 像素的图标只有 20 KB。
+pub struct Icons {
+	bitmap: ID2D1Bitmap1,
+	size: i32,
+	capacity: usize,
+	/// 图标内容的指纹对应第几格。
+	places: HashMap<u64, usize>,
+	free: Vec<usize>,
+}
+
+impl Icons {
+	fn new(context: &ID2D1DeviceContext, size: i32, capacity: usize) -> Result<Self> {
+		Ok(Self { bitmap: sheet(context, size, capacity)?, size, capacity, places: HashMap::new(), free: (0..capacity).rev().collect() })
+	}
+
+	pub fn len(&self) -> usize {
+		self.places.len()
+	}
+
+	/// 不再有人用的图标把格子让出来。
+	pub fn retain(&mut self, used: &HashSet<usize>) {
+		let free = &mut self.free;
+		self.places.retain(|_, place| {
+			let keep = used.contains(place);
+			if !keep {
+				free.push(*place);
+			}
+			keep
+		});
+	}
+}
+
+fn sheet(context: &ID2D1DeviceContext, size: i32, capacity: usize) -> Result<ID2D1Bitmap1> {
+	let whole = D2D_SIZE_U { width: ICON_COLUMNS as u32 * size as u32, height: capacity.div_ceil(ICON_COLUMNS) as u32 * size as u32 };
+	unsafe { context.CreateBitmap(whole, None, 0, &properties(D2D1_BITMAP_OPTIONS_NONE)) }
+}
+
 impl Painter {
-	pub fn new(gpu: &Gpu, wic: &IWICImagingFactory, scale: f32, icon_count: usize) -> Result<Self> {
+	pub fn new(gpu: &Gpu, scale: f32) -> Result<Self> {
 		unsafe {
 			let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
 			let dxgi: IDXGIDevice = gpu.device.cast()?;
@@ -86,47 +144,128 @@ impl Painter {
 			title_format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
 			title_format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
 			let brush = |r, a| context.CreateSolidColorBrush(&D2D1_COLOR_F { r, g: r, b: r, a }, None);
-			let icons = load_icons(&context, wic, icon_count, Metrics::new(scale).icon)?;
-			Ok(Self { white: brush(1.0, 1.0)?, black: brush(0.0, 0.55)?, icons, context, write, name_format, title_format, scale })
+			let icons = Icons::new(&context, Metrics::new(scale).icon, ICON_CAPACITY)?;
+			Ok(Self { white: brush(1.0, 1.0)?, black: brush(0.0, 0.55)?, tint: brush(1.0, 1.0)?, icons, context, write, name_format, title_format, scale })
 		}
 	}
 
-	/// 把整个分区的内容画到 `surface` 上，左上角落在 `at`，超出 `size` 的部分裁掉。
+	/// 存一张图标，返回它在大图里的序号。`pixels` 是边长固定、预乘透明度的像素。
+	pub fn add_icon(&mut self, key: u64, pixels: &[u8]) -> Result<usize> {
+		if let Some(&place) = self.icons.places.get(&key) {
+			return Ok(place);
+		}
+		if self.icons.free.is_empty() {
+			let old = self.icons.capacity;
+			let larger = sheet(&self.context, self.icons.size, old * 2)?;
+			unsafe { larger.CopyFromBitmap(None, &self.icons.bitmap, None)? };
+			self.icons.bitmap = larger;
+			self.icons.capacity = old * 2;
+			self.icons.free = (old..old * 2).rev().collect();
+		}
+		let place = self.icons.free.pop().expect("刚扩过容量");
+		let at = tile(place, ICON_COLUMNS, self.icons.size);
+		let area = D2D_RECT_U { left: at.left as u32, top: at.top as u32, right: at.right as u32, bottom: at.bottom as u32 };
+		unsafe { self.icons.bitmap.CopyFromMemory(Some(&area), pixels.as_ptr().cast(), self.icons.size as u32 * 4)? };
+		self.icons.places.insert(key, place);
+		Ok(place)
+	}
+
+	/// 给演示内容取系统通用图标。每个都单独占一格，占用和真实桌面上互不相同的图标一致。
+	pub fn add_stock_icon(&mut self, wic: &IWICImagingFactory, index: usize) -> Result<usize> {
+		let size = self.icons.size;
+		let mut pixels = vec![0u8; (size * size * 4) as usize];
+		load_icon(wic, STOCK[index % STOCK.len()], size, &mut pixels, size as usize * 4)?;
+		self.add_icon(index as u64, &pixels)
+	}
+
+	/// 把分区内容的一块画到 `surface` 上。
 	///
 	/// `clear` 为真时先清空这一块，用于合成表面；为假时叠在已有的画面上，用于给上层玻璃合成下层。
-	pub fn paint(&self, surface: &IDXGISurface, at: (i32, i32), size: (i32, i32), clear: bool, metrics: &Metrics, content: &Content) -> Result<()> {
-		let &Content { title, items, first_icon, collapsed } = content;
+	pub fn paint(&self, surface: &IDXGISurface, region: &Region, clear: bool, metrics: &Metrics, content: &Content) -> Result<()> {
+		let &Region { at, size, clip } = region;
 		unsafe {
 			let target = self.context.CreateBitmapFromDxgiSurface(surface, Some(&properties(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW)))?;
 			let c = &self.context;
 			c.SetTarget(&target);
 			c.BeginDraw();
-			c.SetTransform(&Matrix3x2::translation(at.0 as f32, at.1 as f32));
-			c.PushAxisAlignedClip(&D2D_RECT_F { left: 0.0, top: 0.0, right: size.0 as f32, bottom: size.1 as f32 }, D2D1_ANTIALIAS_MODE_ALIASED);
+			c.SetTransform(&Matrix3x2::translation((at.0 - clip.left) as f32, (at.1 - clip.top) as f32));
+			c.PushAxisAlignedClip(&float(clip), D2D1_ANTIALIAS_MODE_ALIASED);
 			if clear {
 				c.Clear(None);
 			}
-			let title_width = (size.0 - metrics.title - 2 * metrics.padding) as f32;
-			self.text(title, &self.title_format, ((metrics.padding + metrics.padding / 2) as f32, 0.0), (title_width, metrics.title as f32))?;
-			self.chevron(metrics, size.0, collapsed);
-			let name_top = metrics.icon as f32 + 6.0 * self.scale;
-			for (i, name) in items.iter().enumerate() {
-				let cell = metrics.cell(size.0, i);
-				let left = (cell.left + (cell.width() - metrics.icon) / 2) as f32;
-				let top = cell.top as f32 + 2.0 * self.scale;
-				let size = metrics.icon as f32;
-				let area = D2D_RECT_F { left, top, right: left + size, bottom: top + size };
-				let from = tile(first_icon + i, ICON_COLUMNS, metrics.icon);
-				let from = D2D_RECT_F { left: from.left as f32, top: from.top as f32, right: from.right as f32, bottom: from.bottom as f32 };
-				c.DrawBitmap(&self.icons, Some(&area), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, Some(&from), None);
-				let inset = 2.0 * self.scale;
-				let room = (cell.width() as f32 - 2.0 * inset, cell.height() as f32 - name_top);
-				self.text(name, &self.name_format, (cell.left as f32 + inset, cell.top as f32 + name_top), room)?;
+			if clip.top < metrics.title {
+				let title_width = (size.0 - metrics.title - 2 * metrics.padding) as f32;
+				self.text(content.title, &self.title_format, ((metrics.padding + metrics.padding / 2) as f32, 0.0), (title_width, metrics.title as f32))?;
+				self.chevron(metrics, size.0, content.collapsed);
 			}
+			// 滚上去的图标不能盖住标题栏。
+			let body = metrics.body(size);
+			c.PushAxisAlignedClip(&float(body), D2D1_ANTIALIAS_MODE_ALIASED);
+			if let Some(shown) = body.intersect(clip) {
+				for (i, item) in content.items.iter().enumerate() {
+					let cell = metrics.cell(size.0, i).offset(0, -content.scroll);
+					if cell.intersect(shown).is_some() {
+						self.item(metrics, cell, item, content.hover == Some(i))?;
+					}
+				}
+				if let Some(thumb) = metrics.thumb(size, content.items.len(), content.scroll) {
+					self.block(thumb, thumb.width() as f32 / 2.0, 0.46);
+				}
+			}
+			c.PopAxisAlignedClip();
 			c.PopAxisAlignedClip();
 			let result = c.EndDraw(None, None);
 			c.SetTarget(None);
 			result
+		}
+	}
+
+	/// 一个图标：底色、图、名称。
+	unsafe fn item(&self, metrics: &Metrics, cell: Rect, item: &Item, hover: bool) -> Result<()> {
+		let shade = match (item.selected, hover) {
+			// 不透明度取自 WPF 版 `FenceWindow.Glass.cs` 的玻璃样式。
+			(true, true) => 0.32,
+			(true, false) => 0.235,
+			(false, true) => 0.145,
+			(false, false) => 0.0,
+		};
+		if shade > 0.0 {
+			let (area, radius) = (cell.inflate(-(self.scale.ceil() as i32)), 4.0 * self.scale);
+			self.block(area, radius, shade);
+			if item.selected {
+				self.outline(area, radius, 0.46);
+			}
+		}
+		if let Some(icon) = item.icon {
+			let left = (cell.left + (cell.width() - metrics.icon) / 2) as f32;
+			// 滚动量是整数，图标总落在整像素上，不会发虚。
+			let top = (cell.top as f32 + 2.0 * self.scale).round();
+			let size = metrics.icon as f32;
+			let area = D2D_RECT_F { left, top, right: left + size, bottom: top + size };
+			let from = float(tile(icon, ICON_COLUMNS, metrics.icon));
+			unsafe { self.context.DrawBitmap(&self.icons.bitmap, Some(&area), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, Some(&from), None) };
+		}
+		let name_top = metrics.icon as f32 + 6.0 * self.scale;
+		let inset = 2.0 * self.scale;
+		let room = (cell.width() as f32 - 2.0 * inset, cell.height() as f32 - name_top);
+		unsafe { self.text(&item.name, &self.name_format, (cell.left as f32 + inset, cell.top as f32 + name_top), room) }
+	}
+
+	fn outline(&self, area: Rect, radius: f32, opacity: f32) {
+		// 线宽一像素，往里收半个像素才落在整像素上。
+		let r = float(area);
+		let rect = D2D_RECT_F { left: r.left + 0.5, top: r.top + 0.5, right: r.right - 0.5, bottom: r.bottom - 0.5 };
+		unsafe {
+			self.tint.SetOpacity(opacity);
+			self.context.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: radius, radiusY: radius }, &self.tint, 1.0, None);
+		}
+	}
+
+	/// 半透明的白色圆角块。
+	fn block(&self, area: Rect, radius: f32, opacity: f32) {
+		unsafe {
+			self.tint.SetOpacity(opacity);
+			self.context.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: float(area), radiusX: radius, radiusY: radius }, &self.tint);
 		}
 	}
 
@@ -155,19 +294,8 @@ impl Painter {
 	}
 }
 
-/// 取一组系统图标拼成一张大图。每个图标各占一格，占用和真实桌面上互不相同的图标一致。
-///
-/// 不给每个图标单独建位图：显存纹理最小也要占 64 KB，72 像素的图标只有 20 KB。
-fn load_icons(context: &ID2D1DeviceContext, wic: &IWICImagingFactory, count: usize, size: i32) -> Result<ID2D1Bitmap1> {
-	let pitch = ICON_COLUMNS * size as usize * 4;
-	let rows = count.div_ceil(ICON_COLUMNS);
-	let mut pixels = vec![0u8; pitch * rows * size as usize];
-	for i in 0..count {
-		let at = tile(i, ICON_COLUMNS, size);
-		load_icon(wic, STOCK[i % STOCK.len()], size, &mut pixels[at.top as usize * pitch + at.left as usize * 4..], pitch)?;
-	}
-	let whole = D2D_SIZE_U { width: pitch as u32 / 4, height: rows as u32 * size as u32 };
-	unsafe { context.CreateBitmap(whole, Some(pixels.as_ptr().cast()), pitch as u32, &properties(D2D1_BITMAP_OPTIONS_NONE)) }
+fn float(r: Rect) -> D2D_RECT_F {
+	D2D_RECT_F { left: r.left as f32, top: r.top as f32, right: r.right as f32, bottom: r.bottom as f32 }
 }
 
 fn load_icon(wic: &IWICImagingFactory, id: SHSTOCKICONID, size: i32, pixels: &mut [u8], pitch: usize) -> Result<()> {

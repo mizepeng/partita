@@ -192,6 +192,11 @@ fn counters(process: HANDLE) -> PROCESS_MEMORY_COUNTERS_EX2 {
 	counters
 }
 
+/// 一个进程的私有内存，单位 MB。取不到时是 0。
+pub fn private_memory(process: HANDLE) -> f64 {
+	counters(process).PrivateUsage as f64 / MB
+}
+
 /// 只读查看另一个进程的内存构成，用来和 WPF 版对照。
 pub fn inspect(id: u32) -> windows::core::Result<String> {
 	unsafe {
@@ -297,6 +302,8 @@ pub struct Summary {
 	pub refreshes: u64,
 	pub missed: u64,
 	pub longest_gap: u64,
+	/// 第一阶段的算法记出来的漏帧：按提交时刻归到最近的刷新，处理超过半个周期就会误记。
+	pub missed_by_commit: u64,
 	/// 合成器这段时间合成的次数。它自己少合成时，本程序再快也补不上。
 	pub composed: u64,
 	/// 以下依次为中位数、99 分位、最大值，单位毫秒。
@@ -313,16 +320,14 @@ impl Summary {
 		let (Some(first), Some(last)) = (commits.first(), commits.last()) else {
 			return Self { wakes: frames.len(), ..Default::default() };
 		};
-		// 提交紧跟在刷新之后，以刷新时刻为中心划分周期，前后差一点不会算到隔壁。
 		let (phase, period) = clock;
-		let slot = |f: &Frame| ((f.done - phase) / period).round() as i64;
-		let mut missed = 0;
-		let mut longest_gap = 0;
-		for pair in frames.windows(2) {
-			let gap = (slot(&pair[1]) - slot(&pair[0]) - 1).max(0) as u64;
-			missed += gap;
-			longest_gap = longest_gap.max(gap);
-		}
+		// 醒来紧跟在刷新之后，以刷新时刻为中心划分周期，前后差一点不会算到隔壁。
+		let nearest = |at: f64| ((at - phase) / period).round() as i64;
+		// 在下一次刷新之前做完就赶得上，超过一个周期才顺延。
+		let slot = |f: &Frame| nearest(f.woke) + ((f.done - f.woke) / period) as i64;
+		let gaps = |slots: Vec<i64>| slots.windows(2).map(|p| (p[1] - p[0] - 1).max(0) as u64).collect::<Vec<_>>();
+		let late = gaps(frames.iter().map(slot).collect());
+		let missed_by_commit = gaps(frames.iter().map(|f| nearest(f.done)).collect()).iter().sum();
 		// 这次唤醒之后提交的内容，最早进入下一个合成帧，用下一次唤醒看到的预计上屏时刻估算。
 		let to_screen = frames.windows(2).filter(|p| p[0].committed && p[1].target > 0.0).map(|p| p[1].target - p[0].input).collect();
 		Self {
@@ -330,8 +335,9 @@ impl Summary {
 			wakes: frames.len(),
 			commits: commits.len(),
 			refreshes: (slot(last) - slot(first) + 1) as u64,
-			missed,
-			longest_gap,
+			missed: late.iter().sum(),
+			longest_gap: late.iter().copied().max().unwrap_or_default(),
+			missed_by_commit,
 			composed: last.id.saturating_sub(first.id) + 1,
 			interval: percentiles(commits.windows(2).map(|p| p[1].done - p[0].done).collect()),
 			work: percentiles(commits.iter().map(|f| f.done - f.woke).collect()),
@@ -355,11 +361,12 @@ impl fmt::Display for Summary {
 		let row = |v: [f64; 3]| format!("{:.2} / {:.2} / {:.2}", v[0], v[1], v[2]);
 		write!(
 			f,
-			"{:.2} 秒，屏幕刷新 {} 次，漏掉 {} 次（最长连续 {} 次）；合成器合成 {} 次，唤醒 {} 次，提交 {} 次；毫秒（中位 / 99 分位 / 最大）：提交间隔 {}，每帧处理 {}，输入到提交 {}，输入到预计上屏 {}",
+			"{:.2} 秒，屏幕刷新 {} 次，漏掉 {} 次（最长连续 {} 次，旧算法 {} 次）；合成器合成 {} 次，唤醒 {} 次，提交 {} 次；毫秒（中位 / 99 分位 / 最大）：提交间隔 {}，每帧处理 {}，输入到提交 {}，输入到预计上屏 {}",
 			self.seconds,
 			self.refreshes,
 			self.missed,
 			self.longest_gap,
+			self.missed_by_commit,
 			self.composed,
 			self.wakes,
 			self.commits,
@@ -403,8 +410,20 @@ mod tests {
 	#[test]
 	fn jitter_around_refresh_is_not_a_miss() {
 		// 唤醒时刻在刷新前后各偏 1 毫秒，每个周期仍各有一次提交。
-		let frames: Vec<Frame> = (0..10).map(|i| frame(i, i as f64 * 0.004 - 0.001 + if i % 2 == 0 { 0.001 } else { -0.001 }, true)).collect();
+		let frames: Vec<Frame> = (0..10).map(|i| frame(i, i as f64 * 0.004 + if i % 2 == 0 { 0.001 } else { -0.001 }, true)).collect();
 		assert_eq!(Summary::new(&frames, CLOCK).missed, 0);
+	}
+
+	#[test]
+	fn slow_but_timely_work_is_not_a_miss() {
+		let mut frames: Vec<Frame> = (0..5).map(|i| frame(i, i as f64 * 0.004, true)).collect();
+		// 处理了 2.7 毫秒，超过半个周期，但赶在下一次刷新之前。旧算法会误记一次。
+		frames[2].done = frames[2].woke + 0.0027;
+		let s = Summary::new(&frames, CLOCK);
+		assert_eq!((s.missed, s.missed_by_commit), (0, 1));
+		// 超过一个周期就真的晚了。
+		frames[2].done = frames[2].woke + 0.0045;
+		assert_eq!(Summary::new(&frames, CLOCK).missed, 1);
 	}
 
 	#[test]

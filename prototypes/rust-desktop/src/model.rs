@@ -115,6 +115,43 @@ impl Metrics {
 		Rect::new(self.padding + column * self.cell_width, self.title + row * self.cell_height, self.cell_width, self.cell_height)
 	}
 
+	/// 标题栏以下的内容区，坐标相对分区左上角。
+	pub const fn body(&self, size: (i32, i32)) -> Rect {
+		Rect { left: 0, top: self.title, right: size.0, bottom: size.1 }
+	}
+
+	/// 最多能往下滚多少。放得下时是 0。
+	pub fn max_scroll(&self, size: (i32, i32), count: usize) -> i32 {
+		if count == 0 {
+			return 0;
+		}
+		// 最后一个格子的下边再留一份内边距。
+		(self.cell(size.0, count - 1).bottom + self.padding - size.1).max(0)
+	}
+
+	/// 滚动 `scroll` 之后，`point` 落在第几个图标上。
+	pub fn item_at(&self, size: (i32, i32), count: usize, scroll: i32, point: Point) -> Option<usize> {
+		if !self.body(size).contains(point) {
+			return None;
+		}
+		let point = Point { x: point.x, y: point.y + scroll };
+		(0..count).find(|&i| self.cell(size.0, i).contains(point))
+	}
+
+	/// 滚动条滑块。放得下时没有。
+	pub fn thumb(&self, size: (i32, i32), count: usize, scroll: i32) -> Option<Rect> {
+		let most = self.max_scroll(size, count);
+		if most == 0 {
+			return None;
+		}
+		let track = size.1 - self.title - self.padding;
+		let view = size.1 - self.title;
+		let height = (track * view / (view + most)).max(self.title / 2);
+		let top = self.title + (track - height) * scroll.clamp(0, most) / most;
+		let width = (self.padding / 3).max(2);
+		Some(Rect::new(size.0 - 2 * width, top, width, height))
+	}
+
 	/// 标题栏右端的卷起按钮，坐标相对分区左上角。
 	pub const fn chevron(&self, fence_width: i32) -> Rect {
 		Rect::new(fence_width - self.title, 0, self.title, self.title)
@@ -334,6 +371,34 @@ mod tests {
 		// 最后一个格子不超出分区。
 		let last = m.cell(width, 11);
 		assert!(last.right <= width && last.bottom <= height);
+	}
+
+	#[test]
+	fn scrolling_reaches_the_last_row_only() {
+		let m = Metrics::new(1.5);
+		let size = m.fence_size(4, 3);
+		assert_eq!(m.max_scroll(size, 0), 0);
+		assert_eq!(m.max_scroll(size, 12), 0);
+		assert_eq!(m.thumb(size, 12, 0), None);
+		// 多出一行，正好滚一行。
+		assert_eq!(m.max_scroll(size, 13), m.cell_height);
+		let (top, bottom) = (m.thumb(size, 18, 0).unwrap(), m.thumb(size, 18, m.max_scroll(size, 18)).unwrap());
+		assert_eq!(top.top, m.title);
+		assert_eq!(bottom.bottom, size.1 - m.padding);
+	}
+
+	#[test]
+	fn items_follow_the_scroll() {
+		let m = Metrics::new(1.5);
+		let size = m.fence_size(4, 3);
+		let first = at(12 + 5, 45 + 5);
+		assert_eq!(m.item_at(size, 18, 0, first), Some(0));
+		assert_eq!(m.item_at(size, 18, m.cell_height, first), Some(4));
+		// 滚上去的图标被标题栏盖住，点标题栏点不到它。
+		assert_eq!(m.item_at(size, 18, m.cell_height, at(17, 44)), None);
+		// 格子左边的内边距和末尾的空位都不算。
+		assert_eq!(m.item_at(size, 18, 0, at(3, 50)), None);
+		assert_eq!(m.item_at(size, 5, 0, at(12 + 125, 45 + 140)), None);
 	}
 
 	#[test]
