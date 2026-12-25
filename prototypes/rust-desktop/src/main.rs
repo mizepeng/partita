@@ -99,8 +99,9 @@ fn parse(arguments: &[String]) -> Result<(Options, PathBuf), String> {
 			"--driver-threads" => options.device.driver_threads = true,
 			"--warp" => options.device.warp = true,
 			"--full-glass" => options.device.full_glass = true,
-			"--measure" => options.steps.extend(measure(60.0, 240.0, 10.0, 30.0, 10.0, 60.0)),
-			"--quick" => options.steps.extend(measure(3.0, 9.0, 3.0, 4.0, 2.0, 6.0)),
+			"--measure" => options.steps.extend(measure(10.0, 60.0, 5.0).into_iter().chain([Step::Quit])),
+			"--measure-long" => options.steps.extend(measure(10.0, 60.0, 5.0).into_iter().chain(settle(10.0, 60.0, 240.0)).chain([Step::Quit])),
+			"--quick" => options.steps.extend(measure(3.0, 16.0, 1.0).into_iter().chain(settle(1.0, 5.0, 30.0)).chain([Step::Quit])),
 			"--bench" => options.steps.extend([Step::Wait(0.5), Step::Bench(300), Step::Quit]),
 			"--memory" => options.steps.extend(memory()),
 			"--check" => options.steps.extend(check()),
@@ -119,26 +120,26 @@ fn parse(arguments: &[String]) -> Result<(Options, PathBuf), String> {
 	Ok((options, log))
 }
 
-/// 完整测量：两个时间点的内存、拖动和动画、之后的内存、静止、单帧耗时，做完自己退出。
-fn measure(first: f64, second: f64, drag: f64, settle: f64, quiet: f64, idle: f64) -> Vec<Step> {
+/// 拖动、动画和拖动前后的内存。拖动放在最前面，完整跑时约 37 秒就结束，全程约 73 秒。
+fn measure(drag: f64, first: f64, gap: f64) -> Vec<Step> {
 	vec![
-		Step::Until(first),
-		Step::Memory("启动后第一次"),
-		Step::Until(second),
-		Step::Memory("启动后第二次"),
+		Step::Wait(1.0),
 		// 最后一次绕大圈，途中会压过别的分区。
 		Step::Drag(0, drag, 60.0),
 		Step::Drag(1, drag, 250.0),
 		Step::Drag(0, drag, 600.0),
 		Step::Roll(12),
-		Step::Wait(settle),
+		Step::Until(first),
+		Step::Memory("启动后第一次"),
+		// 完整跑时，到这里离动画结束已超过 30 秒。
+		Step::Wait(gap),
 		Step::Memory("拖动和动画之后"),
-		Step::Wait(quiet),
-		Step::Idle(idle),
-		Step::Memory("静止之后"),
-		Step::Bench(500),
-		Step::Quit,
 	]
+}
+
+/// 接在 `measure` 后面：静止时的提交次数和 CPU、第二次内存、单帧耗时。
+fn settle(quiet: f64, idle: f64, second: f64) -> Vec<Step> {
+	vec![Step::Wait(quiet), Step::Idle(idle), Step::Until(second), Step::Memory("启动后第二次"), Step::Bench(500)]
 }
 
 /// 只看内存：静置、拖一小段、再静置。
