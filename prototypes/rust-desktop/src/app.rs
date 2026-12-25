@@ -13,6 +13,7 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::System::SystemServices::MK_CONTROL;
+use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_NORMAL};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
 	MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_Q,
 };
@@ -49,6 +50,8 @@ pub struct Options {
 	pub stages: bool,
 	/// 显示这个目录下的子文件夹，不给时用演示内容。
 	pub folder: Option<PathBuf>,
+	/// 动画期间不提高画面线程的优先级，用来对照。
+	pub plain_priority: bool,
 	/// 逐帧数据写到这个文件。
 	pub frame_file: Option<PathBuf>,
 	pub steps: VecDeque<Step>,
@@ -169,6 +172,7 @@ pub struct App {
 	opened: usize,
 	/// 画过还没提交。
 	dirty: bool,
+	plain_priority: bool,
 	/// 这一段连续画面里处理了几条后台结果。
 	received: usize,
 	frames: FrameLog,
@@ -281,6 +285,7 @@ impl App {
 			isolated: options.isolated,
 			opened: 0,
 			dirty: false,
+			plain_priority: options.plain_priority,
 			received: 0,
 			frames: FrameLog::default(),
 			frame_file: options.frame_file,
@@ -343,6 +348,10 @@ impl App {
 		self.running = running;
 		// 可变刷新率的屏幕平时会降频，动起来时请合成器跑满。
 		let _ = unsafe { DCompositionBoostCompositorClock(running) };
+		if !self.plain_priority {
+			// 每次刷新只忙不到一毫秒，但要准时醒来。电脑忙的时候按普通优先级会排在别的程序后面。
+			let _ = unsafe { SetThreadPriority(GetCurrentThread(), if running { THREAD_PRIORITY_HIGHEST } else { THREAD_PRIORITY_NORMAL }) };
+		}
 		if running {
 			self.frames.start();
 			self.received = 0;
@@ -796,8 +805,8 @@ impl App {
 						self.task = Task::None;
 						continue;
 					}
-					// 前一半往下，后一半往上。
-					let delta = if *left * 2 > *total { -1 } else { 1 };
+					// 两格往下、两格往上，一直连着滚，不会滚到头就停。
+					let delta = if (*total - *left) / 2 % 2 == 0 { -1 } else { 1 };
 					*left -= 1;
 					*next = at + 0.15;
 					self.act(&Act::Wheel(0, delta))?;

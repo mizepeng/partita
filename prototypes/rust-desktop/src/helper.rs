@@ -5,6 +5,7 @@
 use std::io::{BufReader, BufWriter, Error, ErrorKind, Read, Write};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::AsRawHandle;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
@@ -13,7 +14,7 @@ use windows::Win32::Graphics::Gdi::{
 	BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDIBits, GetObjectW, HBITMAP,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
-use windows::Win32::System::Threading::{CREATE_SUSPENDED, CreateProcessW, PROCESS_INFORMATION, ResumeThread, STARTUPINFOW};
+use windows::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_SUSPENDED, CreateProcessW, PROCESS_INFORMATION, ResumeThread, STARTUPINFOW};
 use windows::Win32::UI::Shell::{
 	IShellItem, IShellItemImageFactory, SEE_MASK_NOASYNC, SHCreateItemFromParsingName, SHELLEXECUTEINFOW, SIGDN_NORMALDISPLAY, SIIGBF, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT,
 	ShellExecuteExW,
@@ -37,7 +38,7 @@ pub struct Helper {
 
 impl Helper {
 	pub fn start(size: i32) -> std::io::Result<Self> {
-		let mut child = Command::new(std::env::current_exe()?).args(["--shell-helper", &size.to_string()]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+		let mut child = Command::new(std::env::current_exe()?).args(["--shell-helper", &size.to_string()]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(BELOW_NORMAL_PRIORITY_CLASS.0).spawn()?;
 		let (requests, answers) = (child.stdin.take().expect("已要求建管道"), child.stdout.take().expect("已要求建管道"));
 		Ok(Self { child, requests: BufWriter::new(requests), answers: BufReader::new(answers), size })
 	}

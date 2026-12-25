@@ -56,7 +56,7 @@ fn main() -> ExitCode {
 	if let [mode @ ("--shell-helper" | "--open"), value] = arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
 		return serve(mode, value);
 	}
-	let Parsed { options, log: log_path, made } = match parse(&arguments) {
+	let Parsed { mut options, log: log_path, made } = match parse(&arguments) {
 		Ok(parsed) => parsed,
 		Err(unknown) => {
 			let _ = metrics::open_log(&default_log());
@@ -85,6 +85,10 @@ fn main() -> ExitCode {
 				ExitCode::FAILURE
 			}
 		};
+	}
+	if options.steps.is_empty() {
+		// 手动使用时满 4 分钟自己记一次内存，不用专门等着测。
+		options.steps.extend([Step::Until(240.0), Step::Memory("启动后第二次")]);
 	}
 	report(app::run(options))
 }
@@ -153,6 +157,9 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 			"--check" => options.steps.extend(check()),
 			"--measure-files" => options.steps.extend(measure_files(60.0, 6.0).into_iter().chain([Step::Quit])),
 			"--measure-files-long" => options.steps.extend(measure_files(60.0, 6.0).into_iter().chain(settle(5.0, 60.0, 240.0)).chain([Step::Quit])),
+			"--plain-priority" => options.plain_priority = true,
+			"--drag-files" => options.steps.extend(drag_files().into_iter().chain([Step::Quit])),
+			"--scroll-files" => options.steps.extend([Step::Loaded(20.0), Step::Wait(3.0), Step::Act(Act::Hover(0, 5)), Step::Scroll(40), Step::Wait(0.5), Step::Quit]),
 			"--check-files" => options.steps.extend(check_files()),
 			"--still" => {
 				let path: PathBuf = value()?.into();
@@ -195,8 +202,8 @@ fn settle(quiet: f64, idle: f64, second: f64) -> Vec<Step> {
 	vec![Step::Wait(quiet), Step::Idle(idle), Step::Until(second), Step::Memory("启动后第二次"), Step::Bench(500)]
 }
 
-/// 真实文件的测量：图标还在加载、文件夹正在刷新时拖动，再滚动和卷起。约 35 秒做完动作，全程约 74 秒。
-fn measure_files(first: f64, gap: f64) -> Vec<Step> {
+/// 真实文件的拖动和滚动：图标还在加载、文件夹正在刷新时拖动，再带着悬停滚动，约 27 秒。
+fn drag_files() -> Vec<Step> {
 	vec![
 		// 不等加载，一启动就拖。
 		Step::Drag(0, 5.0, 250.0),
@@ -207,13 +214,27 @@ fn measure_files(first: f64, gap: f64) -> Vec<Step> {
 		Step::Churn(5.0),
 		Step::Drag(3, 5.0, 600.0),
 		Step::Wait(1.0),
+		// 鼠标停在图标上滚，底下的图标一直在换。
+		Step::Act(Act::Hover(0, 5)),
 		Step::Scroll(20),
+		Step::Act(Act::Leave),
+		Step::Wait(1.0),
+	]
+}
+
+/// 真实文件的完整测量：拖动和滚动之后再卷起，然后看静止和内存，全程约 75 秒。
+fn measure_files(first: f64, gap: f64) -> Vec<Step> {
+	let after = [
 		Step::Roll(12),
+		Step::Wait(1.0),
+		// 等内存采样的这段时间本来就不动，顺便看静止。
+		Step::Idle(20.0),
 		Step::Until(first),
 		Step::Memory("启动后第一次"),
 		Step::Wait(gap),
 		Step::Memory("拖动、滚动和刷新之后"),
-	]
+	];
+	drag_files().into_iter().chain(after).collect()
 }
 
 /// 真实文件的操作检查：悬停、选中、双击、滚动，以及文件变动后多久显示出来。

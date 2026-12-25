@@ -13,7 +13,7 @@ use windows::Win32::Storage::FileSystem::{
 	FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FindCloseChangeNotification,
 	FindFirstChangeNotificationW, FindNextChangeNotification,
 };
-use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects};
+use windows::Win32::System::Threading::{CreateEventW, GetCurrentThread, INFINITE, SetEvent, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL, WaitForMultipleObjects};
 use windows::Win32::UI::Shell::StrCmpLogicalW;
 use windows::core::{HSTRING, Result};
 
@@ -93,6 +93,8 @@ struct Known {
 
 impl Worker {
 	fn run(mut self) {
+		// 晚一点显示出来没关系，不能和画面抢处理器。
+		let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
 		// 先开始盯着再列，中间的变动才不会漏。
 		let mut watches: Vec<(usize, HANDLE)> = Vec::new();
 		for (group, folder) in self.folders.iter().enumerate() {

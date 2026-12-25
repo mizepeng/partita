@@ -306,7 +306,8 @@ pub struct Summary {
 	pub missed_by_commit: u64,
 	/// 合成器这段时间合成的次数。它自己少合成时，本程序再快也补不上。
 	pub composed: u64,
-	/// 以下依次为中位数、99 分位、最大值，单位毫秒。
+	/// 以下依次为中位数、99 分位、最大值，单位毫秒。唤醒间隔拉长而处理时间正常，说明线程醒晚了，不是画得慢。
+	pub wake: [f64; 3],
 	pub interval: [f64; 3],
 	pub work: [f64; 3],
 	pub input_to_commit: [f64; 3],
@@ -339,6 +340,7 @@ impl Summary {
 			longest_gap: late.iter().copied().max().unwrap_or_default(),
 			missed_by_commit,
 			composed: last.id.saturating_sub(first.id) + 1,
+			wake: percentiles(frames.windows(2).map(|p| p[1].woke - p[0].woke).collect()),
 			interval: percentiles(commits.windows(2).map(|p| p[1].done - p[0].done).collect()),
 			work: percentiles(commits.iter().map(|f| f.done - f.woke).collect()),
 			input_to_commit: percentiles(commits.iter().map(|f| f.done - f.input).collect()),
@@ -361,7 +363,7 @@ impl fmt::Display for Summary {
 		let row = |v: [f64; 3]| format!("{:.2} / {:.2} / {:.2}", v[0], v[1], v[2]);
 		write!(
 			f,
-			"{:.2} 秒，屏幕刷新 {} 次，漏掉 {} 次（最长连续 {} 次，旧算法 {} 次）；合成器合成 {} 次，唤醒 {} 次，提交 {} 次；毫秒（中位 / 99 分位 / 最大）：提交间隔 {}，每帧处理 {}，输入到提交 {}，输入到预计上屏 {}",
+			"{:.2} 秒，屏幕刷新 {} 次，漏掉 {} 次（最长连续 {} 次，旧算法 {} 次）；合成器合成 {} 次，唤醒 {} 次，提交 {} 次；毫秒（中位 / 99 分位 / 最大）：唤醒间隔 {}，提交间隔 {}，每帧处理 {}，输入到提交 {}，输入到预计上屏 {}",
 			self.seconds,
 			self.refreshes,
 			self.missed,
@@ -370,6 +372,7 @@ impl fmt::Display for Summary {
 			self.composed,
 			self.wakes,
 			self.commits,
+			row(self.wake),
 			row(self.interval),
 			row(self.work),
 			row(self.input_to_commit),
