@@ -400,9 +400,9 @@ impl App {
 			}
 		};
 		stage("进程启动");
-		let (device, context) = create_device(options.device)?;
+		let (device, context) = create_device(&options.device)?;
 		stage("Direct3D 设备");
-		let gpu = Gpu::new(device, context, options.device)?;
+		let gpu = Gpu::new(device, context, &options.device)?;
 		stage("着色器和 DirectComposition");
 		let wic: IWICImagingFactory = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)? };
 		let mut monitors = monitors()?;

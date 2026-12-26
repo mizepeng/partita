@@ -1,7 +1,7 @@
 """从 WPF 版的 LiquidGlass.hlsl 生成精简版 LiquidGlass.ps。
 
 原型没有水波、飞行光源、冰晶、HDR、动态壁纸、标签胶囊等效果。把对应参数固定成关闭值，编译器就能去掉这些分支。
-画面与完整版一致，显卡驱动少占约 8 MB 私有内存。壁纸可以分成上下两张纹理，见 `SAMPLE`。编译产物随仓库提交，平时构建不需要运行本脚本。
+画面与完整版一致。壁纸可以分成上下两张纹理，见 `SAMPLE`。编译产物随仓库提交，平时构建不需要运行本脚本。
 
 用法（在仓库根目录）：python prototypes/rust-desktop/shaders/Build-Shaders.py <fxc.exe 的路径>
 """

@@ -24,7 +24,7 @@ const LAYER: &[u8] = include_bytes!("../../../src/MyDesktop/Assets/Shaders/Glass
 const GLASS_FLOATS: usize = 120 + 24 * 4 + 16 * 4;
 
 /// 建设备时的可选项，用来比较显卡驱动的固定开销。
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct DeviceOptions {
 	/// 允许驱动自己开线程。默认不允许，本程序画得很少，关掉能省几 MB。
 	pub driver_threads: bool,
@@ -32,6 +32,8 @@ pub struct DeviceOptions {
 	pub warp: bool,
 	/// 用 WPF 版原样的完整玻璃着色器，用来核对画面和内存。
 	pub full_glass: bool,
+	/// 换成这个文件里编译好的玻璃着色器，用来试哪种效果占多少内存。
+	pub glass_file: Option<std::path::PathBuf>,
 	/// 壁纸不分成两张，用来核对画面和内存。
 	pub whole_wallpaper: bool,
 }
@@ -85,7 +87,7 @@ pub struct Gpu {
 }
 
 /// 只建 Direct3D 设备。单独拆出来是为了量它自己占多少内存。
-pub fn create_device(options: DeviceOptions) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
+pub fn create_device(options: &DeviceOptions) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
 	let mut flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
 	if !options.driver_threads {
 		flags |= D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
@@ -101,14 +103,16 @@ pub fn create_device(options: DeviceOptions) -> Result<(ID3D11Device, ID3D11Devi
 }
 
 impl Gpu {
-	pub fn new(device: ID3D11Device, context: ID3D11DeviceContext, options: DeviceOptions) -> Result<Self> {
+	pub fn new(device: ID3D11Device, context: ID3D11DeviceContext, options: &DeviceOptions) -> Result<Self> {
 		unsafe {
 			let dxgi: IDXGIDevice = device.cast()?;
 			let adapter = dxgi.GetAdapter()?.cast()?;
 			let composition: IDCompositionDesktopDevice = DCompositionCreateDevice2(&dxgi)?;
 			let (mut vertex, mut glass, mut layer) = (None, None, None);
 			device.CreateVertexShader(VERTEX, None, Some(&mut vertex))?;
-			device.CreatePixelShader(if options.full_glass { FULL_GLASS } else { GLASS }, None, Some(&mut glass))?;
+			let other = options.glass_file.as_ref().map(|path| std::fs::read(path).expect("读不到着色器文件"));
+			let code = other.as_deref().unwrap_or(if options.full_glass { FULL_GLASS } else { GLASS });
+			device.CreatePixelShader(code, None, Some(&mut glass))?;
 			device.CreatePixelShader(LAYER, None, Some(&mut layer))?;
 			let sampler_desc = D3D11_SAMPLER_DESC {
 				Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,

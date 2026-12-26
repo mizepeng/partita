@@ -174,6 +174,7 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 			"--warp" => options.device.warp = true,
 			"--whole-wallpaper" => options.device.whole_wallpaper = true,
 			"--full-glass" => options.device.full_glass = true,
+			"--glass-file" => options.device.glass_file = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
 			"--measure" => options.steps.extend(measure(10.0, 60.0, 5.0).into_iter().chain([Step::Quit])),
 			"--measure-long" => options.steps.extend(measure(10.0, 60.0, 5.0).into_iter().chain(settle(10.0, 60.0, 240.0)).chain([Step::Quit])),
 			"--quick" => options.steps.extend(measure(3.0, 16.0, 1.0).into_iter().chain(settle(1.0, 5.0, 30.0)).chain([Step::Quit])),
