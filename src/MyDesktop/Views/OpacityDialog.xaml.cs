@@ -1,4 +1,5 @@
 using System.Windows;
+using MyDesktop.Services;
 
 namespace MyDesktop.Views;
 
@@ -24,9 +25,10 @@ internal partial class OpacityDialog : Window
 	/// 打开对话框（非模态：开着时分区照常能拖动、调大小），拖动滑块时以 0～1 的不透明度调用 preview；
 	/// 对话框关闭时调用 closed，点「确定」传选定的值，取消或关闭窗口传 null。不设 owner，绝不能挂到资源管理器的窗口上。
 	/// </summary>
-	public static OpacityDialog Open(double initial, Action<double> preview, Action<double?> closed)
+	public static OpacityDialog Open(FenceManager manager, double initial, Action<double> preview, Action<double?> closed)
 	{
 		var dialog = new OpacityDialog(initial, preview);
+		manager.SettingsAppearance.Attach(dialog);
 		dialog.Closed += (_, _) => closed(dialog._accepted ? dialog.ValueSlider.Value / 100.0 : null);
 		dialog.Show();
 		dialog.Activate();

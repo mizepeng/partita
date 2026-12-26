@@ -37,7 +37,34 @@ internal sealed class GlassBackdrop : NativeBackdrop
 	protected override void OnAlphaChanged() => _renderer.OpacityChanged();
 
 	// 渲染线程公布可见交集，界面线程按需绘制前景。此处不保留像素。
-	public volatile GlassLayers? Layers;
+	volatile GlassLayers? _layers;
+	int _layersPending;
+	public Action? LayersChanged { get; init; }
+
+	public GlassLayers? Layers
+	{
+		get => _layers;
+		set
+		{
+			if (ReferenceEquals(_layers, value))
+			{
+				return;
+			}
+			_layers = value;
+			// 设置窗口没有常驻的动画时钟。首次重叠、移动或分离时，只通知一次界面线程读取最新名单。
+			if (!_closed && LayersChanged != null && Interlocked.Exchange(ref _layersPending, 1) == 0)
+			{
+				_dispatcher.InvokeAsync(() =>
+				{
+					Interlocked.Exchange(ref _layersPending, 0);
+					if (!_closed)
+					{
+						LayersChanged();
+					}
+				}, DispatcherPriority.Render);
+			}
+		}
+	}
 
 	readonly Lock _presentation = new();
 	(Vector4 Capsule, GlassStyle? Style) _last;

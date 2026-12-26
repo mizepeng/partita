@@ -21,6 +21,7 @@ internal partial class IconLayoutDialog : Window
 		_manager = manager;
 		_zone = zone;
 		InitializeComponent();
+		manager.SettingsAppearance.Attach(this);
 		var (work, scale) = GetMonitorWorkArea(MonitorFromPoint(NativeMethods.GetCursorPos(), MONITOR_DEFAULTTONEAREST));
 		MaxHeight = work.Height / scale;
 		Title = zone == null ? L.IconLayoutGlobalTitle : L.IconLayoutZoneTitle;

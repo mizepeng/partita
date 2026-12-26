@@ -144,6 +144,7 @@ internal sealed class GlassCaptureController
 			{
 				_renderer.SelectDisplays(valid, allowPreview: _manager.Settings.UsesPreviewCapture());
 				_manager.Preview.SyncCapture();
+				_manager.SettingsAppearance.SyncCapture();
 			}
 		}
 		Schedule();
@@ -160,6 +161,7 @@ internal sealed class GlassCaptureController
 		}
 		_renderer.Select(null);
 		_manager.Preview.StopCapture();
+		_manager.SettingsAppearance.StopCapture();
 		if (enabled)
 		{
 			Refresh();

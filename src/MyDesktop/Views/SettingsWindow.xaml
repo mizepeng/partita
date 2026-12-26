@@ -14,6 +14,7 @@
 		Icon="/Assets/app.ico">
 
 	<Window.Resources>
+		<CornerRadius x:Key="SettingsCardRadius">6</CornerRadius>
 		<Style x:Key="PageTitle" TargetType="TextBlock">
 			<Setter Property="FontSize" Value="26" />
 			<Setter Property="FontWeight" Value="SemiBold" />
@@ -34,7 +35,7 @@
 			<Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}" />
 			<Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}" />
 			<Setter Property="BorderThickness" Value="1" />
-			<Setter Property="CornerRadius" Value="6" />
+			<Setter Property="CornerRadius" Value="{DynamicResource SettingsCardRadius}" />
 			<Setter Property="Padding" Value="16,12" />
 			<Setter Property="Margin" Value="0,0,0,4" />
 			<!-- 主题自带的滑块、文字禁用时外观不变（实测），整张卡片调淡才看得出不可用 -->
@@ -50,7 +51,7 @@
 			留在项目的 Margin 上而不是列表的 Padding 上：Padding 经主题模板传给哪一层说不准，放到外层的话滚动条也跟着左移，照样压住 -->
 		<Style x:Key="NavItem" TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
 			<Setter Property="Margin" Value="0,1,16,1" />
-			<Setter Property="Border.CornerRadius" Value="6" />
+			<Setter Property="Border.CornerRadius" Value="{DynamicResource SettingsCardRadius}" />
 		</Style>
 	</Window.Resources>
 
@@ -734,6 +735,24 @@
 						</StackPanel>
 					</Border>
 
+					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SettingsAppearanceTitle}" />
+					<Border Style="{StaticResource Card}">
+						<StackPanel>
+							<CheckBox x:Name="SettingsFollowBox" Click="SettingsFollow_Click">
+								<StackPanel>
+									<TextBlock Text="{x:Static core:L.SettingsFollow}" />
+									<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.SettingsFollowHint}" />
+								</StackPanel>
+							</CheckBox>
+							<DockPanel x:Name="SettingsBackgroundPanel" Margin="0,10,0,0" Visibility="Collapsed">
+								<ComboBox x:Name="SettingsBackgroundBox" Width="204" DockPanel.Dock="Right" AutomationProperties.Name="{x:Static core:L.SettingsBackground}"
+										SelectionChanged="SettingsBackground_SelectionChanged" />
+								<TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Text="{x:Static core:L.SettingsBackground}" />
+							</DockPanel>
+							<TextBlock x:Name="SettingsMaterialHint" Style="{StaticResource Hint}" Margin="0,8,0,0" Visibility="Collapsed" />
+						</StackPanel>
+					</Border>
+
 					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionIconsAndText}" />
 					<Border x:Name="IconLayoutCard" Style="{StaticResource Card}">
 						<StackPanel>
@@ -1086,6 +1105,12 @@
 
 					<TextBlock x:Name="SectionRuleListHeading" Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionRuleList}" />
 					<ItemsControl x:Name="RulesList">
+						<!-- 固定容器模板，切换 Fluent 深浅色时保留正在输入的规则和文字选区。 -->
+						<ItemsControl.Template>
+							<ControlTemplate TargetType="ItemsControl">
+								<ItemsPresenter />
+							</ControlTemplate>
+						</ItemsControl.Template>
 						<ItemsControl.ItemTemplate>
 							<DataTemplate>
 								<Border Style="{StaticResource Card}">
@@ -1100,7 +1125,8 @@
 											<RowDefinition Height="Auto" />
 										</Grid.RowDefinitions>
 										<TextBox Margin="0,0,8,0" VerticalContentAlignment="Center" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" LostFocus="Rule_LostFocus" />
-										<TextBox x:Name="ExtensionsBox" Grid.Column="1" VerticalContentAlignment="Center" Text="{Binding Extensions, UpdateSourceTrigger=PropertyChanged}" LostFocus="Rule_LostFocus" />
+										<TextBox x:Name="ExtensionsBox" Grid.Column="1" VerticalContentAlignment="Center"
+												Text="{Binding Extensions, UpdateSourceTrigger=PropertyChanged}" LostFocus="Rule_LostFocus" />
 										<!-- 扩展名为空时在输入框里显示的格式提示，不接收鼠标，点它就是点输入框 -->
 										<TextBlock x:Name="ExtensionsPlaceholder"
 												Grid.Column="1"
@@ -1110,7 +1136,8 @@
 												Opacity="0.5"
 												Text="{x:Static core:L.RuleExtensionsPlaceholder}"
 												Visibility="Collapsed" />
-										<TextBlock x:Name="ExtensionsHint" Grid.Column="1" Margin="4,0" VerticalAlignment="Center" Opacity="0.7" Visibility="Collapsed" />
+										<TextBlock x:Name="ExtensionsHint" Grid.Column="1" Margin="4,0" TextWrapping="Wrap"
+												VerticalAlignment="Center" Opacity="0.7" Visibility="Collapsed" />
 										<Button Grid.Column="2"
 												Margin="8,0,0,0"
 												Content="&#xE74D;"
@@ -1118,11 +1145,11 @@
 												ToolTip="{x:Static core:L.DeleteRule}"
 												Click="DeleteRule_Click" />
 										<!-- 扩展名以外的条件：名称、快捷方式目标、快捷方式类别，兜底规则不显示 -->
-										<Grid x:Name="MoreConditions" Grid.Row="1" Grid.Column="1" Margin="0,6,0,0">
+										<Grid x:Name="MoreConditions" Grid.Row="1" Grid.ColumnSpan="3" Margin="0,6,0,0">
 											<Grid.ColumnDefinitions>
 												<ColumnDefinition Width="*" />
-												<ColumnDefinition Width="*" />
-												<ColumnDefinition Width="140" />
+												<ColumnDefinition Width="1.15*" />
+												<ColumnDefinition Width="1.15*" />
 											</Grid.ColumnDefinitions>
 											<Grid.RowDefinitions>
 												<RowDefinition Height="Auto" />

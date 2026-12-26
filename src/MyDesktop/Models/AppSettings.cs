@@ -762,6 +762,16 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 	/// </summary>
 	public bool FlightAnimation { get; set; } = true;
 
+	// 跟随时也保留上次手动选的效果。未指定或来自新版的未知效果按系统默认显示。
+	public bool SettingsFollowsAppearance { get; set; }
+
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	[JsonConverter(typeof(GlassFieldConverter<BackgroundEffect?>))]
+	public BackgroundEffect? SettingsBackground { get; set; }
+
+	internal BackgroundEffect? SettingsEffect() => SettingsFollowsAppearance ? DefaultEffect
+			: SettingsBackground is { } value && Enum.IsDefined(value) ? value : null;
+
 	public string DefaultColor { get; set; } = "#1E1E1E";
 
 	public double DefaultOpacity { get; set; } = 0.25;

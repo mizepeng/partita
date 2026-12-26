@@ -74,6 +74,8 @@ internal static partial class L
 		public const string SnapGuides = "对齐辅助线|智能对齐|智能参考线|吸附辅助线|间距辅助线|等间距|对齐线|snap guides|smart guides|alignment guides|spacing guides|equal spacing";
 		public const string Color = "自定义颜色|调色|custom color";
 		public const string Opacity = "透明度|背景透明度|transparency";
+		public const string SettingsAppearance = "设置界面外观|设置外观|设置样式|设置主题|跟随外观|settings appearance|settings theme|settings style";
+		public const string SettingsBackground = "设置背景|设置界面背景|手动指定|系统默认|settings background|dialog background|system default|settings liquid glass|设置液态玻璃|" + Effect;
 		public const string Effect = "毛玻璃|半透明|系统亚克力|acrylic|frosted glass|translucent";
 		public const string Capture = "开启自动取景|停止取景|enable auto capture|stop capture";
 		public const string Glass = "液态玻璃|液态玻璃设置|glass editor";

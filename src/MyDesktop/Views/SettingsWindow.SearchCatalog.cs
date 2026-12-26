@@ -162,6 +162,9 @@ internal partial class SettingsWindow
 		Add(GlassPointerBox, () => L.GlassPointer, fallback: GlassPrerequisite);
 		Section(null);
 		Add(RadiusSlider, () => L.SectionCornerRadius, fallback: () => new(RadiusChoiceBox));
+		Section(() => L.SettingsAppearanceTitle);
+		Add(SettingsFollowBox, () => L.SettingsFollow, Alias.SettingsAppearance);
+		Add(SettingsBackgroundBox, () => L.SettingsBackground, Alias.SettingsBackground, () => new(SettingsFollowBox, L.SearchDisable(L.SettingsFollow)));
 		Section(() => L.SectionIconsAndText);
 		if (FindName("AdjustIconLayoutButton") is Button adjust)
 		{

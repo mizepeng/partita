@@ -1,11 +1,8 @@
-using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media.Animation;
-using System.Windows.Threading;
 using MyDesktop.Core;
-using MyDesktop.Native;
 
 namespace MyDesktop.Views;
 
@@ -133,16 +130,4 @@ internal partial class SettingsWindow
 	void BuySponsor_Click(object sender, RoutedEventArgs e) => Sponsor.OpenPage();
 
 	void SupportAuthor_Click(object sender, RoutedEventArgs e) => Sponsor.OpenPage();
-
-	/// <summary>
-	/// 系统切换深浅色（ImmersiveColorSet）或高对比度主题（WM_THEMECHANGED）时，赞助版卡片跟着换。
-	/// 等系统接连发来的几条消息都处理完再换，那时 WPF 缓存的系统颜色已经更新。
-	/// </summary>
-	void OnSponsorThemeMessage(int msg, IntPtr lParam)
-	{
-		if (msg == NativeMethods.WM_THEMECHANGED || (msg == NativeMethods.WM_SETTINGCHANGE && lParam != IntPtr.Zero && Marshal.PtrToStringUni(lParam) == "ImmersiveColorSet"))
-		{
-			Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () => SponsorCard.ApplyAppearance(SystemTheme.IsDark(), SystemParameters.HighContrast));
-		}
-	}
 }

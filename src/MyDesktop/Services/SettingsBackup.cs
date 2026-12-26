@@ -41,13 +41,13 @@ internal static class SettingsBackup
 	/// <summary>
 	/// 写一份备份；写不进去时弹窗说明原因，返回 false。
 	/// </summary>
-	public static bool Create(AppSettings settings, BackupReason reason)
+	public static bool Create(FenceManager manager, BackupReason reason)
 	{
-		if (Write(settings, reason) is not Exception ex)
+		if (Write(manager.Settings, reason) is not Exception ex)
 		{
 			return true;
 		}
-		MessageDialog.Show(L.BackupTitle, L.BackupFailed(ex.Message, Folder), L.Ok);
+		MessageDialog.Show(manager, L.BackupTitle, L.BackupFailed(ex.Message, Folder), L.Ok);
 		return false;
 	}
 
@@ -56,17 +56,17 @@ internal static class SettingsBackup
 	/// 备份写不进去时弹窗说明：canContinue 为 true 时（操作可以撤销或影响小）让用户选择不备份继续，
 	/// 否则直接停止，免得操作后没有恢复点。
 	/// </summary>
-	public static bool CreateBefore(AppSettings settings, BackupReason reason, string title, bool canContinue)
+	public static bool CreateBefore(FenceManager manager, BackupReason reason, string title, bool canContinue)
 	{
-		if (Write(settings, reason) is not Exception ex)
+		if (Write(manager.Settings, reason) is not Exception ex)
 		{
 			return true;
 		}
 		if (canContinue)
 		{
-			return MessageDialog.Show(title, L.AutoBackupFailedContinue(ex.Message), L.ContinueWithoutBackup, L.Cancel) == 0;
+			return MessageDialog.Show(manager, title, L.AutoBackupFailedContinue(ex.Message), L.ContinueWithoutBackup, L.Cancel) == 0;
 		}
-		MessageDialog.Show(title, L.AutoBackupFailedStopped(ex.Message, Folder), L.Ok);
+		MessageDialog.Show(manager, title, L.AutoBackupFailedStopped(ex.Message, Folder), L.Ok);
 		return false;
 	}
 
