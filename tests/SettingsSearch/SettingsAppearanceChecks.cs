@@ -52,6 +52,28 @@ internal partial class SettingsWindow
 		static double Radius(Window window) => ((CornerRadius)window.Resources["SettingsRadius"]).TopLeft;
 		static Button Caption(Window window, string name) => (Button)window.Template.FindName(name, window);
 
+		// 非输入桌面没有真实鼠标，直接改只读的悬停属性来触发模板。
+		var mouseOver = (DependencyPropertyKey)typeof(UIElement).GetField("IsMouseOverPropertyKey", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+		void CheckClose(Window window, Color fill, Color ink, string label, string? snapshot = null)
+		{
+			var close = Caption(window, "Close");
+			var minimize = Caption(window, "Minimize");
+			var idle = close.Foreground;
+			static Brush Face(Button button) => ((Border)button.Template.FindName("Face", button)).Background;
+			close.SetValue(mouseOver, true);
+			minimize.SetValue(mouseOver, true);
+			Check(Face(close) is SolidColorBrush red && red.Color == fill && ((SolidColorBrush)close.Foreground).Color == ink, "关闭按钮悬停 " + label);
+			// 固定尺寸的对话框不显示最小化，模板还没有展开
+			Check(!minimize.IsVisible || Face(minimize) == window.TryFindResource("SubtleFillColorSecondaryBrush"), "其他标题栏按钮仍为淡色悬停 " + label);
+			minimize.ClearValue(mouseOver);
+			if (snapshot != null)
+			{
+				Snapshot(window, snapshot, 2);
+			}
+			close.ClearValue(mouseOver);
+			Check(Face(close) == Brushes.Transparent && close.Foreground == idle, "关闭按钮移开后复原 " + label);
+		}
+
 		void Snapshot(Window window, string name, double scale = 1)
 		{
 			window.UpdateLayout();
@@ -163,6 +185,7 @@ internal partial class SettingsWindow
 			Check(window.ThemeMode == ThemeMode.Dark && BrushColor(window, "SettingsTint") == Color.FromArgb(115, 30, 58, 138), "深色与全局叠色");
 			Check(Radius(window) == 12 && BrushColor(window, "SettingsRim").A > 0, "全局边框与圆角");
 			Check(Caption(window, "Close").Foreground == Brushes.White && Caption(window, "Close").IsEnabled, "深色标题栏");
+			CheckClose(window, Color.FromRgb(196, 43, 28), Colors.White, "深色 " + window.Title, window == this ? "close-dark" : null);
 		}
 		foreach (var window in group)
 		{
@@ -198,6 +221,7 @@ internal partial class SettingsWindow
 		foreach (var window in group)
 		{
 			Check(window.ThemeMode == ThemeMode.Light && Caption(window, "Close").Foreground == Brushes.Black, "浅色联动");
+			CheckClose(window, Color.FromRgb(196, 43, 28), Colors.White, "浅色 " + window.Title, window == this ? "close-light" : null);
 			Check(BrushColor(window, "SettingsPaper").A > 150 && window.Opacity == 1, "可读性底色");
 		}
 		studio.Close();
@@ -445,6 +469,7 @@ internal partial class SettingsWindow
 		service.Refresh(highContrast: true);
 		Check(!service.UsesGlass && BrushColor(this, "SettingsPaper") == SystemColors.WindowColor && Radius(this) == 0, "高对比度实色");
 		Check(BrushColor(this, "SettingsInk") == SystemColors.WindowTextColor && Settings.SettingsEffect() == BackgroundEffect.LiquidGlass, "高对比度文字与偏好");
+		CheckClose(this, SystemColors.HighlightColor, SystemColors.HighlightTextColor, "高对比度");
 		Settings.PrivacyMode = true;
 		_manager.ApplyPrivacy();
 		Check(!service.UsesGlass && BrushColor(this, "SettingsPaper").A == 255 && Settings.SettingsEffect() == BackgroundEffect.LiquidGlass, "隐私实色");
