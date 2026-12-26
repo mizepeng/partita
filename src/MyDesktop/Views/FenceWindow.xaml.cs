@@ -493,6 +493,10 @@ internal partial class FenceWindow : Window
 		SetWindowLongPtr(_hwnd, GWL_STYLE, new IntPtr(style & ~(WS_MINIMIZEBOX | WS_MAXIMIZEBOX)));
 		IsVisibleChanged += (_, _) =>
 		{
+			if (IsLockedAway)
+			{
+				_manager.SettingsAppearance.SyncCapture();
+			}
 			if (!IsVisible)
 			{
 				EndAlignment();
@@ -4904,7 +4908,7 @@ internal partial class FenceWindow : Window
 			return;
 		}
 		var original = Model.Opacity;
-		_opacityDialog = OpacityDialog.Open(original ?? Settings.DefaultOpacity, value =>
+		_opacityDialog = OpacityDialog.Open(_manager, original ?? Settings.DefaultOpacity, value =>
 		{
 			Model.Opacity = value;
 			ApplyAppearance();
@@ -4968,6 +4972,7 @@ internal partial class FenceWindow : Window
 	{
 		_manager.GlassEditor?.UpdateProtection();
 		bool locked = IsLockedAway;
+		_manager.SettingsAppearance.SyncCapture();
 		_manager.Glass.SetContentWindow(_hwnd, !UsesGlass && !locked);
 		ApplyTabBackground();
 		if (locked && UsesGlass)

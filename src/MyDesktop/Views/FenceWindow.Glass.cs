@@ -5,7 +5,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using MyDesktop.Core;
 using MyDesktop.Models;
@@ -226,17 +225,7 @@ internal partial class FenceWindow
 	// 层级诊断使用上次实际摆放背板时的物理扩边，切换材质后不沿用玻璃的旧值。
 	internal int GlassPadding => _backdrop is GlassBackdrop ? _glassPadding : 0;
 
-	// 交集稳定时重复利用 WPF 画布和对照缓冲区。发给渲染线程的像素始终只读。
-	sealed class OverlayCache(GlassLayers layers, int width, int height)
-	{
-		public readonly GlassLayers Layers = layers;
-		public readonly RenderTargetBitmap Canvas = new(width, height, 96, 96, PixelFormats.Pbgra32);
-		public readonly byte[] Pixels = new byte[width * height * 4];
-		public long Next;
-		public GlassOverlay? Image;
-	}
-
-	OverlayCache? _overlay;
+	GlassForeground? _overlay;
 
 	GlassStyle Material => _manager.GlassFor(Model);
 	GlassQuality Quality => _manager.PreviewQuality ?? Settings.GlassQuality;
@@ -664,81 +653,17 @@ internal partial class FenceWindow
 		return PaintForeground(layers);
 	}
 
-	GlassOverlay? PaintForeground(GlassLayers layers)
+	GlassOverlay? PaintForeground(GlassLayers layers) => (_overlay ??= new GlassForeground(FindGlassContent)).Paint(layers);
+
+	GlassContent? FindGlassContent(nint hwnd)
 	{
-		// 下层只是移动时前景内容不变，渲染线程会按位移沿用，仍按原来的节奏重画。
-		if (_overlay is { } previous && Now < previous.Next
-				&& (ReferenceEquals(previous.Layers, layers) || previous.Image != null && GlassStackPlan.Moved(previous.Layers, layers)))
+		var other = _manager.Windows.FirstOrDefault(w => w.Handle == hwnd);
+		if (other == null || other == this || !other.IsVisible || !other.UsesGlass || other.IsLockedAway || other._autoHidden
+				|| other._preparingTab || other._deferTabGlass || other.Opacity <= 0 || _glassTabs?.Contains(other) == true)
 		{
-			return previous.Image;
-		}
-		try
-		{
-			var (area, patches) = GlassStackPlan.Pack(layers.Slices);
-			// 每个下层分区约一兆字节的预乘纹理，最多按三个计，不随分区数量和屏幕分辨率无界增长。
-			int count = Math.Min(3, layers.Slices.Select(s => s.Window).Distinct().Count());
-			double ratio = Math.Min(1, Math.Min(2048.0 / Math.Max(area.Width, area.Height), 512 * Math.Sqrt(count / ((double)area.Width * area.Height))));
-			int width = Math.Max(1, (int)(area.Width * ratio));
-			int height = Math.Max(1, (int)(area.Height * ratio));
-			if (_overlay == null || !ReferenceEquals(_overlay.Layers, layers))
-			{
-				_overlay = new OverlayCache(layers, width, height);
-			}
-			var cache = _overlay;
-			cache.Next = Now + Stopwatch.Frequency / 6;
-			var visual = new DrawingVisual();
-			using (var dc = visual.RenderOpen())
-			{
-				dc.PushTransform(new ScaleTransform((double)width / area.Width, (double)height / area.Height));
-				for (int i = 0; i < layers.Slices.Length; i++)
-				{
-					var slice = layers.Slices[i];
-					var other = _manager.Windows.FirstOrDefault(w => w.Handle == slice.Window);
-					if (other == null || other == this || !other.IsVisible || !other.UsesGlass || other.IsLockedAway || other._autoHidden
-							|| other._preparingTab || other._deferTabGlass || other.Opacity <= 0 || _glassTabs?.Contains(other) == true)
-					{
-						return cache.Image = null;
-					}
-					var bounds = other.GetBounds();
-					var visible = other._glassRect.Inflate(-other._glassPadding);
-					// 名单公布后下层可能又移动了。大小没变时取同一块内容，不必等它停下。
-					var r = slice.Area.Offset(visible.Left - slice.Bounds.Left, visible.Top - slice.Bounds.Top);
-					if (visible.Width != slice.Bounds.Width || visible.Height != slice.Bounds.Height
-							|| r.Left < visible.Left || r.Right > visible.Right || r.Top < visible.Top || r.Bottom > visible.Bottom)
-					{
-						return cache.Image = null;
-					}
-					double scale = other.ScaleFactor;
-					var brush = new VisualBrush((Visual)other.Content)
-					{
-						ViewboxUnits = BrushMappingMode.Absolute,
-						Viewbox = new Rect((r.Left - bounds.Left) / scale, (r.Top - bounds.Top) / scale, r.Width / scale, r.Height / scale),
-						Stretch = Stretch.Fill,
-						Opacity = other.Opacity,
-					};
-					dc.DrawRectangle(brush, null, new Rect(slice.Area.Left - patches[i].X - area.Left, slice.Area.Top - patches[i].Y - area.Top, r.Width, r.Height));
-				}
-				dc.Pop();
-			}
-			cache.Canvas.Clear();
-			cache.Canvas.Render(visual);
-			cache.Canvas.CopyPixels(cache.Pixels, width * 4, 0);
-			if (cache.Image != null && cache.Pixels.AsSpan().SequenceEqual(cache.Image.Image.Pixels))
-			{
-				return cache.Image;
-			}
-			var image = new GlassImage(area.Left, area.Top, width, height, (byte[])cache.Pixels.Clone());
-			return cache.Image = new GlassOverlay(layers, area, image, patches);
-		}
-		catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or System.Runtime.InteropServices.COMException)
-		{
-			Log.Warn("下层分区暂时无法合成，保留原取景", ex);
-			if (_overlay != null)
-			{
-				_overlay.Image = null;
-			}
 			return null;
 		}
+		return new GlassContent((Visual)other.Content, other.GetBounds(), other._glassRect.Inflate(-other._glassPadding), other.ScaleFactor, other.Opacity);
 	}
 
 	// 液桥只在同屏、相距较近的合法目标间出现，窗口只占两端附近，不干预拖放命中。

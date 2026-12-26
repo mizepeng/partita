@@ -3,5 +3,8 @@
 	<Target Name="PackDesktopMenu" />
 	<ItemGroup Condition="'$(StartupObject)' == 'MyDesktop.Tests.SettingsSearchChecks'">
 		<Compile Include="$(MSBuildThisFileDirectory)SettingsSearchChecks.cs" />
+		<Compile Include="$(MSBuildThisFileDirectory)SettingsAppearanceChecks.cs" />
+		<Compile Include="$(MSBuildThisFileDirectory)SettingsCaptureChecks.cs" />
+		<Compile Include="$(MSBuildThisFileDirectory)SettingsStackChecks.cs" />
 	</ItemGroup>
 </Project>

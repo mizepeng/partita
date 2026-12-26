@@ -128,6 +128,7 @@ internal partial class GlassStudio : Window
 			_selected = _library.FirstOrDefault(p => p.Value == _style).Key;
 		}
 		InitializeComponent();
+		manager.SettingsAppearance.Attach(this);
 		Scope.Text = ScopeLabel;
 		UpdateProtection();
 		Scenes.ItemsSource = L.GlassScenes;
@@ -343,7 +344,7 @@ internal partial class GlassStudio : Window
 		QueuePreview();
 	}
 
-	void Note(string message) => MessageDialog.Show(L.GlassEditor, message, L.GlassClose);
+	void Note(string message) => MessageDialog.Show(_manager, L.GlassEditor, message, L.GlassClose);
 
 	void Store(bool rename)
 	{

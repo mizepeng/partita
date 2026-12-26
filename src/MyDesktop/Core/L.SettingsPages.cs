@@ -200,6 +200,24 @@ internal static partial class L
 	public static string AppearancePageHint => T("以下是所有分区的默认外观。单个分区可以在右键菜单里单独设置颜色、不透明度、背景效果、边框、图标大小和间距，以及是否显示图标名称。",
 			"These are the defaults for all zones. Right-click a zone to set its color, opacity, background effect, border, icon size, spacing and icon names.");
 
+	public static string SettingsAppearanceTitle => T("设置界面外观", "Settings appearance");
+	public static string SettingsFollow => T("跟随格律全局外观", "Match Partita’s global appearance");
+	public static string SettingsFollowHint => T("勾选后，设置窗口和调节对话框使用全局颜色、背景效果和圆角。关闭时可单独选择背景。",
+			"Use the global color, background effect and corners for Settings and its dialogs. Leave this off to choose a separate background.");
+	public static string SettingsBackground => T("设置窗口背景", "Settings window background");
+	public static string SettingsSystemDefault => T("系统默认", "System default");
+	public static string SettingsBlurHint => T("毛玻璃使用静态壁纸。壁纸不可用时，改用半透明背景。", "Frosted glass uses static wallpaper and falls back to translucency if unavailable.");
+	public static string SettingsGlassHint => T("当前未使用实时画面。设置窗口只复用已允许的无边框取景，无法取景时使用静态壁纸或系统亚克力。",
+			"Live view is off. Settings only uses displays already approved for borderless capture. Static wallpaper or acrylic is used otherwise.");
+	public static string SettingsGlassLive => T("正在使用已允许的显示器取景。停止取景后，设置窗口将改用静态壁纸或系统亚克力。",
+			"Using an approved display for live glass. Stopping capture switches Settings to static wallpaper or acrylic.");
+	public static string SettingsSolidHint => T("高对比度、关闭透明效果或开启隐私模式时，设置界面使用纯色背景。",
+			"Settings uses a solid background in high contrast or privacy mode, or when transparency is off.");
+	public static string SettingsFallbackHint => T("当前无法使用所选材质，已临时改用半透明背景。", "This material is unavailable. Settings is temporarily using translucency.");
+	public static string MinimizeWindow => T("最小化", "Minimize");
+	public static string MaximizeWindow => T("最大化", "Maximize");
+	public static string RestoreWindow => T("还原", "Restore");
+
 	public static string CustomColorLabel => T("自定义", "Custom");
 
 	public static string SectionOpacity => T("背景不透明度", "Background opacity");
@@ -366,7 +384,7 @@ internal static partial class L
 
 	public static string SectionRuleList => T("规则列表", "Rules");
 
-	public static string RuleExtensionsPlaceholder => T("扩展名，用分号分隔，例如 .jpg; .png", "Extensions, separated by semicolons, for example .jpg; .png");
+	public static string RuleExtensionsPlaceholder => T("扩展名，如 .jpg; .png", "Extensions, e.g. .jpg; .png");
 
 	public static string DeleteRule => T("删除规则", "Delete rule");
 
@@ -374,13 +392,13 @@ internal static partial class L
 			"Name conditions, separated by semicolons. Values with * or ? are wildcards (such as *report*, Screenshot??); others match names that contain them. Case doesn't "
 			+ "matter.");
 
-	public static string RuleNamePlaceholder => T("名称，可用通配符", "Name, wildcards allowed");
+	public static string RuleNamePlaceholder => T("名称或通配符", "Name pattern");
 
 	public static string RuleTargetTip => T("快捷方式指向的程序，分号分隔，只对快捷方式起作用。写 exe 名（如 photoshop.exe、*code*.exe）按程序名匹配；含 \\ / : 的按完整目标匹配（如 D:\\Games\\*、steam://*）。",
 			"Programs that shortcuts point to, separated by semicolons; applies only to shortcuts. An exe name (such as photoshop.exe, *code*.exe) matches the program name; "
 			+ "entries containing \\ / : match the full target (such as D:\\Games\\*, steam://*).");
 
-	public static string RuleTargetPlaceholder => T("快捷方式指向的程序", "Program the shortcut points to");
+	public static string RuleTargetPlaceholder => T("快捷方式目标", "Shortcut target");
 
 	public static string RuleCategoryTip => T("快捷方式分类表里的类别名（如 游戏），目标程序在分类表的这个类别里才算。点下面的「编辑分类表…」修改分类表。",
 			"A category name from the shortcut category list (such as Games). Matches when the target program is in that category. Click \"Edit category list…\" below to change "

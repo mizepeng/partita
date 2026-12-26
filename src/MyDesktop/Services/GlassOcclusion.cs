@@ -62,6 +62,7 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 	readonly HashSet<nint> _visited = [];
 	readonly HashSet<nint> _tabs = [];
 	readonly HashSet<nint> _previewLayers = [];
+	int _settingsCount;
 	readonly List<nint> _own = [];
 	readonly List<nint> _visible = [];
 	// 排除名单按句柄排序以保持稳定。分区叠放关系另外保留原始 Z 序。
@@ -152,6 +153,7 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 		_screen = new RECT(source.Left, source.Top, source.Left + source.Width, source.Top + source.Height);
 		_tabs.Clear();
 		_previewLayers.Clear();
+		_settingsCount = 0;
 		_visible.Clear();
 		_fronts.Clear();
 		_positions.Clear();
@@ -170,6 +172,14 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 			{
 				continue;
 			}
+			// 先登记同组的全部三层。窗口跨屏时，取样只限当前屏，排除名单则在每块屏幕上保持一致。
+			if (f.IsSettingsGlass)
+			{
+				_settingsCount++;
+				_previewLayers.Add(f.Fence);
+				_previewLayers.Add(f.Backdrop);
+				_previewLayers.Add(f.PreviewBase);
+			}
 			var rect = new RECT(f.Left, f.Top, f.Left + f.Width, f.Top + f.Height);
 			var area = Intersect(_screen, rect.Inflate(-(int)f.Margin));
 			if (area.Width <= 0 || area.Height <= 0)
@@ -180,7 +190,7 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 			{
 				_tabs.UnionWith(f.TabWindows);
 			}
-			if (f.PreviewBase != 0)
+			if (f.PreviewBase != 0 && !f.IsSettingsGlass)
 			{
 				_previewLayers.Add(f.Fence);
 				_previewLayers.Add(f.Backdrop);
@@ -304,7 +314,9 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 		_own.Sort();
 		_overlays.Sort();
 		// 三层必须同时可见且仍归当前进程所有。首次显示或重建期间宁可等下一帧，也不能捕获自身。
-		_complete = valid && _visible.Count != 0 && (_previewLayers.Count == 0 || _previewLayers.Count == 3 && _previewLayers.SetEquals(_visible));
+		int expected = _settingsCount == 0 ? 3 : 3 * _settingsCount;
+		_complete = valid && _visible.Count != 0 && (_previewLayers.Count == 0
+				|| _previewLayers.Count == expected && !_previewLayers.Contains(0) && _previewLayers.SetEquals(_visible));
 		_marks.Clear();
 		foreach (var hwnd in _visible)
 		{
@@ -528,6 +540,7 @@ internal sealed class GlassOcclusion(Action<string>? log = null)
 	// 自下而上叠加。两边都必须已通过当前帧的可见性检查，中间夹有应用时由下层自己的可见块裁掉它。
 	public GlassLayers? Layers(GlassSource source, nint fence, long frameTime, GlassLayers? previous)
 	{
+		// 设置组同样只合成通过排除和遮挡核验的下层，屏幕取景仍然排除完整的设置窗口组。
 		if (!source.Monitor || _zones.Count < 2 || !Allows(fence, frameTime))
 		{
 			return null;

@@ -56,7 +56,12 @@ namespace MyDesktop.Tests
 							window.Show();
 							string summary = await window.CheckSettingsSearch(output, lang);
 							window.Close();
-							File.WriteAllText(report, $"PASS {lang} {summary}");
+							// 外观专项用新窗口验证首次打开的状态，避免沿用搜索测试切换过的选项。
+							var appearanceWindow = new SettingsWindow { ShowActivated = false, ShowInTaskbar = false };
+							appearanceWindow.Show();
+							string appearance = await appearanceWindow.CheckSettingsAppearance(output, lang);
+							appearanceWindow.Close();
+							File.WriteAllText(report, $"PASS {lang} {summary}, {appearance}");
 							result = 0;
 						}
 						catch (Exception ex)
@@ -92,12 +97,19 @@ namespace MyDesktop.Views
 		static extern bool SetKeyboardState(byte[] state);
 
 		// 只加载真实 XAML 和搜索依赖。不读开机任务，不接入托盘、外部工具、更新、取景和桌面接管。
-		internal SettingsWindow()
+		internal SettingsWindow(AppSettings? sample = null)
 		{
-			_manager = new FenceManager(new AppSettings { HardwareAcceleration = false, GlassAutoCapture = false, DefaultEffect = BackgroundEffect.Translucent });
+			_manager = new FenceManager(sample ?? new AppSettings { HardwareAcceleration = false, GlassAutoCapture = false, DefaultEffect = BackgroundEffect.Translucent });
 			_rules = [];
 			_restartReasons = _manager.RestartReasons();
 			InitializeComponent();
+			_manager.SettingsAppearance.Attach(this);
+			LoadSettingsAppearance();
+			LoadIconLayout();
+			RadiusChoicePanel.Visibility = Visibility.Collapsed;
+			RadiusSlider.Value = Settings.CornerRadius;
+			RadiusText.Text = Settings.CornerRadius.ToString();
+			BlockComboBoxWheel();
 			InitSettingsSearch();
 			foreach (var page in Enum.GetValues<SettingsPage>())
 			{
@@ -166,9 +178,7 @@ namespace MyDesktop.Views
 			void Snapshot(string name, double scale = 1)
 			{
 				UpdateLayout();
-				var root = (Grid)Content;
-				root.Background = ThemeMode == ThemeMode.Light ? Brushes.WhiteSmoke : new SolidColorBrush(Color.FromRgb(32, 32, 32));
-				UpdateLayout();
+				var root = (FrameworkElement)VisualTreeHelper.GetChild(this, 0);
 				var image = new RenderTargetBitmap((int)Math.Ceiling(root.ActualWidth * scale), (int)Math.Ceiling(root.ActualHeight * scale),
 						96 * scale, 96 * scale, PixelFormats.Pbgra32);
 				image.Render(root);
@@ -205,9 +215,28 @@ namespace MyDesktop.Views
 				return File.ReadAllText(file);
 			}
 
-			ThemeMode = ThemeMode.Light;
 			Width = MinWidth;
 			Height = MinHeight;
+			await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+			string[] backgroundTerms = ["设置窗口背景", "设置背景", "settings background", "system default", "szckbj"];
+			string initial = ReadSettings();
+			foreach (string term in backgroundTerms)
+			{
+				CheckTarget(term, SettingsBackgroundBox);
+			}
+			Check(SettingsFollowBox.IsChecked == false && !Settings.SettingsFollowsAppearance && Settings.SettingsEffect() == null, "default independent background");
+			Check(SettingsBackgroundBox.SelectedItem is ComboBoxItem { Content: string defaultLabel } && defaultLabel == L.SettingsSystemDefault,
+					"system default label");
+			Check(initial == ReadSettings(), "default background search changed settings");
+			Snapshot("appearance-default");
+
+			// 后续深浅色和前置提示检查通过真实开关开启跟随，复用已经构建的搜索目录。
+			Settings.DefaultColor = "#F5F5F5";
+			SettingsFollowBox.IsChecked = true;
+			SettingsFollowBox.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+			UpdateLayout();
+			Check(Settings.SettingsFollowsAppearance && !SettingsBackgroundBox.IsVisible, "follow hides independent background");
+			ShowPage(SettingsPage.General);
 			await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
 			Snapshot("minimum");
 			ShowPage(SettingsPage.Appearance);
@@ -275,6 +304,17 @@ namespace MyDesktop.Views
 			second.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = Mouse.PreviewMouseUpEvent });
 			UpdateLayout();
 			Check(_highlight?.AdornedElement == PrivacyHotkeyBox && !_capturingHotkey, "click a different result");
+
+			foreach (string term in new[] { "设置界面外观", "设置主题", "settings theme", "Settings appearance", "shezhijiemianwaiguan", "szjmwg" })
+			{
+				CheckTarget(term, SettingsFollowBox);
+			}
+			foreach (string term in backgroundTerms)
+			{
+				CheckTarget(term, SettingsFollowBox, true);
+				Check(SearchGuidance.Text == L.SearchDisable(L.SettingsFollow), "manual background prerequisite");
+			}
+			Snapshot("appearance-hint");
 
 			CheckTarget("标签对齐", TabsFillBox, true);
 			Snapshot("prerequisite");
@@ -387,6 +427,7 @@ namespace MyDesktop.Views
 			CheckTarget("Preview appearance", PreviewFollowBox, true);
 			PreviewBackgroundPanel.Visibility = Visibility.Visible;
 			CheckTarget("Preview appearance", PreviewBackgroundBox);
+			RadiusChoicePanel.Visibility = Visibility.Visible;
 			RadiusSliderPanel.Visibility = Visibility.Collapsed;
 			CheckTarget("Corner radius", RadiusChoiceBox);
 			RadiusSliderPanel.Visibility = Visibility.Visible;
@@ -414,7 +455,8 @@ namespace MyDesktop.Views
 			Check(before == ReadSettings() && ThumbnailExtensionsBox.Text == edited, "jump changed settings");
 			Check(ActivateCodeBox.Text == "PrivateDraftForChecks" && CustomPreviewPathBox.Text == "PrivatePreviewForChecks", "drafts preserved");
 
-			ThemeMode = ThemeMode.Dark;
+			Settings.DefaultColor = "#1E1E1E";
+			_manager.RefreshAllAppearance();
 			Width = 840;
 			Height = 620;
 			Search("图标");

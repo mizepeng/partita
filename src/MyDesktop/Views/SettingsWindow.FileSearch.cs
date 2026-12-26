@@ -132,11 +132,11 @@ internal partial class SettingsWindow
 		var service = _inspectService();
 		if (service == EverythingIndexService.State.Restricted)
 		{
-			MessageDialog.Show(L.BuiltInSearch, L.SearchServiceBlocked, L.Ok);
+			MessageDialog.Show(_manager, L.BuiltInSearch, L.SearchServiceBlocked, L.Ok);
 			return false;
 		}
 		if (service == EverythingIndexService.State.Absent
-				&& MessageDialog.Show(L.BuiltInSearch, L.SearchServiceConsent, L.SearchInstallService, L.Cancel) != 0)
+				&& MessageDialog.Show(_manager, L.BuiltInSearch, L.SearchServiceConsent, L.SearchInstallService, L.Cancel) != 0)
 		{
 			return false;
 		}
@@ -202,7 +202,7 @@ internal partial class SettingsWindow
 			await EnableFileSearchAsync();
 			return;
 		}
-		if (MessageDialog.Show(L.BuiltInSearch, L.SearchServiceRemoveConsent, L.SearchRemoveService, L.Cancel) != 0)
+		if (MessageDialog.Show(_manager, L.BuiltInSearch, L.SearchServiceRemoveConsent, L.SearchRemoveService, L.Cancel) != 0)
 		{
 			return;
 		}
@@ -234,7 +234,7 @@ internal partial class SettingsWindow
 		{
 			if (IsLoaded)
 			{
-				MessageDialog.Show(L.BuiltInSearch, L.SearchControlFailed, L.Ok);
+				MessageDialog.Show(_manager, L.BuiltInSearch, L.SearchControlFailed, L.Ok);
 			}
 			return false;
 		}
