@@ -15,6 +15,9 @@ internal static partial class L
 	public static string SearchPreviewArgs => T("自定义程序的命令行参数", "Custom program arguments");
 	public static string SearchPreviewPath => T("自定义预览程序路径", "Custom preview program path");
 	public static string SearchService => T("索引服务", "Indexing service");
+	public static string SearchInstalledEverything => T("使用已安装的 Everything", "Use my installed copy of Everything");
+	public static string SearchDetectEverything => T("重新检测 Everything", "Detect Everything again");
+	public static string SearchIconLayout => T("图标大小和间距", "Icon size and spacing");
 	public static string SearchFenceFontSize => T("分区文字大小", "Zone font size");
 	public static string SearchDesktopFontSize => T("桌面图标文字大小", "Desktop icon font size");
 	public static string SearchVersion => T("版本信息", "Version information");
@@ -53,6 +56,9 @@ internal static partial class L
 		public const string AutoStart = "自启|自启动|开机自启|开机自启动|开机启动|autorun|autostart|launch at startup";
 		public const string Hotkey = "热键|hotkey|keyboard shortcut";
 		public const string Files = "文件搜索|本机搜索|file search|Everything";
+		public const string BundledSource = "内置搜索|内置版|搜索来源|bundled Everything|search source";
+		public const string InstalledSource = "外部 Everything|已安装 Everything|复用 Everything|外部搜索|搜索来源|installed Everything|external Everything|search source";
+		public const string DetectSource = "重新检测外部 Everything|Everything 重新检测|redetect Everything|detect again Everything";
 		public const string Index = "搜索整台电脑|移除索引服务|whole PC|remove indexing service";
 		public const string Preview = "空格键|spacebar";
 		public const string PreviewOff = "关闭预览|preview off";
@@ -68,6 +74,7 @@ internal static partial class L
 		public const string Capture = "开启自动取景|停止取景|enable auto capture|stop capture";
 		public const string Glass = "液态玻璃|液态玻璃设置|glass editor";
 		public static string Icons => "图标尺寸|icon size|" + Options<IconSizeMode>(IconSizeName);
+		public const string IconLayout = "调节图标大小和间距|图标间距|图标间隔|水平间距|垂直间距|横向间距|纵向间距|图标水平间距|图标垂直间距|icon spacing|horizontal spacing|vertical spacing";
 		public const string Font = "字体|font family|typeface";
 		public const string FontSize = "字号|字体大小|font size";
 		public static string Reveal => Options<PrivacyReveal>(PrivacyRevealName);

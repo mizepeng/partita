@@ -51,6 +51,18 @@ internal partial class SettingsWindow
 		Add(PeekSearchLockedBox, () => L.PeekSearchLockedLabel, fallback: () =>
 				PeekSearchBox.IsChecked == true ? new(PeekSearchLockedBox, L.SearchBusy) : SearchPrerequisite());
 		Add(FileSearchBox, () => L.FileSearchTitle, Alias.Files, SearchPrerequisite);
+		// 不同需求可独立发布。仅在当前窗口存在对应控件时登记，不要求用户先开启文件搜索。
+		var bundled = FindName("BundledSearchRadio") as RadioButton;
+		var external = FindName("ExternalSearchRadio") as RadioButton;
+		if (bundled != null && external != null && FindName("ExternalSearchRefreshButton") is Button refresh)
+		{
+			Add(bundled, () => L.BuiltInSearch, Alias.BundledSource, SearchPrerequisite);
+			Add(external, () => L.SearchInstalledEverything, Alias.InstalledSource, SearchPrerequisite);
+			Add(refresh, () => L.SearchDetectEverything, Alias.DetectSource, () =>
+					!external.IsEnabled ? SearchPrerequisite()
+					: external.IsChecked != true ? new(external, L.SearchChoose(L.SearchInstalledEverything))
+					: new(external, PrivacyModeBox.IsChecked == true ? L.SearchPrivacyPaused : L.SearchBusy));
+		}
 		Add(SearchOptionsButton, () => L.SearchOptions, fallback: FileSearchPrerequisite);
 		Add(SearchServiceButton, () => L.SearchService, Alias.Index, FileSearchPrerequisite);
 		Add(ClearFileUsageButton, () => L.ClearFileUsage);
@@ -143,6 +155,10 @@ internal partial class SettingsWindow
 		Section(null);
 		Add(RadiusSlider, () => L.SectionCornerRadius, fallback: () => new(RadiusChoiceBox));
 		Section(() => L.SectionIconsAndText);
+		if (FindName("AdjustIconLayoutButton") is Button adjust)
+		{
+			Add(adjust, () => L.SearchIconLayout, Alias.IconLayout);
+		}
 		Add(IconSizeBox, () => L.DefaultIconSizeLabel, Alias.Icons);
 		Add(FenceFontBox, () => L.FenceFontLabel, Alias.Font);
 		Add(FenceFontSizeSlider, () => L.SearchFenceFontSize, Alias.FontSize);
@@ -260,7 +276,8 @@ internal partial class SettingsWindow
 		SearchLocation SearchPrerequisite() => PeekSearchBox.IsChecked != true
 				? new(PeekSearchBox, L.SearchEnable(L.PeekSearchLabel)) : new(FileSearchPanel, L.SearchBusy);
 
-		SearchLocation FileSearchPrerequisite() => PeekSearchBox.IsChecked != true ? SearchPrerequisite()
+		SearchLocation FileSearchPrerequisite() => PeekSearchBox.IsChecked != true || !FileSearchPanel.IsEnabled ? SearchPrerequisite()
+				: bundled != null && external?.IsChecked == true ? new(bundled, L.SearchChoose(L.BuiltInSearch))
 				: FileSearchBox.IsChecked != true ? new(FileSearchBox, L.SearchEnable(L.FileSearchTitle))
 				: new(FileSearchPanel, PrivacyModeBox.IsChecked == true ? L.SearchPrivacyPaused : L.SearchBusy);
 

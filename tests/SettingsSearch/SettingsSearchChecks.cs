@@ -285,6 +285,59 @@ namespace MyDesktop.Views
 			StartupHideTargetBox.IsEnabled = false;
 			CheckTarget("启动时隐藏哪些内容", StartupVisibilityBox, true);
 			CheckTarget("Everything options", PeekSearchBox, true);
+			// 只切换测试窗口中的选中状态，不触发 Click 或接入真实索引。测试目录已缓存，前置条件仍要随状态更新。
+			if (FindName("ExternalSearchRadio") is RadioButton external)
+			{
+				var bundled = (RadioButton)FindName("BundledSearchRadio");
+				var refresh = (Button)FindName("ExternalSearchRefreshButton");
+				bundled.IsChecked = true;
+				CheckTarget("使用已安装的 Everything", PeekSearchBox, true);
+				CheckTarget("重新检测 Everything", PeekSearchBox, true);
+				PeekSearchBox.IsChecked = true;
+				CheckTarget("内置 Everything", bundled);
+				CheckTarget("bundled Everything", bundled);
+				CheckTarget("外部 Everything", external);
+				CheckTarget("installed Everything", external);
+				CheckTarget("重新检测 Everything", external, true);
+				Check(SearchGuidance.Text == L.SearchChoose(L.SearchInstalledEverything), "external source prerequisite");
+				Check(bundled.IsChecked == true && FileSearchBox.IsChecked != true, "source preselection changed options");
+				external.IsChecked = true;
+				SearchOptionsButton.Visibility = Visibility.Collapsed;
+				refresh.Visibility = Visibility.Visible;
+				CheckTarget("重新检测 Everything", refresh);
+				CheckTarget("redetect Everything", refresh);
+				CheckTarget("Everything 设置", bundled, true);
+				CheckTarget("索引服务", bundled, true);
+				Check(SearchGuidance.Text == L.SearchChoose(L.BuiltInSearch), "bundled source prerequisite");
+				PrivacyModeBox.IsChecked = true;
+				refresh.IsEnabled = false;
+				CheckTarget("重新检测 Everything", external, true);
+				Check(SearchGuidance.Text == L.SearchPrivacyPaused, "privacy prerequisite");
+				Check(external.IsChecked == true && FileSearchBox.IsChecked != true && PrivacyModeBox.IsChecked == true, "source or privacy changed");
+				PrivacyModeBox.IsChecked = false;
+				refresh.IsEnabled = true;
+				refresh.Visibility = Visibility.Collapsed;
+				SearchOptionsButton.Visibility = Visibility.Visible;
+				bundled.IsChecked = true;
+				PeekSearchBox.IsChecked = false;
+			}
+			else
+			{
+				Check(!_settingsCatalog!.Any(entry => entry.Title == L.SearchInstalledEverything || entry.Title == L.SearchDetectEverything), "absent Everything controls");
+			}
+			if (FindName("AdjustIconLayoutButton") is Button adjust)
+			{
+				foreach (string query in new[] { "图标大小", "图标间距", "水平间距", "垂直间距", "spjj", "horizontal spacing", "vertical spacing", "icon size" })
+				{
+					CheckTarget(query, adjust);
+				}
+				CheckTarget("默认图标大小", IconSizeBox);
+			}
+			else
+			{
+				CheckTarget("图标大小", IconSizeBox);
+				Check(!_settingsCatalog!.Any(entry => entry.Title == L.SearchIconLayout), "absent layout dialog");
+			}
 			CheckTarget("自定义预览程序路径", PreviewCustomRadio, true);
 			CheckTarget("Preview appearance", PreviewBuiltInRadio, true);
 			CheckTarget("liquid glass", BackgroundBox, true);
