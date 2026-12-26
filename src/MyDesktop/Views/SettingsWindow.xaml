@@ -65,6 +65,21 @@
 				<Image Width="30" Height="30" Source="/Assets/app.png" RenderOptions.BitmapScalingMode="HighQuality" />
 				<TextBlock Margin="10,0,0,0" VerticalAlignment="Center" FontSize="18" FontWeight="SemiBold" Text="{x:Static core:L.ProductName}" />
 			</StackPanel>
+			<Grid Margin="0,0,16,10" DockPanel.Dock="Top">
+				<TextBox x:Name="SettingsSearchBox"
+						MinHeight="34"
+						Padding="30,4,6,4"
+						VerticalContentAlignment="Center"
+						AutomationProperties.Name="{x:Static core:L.FindSetting}"
+						AutomationProperties.AcceleratorKey="Ctrl+F"
+						ToolTip="{x:Static core:L.FindSettingTip}" />
+				<TextBlock Margin="10,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False" Opacity="0.75"
+						FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Text="&#xE721;" />
+				<TextBlock x:Name="SearchPlaceholder" Margin="32,0,4,0" VerticalAlignment="Center" IsHitTestVisible="False" Opacity="0.65"
+						Text="{x:Static core:L.FindSetting}" TextTrimming="CharacterEllipsis" />
+			</Grid>
+			<TextBlock x:Name="SearchGuidance" Style="{StaticResource Hint}" Margin="6,0,18,10" DockPanel.Dock="Top" Visibility="Collapsed"
+					AutomationProperties.LiveSetting="Polite" />
 			<!-- 常驻在导航栏底部的「支持作者」：不是导航页，点了打开爱发电的赞助版商品页；商店版和已激活的折叠（见 SettingsWindow.Sponsor.cs）。
 				要写在列表前面：DockPanel 由最后一个子元素填满剩下的地方 -->
 			<Button x:Name="SupportAuthorButton"
@@ -85,29 +100,51 @@
 					<TextBlock Margin="8,0,0,0" VerticalAlignment="Center" Text="{x:Static core:L.SupportAuthor}" />
 				</StackPanel>
 			</Button>
-			<ListBox x:Name="NavList"
-					Background="Transparent"
-					BorderThickness="0"
-					ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-					ItemContainerStyle="{StaticResource NavItem}"
-					SelectionChanged="NavList_SelectionChanged">
-				<!-- 顺序与 SettingsPage 的数值一致，名字由构造函数按 SettingsPage 填（L.SettingsPageName） -->
-				<ListBoxItem IsSelected="True" />
-				<ListBoxItem />
-				<ListBoxItem />
-				<ListBoxItem />
-				<ListBoxItem />
-				<ListBoxItem />
-				<ListBoxItem />
-				<ListBoxItem />
-				<ListBoxItem />
-				<ListBoxItem />
-				<ListBoxItem x:Name="ThanksNavItem" />
-				<ListBoxItem />
-			</ListBox>
+			<Grid>
+				<ListBox x:Name="NavList"
+						Background="Transparent"
+						BorderThickness="0"
+						ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+						ItemContainerStyle="{StaticResource NavItem}"
+						SelectionChanged="NavList_SelectionChanged">
+					<!-- 顺序与 SettingsPage 的数值一致，名字由构造函数按 SettingsPage 填（L.SettingsPageName） -->
+					<ListBoxItem IsSelected="True" />
+					<ListBoxItem />
+					<ListBoxItem />
+					<ListBoxItem />
+					<ListBoxItem />
+					<ListBoxItem />
+					<ListBoxItem />
+					<ListBoxItem />
+					<ListBoxItem />
+					<ListBoxItem />
+					<ListBoxItem x:Name="ThanksNavItem" />
+					<ListBoxItem />
+				</ListBox>
+				<ListBox x:Name="SettingsResults" Background="Transparent" BorderThickness="0" Visibility="Collapsed"
+						ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.CanContentScroll="False"
+						AutomationProperties.Name="{x:Static core:L.SettingMatches}" PreviewMouseLeftButtonUp="SettingsResults_MouseUp">
+					<ListBox.ItemContainerStyle>
+						<Style TargetType="ListBoxItem" BasedOn="{StaticResource NavItem}">
+							<Setter Property="HorizontalContentAlignment" Value="Stretch" />
+							<Setter Property="Padding" Value="10,7" />
+						</Style>
+					</ListBox.ItemContainerStyle>
+					<ListBox.ItemTemplate>
+						<DataTemplate>
+							<StackPanel>
+								<TextBlock Text="{Binding Title}" TextWrapping="Wrap" />
+								<TextBlock Style="{StaticResource Hint}" Text="{Binding Path}" />
+							</StackPanel>
+						</DataTemplate>
+					</ListBox.ItemTemplate>
+				</ListBox>
+				<TextBlock x:Name="SettingsNoResults" Margin="10,8,18,0" Style="{StaticResource Hint}" Visibility="Collapsed"
+						Text="{x:Static core:L.SearchNoMatches}" AutomationProperties.LiveSetting="Polite" />
+			</Grid>
 		</DockPanel>
 
-		<ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto">
+		<ScrollViewer x:Name="PageScroll" Grid.Column="1" VerticalScrollBarVisibility="Auto">
 			<Grid Margin="18,14,28,28">
 
 				<!-- 常规 -->
@@ -196,7 +233,7 @@
 								</WrapPanel>
 							</StackPanel>
 							<DockPanel Margin="0,12,0,0">
-								<Button DockPanel.Dock="Right" Content="{x:Static core:L.ClearFileUsage}" Click="ClearFileUsage_Click" />
+								<Button x:Name="ClearFileUsageButton" DockPanel.Dock="Right" Content="{x:Static core:L.ClearFileUsage}" Click="ClearFileUsage_Click" />
 								<TextBlock x:Name="FileUsageHint" Margin="0,0,12,0" Style="{StaticResource Hint}" Text="{x:Static core:L.FileUsageHint}" VerticalAlignment="Center" />
 							</DockPanel>
 						</StackPanel>
@@ -206,9 +243,10 @@
 					<Border Style="{StaticResource Card}">
 						<StackPanel>
 							<DockPanel>
-								<Button VerticalAlignment="Center" Content="{x:Static core:L.Redetect}" DockPanel.Dock="Right" Click="RefreshPreviewTools_Click" />
+								<Button x:Name="RedetectButton" VerticalAlignment="Center" Content="{x:Static core:L.Redetect}" DockPanel.Dock="Right"
+										Click="RefreshPreviewTools_Click" />
 								<StackPanel Margin="0,0,12,0">
-									<TextBlock Text="{x:Static core:L.SpacePreviewLabel}" />
+									<TextBlock x:Name="SpacePreviewTitle" Text="{x:Static core:L.SpacePreviewLabel}" />
 									<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.SpacePreviewHint}" />
 								</StackPanel>
 							</DockPanel>
@@ -222,19 +260,19 @@
 								</RadioButton>
 								<RadioButton x:Name="PreviewQuickLookRadio" Margin="0,0,0,6" GroupName="PreviewTool" Click="PreviewTool_Click">
 									<StackPanel Orientation="Horizontal">
-										<TextBlock Text="QuickLook" />
+										<TextBlock Text="{x:Static core:L.PreviewQuickLook}" />
 										<TextBlock x:Name="PreviewQuickLookStatus" Margin="10,0,0,0" VerticalAlignment="Center" FontSize="12" Opacity="0.65" />
 									</StackPanel>
 								</RadioButton>
 								<RadioButton x:Name="PreviewPeekRadio" Margin="0,0,0,6" GroupName="PreviewTool" Click="PreviewTool_Click">
 									<StackPanel Orientation="Horizontal">
-										<TextBlock Text="PowerToys Peek" />
+										<TextBlock Text="{x:Static core:L.PreviewPowerToys}" />
 										<TextBlock x:Name="PreviewPeekStatus" Margin="10,0,0,0" VerticalAlignment="Center" FontSize="12" Opacity="0.65" />
 									</StackPanel>
 								</RadioButton>
 								<RadioButton x:Name="PreviewSeerRadio" Margin="0,0,0,6" GroupName="PreviewTool" Click="PreviewTool_Click">
 									<StackPanel Orientation="Horizontal">
-										<TextBlock Text="Seer" />
+										<TextBlock Text="{x:Static core:L.PreviewSeer}" />
 										<TextBlock x:Name="PreviewSeerStatus" Margin="10,0,0,0" VerticalAlignment="Center" FontSize="12" Opacity="0.65" />
 									</StackPanel>
 								</RadioButton>
@@ -288,7 +326,7 @@
 					<!-- 这一页的设置恢复成默认值（见 ResetPage_Click） -->
 					<Border Style="{StaticResource Card}" Margin="0,16,0,4">
 						<DockPanel>
-							<Button VerticalAlignment="Center"
+							<Button x:Name="ResetGeneralButton" VerticalAlignment="Center"
 									Content="{x:Static core:L.ResetPageButton}"
 									DockPanel.Dock="Right"
 									Tag="{x:Static local:SettingsPage.General}"
@@ -361,7 +399,7 @@
 					<!-- 这一页的设置恢复成默认值（见 ResetPage_Click） -->
 					<Border Style="{StaticResource Card}" Margin="0,16,0,4">
 						<DockPanel>
-							<Button VerticalAlignment="Center"
+							<Button x:Name="ResetDesktopButton" VerticalAlignment="Center"
 									Content="{x:Static core:L.ResetPageButton}"
 									DockPanel.Dock="Right"
 									Tag="{x:Static local:SettingsPage.Desktop}"
@@ -550,15 +588,15 @@
 					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionManageZones}" />
 					<Border Style="{StaticResource Card}">
 						<WrapPanel>
-							<Button Margin="0,0,8,0" Content="{x:Static core:L.NewFenceTitle}" Click="NewFence_Click" />
-							<Button Margin="0,0,8,0" Content="{x:Static core:L.NewPortalFenceButton}" Click="NewPortal_Click" />
-							<Button Content="{x:Static core:L.TidyUpButton}" Click="Organize_Click" />
+							<Button x:Name="NewFenceTitleButton" Margin="0,0,8,0" Content="{x:Static core:L.NewFenceTitle}" Click="NewFence_Click" />
+							<Button x:Name="NewPortalFenceButton" Margin="0,0,8,0" Content="{x:Static core:L.NewPortalFenceButton}" Click="NewPortal_Click" />
+							<Button x:Name="TidyUpButton" Content="{x:Static core:L.TidyUpButton}" Click="Organize_Click" />
 						</WrapPanel>
 					</Border>
 					<!-- 这一页的设置恢复成默认值（见 ResetPage_Click） -->
 					<Border Style="{StaticResource Card}" Margin="0,16,0,4">
 						<DockPanel>
-							<Button VerticalAlignment="Center"
+							<Button x:Name="ResetFencesButton" VerticalAlignment="Center"
 									Content="{x:Static core:L.ResetPageButton}"
 									DockPanel.Dock="Right"
 									Tag="{x:Static local:SettingsPage.Fences}"
@@ -619,7 +657,7 @@
 					<Border x:Name="GlassCard" Style="{StaticResource Card}" Visibility="Collapsed">
 						<StackPanel>
 							<DockPanel>
-								<Button Content="{x:Static core:L.GlassEdit}" DockPanel.Dock="Right" Click="EditGlass" />
+								<Button x:Name="GlassEditButton" Content="{x:Static core:L.GlassEdit}" DockPanel.Dock="Right" Click="EditGlass" />
 								<TextBlock VerticalAlignment="Center" Text="{x:Static core:L.GlassSettings}" />
 							</DockPanel>
 							<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.GlassHint}" />
@@ -798,7 +836,8 @@
 					</Border>
 					<Border Style="{StaticResource Card}">
 						<DockPanel>
-							<Button VerticalAlignment="Center" Content="{x:Static core:L.ResetAllAppearance}" DockPanel.Dock="Right" Click="ResetAppearance_Click" />
+							<Button x:Name="ResetAllAppearanceButton" VerticalAlignment="Center" Content="{x:Static core:L.ResetAllAppearance}" DockPanel.Dock="Right"
+									Click="ResetAppearance_Click" />
 							<StackPanel Margin="0,0,12,0">
 								<TextBlock Text="{x:Static core:L.ResetAppearanceLabel}" />
 								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.ResetAppearanceHint}" />
@@ -808,7 +847,7 @@
 					<!-- 这一页的设置恢复成默认值（见 ResetPage_Click） -->
 					<Border Style="{StaticResource Card}" Margin="0,16,0,4">
 						<DockPanel>
-							<Button VerticalAlignment="Center"
+							<Button x:Name="ResetAppearanceButton" VerticalAlignment="Center"
 									Content="{x:Static core:L.ResetPageButton}"
 									DockPanel.Dock="Right"
 									Tag="{x:Static local:SettingsPage.Appearance}"
@@ -985,7 +1024,7 @@
 					<!-- 这一页的设置恢复成默认值（见 ResetPage_Click） -->
 					<Border Style="{StaticResource Card}" Margin="0,16,0,4">
 						<DockPanel>
-							<Button VerticalAlignment="Center"
+							<Button x:Name="ResetPrivacyButton" VerticalAlignment="Center"
 									Content="{x:Static core:L.ResetPageButton}"
 									DockPanel.Dock="Right"
 									Tag="{x:Static local:SettingsPage.Privacy}"
@@ -1002,7 +1041,7 @@
 					<!-- 这一页的设置恢复成默认值（见 ResetPage_Click） -->
 					<Border Style="{StaticResource Card}" Margin="0,16,0,4">
 						<DockPanel>
-							<Button VerticalAlignment="Center"
+							<Button x:Name="ResetOverlaysButton" VerticalAlignment="Center"
 									Content="{x:Static core:L.ResetPageButton}"
 									DockPanel.Dock="Right"
 									Tag="{x:Static local:SettingsPage.Overlays}"
@@ -1026,7 +1065,7 @@
 						</CheckBox>
 					</Border>
 
-					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionRuleList}" />
+					<TextBlock x:Name="SectionRuleListHeading" Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionRuleList}" />
 					<ItemsControl x:Name="RulesList">
 						<ItemsControl.ItemTemplate>
 							<DataTemplate>
@@ -1158,23 +1197,23 @@
 						</ItemsControl.ItemTemplate>
 					</ItemsControl>
 					<WrapPanel Margin="0,8,0,0">
-						<Button Margin="0,0,8,0" Content="{x:Static core:L.AddRuleButton}" Click="AddRule_Click" />
+						<Button x:Name="AddRuleButton" Margin="0,0,8,0" Content="{x:Static core:L.AddRuleButton}" Click="AddRule_Click" />
 						<Button x:Name="AddFallbackRuleButton"
 								Margin="0,0,8,0"
 								Content="{x:Static core:L.AddFallbackRule}"
 								ToolTip="{x:Static core:L.AddFallbackRuleTip}"
 								Click="AddFallbackRule_Click" />
-						<Button Margin="0,0,8,0" Content="{x:Static core:L.ResetRules}" Click="ResetRules_Click" />
-						<Button Margin="0,0,8,0" Content="{x:Static core:L.TidyUpNow}" Click="Organize_Click" />
+						<Button x:Name="ResetRulesButton" Margin="0,0,8,0" Content="{x:Static core:L.ResetRules}" Click="ResetRules_Click" />
+						<Button x:Name="TidyUpNowButton" Margin="0,0,8,0" Content="{x:Static core:L.TidyUpNow}" Click="Organize_Click" />
 					</WrapPanel>
 					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionCategories}" />
 					<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.CategoriesHint}" />
 					<WrapPanel Margin="0,8,0,0">
-						<Button Margin="0,0,8,0"
+						<Button x:Name="AddCategoryRulesButton" Margin="0,0,8,0"
 								Content="{x:Static core:L.AddCategoryRules}"
 								ToolTip="{x:Static core:L.AddCategoryRulesTip}"
 								Click="AddCategoryRules_Click" />
-						<Button Content="{x:Static core:L.EditCategories}" Click="EditCategories_Click" />
+						<Button x:Name="EditCategoriesButton" Content="{x:Static core:L.EditCategories}" Click="EditCategories_Click" />
 					</WrapPanel>
 				</StackPanel>
 
@@ -1183,12 +1222,12 @@
 					<TextBlock Style="{StaticResource PageTitle}" Text="{x:Static core:L.PageBackup}" />
 					<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.BackupPageHint}" />
 					<WrapPanel Margin="0,16,0,0">
-						<Button Margin="0,0,8,0" Content="{x:Static core:L.BackupNow}" Click="BackupNow_Click" />
-						<Button Margin="0,0,8,0" Content="{x:Static core:L.ExportSettingsButton}" Click="ExportSettings_Click" />
-						<Button Content="{x:Static core:L.ImportSettingsButton}" Click="ImportSettings_Click" />
+						<Button x:Name="BackupNowButton" Margin="0,0,8,0" Content="{x:Static core:L.BackupNow}" Click="BackupNow_Click" />
+						<Button x:Name="ExportSettingsButton" Margin="0,0,8,0" Content="{x:Static core:L.ExportSettingsButton}" Click="ExportSettings_Click" />
+						<Button x:Name="ImportSettingsButton" Content="{x:Static core:L.ImportSettingsButton}" Click="ImportSettings_Click" />
 					</WrapPanel>
 
-					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionBackups}" />
+					<TextBlock x:Name="SectionBackupsHeading" Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionBackups}" />
 					<TextBlock x:Name="NoBackupText" Style="{StaticResource Hint}" Text="{x:Static core:L.NoBackups}" />
 					<ItemsControl x:Name="BackupList">
 						<ItemsControl.ItemTemplate>
@@ -1220,7 +1259,8 @@
 					<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.ResetPageHint}" />
 					<Border Style="{StaticResource Card}" Margin="0,16,0,4">
 						<DockPanel>
-							<Button VerticalAlignment="Center" Content="{x:Static core:L.ResetAllButton}" DockPanel.Dock="Right" Click="ResetAll_Click" />
+							<Button x:Name="ResetAllButton" VerticalAlignment="Center" Content="{x:Static core:L.ResetAllButton}" DockPanel.Dock="Right"
+									Click="ResetAll_Click" />
 							<StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
 								<TextBlock Text="{x:Static core:L.ResetAllTitle}" />
 								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.ResetAllHint}" />
@@ -1231,7 +1271,7 @@
 
 				<!-- 使用说明 -->
 				<StackPanel x:Name="HelpPage" Visibility="Collapsed">
-					<TextBlock Style="{StaticResource PageTitle}" Text="{x:Static core:L.PageHelp}" />
+					<TextBlock x:Name="PageHelpHeading" Style="{StaticResource PageTitle}" Text="{x:Static core:L.PageHelp}" />
 					<!-- 每组一个小标题加一张卡片；列表项前是强调色圆点，折行后和上一行文字对齐 -->
 					<ItemsControl x:Name="HelpList">
 						<ItemsControl.ItemTemplate>
@@ -1267,7 +1307,7 @@
 
 				<!-- 致谢：名单来自打包进程序的 THANKS.md（见 Core/ThanksList） -->
 				<StackPanel x:Name="ThanksPage" Visibility="Collapsed">
-					<TextBlock Style="{StaticResource PageTitle}" Text="{x:Static core:L.PageCredits}" />
+					<TextBlock x:Name="PageCreditsHeading" Style="{StaticResource PageTitle}" Text="{x:Static core:L.PageCredits}" />
 					<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.CreditsHint}" />
 					<TextBlock x:Name="ThanksError"
 							Margin="0,12,0,0"
@@ -1298,7 +1338,7 @@
 
 				<!-- 关于 -->
 				<StackPanel x:Name="AboutPage" Visibility="Collapsed">
-					<TextBlock Style="{StaticResource PageTitle}" Text="{x:Static core:L.PageAbout}" />
+					<TextBlock x:Name="PageAboutHeading" Style="{StaticResource PageTitle}" Text="{x:Static core:L.PageAbout}" />
 					<!-- 免费版用 AboutCard；赞助版（商店版或激活过）换成 SponsorCard，刚激活时在同一个位置交替（见 SettingsWindow.Sponsor.cs） -->
 					<Grid Margin="0,12,0,4">
 						<local:SponsorCard x:Name="SponsorCard"
@@ -1456,7 +1496,8 @@
 					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionFeedback}" />
 					<Border Style="{StaticResource Card}">
 						<DockPanel>
-							<Button VerticalAlignment="Center" Content="{x:Static core:L.FeedbackButton}" DockPanel.Dock="Right" Click="Feedback_Click" />
+							<Button x:Name="FeedbackButton" VerticalAlignment="Center" Content="{x:Static core:L.FeedbackButton}" DockPanel.Dock="Right"
+									Click="Feedback_Click" />
 							<StackPanel Margin="0,0,12,0">
 								<TextBlock Text="{x:Static core:L.FeedbackLabel}" />
 								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.FeedbackHint}" />

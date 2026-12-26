@@ -56,6 +56,7 @@ internal partial class SettingsWindow : Window
 	{
 		_manager = manager;
 		InitializeComponent();
+		InitSettingsSearch();
 		var navItems = NavList.Items.OfType<ListBoxItem>().ToList();
 		foreach (var page in Enum.GetValues<SettingsPage>())
 		{
@@ -541,6 +542,7 @@ internal partial class SettingsWindow : Window
 		{
 			return;
 		}
+		ClearSearchHighlight();
 		var pages = new[] { GeneralPage, DesktopPage, FencesPage, AppearancePage, PrivacyPage, OverlaysPage, RulesPage, BackupPage, ResetDefaultsPage, HelpPage, ThanksPage, AboutPage };
 		for (int i = 0; i < pages.Length; i++)
 		{
@@ -2098,6 +2100,8 @@ internal partial class SettingsWindow : Window
 	/// </summary>
 	public void ShowPage(SettingsPage page)
 	{
+		ClearSearchHighlight();
+		SettingsSearchBox.Clear();
 		var item = (ListBoxItem)NavList.Items[(int)page];
 		item.IsSelected = true;
 		item.BringIntoView();

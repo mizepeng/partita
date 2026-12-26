@@ -43,6 +43,12 @@ internal partial class OverlaySettingsPage : UserControl
 	/// </summary>
 	public ComboBox ModeBox => OverlayModeBox;
 
+	// 每次切到自定义顺序都会重建列表，搜索定位时再取当时的系统角标选项。
+	internal CheckBox? SystemOption => _systemBox;
+	internal CheckBox? ArrowOption => _arrowBox;
+	internal CheckBox? ShareOption => _shareBox;
+	internal CheckBox? OtherOption => _otherBox;
+
 	public void Bind(FenceManager manager) => _manager = manager;
 
 	/// <summary>

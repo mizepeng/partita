@@ -101,7 +101,27 @@ internal static partial class L
 	/// <summary>
 	/// 按当前界面语言取一种文字。
 	/// </summary>
-	static string T(string zh, string en) => Pick(Current, zh, en);
+	static string T(string zh, string en) => Pick(TextLanguage, zh, en);
+
+	// 只在当前线程同步取索引文字，不改变 Current、区域设置或其他线程正在显示的语言。
+	[ThreadStatic]
+	static UiLanguage? _lookupLanguage;
+
+	static UiLanguage TextLanguage => _lookupLanguage ?? Current;
+
+	internal static string ReadText(UiLanguage language, Func<string> read)
+	{
+		var previous = _lookupLanguage;
+		try
+		{
+			_lookupLanguage = language;
+			return read();
+		}
+		finally
+		{
+			_lookupLanguage = previous;
+		}
+	}
 
 	/// <summary>
 	/// 按指定语言取一种文字：右键菜单服务进程按主程序当时的语言显示菜单，不用本进程的语言。
@@ -125,7 +145,7 @@ internal static partial class L
 	/// 产品显示名：中文「格律」、英文「Partita」（2026-12-06 定）。
 	/// 只改显示名：MyDesktop.exe、数据目录 %APPDATA%\MyDesktop、安装包 AppId 和文件名、计划任务名、右键菜单类 ID、商店包标识都不变。
 	/// </summary>
-	public static string ProductName => ProductNameFor(Current);
+	public static string ProductName => ProductNameFor(TextLanguage);
 
 	/// <summary>
 	/// 按指定语言取产品显示名：右键菜单服务进程按主程序当时的语言显示子菜单名。
