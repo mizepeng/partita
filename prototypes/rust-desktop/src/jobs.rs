@@ -5,13 +5,13 @@
 use std::io::Result;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use windows::Win32::Foundation::HANDLE;
-use windows::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, SetPriorityClass};
+use windows::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, SetPriorityClass, TerminateProcess, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 
 use crate::files::{Reporter, Update};
@@ -32,21 +32,34 @@ pub enum Kind {
 pub struct Menu(Sender<Order>);
 
 enum Order {
+	/// 先加载这些文件的菜单。后一项是用户已经按下右键，不是只把鼠标停在上面。
+	Load(Vec<PathBuf>, bool),
 	Show(Request),
 	Close,
+	Kill,
 }
 
 impl Menu {
-	/// 按 `path` 的菜单提前加载。`urgent` 是用户已经按下右键，不是只把鼠标停在上面。
-	pub fn prepare(path: PathBuf, urgent: bool, reporter: Reporter) -> Self {
-		let (sender, receiver) = channel();
-		std::thread::spawn(move || attend(&path, urgent, receiver, &reporter));
+	/// 启动菜单进程，先把扩展加载好。
+	pub fn start(reporter: Reporter) -> Self {
+		let (sender, mut receiver) = channel();
+		std::thread::spawn(move || attend(false, &mut receiver, &reporter));
 		Self(sender)
+	}
+
+	/// 提前加载这些文件的菜单，后一次的要求代替前一次的。
+	pub fn load(&self, paths: Vec<PathBuf>, urgent: bool) {
+		let _ = self.0.send(Order::Load(paths, urgent));
 	}
 
 	/// 弹出菜单。菜单进程结束后会收到 `Update::Finished`。
 	pub fn show(&self, request: Request) {
 		let _ = self.0.send(Order::Show(request));
+	}
+
+	/// 自动测试用：结束这个菜单进程，看之后点右键还行不行。
+	pub fn kill(&self) {
+		let _ = self.0.send(Order::Kill);
 	}
 
 	/// 关掉已经弹出、或者正要弹出的菜单。分区窗口点了不会抢前台，菜单自己发现不了。
@@ -59,63 +72,95 @@ impl Menu {
 pub fn repeat_menu(times: usize, request: impl Fn() -> Request + Send + 'static, reporter: Reporter) {
 	std::thread::spawn(move || {
 		for _ in 0..times {
-			let (sender, receiver) = channel();
-			let request = request();
-			let path = request.paths[0].clone();
-			let _ = sender.send(Order::Show(request));
+			let (sender, mut receiver) = channel();
+			let _ = sender.send(Order::Show(request()));
 			drop(sender);
-			attend(&path, true, receiver, &reporter);
+			attend(true, &mut receiver, &reporter);
 		}
 	});
 }
 
 /// 照看一个菜单进程，从启动到结束。
-fn attend(path: &Path, urgent: bool, receiver: Receiver<Order>, reporter: &Reporter) {
-	let child = spawn(&["--menu"], urgent);
+fn attend(urgent: bool, receiver: &mut Receiver<Order>, reporter: &Reporter) {
+	let mut request = None;
+	run_menu(urgent, receiver, &mut request, reporter);
+	if request.is_some() {
+		// 准备好的进程没等到用就没了，可能是扩展在加载时崩溃。换一个新的，用户点的这次照样弹出。
+		log("提前准备的菜单进程已经不在，重新启动一个");
+		run_menu(true, receiver, &mut request, reporter);
+	}
+	if request.is_some() {
+		report(Kind::Menu, Ok(false), Some(now()), reporter);
+	}
+}
+
+/// 启动一个菜单进程，等它结束。`request` 有内容时马上弹出，返回时还有内容就是没有送到。
+fn run_menu(urgent: bool, receiver: &mut Receiver<Order>, request: &mut Option<Request>, reporter: &Reporter) {
+	let mut child = match spawn(&["--menu"], urgent) {
+		Ok(child) => child,
+		Err(error) => {
+			// 等到用户真的点了右键，再算一次失败。
+			while request.is_none()
+				&& let Ok(order) = receiver.recv()
+			{
+				if let Order::Show(wanted) = order {
+					*request = Some(wanted);
+				}
+			}
+			return report(Kind::Menu, Err(error), request.take().map(|_| now()), reporter);
+		}
+	};
+	let pipe = child.stdin.take().expect("已要求建管道");
+	let process = (child.as_raw_handle() as isize, child.id());
 	let shown = OnceLock::new();
 	std::thread::scope(|scope| {
-		let (result, talk) = match child {
-			Ok(mut child) => {
-				let pipe = child.stdin.take().expect("已要求建管道");
-				let process = (child.as_raw_handle() as isize, child.id());
-				let shown = &shown;
-				let talk = scope.spawn(move || talk(pipe, path, process, &receiver, shown));
-				(child.wait().map(|status| status.success()), Some(talk))
-			}
-			Err(error) => {
-				// 等到用户真的点了右键，再算一次失败。
-				if let Ok(Order::Show(_)) = receiver.recv() {
-					let _ = shown.set(now());
-				}
-				(Err(error), None)
-			}
-		};
+		let talk = scope.spawn(|| talk(pipe, process, receiver, request, &shown));
+		let result = child.wait().map(|status| status.success());
 		// 还没弹出就结束了，可能是界面不要它了，也可能是加载时出错，等界面那边有了结果才知道。
-		if let (None, Some(talk)) = (shown.get(), talk) {
+		if shown.get().is_none() {
 			let _ = talk.join();
 		}
-		report(Kind::Menu, result, shown.get().copied(), reporter);
+		// 弹出过的要在这里报告：界面收到以后才会放手，`talk` 才会结束。
+		if let Some(&start) = shown.get() {
+			report(Kind::Menu, result, Some(start), reporter);
+		}
 	});
 }
 
-/// 把界面的要求写给菜单进程，直到界面不要它了，或者它已经结束。
-fn talk(mut pipe: ChildStdin, path: &Path, (process, id): (isize, u32), receiver: &Receiver<Order>, shown: &OnceLock<f64>) {
-	let mut done = menu::write_path(&mut pipe, path);
-	while let Ok(order) = receiver.recv() {
-		done = done.and_then(|()| match &order {
-			Order::Show(request) => {
-				let _ = unsafe { SetPriorityClass(HANDLE(process as *mut _), NORMAL_PRIORITY_CLASS) };
+/// 把界面的要求写给菜单进程，直到界面不要它了，或者它已经结束。没有送到的请求留在 `request` 里。
+fn talk(mut pipe: ChildStdin, (process, id): (isize, u32), receiver: &mut Receiver<Order>, request: &mut Option<Request>, shown: &OnceLock<f64>) {
+	let hurry = || {
+		let _ = unsafe { SetPriorityClass(HANDLE(process as *mut _), NORMAL_PRIORITY_CLASS) };
+	};
+	while let Some(order) = request.take().map(Order::Show).or_else(|| receiver.recv().ok()) {
+		match order {
+			Order::Load(paths, urgent) => {
+				if urgent {
+					hurry();
+				}
+				// 送不到先不管，等用户真的点了右键再说。
+				let _ = menu::write_load(&mut pipe, &paths);
+			}
+			Order::Show(wanted) => {
+				hurry();
 				// 子进程收到请求才会弹出菜单，在那之前把「可以切到前台」的资格转给它。
 				let _ = unsafe { AllowSetForegroundWindow(id) };
-				request.write(&mut pipe)
+				if wanted.write(&mut pipe).is_err() {
+					*request = Some(wanted);
+					return;
+				}
+				let _ = shown.set(now());
 			}
-			Order::Close => menu::write_close(&mut pipe),
-		});
-		if matches!(order, Order::Show(_)) {
-			let _ = shown.set(now());
-		}
-		if done.is_err() {
-			return;
+			Order::Kill => unsafe {
+				let process = HANDLE(process as *mut _);
+				let _ = TerminateProcess(process, 1);
+				WaitForSingleObject(process, 1000);
+			},
+			Order::Close => {
+				if menu::write_close(&mut pipe).is_err() {
+					return;
+				}
+			}
 		}
 	}
 }

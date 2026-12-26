@@ -42,12 +42,14 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 /// 动画期间每次刷新最多处理几条后台结果，剩下的留给后面的帧。
 const UPDATES_PER_FRAME: usize = 2;
 
-/// 鼠标在图标上停这么久，就提前准备右键菜单。快速划过的不算。
+/// 鼠标进了分区、停在图标上这么久，就提前准备右键菜单。快速划过的不算。
 const DWELL: f64 = 0.05;
 
-/// 准备好的菜单，鼠标离开图标多久、停着不动多久，就不要了。
-const UNUSED_AWAY: f64 = 5.0;
-const UNUSED_STILL: f64 = 30.0;
+/// 弹出一个菜单以后过这么久，再准备下一个，不和它抢着出现。
+const AFTER_SHOW: f64 = 0.3;
+
+/// 准备好的菜单这么久没有用到就不要了，从鼠标最后一次在分区里移动算起。
+const UNUSED: f64 = 30.0;
 
 /// 启动选项。
 #[derive(Default)]
@@ -112,6 +114,14 @@ pub enum Act {
 	Delete(usize, &'static str),
 	/// 在图标上按右键弹出菜单，最后一项是菜单进程要做的事，见 `menu` 里的说明。
 	Menu(usize, usize, &'static str),
+	/// 在图标上按下右键，先不松开。
+	MenuDown(usize, usize),
+	/// 不要准备好的菜单，下一次从头来。
+	Forget,
+	/// 结束准备好的菜单进程，界面不知道。
+	Kill,
+	/// 记一行说明。
+	Note(&'static str),
 	/// 在后台一个接一个地弹出几次菜单，不等它做完。
 	Menus(usize),
 	/// 在分区的文件夹里生成一个这么多 MB 的文件。
@@ -143,7 +153,7 @@ enum Task {
 	Scrolling { left: usize, total: usize, next: f64 },
 	Loading { until: f64 },
 	Expecting { what: Expect, since: f64, until: f64 },
-	Idling { until: f64, commits: u64, cpu: f64, from: f64 },
+	Idling { until: f64, commits: u64, moves: u64, cpu: f64, from: f64 },
 }
 
 #[derive(Clone, Copy)]
@@ -222,9 +232,15 @@ pub struct App {
 	next: Option<Next>,
 	/// 提前准备好的菜单，松开右键就弹出。
 	ready_menu: Option<Menu>,
-	/// 鼠标停的图标最近一次变化的时刻，和这之后有没有准备过菜单。
+	/// 该准备下一个菜单的时刻。
+	prepare_at: Option<f64>,
+	/// 鼠标最后一次在分区里移动的时刻。
+	moved: f64,
+	/// 鼠标停的图标最近一次变化的时刻，和这之后有没有加载过它的菜单。
 	hover_since: f64,
 	prepared: bool,
+	/// 收到过几次鼠标移动和离开，量静止时用来判断有没有人碰过鼠标。
+	moves: u64,
 	/// 还开着几个菜单，和用来关掉它们的把手。
 	menus: usize,
 	open_menus: Vec<Menu>,
@@ -386,8 +402,11 @@ impl App {
 			target: None,
 			next: None,
 			ready_menu: None,
+			prepare_at: None,
+			moved: 0.0,
 			hover_since: 0.0,
 			prepared: false,
+			moves: 0,
 			menus: 0,
 			open_menus: Vec::new(),
 			finished: (0, 0, 0),
@@ -584,8 +603,6 @@ impl App {
 							if self.menus == 0 {
 								self.open_menus.clear();
 							}
-							// 鼠标还停在图标上的话，接着准备下一次的。
-							(self.hover_since, self.prepared) = (now(), false);
 							self.finished.0 += 1;
 						}
 						Kind::Transfer => self.finished.1 += 1,
@@ -765,46 +782,58 @@ impl App {
 		let paths = self.selected_paths(screen, fence);
 		if !paths.is_empty() {
 			let probe = std::mem::take(&mut self.probe).to_owned();
-			self.prepare_menu(target, true);
+			self.prepare_menu(Some(target), true);
 			if let Some(menu) = self.ready_menu.take() {
 				self.menus += 1;
 				menu.show(Request { point, extended, started, probe, paths });
 				self.open_menus.push(menu);
+				// 接着准备下一个，连着点也不用等。
+				(self.prepare_at, self.prepared, self.moved) = (Some(started + AFTER_SHOW), false, started);
 			}
 		}
 		Ok(())
 	}
 
-	/// 启动菜单进程，先按这个图标把扩展加载好。已经有准备好的就不再启动。
-	fn prepare_menu(&mut self, (screen, fence, index): (usize, usize, usize), urgent: bool) {
-		let path = self.screens[screen].fences[fence].group.items[index].path.clone();
-		if self.ready_menu.is_none()
-			&& let (Some(path), Some(watcher)) = (path, &self.watcher)
-		{
-			self.ready_menu = Some(Menu::prepare(path, urgent, watcher.reporter.clone()));
-			(self.hover_since, self.prepared) = (now(), true);
-		}
+	/// 没有准备好的菜单进程就启动一个，再让它先加载这个图标的菜单。
+	fn prepare_menu(&mut self, target: Option<(usize, usize, usize)>, urgent: bool) {
+		let Some(watcher) = &self.watcher else {
+			return;
+		};
+		self.prepare_at = None;
+		let paths = target.map_or(Vec::new(), |(screen, fence, index)| {
+			let item = &self.screens[screen].fences[fence].group.items[index];
+			if item.selected { self.selected_paths(screen, fence) } else { item.path.iter().cloned().collect() }
+		});
+		let menu = self.ready_menu.get_or_insert_with(|| Menu::start(watcher.reporter.clone()));
+		menu.load(paths, urgent);
+		self.prepared = target.is_some();
 	}
 
-	/// 鼠标停在图标上就提前准备菜单，太久没用就不要了。返回下次要看的时刻。
+	/// 鼠标进了分区就启动菜单进程，停在哪个图标上就先加载哪个的，太久没用就不要了。返回下次要看的时刻。
 	fn tend_menu(&mut self) -> Option<f64> {
 		let at = now();
 		let target = self.hover.and_then(|(s, f)| self.screens[s].fences[f].hover.map(|i| (s, f, i)));
-		if self.ready_menu.is_some() {
-			let until = self.hover_since + if target.is_some() { UNUSED_STILL } else { UNUSED_AWAY };
-			if at < until {
-				return Some(until);
+		if self.ready_menu.is_none() {
+			let start = self.prepare_at?;
+			if at < start {
+				return Some(start);
 			}
+			// 正好停在图标上，就直接加载它的。
+			self.prepare_menu(target.filter(|_| at >= self.hover_since + DWELL), false);
+		}
+		let unused = self.moved + UNUSED;
+		if at >= unused {
 			self.ready_menu = None;
 			return None;
 		}
-		// 菜单还开着的时候不准备下一个。
-		let target = target.filter(|_| !self.prepared && self.menus == 0)?;
+		if target.is_none() || self.prepared {
+			return Some(unused);
+		}
 		if at < self.hover_since + DWELL {
 			return Some(self.hover_since + DWELL);
 		}
 		self.prepare_menu(target, false);
-		Some(self.hover_since + UNUSED_STILL)
+		Some(unused)
 	}
 
 	fn close_menus(&self) {
@@ -868,11 +897,20 @@ impl App {
 						let _ = unsafe { TrackMouseEvent(&mut track) };
 					}
 					self.pointer = Some((window, point));
+					self.moves += 1;
+					self.moved = now();
+					if self.watcher.is_some() && self.ready_menu.is_none() {
+						self.prepare_at.get_or_insert(self.moved + DWELL);
+					}
 					self.update_hover()?;
 					self.start_drag_out(point)?;
 				}
 				Event::Leave => {
 					self.pointer = None;
+					self.moves += 1;
+					if self.menus == 0 {
+						self.prepare_at = None;
+					}
 					self.update_hover()?;
 				}
 				Event::Down(window, point, add) => self.press(window, point, add)?,
@@ -880,7 +918,8 @@ impl App {
 				Event::Up(point) => self.release(Some(point))?,
 				Event::ContextDown(window, point) => {
 					if let Some(target) = self.item_under(window, point) {
-						self.prepare_menu(target, true);
+						self.moved = now();
+						self.prepare_menu(Some(target), true);
 					}
 				}
 				Event::Context(window, point, extended) => self.context_menu(window, point, extended)?,
@@ -1084,17 +1123,19 @@ impl App {
 					log(format_args!("操作检查{}：{what:?}，{took:.0} 毫秒", if met { "通过" } else { "不符" }));
 					self.task = Task::None;
 				}
-				Task::Idling { until, commits, cpu, from } => {
+				Task::Idling { until, commits, moves, cpu, from } => {
 					if at < *until {
 						return Ok(Some(*until));
 					}
 					let used = cpu_seconds() - *cpu;
 					log(format_args!(
-						"静止 {:.1} 秒：提交 {} 次，CPU {:.1} 毫秒，相当于单核的 {:.4}%",
+						"静止 {:.1} 秒：提交 {} 次，CPU {:.1} 毫秒，相当于单核的 {:.4}%，期间收到鼠标消息 {} 次{}",
 						at - *from,
 						self.commits - *commits,
 						used * 1000.0,
 						used / (at - *from) * 100.0,
+						self.moves - *moves,
+						if self.moves == *moves { "" } else { "，有人碰过鼠标，这一段不算" },
 					));
 					self.task = Task::None;
 				}
@@ -1145,7 +1186,7 @@ impl App {
 				Task::None
 			}
 			Step::Expect(what, seconds) => Task::Expecting { what, since: at, until: at + seconds },
-			Step::Idle(seconds) => Task::Idling { until: at + seconds, commits: self.commits, cpu: cpu_seconds(), from: at },
+			Step::Idle(seconds) => Task::Idling { until: at + seconds, commits: self.commits, moves: self.moves, cpu: cpu_seconds(), from: at },
 			Step::Bench(times) => {
 				self.bench(times)?;
 				Task::None
@@ -1236,6 +1277,19 @@ impl App {
 			Point { x: bounds.left + cell.x, y: bounds.top + cell.y }
 		};
 		match *act {
+			Act::MenuDown(fence, item) => post(screen, WM_RBUTTONDOWN, on(fence, item)),
+			Act::Forget => {
+				(self.ready_menu, self.prepare_at) = (None, None);
+				Ok(())
+			}
+			Act::Kill => {
+				self.ready_menu.iter().for_each(Menu::kill);
+				Ok(())
+			}
+			Act::Note(text) => {
+				log(text);
+				Ok(())
+			}
 			Act::Hover(fence, item) => post(screen, WM_MOUSEMOVE, on(fence, item)),
 			Act::Leave => unsafe { PostMessageW(Some(screen.input), WM_MOUSELEAVE, WPARAM(0), LPARAM(0)) },
 			Act::Click(fence, item, add) => {

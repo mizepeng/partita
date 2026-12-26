@@ -327,12 +327,16 @@ fn check_jobs() -> Vec<Step> {
 		(Act::Menu(0, 1, "hold"), vec![Expect::Selected(vec![(0, 1)])]),
 		(Act::Menu(0, 2, "hold"), vec![finished(7, 0, 1)]),
 		(Act::Click(0, 0, false), vec![finished(8, 0, 1)]),
+		// 准备好的进程在用到之前没了，点右键照样弹出。
+		(Act::MenuDown(0, 1), vec![]),
+		(Act::Kill, vec![]),
+		(Act::Menu(0, 1, "close"), vec![finished(9, 0, 1)]),
 		(Act::Create(1, FILE), vec![Expect::Has(1, FILE)]),
 		// 拖回原来的分区，什么也不做。
 		(drop(1, 1, false), vec![]),
-		(Act::Hover(0, 1), vec![Expect::Hover(Some((0, 1))), finished(8, 0, 1), Expect::Has(1, FILE)]),
-		(drop(1, 4, false), vec![Expect::Lacks(1, FILE), Expect::Has(4, FILE), finished(8, 1, 1)]),
-		(drop(4, 1, true), vec![Expect::Has(1, FILE), Expect::Has(4, FILE), finished(8, 2, 1)]),
+		(Act::Hover(0, 1), vec![Expect::Hover(Some((0, 1))), finished(9, 0, 1), Expect::Has(1, FILE)]),
+		(drop(1, 4, false), vec![Expect::Lacks(1, FILE), Expect::Has(4, FILE), finished(9, 1, 1)]),
+		(drop(4, 1, true), vec![Expect::Has(1, FILE), Expect::Has(4, FILE), finished(9, 2, 1)]),
 		(Act::Delete(1, FILE), vec![Expect::Lacks(1, FILE)]),
 		(Act::Delete(4, FILE), vec![Expect::Lacks(4, FILE)]),
 	] {
@@ -342,32 +346,48 @@ fn check_jobs() -> Vec<Step> {
 	steps
 }
 
-/// 菜单多久出现：鼠标在图标上停了 1.5 秒、停过以后换个图标点、只停 0.3 秒，以及一到就点。约 30 秒。
+/// 菜单多久出现，约 45 秒。除了注明的以外，按下右键 0.1 秒后松开，和真人差不多。
 fn time_menu() -> Vec<Step> {
+	const PRESS: f64 = 0.1;
 	let mut steps = vec![Step::Loaded(20.0)];
-	let cases = [
-		(1.5, (0, 1), (0, 1)),
-		(1.5, (2, 3), (2, 3)),
-		(1.5, (0, 1), (1, 1)),
-		(1.5, (0, 1), (2, 3)),
-		(0.3, (0, 1), (0, 1)),
-		(0.3, (1, 1), (1, 1)),
-		(0.3, (2, 3), (2, 3)),
-		(0.0, (0, 1), (0, 1)),
-		(0.0, (1, 1), (1, 1)),
-		(0.0, (2, 3), (2, 3)),
+	let mut done = 0;
+	// 说明、要不要从头准备、鼠标在图标上停多久、按多久、点哪几个，一个接一个地点。
+	type Case = (&'static str, bool, f64, f64, &'static [(usize, usize)]);
+	let cases: [Case; 8] = [
+		("刚进分区，一到就点，按下就松开", true, 0.0, 0.0, &[(0, 1)]),
+		("刚进分区，一到就点", true, 0.0, PRESS, &[(0, 1)]),
+		("刚进分区，一到就点，快捷方式", true, 0.0, PRESS, &[(2, 3)]),
+		("刚进分区，停 0.3 秒再点", true, 0.3, PRESS, &[(1, 1)]),
+		("刚进分区，停 0.3 秒再点，快捷方式", true, 0.3, PRESS, &[(2, 3)]),
+		("刚进分区，停 1 秒再点", true, 1.0, PRESS, &[(0, 1)]),
+		("连着点不同的图标，各停 0.1 秒", false, 0.1, PRESS, &[(0, 1), (0, 2), (1, 1), (2, 3), (3, 0), (0, 4)]),
+		("连着点不同的图标，一到就点", false, 0.0, PRESS, &[(0, 1), (0, 2), (1, 1), (2, 3), (3, 0), (0, 4)]),
 	];
-	for (done, (stay, over, target)) in cases.into_iter().enumerate() {
-		steps.extend([
-			Step::Act(Act::Hover(over.0, over.1)),
-			Step::Wait(stay),
-			Step::Act(Act::Menu(target.0, target.1, "close")),
-			Step::Act(Act::Leave),
-			Step::Expect(Expect::Finished { menus: done + 1, transfers: 0, failed: 0 }, 10.0),
-		]);
+	for (label, fresh, stay, press, targets) in cases {
+		steps.push(Step::Act(Act::Note(label)));
+		if fresh {
+			steps.push(Step::Act(Act::Forget));
+		}
+		for &(fence, item) in targets {
+			steps.extend([
+				Step::Act(Act::Hover(fence, item)),
+				Step::Wait(stay),
+				Step::Act(Act::MenuDown(fence, item)),
+				Step::Wait(press),
+				Step::Act(Act::Menu(fence, item, "close")),
+				// 看一眼菜单，再点下一个。
+				Step::Wait(1.0),
+			]);
+		}
+		done += targets.len();
+		steps.push(Step::Expect(Expect::Finished { menus: done, transfers: 0, failed: 0 }, 10.0));
 	}
-	// 停在图标上但没有点右键，离开以后准备好的进程要自己退出。
-	steps.extend([Step::Act(Act::Hover(0, 1)), Step::Wait(1.0), Step::Act(Act::Leave), Step::Wait(5.5), Step::Quit]);
+	// 一路划过很多图标但不点，看准备好的进程涨到多大。
+	steps.extend([Step::Act(Act::Note("停过 24 个图标，都不点")), Step::Act(Act::Forget)]);
+	for item in 0..24 {
+		steps.extend([Step::Act(Act::Hover(item / 6, item % 6)), Step::Wait(0.25)]);
+	}
+	steps.extend([Step::Wait(1.0), Step::Act(Act::Forget), Step::Wait(0.5), Step::Quit]);
 	steps
 }
 
