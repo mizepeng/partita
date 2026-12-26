@@ -139,6 +139,9 @@ internal sealed partial class FenceManager
 		CheckDialogs(first, second);
 		first.CloseForReal();
 		second.CloseForReal();
+		var sample = new FenceWindow(this, new FenceSettings { Title = "测试分区" }) { Width = 150, Height = 218, ShowActivated = false };
+		sample.CheckIconNameExtent();
+		sample.CloseForReal();
 	}
 
 	void CheckDialogs(FenceWindow first, FenceWindow second)

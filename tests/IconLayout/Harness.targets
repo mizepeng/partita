@@ -4,5 +4,6 @@
 	<ItemGroup>
 		<Compile Include="$(MSBuildThisFileDirectory)IconLayoutChecks.cs" />
 		<Compile Include="$(MSBuildThisFileDirectory)IconLayoutWindows.cs" />
+		<Compile Include="$(MSBuildThisFileDirectory)IconNameExtentChecks.cs" />
 	</ItemGroup>
 </Project>

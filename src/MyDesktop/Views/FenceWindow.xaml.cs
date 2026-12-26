@@ -199,6 +199,8 @@ internal partial class FenceWindow : Window
 		Privacy.Changed += ApplyPrivacy;
 		// 按在空白处时框选的处理会把事件标记为已处理，仍要收到它才能取消别处的选择
 		ItemsList.AddHandler(PreviewMouseDownEvent, new MouseButtonEventHandler(ItemsList_PreviewMouseDown), true);
+		ItemsList.AddHandler(RequestBringIntoViewEvent, new RequestBringIntoViewEventHandler(ShowExpandedIconName), true);
+		ItemsList.IsVisibleChanged += (_, _) => TrackExpandedIconName();
 		// 列表可用宽度变了（分区改大小）、出现或去掉滚动条（叠在内容上，不改变可用宽度，看内容和可视高度）时，详细信息视图重排各列
 		ItemsList.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, e) =>
 		{
@@ -2590,6 +2592,7 @@ internal partial class FenceWindow : Window
 		UpdateItemsPanel();
 		ItemsList.ItemTemplate = (DataTemplate)FindResource(template);
 		ItemsList.ItemContainerStyle = (Style)FindResource(view == FenceView.Icons ? "FenceItemContainer" : "FenceListItemContainer");
+		TrackExpandedIconName();
 		DetailsHeader.Visibility = view == FenceView.Details && !IsLockedAway ? Visibility.Visible : Visibility.Collapsed;
 		UpdateDetailsColumns();
 		UpdateDetailsHeader();
@@ -4019,6 +4022,7 @@ internal partial class FenceWindow : Window
 		_manager.Preview.SelectionChanged();
 		_manager.RefreshPreviewSelection();
 		_expandedName = ItemOps.ExpandSelectedName(ItemsList, e, _expandedName, CanExpandNames);
+		TrackExpandedIconName(selectionChanged: true);
 		if (e.AddedItems.Count > 0 && !IsAdditive)
 		{
 			_manager.OnSelectionScopeActivated(this);
