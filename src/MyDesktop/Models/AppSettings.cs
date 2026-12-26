@@ -472,8 +472,14 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 	/// </summary>
 	public bool PeekSearchLockedZones { get; set; }
 
-	// 仅在用户启用内置索引后搜索文件。旧测试版的外部工具偏好不能授权新组件自动启动。
+	// 文件搜索总开关。旧测试版的外部工具偏好不能授权任一来源。
 	public bool FileSearchEnabled { get; set; }
+
+	// 缺省时保留已有的格律内置搜索和授权方式。
+	public bool UseExternalEverything { get; set; }
+
+	// 旧版只搜选定文件夹的用户临时换到外部来源，再换回来时沿用已有范围。
+	public bool ResumeBundledFolderSearch { get; set; }
 
 	/// <summary>
 	/// 1.11.0 及以前单独的「搜索桌面图标」快捷键：只读不写，搜索已并进速览，读到时沿用为速览快捷键。

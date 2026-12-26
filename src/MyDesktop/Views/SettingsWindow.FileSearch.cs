@@ -13,10 +13,26 @@ internal partial class SettingsWindow
 	// 单独放成字段，回归测试换成假的服务，不去装卸真实服务
 	Func<EverythingIndexService.State> _inspectService = EverythingIndexService.Inspect;
 	Func<bool, CancellationToken, Task<bool>> _changeService = EverythingIndexService.ChangeAsync;
+	Func<bool> _stopBundled = BundledEverything.Stop;
+	Func<CancellationToken, ToolState> _detectExternal = FileSearch.DetectExternal;
+
+	void ShowSearchSource()
+	{
+		bool external = Settings.UseExternalEverything;
+		BundledSearchRadio.IsChecked = !external;
+		ExternalSearchRadio.IsChecked = external;
+		SearchSourceHint.Text = external ? L.ExternalSearchHint : L.SearchOptionsHint;
+		SearchOptionsButton.Visibility = external ? Visibility.Collapsed : Visibility.Visible;
+		SearchServiceButton.Visibility = Visibility.Collapsed;
+		ExternalSearchRefreshButton.Visibility = external ? Visibility.Visible : Visibility.Collapsed;
+		ExternalSearchRefreshButton.IsEnabled = !Settings.PrivacyMode;
+		SearchActual.Text = "";
+	}
 
 	void LoadFileSearch()
 	{
 		FileSearchBox.IsChecked = Settings.FileSearchEnabled;
+		ShowSearchSource();
 		SearchOptionsButton.IsEnabled = SearchServiceButton.IsEnabled = false;
 		if (IsLoaded)
 		{
@@ -24,36 +40,92 @@ internal partial class SettingsWindow
 		}
 	}
 
-	void ApplyFileSearch(bool enabled)
+	void ApplyFileSearch(bool enabled, bool external = false, bool resumeFolders = false)
 	{
+		// 等待旧客户端退出期间，先前的异步探测不得再显示旧来源的状态或服务按钮。
+		_fileScan?.Cancel();
+		_fileScan = null;
 		Settings.FileSearchEnabled = enabled;
+		Settings.UseExternalEverything = external;
+		Settings.ResumeBundledFolderSearch = resumeFolders;
 		FileSearchBox.IsChecked = enabled;
+		ShowSearchSource();
 		_manager.RefreshPeekSearch();
 		_manager.SaveSoon();
 	}
 
+	void ExternalSearchRefresh_Click(object sender, RoutedEventArgs e) => RefreshFileSearch();
+
+	async void SearchSource_Click(object sender, RoutedEventArgs e)
+	{
+		bool external = sender == ExternalSearchRadio;
+		if (_fileAction != null || external == Settings.UseExternalEverything)
+		{
+			return;
+		}
+		if (!Settings.FileSearchEnabled)
+		{
+			// 可先选外部版，再开启文件搜索，避免为不使用的内置版请求提权。
+			ApplyFileSearch(false, external);
+			RefreshFileSearch();
+			return;
+		}
+		if (external)
+		{
+			bool resumeFolders = _inspectService() == EverythingIndexService.State.Absent && File.Exists(BundledEverything.Config);
+			// 先取消速览的旧请求，防止关闭内置实例后，旧查询又尝试冷启动。
+			ApplyFileSearch(true, external: true, resumeFolders: resumeFolders);
+			if (!await StopBundledAsync() && IsLoaded && Settings.UseExternalEverything)
+			{
+				ApplyFileSearch(true);
+				RefreshFileSearch();
+			}
+			return;
+		}
+		if (Settings.ResumeBundledFolderSearch && File.Exists(BundledEverything.Config) && _inspectService() == EverythingIndexService.State.Absent)
+		{
+			ApplyFileSearch(true);
+			RefreshFileSearch();
+			return;
+		}
+		// 保持外部选择直到内置版成功启用，取消授权不影响原有搜索。
+		ShowSearchSource();
+		if (!await EnableFileSearchAsync() && IsLoaded)
+		{
+			RefreshFileSearch();
+		}
+	}
+
+	Task<bool> StopBundledAsync() => RunSearchActionAsync(_ => Task.Run(() =>
+	{
+		if (!_stopBundled())
+		{
+			throw new IOException();
+		}
+		return true;
+	}));
+
 	async void FileSearch_Click(object sender, RoutedEventArgs e)
 	{
 		bool enabled = FileSearchBox.IsChecked == true;
+		if (Settings.UseExternalEverything)
+		{
+			ApplyFileSearch(enabled, external: true);
+			RefreshFileSearch();
+			return;
+		}
 		FileSearchBox.IsChecked = Settings.FileSearchEnabled;
 		if (!enabled)
 		{
 			ApplyFileSearch(false);
-			await RunSearchActionAsync(_ => Task.Run(() =>
-			{
-				if (!BundledEverything.Stop())
-				{
-					throw new IOException();
-				}
-				return true;
-			}));
+			await StopBundledAsync();
 			return;
 		}
 		await EnableFileSearchAsync();
 	}
 
 	/// <summary>
-	/// 本机文件搜索固定搜整台电脑，必须有专属索引服务。没装时先说明用途，再请求一次管理员授权，不授权就不开启。
+	/// 新启用内置搜索时需要专属索引服务。没装时先说明用途，再请求一次管理员授权，不授权就不开启。
 	/// </summary>
 	async Task<bool> EnableFileSearchAsync()
 	{
@@ -86,7 +158,7 @@ internal partial class SettingsWindow
 			return false;
 		}
 		ApplyFileSearch(true);
-		if (Settings.PrivacyMode)
+		if (Settings.PrivacyMode || !Settings.PeekShowSearch)
 		{
 			RefreshFileSearch();
 			return true;
@@ -102,7 +174,7 @@ internal partial class SettingsWindow
 
 	async void SearchOptions_Click(object sender, RoutedEventArgs e)
 	{
-		if (Settings.FileSearchEnabled && !Settings.PrivacyMode)
+		if (!Settings.UseExternalEverything && Settings.FileSearchEnabled && !Settings.PrivacyMode)
 		{
 			if (!File.Exists(BundledEverything.Config) && !await EnableFileSearchAsync())
 			{
@@ -121,7 +193,7 @@ internal partial class SettingsWindow
 
 	async void SearchService_Click(object sender, RoutedEventArgs e)
 	{
-		if (_serviceState == EverythingIndexService.State.Restricted)
+		if (Settings.UseExternalEverything || _serviceState == EverythingIndexService.State.Restricted)
 		{
 			return;
 		}
@@ -152,7 +224,7 @@ internal partial class SettingsWindow
 		FileSearchPanel.IsEnabled = false;
 		try
 		{
-			return await action(source.Token) && IsLoaded;
+			return await action(source.Token) && !source.IsCancellationRequested && IsLoaded;
 		}
 		catch (OperationCanceledException)
 		{
@@ -184,10 +256,33 @@ internal partial class SettingsWindow
 		_fileScan = scan;
 		var token = scan.Token;
 		SearchOptionsButton.IsEnabled = SearchServiceButton.IsEnabled = false;
+		ExternalSearchRefreshButton.IsEnabled = !Settings.PrivacyMode;
 		try
 		{
 			var paths = _manager.ProtectedSearchPaths();
 			bool checkPaths = Settings.FileSearchEnabled && Settings.PeekShowSearch && !Settings.PrivacyMode;
+			if (Settings.UseExternalEverything)
+			{
+				if (Settings.PrivacyMode)
+				{
+					SearchActual.Text = L.SearchPrivacyPaused;
+					return;
+				}
+				var statusText = await Task.Run(() =>
+				{
+					if (checkPaths && SearchProtection.Create(paths, token) == null)
+					{
+						return L.SearchScopePaused;
+					}
+					var client = _detectExternal(token);
+					return client.Endpoint != null && checkPaths ? client.Status : client.Status + " · " + L.SearchDesktopFallback;
+				}, token).WaitAsync(token);
+				if (_fileScan == scan && IsLoaded)
+				{
+					SearchActual.Text = statusText;
+				}
+				return;
+			}
 			var state = await Task.Run(() => (Client: FileSearch.Detect(true, token), Available: BundledEverything.Available(),
 					Service: _inspectService(), Safe: !checkPaths || SearchProtection.Create(paths, token) != null), token).WaitAsync(token);
 			if (_fileScan != scan || !IsLoaded)
@@ -221,7 +316,7 @@ internal partial class SettingsWindow
 		{
 			if (_fileScan == scan && IsLoaded)
 			{
-				SearchActual.Text = L.SearchRestricted;
+				SearchActual.Text = Settings.UseExternalEverything ? L.ExternalSearchRestricted : L.SearchRestricted;
 			}
 		}
 		finally
@@ -249,7 +344,8 @@ internal partial class SettingsWindow
 		{
 			await Task.Delay(1500);
 		}
-		while (IsLoaded && Settings.FileSearchEnabled && Indexing((await Task.Run(() => FileSearch.Detect(false, CancellationToken.None))).Issue));
+		while (IsLoaded && !Settings.UseExternalEverything && Settings.FileSearchEnabled && Settings.PeekShowSearch && !Settings.PrivacyMode
+				&& Indexing((await Task.Run(() => FileSearch.Detect(false, CancellationToken.None))).Issue));
 		_waitingIndex = false;
 		if (IsLoaded && _fileAction == null)
 		{
