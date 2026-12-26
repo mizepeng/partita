@@ -972,9 +972,9 @@ internal partial class SettingsWindow : Window
 		Settings.PeekShowSearch = PeekSearchBox.IsChecked == true;
 		if (sender == PeekSearchBox)
 		{
-			if (!Settings.PeekShowSearch)
+			if (!Settings.PeekShowSearch && !Settings.UseExternalEverything)
 			{
-				BundledEverything.Stop();
+				_stopBundled();
 			}
 			_manager.RefreshPeekSearch();
 			RefreshFileSearch();
@@ -1708,8 +1708,14 @@ internal partial class SettingsWindow : Window
 				Settings.PeekHotkey = defaults.PeekHotkey;
 				Settings.PeekShowSearch = defaults.PeekShowSearch;
 				_manager.SetPeekSearchLockedZones(defaults.PeekSearchLockedZones);
+				_fileAction?.Cancel();
 				Settings.FileSearchEnabled = defaults.FileSearchEnabled;
-				BundledEverything.Stop();
+				if (!Settings.UseExternalEverything)
+				{
+					_stopBundled();
+				}
+				Settings.UseExternalEverything = defaults.UseExternalEverything;
+				Settings.ResumeBundledFolderSearch = defaults.ResumeBundledFolderSearch;
 				_manager.RefreshPeekSearch();
 				Settings.PreviewTool = defaults.PreviewTool;
 				Settings.PreviewFollowsAppearance = defaults.PreviewFollowsAppearance;

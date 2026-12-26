@@ -99,9 +99,11 @@ internal sealed partial class FenceManager
 		var file = Path.Combine(AppPaths.DataDir, "config.json");
 		File.WriteAllText(file, "{\"Fences\":[]}");
 		Check(!SettingsStore.ReadFrom(file).PeekSearchLockedZones && !Settings.PeekSearchLockedZones, "old config");
+		Check(!SettingsStore.ReadFrom(file).UseExternalEverything && !Settings.UseExternalEverything, "bundled by default");
 		Check(!SettingsStore.ReadFrom(file).FileSearchEnabled && !new AppSettings().FileSearchEnabled, "old settings keep desktop only");
 		File.WriteAllText(file, "{\"Fences\":[],\"FileSearchTool\":\"Auto\",\"StartEverythingOnSearch\":true}");
-		Check(!SettingsStore.ReadFrom(file).FileSearchEnabled, "old provider preference must not authorize the bundled copy");
+		var legacy = SettingsStore.ReadFrom(file);
+		Check(!legacy.FileSearchEnabled && !legacy.UseExternalEverything, "old provider preference must not authorize a search source");
 		Settings.FileSearchEnabled = true;
 		SettingsStore.SaveTo(Settings, file);
 		Check(SettingsStore.ReadFrom(file).FileSearchEnabled, "startup stored");
@@ -246,6 +248,10 @@ internal sealed partial class FenceManager
 			{
 				check.IsChecked = check.IsChecked != true;
 			}
+			else if (control is RadioButton radio)
+			{
+				radio.IsChecked = true;
+			}
 			control.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
 			Until(() => !panel.SearchBusy);
 			timer.Stop();
@@ -282,8 +288,83 @@ internal sealed partial class FenceManager
 		Check(changes.Count == 3 && Settings.FileSearchEnabled && service == EverythingIndexService.State.Installed, "upgrade to whole PC");
 		Click(button, 0);
 		Check(changes.Count == 4 && !changes[3] && !Settings.FileSearchEnabled && box.IsChecked == false && button.Visibility == Visibility.Collapsed, "removing the service turns off");
+		CheckExternalSwitch(panel, box, Click);
+		Check(changes.Count == 4, "external transitions never install or remove a service");
 		panel.Hide();
 	}
+
+	void CheckExternalSwitch(SettingsWindow panel, CheckBox box, Func<System.Windows.Controls.Primitives.ButtonBase, int, string> click)
+	{
+		// 从已关闭文件搜索的配置开始。外部探测只返回合成状态，不会寻找日常实例。
+		int probes = 0, stops = 0;
+		bool canStop = true;
+		panel.UseExternalForCheck(_ =>
+		{
+			Interlocked.Increment(ref probes);
+			return new ToolState(L.ExternalSearchMissing, Issue: ToolIssue.NotRunning);
+		}, () =>
+		{
+			Interlocked.Increment(ref stops);
+			return canStop;
+		});
+		var external = (RadioButton)panel.FindName("ExternalSearchRadio");
+		var bundled = (RadioButton)panel.FindName("BundledSearchRadio");
+		var refresh = (Button)panel.FindName("ExternalSearchRefreshButton");
+		var service = (Button)panel.FindName("SearchServiceButton");
+		var options = (Button)panel.FindName("SearchOptionsButton");
+		var status = (TextBlock)panel.FindName("SearchActual");
+		Check(bundled.IsChecked == true && external.IsEnabled, "bundled initially selected, external can be preselected");
+		Check(click(external, 0) == "" && Settings.UseExternalEverything && !Settings.FileSearchEnabled && box.IsChecked == false, "select without enabling");
+		Check(click(box, 0) == "" && Settings.FileSearchEnabled && box.IsChecked == true, "external enables without elevation");
+		Check(service.Visibility != Visibility.Visible && (!options.IsEnabled || options.Visibility != Visibility.Visible), "no bundled controls for external");
+		int before = probes;
+		Check(refresh.IsEnabled && refresh.Visibility == Visibility.Visible && click(refresh, 0) == "" && probes > before, "external manual refresh");
+		Check(status.Text.Contains(L.ExternalSearchMissing) && status.Text.Contains(L.SearchDesktopFallback), "missing external displays fallback");
+		before = probes;
+		Settings.PrivacyMode = true;
+		panel.RefreshFileSearch();
+		Until(() => !panel.SearchBusy);
+		Check(!refresh.IsEnabled && probes == before && status.Text == L.SearchPrivacyPaused, "privacy skips external settings detection");
+		Settings.PrivacyMode = false;
+		panel.RefreshFileSearch();
+		Until(() => !panel.SearchBusy);
+		var file = Path.Combine(AppPaths.DataDir, "external-options.json");
+		SettingsStore.SaveTo(Settings, file);
+		var saved = SettingsStore.ReadFrom(file);
+		Check(saved.UseExternalEverything && saved.FileSearchEnabled && !saved.ResumeBundledFolderSearch, "external preference persisted");
+		Check(click(bundled, 1).Length > 0 && Settings.UseExternalEverything && external.IsChecked == true && Settings.FileSearchEnabled,
+				"canceling service consent preserves active external choice");
+		Check(click(box, 0) == "" && !Settings.FileSearchEnabled && Settings.UseExternalEverything && stops == 0, "disabling external never stops a client");
+		Check(click(bundled, 0) == "" && !Settings.UseExternalEverything && !Settings.FileSearchEnabled, "return to bundled while disabled");
+
+		// 模拟旧版只索引指定文件夹的授权。只写入本轮专属的数据目录，不使用用户的索引、服务或客户端。
+		Check(AppPaths.IsCustomDataDir && BundledEverything.Config.StartsWith(AppPaths.DataDir) && !File.Exists(BundledEverything.Config), "private folder fixture");
+		Directory.CreateDirectory(BundledEverything.Data);
+		File.WriteAllText(BundledEverything.Config, "[Everything]\r\nauto_include_fixed_volumes=0\r\n");
+		try
+		{
+			Settings.FileSearchEnabled = true;
+			panel.LoadSearchForCheck();
+			Until(() => !panel.SearchBusy);
+			Check(click(external, 0) == "" && stops == 1 && Settings.UseExternalEverything && Settings.ResumeBundledFolderSearch, "switch from folder index");
+			SettingsStore.SaveTo(Settings, file);
+			Check(SettingsStore.ReadFrom(file).ResumeBundledFolderSearch, "legacy folder authorization persisted across restart");
+			Check(click(bundled, 0) == "" && !Settings.UseExternalEverything && Settings.FileSearchEnabled, "resume folder index without elevation");
+			canStop = false;
+			Check(click(external, 0).Length > 0 && stops == 2 && !Settings.UseExternalEverything && Settings.FileSearchEnabled && bundled.IsChecked == true,
+					"failure to stop bundled client restores bundled mode");
+			canStop = true;
+			Check(click(external, 0) == "" && stops == 3 && Settings.ResumeBundledFolderSearch, "remember folder mode on retry");
+			Check(click(box, 0) == "" && !Settings.ResumeBundledFolderSearch && !Settings.FileSearchEnabled, "explicit disabling clears folder authorization");
+			Check(click(box, 0) == "" && click(bundled, 1).Length > 0 && Settings.UseExternalEverything, "stale config cannot bypass consent");
+			Check(click(box, 0) == "" && click(bundled, 0) == "" && !Settings.UseExternalEverything && !Settings.FileSearchEnabled, "restore disabled state");
+		}
+		finally
+		{
+			File.Delete(BundledEverything.Config);
+		}
+	}
+
 	void CheckInitials()
 	{
 		const string title = "Internet Download Manager";
@@ -349,6 +430,8 @@ internal sealed partial class FenceManager
 		Check(first.Contains("ntfs_volume_includes=") && first.Contains("auto_include_fixed_volumes=1"), "empty volume list stays empty");
 		Reject(() => EverythingIndexService.ApplyMode(["auto_include_fixed_volumes=0"], true, Removable));
 		Check(EverythingSearch.Readiness(0, CancellationToken.None) == ToolIssue.NoResponse, "missing window is reported as no response");
+		Check(!FileSearch.TrustedExternal(BundledEverything.Executable), "the bundled executable cannot be selected as external");
+		Check(!FileSearch.TrustedExternal(Sample("untrusted", "Everything.exe")), "a matching filename does not establish trust");
 		SearchWindow.Entry Icon(string name)
 		{
 			var item = FenceItem.Create(new DesktopEntry("::" + name, name, false, false, default));
@@ -597,6 +680,7 @@ internal sealed partial class FenceManager
 		Settings.Fences.Add(new FenceSettings { IsPortal = true, PasswordLocked = true, FolderPath = Path.GetDirectoryName(hidden)! });
 		int calls = 0;
 		bool ignore = false;
+		Action? delayedReply = null;
 		bool valid = false;
 		bool stale = false;
 		mock.AddHook((nint h, int msg, nint w, nint p, ref bool handled) =>
@@ -623,6 +707,10 @@ internal sealed partial class FenceManager
 				var data = EncodeReply([..paths, hidden, entries[0].Item.FullPath]);
 				stale = !Reply(w, h, id - 1, data);
 				Reply(w, h, id, data);
+			}
+			else
+			{
+				delayedReply = () => Reply(w, h, id, EncodeReply(paths));
 			}
 			return 1;
 		});
@@ -749,6 +837,77 @@ internal sealed partial class FenceManager
 				$"loaded later: next input finds files installs={installs} probes={probes} calls={calls} files={Files()}");
 		Check(SearchLog().Count(l => l.Contains("冷启动未成功") && l.Contains("索引数据库未加载") && l.Contains("继续检查就绪")) == 1
 				&& SearchLog().Count(l => l.Contains("仍不可用") && l.Contains("组件无响应")) == 1, "running but not ready logged once each");
+
+		// 在同一个速览窗口切换来源。探测器只返回当前进程的模拟窗口，即使跑在线程池也不会查询个人索引。
+		int externalProbes = 0;
+		bool externalReady = false;
+		bool staleEndpoint = false;
+		pending.UseExternalForCheck(_ =>
+		{
+			Interlocked.Increment(ref externalProbes);
+			if (staleEndpoint)
+			{
+				return new ToolState(L.ExternalSearchReady, endpoint with { Started = 0 });
+			}
+			return externalReady ? new ToolState(L.ExternalSearchReady, endpoint) : new ToolState(L.ExternalSearchMissing, Issue: ToolIssue.NotRunning);
+		});
+		Settings.UseExternalEverything = true;
+		pending.RefreshEntries(entries);
+		Check(Files() == 0, "source change discards bundled results immediately");
+		Until(() => pending.Detected);
+		void QueryExternal()
+		{
+			box.Text = "";
+			box.Text = "报告";
+			Until(() => !pending.QueryActive);
+		}
+		QueryExternal();
+		Check(externalProbes > 0 && calls == 4 && Files() == 0 && found.Items.Count == 8, "external missing, only desktop matches");
+		var notice = (TextBlock)pending.FindName("MoreText");
+		Check(notice.Visibility == Visibility.Visible && notice.Text == L.ExternalSearchFallback, "explain external fallback in Peek");
+		externalReady = true;
+		QueryExternal();
+		Check(notice.Text != L.ExternalSearchFallback, "clear fallback when the external instance recovers");
+		Check(calls == 5 && valid && Files() == 4 && found.Items.Cast<SearchWindow.Row>().Any(r => r.IsFileGroup && r.Provider == L.ExternalSearch),
+				"external becomes ready in the same session");
+		pending.ExpandForCheck();
+		Check(Files() == paths.Length && found.Items.Cast<SearchWindow.Row>().All(r => r.File?.Path != hidden), "external filters protected and duplicate paths");
+		// 上次发现的客户端退出，不能再向复用同一窗口或进程号的新程序发查询。
+		staleEndpoint = true;
+		pending.RefreshEntries(entries);
+		Until(() => pending.Detected);
+		staleEndpoint = externalReady = false;
+		int beforeExit = externalProbes;
+		QueryExternal();
+		Check(externalProbes > beforeExit && calls == 5 && Files() == 0 && notice.Text == L.ExternalSearchFallback, "expired client is rechecked before query");
+		externalReady = true;
+		QueryExternal();
+		Check(Files() == 4 && calls == 6, "restarted client reattaches on next input");
+		Settings.PrivacyMode = true;
+		pending.CheckSearchScope();
+		Check(Files() == 0, "privacy removes external results");
+		int beforePrivacy = externalProbes;
+		box.Text = "报告2";
+		Pump(190);
+		Check(calls == 6 && externalProbes == beforePrivacy && opens == 0, "no external query or detection during privacy");
+		Settings.PrivacyMode = false;
+		box.Text = "";
+		pending.RefreshEntries(entries);
+		Until(() => pending.Detected);
+
+		// 外部查询已发出而回复尚未到达，切回内置后再回送旧消息，不应恢复旧结果。
+		ignore = true;
+		delayedReply = null;
+		box.Text = "报告";
+		Until(() => delayedReply != null);
+		Check(pending.QueryActive && probes == 3 && installs == 1 && launches == 0, "external never probes or launches bundled client");
+		Settings.UseExternalEverything = false;
+		loaded = false;
+		pending.RefreshEntries(entries);
+		Until(() => pending.Detected);
+		delayedReply!();
+		Pump(80);
+		Check(Files() == 0 && !pending.QueryActive && calls == 7 && probes == 4, "late external response ignored after returning to bundled");
 		pending.Close();
 		Settings.FileSearchEnabled = false;
 	}
@@ -766,6 +925,9 @@ namespace MyDesktop.Views
 		internal void UseService(Func<EverythingIndexService.State> inspect, Func<bool, CancellationToken, Task<bool>> change) =>
 				(_inspectService, _changeService) = (inspect, change);
 
+		internal void UseExternalForCheck(Func<CancellationToken, ToolState> probe, Func<bool> stop) =>
+				(_detectExternal, _stopBundled) = (probe, stop);
+
 		internal SettingsWindow(MyDesktop.Services.FenceManager manager, bool isolated)
 		{
 			_manager = manager;
@@ -777,6 +939,8 @@ namespace MyDesktop.Views
 	internal partial class SearchWindow
 	{
 		internal void OpenForCheck() => OpenSelected();
+
+		internal void UseExternalForCheck(Func<CancellationToken, ToolState> probe) => _detectExternal = probe;
 
 		internal void PrepareColdStart()
 		{
@@ -800,6 +964,7 @@ namespace MyDesktop.Views
 		internal void TabForCheck() => SwitchGroup();
 		internal void ExpandForCheck() => ExpandGroup_Click(new Button { DataContext = ResultsList.Items.Cast<Row>().First(r => r.IsFileGroup) }, new());
 		internal bool Waiting => _waiting;
+		internal bool QueryActive => _query != null;
 		internal bool Detected => _detection is { IsCompleted: true };
 	}
 }

@@ -4,15 +4,29 @@ internal static partial class L
 {
 	public static string FileSearchTitle => T("在速览中搜索本机文件", "Search local files in Peek");
 
-	public static string FileSearchHint => T("用格律内置的 Everything 搜索整台电脑，输入至少两个字符后开始。首次开启需要管理员授权一次。关闭后只搜桌面图标。",
-			"Searches the whole PC with Partita’s copy of Everything once you type two characters. Needs administrator approval the first time. When off, only desktop icons are searched.");
+	public static string FileSearchHint => T("输入至少两个字符后开始搜索。关闭后只搜桌面图标。", "Type at least two characters to search. When off, only desktop icons are searched.");
 
 	public static string BuiltInSearch => T("内置 Everything", "Built-in Everything");
 
+	public static string ExternalSearch => T("外部 Everything", "External Everything");
+
+	public static string UseExternalSearch => T("使用已安装的 Everything", "Use my installed copy of Everything");
+
+	public static string ExternalSearchHint => T("请先启动自己的 Everything。格律会使用它现有的索引和排除规则，切换时保留已安装的格律索引服务。",
+			"Start your copy of Everything to use its index and exclusions. Switching keeps any existing Partita indexing service installed.");
+
+	public static string ExternalSearchMissing => T("未检测到运行中的 Everything，请先启动它", "Everything is not running. Start it first.");
+
+	public static string ExternalSearchRestricted => T("无法验证外部 Everything，请检查版本和运行权限", "Cannot verify Everything. Check its version and permissions.");
+
+	public static string ExternalSearchReady => T("已连接到你的 Everything", "Connected to your copy of Everything");
+
+	public static string ExternalSearchFallback => T("外部 Everything 暂不可用，仅搜索桌面图标", "Everything unavailable. Searching desktop icons only.");
+
 	public static string SearchOptions => T("Everything 设置…", "Everything options…");
 
-	public static string SearchOptionsHint => T("在内置版的原生选项中管理索引位置和排除规则，与单独安装的 Everything 相互独立。",
-			"Manage folders and exclusions in the built-in copy’s own options. Your separate Everything installation is unaffected.");
+	public static string SearchOptionsHint => T("内置版单独建立索引，首次搜索整台电脑需管理员授权。可在「Everything 设置…」中管理索引位置和排除规则。",
+			"The built-in copy has its own index. Whole-PC search needs administrator approval once. Manage folders and exclusions in Everything options.");
 
 	public static string SearchComponentMissing => T("内置组件缺失或校验失败，请重新安装格律", "Built-in component missing or invalid. Reinstall Partita.");
 

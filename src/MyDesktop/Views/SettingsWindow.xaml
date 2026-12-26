@@ -183,12 +183,17 @@
 										<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.FileSearchHint}" />
 									</StackPanel>
 								</CheckBox>
+								<StackPanel Margin="0,10,0,0" IsEnabled="{Binding IsChecked, ElementName=PeekSearchBox}">
+									<RadioButton x:Name="BundledSearchRadio" GroupName="SearchSource" Click="SearchSource_Click" Content="{x:Static core:L.BuiltInSearch}" />
+									<RadioButton x:Name="ExternalSearchRadio" GroupName="SearchSource" Click="SearchSource_Click" Content="{x:Static core:L.UseExternalSearch}" Margin="0,6,0,0" />
+								</StackPanel>
+								<TextBlock x:Name="SearchSourceHint" Style="{StaticResource Hint}" Margin="0,6,0,0" />
 								<TextBlock x:Name="SearchActual" Style="{StaticResource Hint}" Margin="0,8,0,0" />
 								<WrapPanel Margin="0,10,0,0">
 									<Button x:Name="SearchOptionsButton" Content="{x:Static core:L.SearchOptions}" Click="SearchOptions_Click" Margin="0,0,8,4" />
 									<Button x:Name="SearchServiceButton" Content="{x:Static core:L.SearchServiceUpgrade}" Visibility="Collapsed" Click="SearchService_Click" Margin="0,0,8,4" />
+									<Button x:Name="ExternalSearchRefreshButton" Content="{x:Static core:L.Redetect}" Visibility="Collapsed" Click="ExternalSearchRefresh_Click" Margin="0,0,8,4" />
 								</WrapPanel>
-								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.SearchOptionsHint}" />
 							</StackPanel>
 							<DockPanel Margin="0,12,0,0">
 								<Button DockPanel.Dock="Right" Content="{x:Static core:L.ClearFileUsage}" Click="ClearFileUsage_Click" />
