@@ -25,6 +25,8 @@
 	<Window.Resources>
 		<sys:Double x:Key="IconSize">48</sys:Double>
 		<sys:Double x:Key="CellWidth">92</sys:Double>
+		<Thickness x:Key="IconCellPadding">3,5,3,4</Thickness>
+		<Thickness x:Key="IconImageMargin">0,0,0,4</Thickness>
 		<SolidColorBrush x:Key="FenceForeground" Color="White" />
 		<SolidColorBrush x:Key="FenceHover" Color="#22FFFFFF" />
 		<SolidColorBrush x:Key="FenceSelected" Color="#33FFFFFF" />
@@ -135,7 +137,7 @@
 						Source="{Binding Icon}"
 						Width="{DynamicResource IconSize}"
 						Height="{DynamicResource IconSize}"
-						Margin="0,0,0,4"
+						Margin="{DynamicResource IconImageMargin}"
 						Stretch="Uniform"
 						RenderOptions.BitmapScalingMode="HighQuality" />
 				<Grid>

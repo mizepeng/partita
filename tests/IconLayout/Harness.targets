@@ -1,0 +1,8 @@
+<Project>
+	<!-- 单独编入私有桌面测试入口，跳过右键扩展。 -->
+	<Target Name="PackDesktopMenu" />
+	<ItemGroup>
+		<Compile Include="$(MSBuildThisFileDirectory)IconLayoutChecks.cs" />
+		<Compile Include="$(MSBuildThisFileDirectory)IconLayoutWindows.cs" />
+	</ItemGroup>
+</Project>

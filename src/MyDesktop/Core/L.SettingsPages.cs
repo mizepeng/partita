@@ -197,9 +197,8 @@ internal static partial class L
 
 	public static string PageAppearance => T("外观", "Appearance");
 
-	public static string AppearancePageHint => T("以下是所有分区的默认外观。单个分区可以在它的右键菜单里单独设置颜色、不透明度、背景效果、边框、图标大小和是否显示图标名称。",
-			"These are the default appearance settings for all zones. Each zone can set its own color, opacity, background effect, border, icon size and icon names from its "
-			+ "context menu.");
+	public static string AppearancePageHint => T("以下是所有分区的默认外观。单个分区可以在右键菜单里单独设置颜色、不透明度、背景效果、边框、图标大小和间距，以及是否显示图标名称。",
+			"These are the defaults for all zones. Right-click a zone to set its color, opacity, background effect, border, icon size, spacing and icon names.");
 
 	public static string CustomColorLabel => T("自定义", "Custom");
 
@@ -282,8 +281,8 @@ internal static partial class L
 
 	public static string ResetAppearanceLabel => T("所有分区改用默认外观", "Use the default appearance for all zones");
 
-	public static string ResetAppearanceHint => T("清除各分区单独设置的颜色、不透明度、背景效果、边框、图标大小和图标名称",
-			"Clears each zone's own color, opacity, background effect, border, icon size and icon name settings");
+	public static string ResetAppearanceHint => T("清除各分区单独设置的颜色、不透明度、背景效果、边框、图标大小、间距和图标名称",
+			"Clears each zone's own color, opacity, background effect, border, icon size, spacing and icon name settings");
 
 	public static string MenuPrivacyModeLabel => T("隐私模式", "Privacy mode");
 

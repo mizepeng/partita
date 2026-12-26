@@ -779,6 +779,25 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 
 	public IconSizeMode DefaultIconSize { get; set; } = IconSizeMode.Medium;
 
+	// 旧版只读四档枚举。精确尺寸只有在不等于预设时才写出。
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public int? DefaultIconSizeDip { get; set; }
+
+	public int DefaultIconHorizontalSpacing { get; set; } = 100;
+	public int DefaultIconVerticalSpacing { get; set; } = 100;
+
+	internal IconLayout DefaultIconLayout
+	{
+		get => new IconLayoutOptions(DefaultIconSizeDip ?? DefaultIconSize.ToDip(), DefaultIconHorizontalSpacing, DefaultIconVerticalSpacing).Resolve(IconLayout.Default);
+		set
+		{
+			DefaultIconSize = IconLayout.NearestPreset(value.Size);
+			DefaultIconSizeDip = value.Size == DefaultIconSize.ToDip() ? null : value.Size;
+			DefaultIconHorizontalSpacing = value.Horizontal;
+			DefaultIconVerticalSpacing = value.Vertical;
+		}
+	}
+
 	public BackgroundEffect DefaultBackground { get; set; } = BackgroundEffect.Acrylic;
 
 	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
@@ -1061,6 +1080,27 @@ public sealed class FenceSettings
 	public bool? Border { get; set; }
 
 	public IconSizeMode? IconSize { get; set; }
+
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public int? IconSizeDip { get; set; }
+
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public int? IconHorizontalSpacing { get; set; }
+
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public int? IconVerticalSpacing { get; set; }
+
+	internal IconLayoutOptions IconOptions
+	{
+		get => new(IconSizeDip ?? IconSize?.ToDip(), IconHorizontalSpacing, IconVerticalSpacing);
+		set
+		{
+			IconSize = value.Size is int size ? IconLayout.NearestPreset(size) : null;
+			IconSizeDip = value.Size == IconSize?.ToDip() ? null : value.Size;
+			IconHorizontalSpacing = value.Horizontal;
+			IconVerticalSpacing = value.Vertical;
+		}
+	}
 
 	/// <summary>
 	/// 图标视图里显示图标名称；为空时跟随全局的 AppSettings.ShowIconNames。
