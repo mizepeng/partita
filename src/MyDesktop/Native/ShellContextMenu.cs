@@ -63,7 +63,7 @@ internal static class ShellContextMenu
 	/// <param name="point">屏幕坐标（物理像素）。</param>
 	/// <param name="extraItems">自定义项，插在「属性」前面（「属性」留在最后，和资源管理器一样）；没有「属性」时加在末尾。</param>
 	/// <param name="handleVerb">拦截指定动词（如 rename），返回 true 表示已自行处理。</param>
-	public static void Show(IntPtr hwnd, ShellItemSet items, POINT point, IReadOnlyList<ExtraMenuItem> extraItems, Func<string, bool> handleVerb)
+	public static void Show(IntPtr hwnd, ShellItemSet items, POINT point, IReadOnlyList<ExtraMenuItem> extraItems, Func<string, ModifierKeys, bool> handleVerb)
 	{
 		Show(hwnd, items.GetUIObject(hwnd, typeof(IContextMenu).GUID), CMF_CANRENAME, null, point, extraItems, handleVerb);
 	}
@@ -84,7 +84,7 @@ internal static class ShellContextMenu
 		try
 		{
 			Marshal.ThrowExceptionForHR(withSite.SetSite(new FolderViewSite(folder)));
-			Show(hwnd, menuPtr, CMF_NORMAL, folder, point, extraItems, _ => false);
+			Show(hwnd, menuPtr, CMF_NORMAL, folder, point, extraItems, null);
 		}
 		finally
 		{
@@ -135,7 +135,8 @@ internal static class ShellContextMenu
 	/// <param name="menuPtr">系统菜单的 IContextMenu 指针，用完后由本方法释放。</param>
 	/// <param name="baseFlags">QueryContextMenu 的标志，按住 Shift 时再加上扩展命令。</param>
 	/// <param name="directory">执行命令时传给 Shell 的工作目录，见 <see cref="Invoke"/>。</param>
-	static void Show(IntPtr hwnd, IntPtr menuPtr, uint baseFlags, string? directory, POINT point, IReadOnlyList<ExtraMenuItem> extraItems, Func<string, bool> handleVerb)
+	static void Show(IntPtr hwnd, IntPtr menuPtr, uint baseFlags, string? directory, POINT point, IReadOnlyList<ExtraMenuItem> extraItems,
+			Func<string, ModifierKeys, bool>? handleVerb)
 	{
 		var contextMenu = (IContextMenu)Marshal.GetObjectForIUnknown(menuPtr);
 		var menu = CreatePopupMenu();
@@ -192,10 +193,12 @@ internal static class ShellContextMenu
 			}
 			else if (command >= FirstShellId)
 			{
+				// 取动词或联系资源管理器期间按键可能已经松开。回退时传用户选中命令那一刻的状态。
+				var modifiers = Keyboard.Modifiers;
 				uint offset = (uint)(command - FirstShellId);
-				if (!handleVerb(GetVerb(contextMenu, offset)))
+				if (handleVerb == null || !IsTopLevelCommand(menu, command) || !handleVerb(GetVerb(contextMenu, offset), modifiers))
 				{
-					Invoke(contextMenu, hwnd, offset, point, directory);
+					Invoke(contextMenu, hwnd, offset, point, modifiers, directory);
 				}
 			}
 		}
@@ -207,6 +210,21 @@ internal static class ShellContextMenu
 			Marshal.ReleaseComObject(contextMenu);
 			Marshal.Release(menuPtr);
 		}
+	}
+
+	/// <summary>
+	/// 只拦截主菜单上直接可点的命令。「打开方式」等子菜单的命令即使也叫 open，仍要按原菜单编号执行。
+	/// </summary>
+	internal static bool IsTopLevelCommand(IntPtr menu, int command)
+	{
+		for (int i = GetMenuItemCount(menu) - 1; i >= 0; i--)
+		{
+			if (GetMenuItemID(menu, i) == command)
+			{
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/// <summary>
@@ -283,7 +301,7 @@ internal static class ShellContextMenu
 			int command = unchecked((int)GetMenuDefaultItem(menu, 0, 0));
 			if (command >= FirstShellId)
 			{
-				Invoke(contextMenu, hwnd, (uint)(command - FirstShellId), point);
+				Invoke(contextMenu, hwnd, (uint)(command - FirstShellId), point, Keyboard.Modifiers);
 			}
 		}
 		finally
@@ -359,9 +377,8 @@ internal static class ShellContextMenu
 	/// 工作目录：文件夹背景菜单必须传这个文件夹，注册表里用 %V 取当前文件夹的命令（如「通过 Code 打开」）靠它，
 	/// 不传时执行失败（0x80070483，实测）；文件的菜单不需要。
 	/// </param>
-	static void Invoke(IContextMenu contextMenu, IntPtr hwnd, uint offset, POINT point, string? directory = null)
+	static void Invoke(IContextMenu contextMenu, IntPtr hwnd, uint offset, POINT point, ModifierKeys modifiers, string? directory = null)
 	{
-		var modifiers = Keyboard.Modifiers;
 		var directoryA = directory == null ? IntPtr.Zero : Marshal.StringToHGlobalAnsi(directory);
 		var directoryW = directory == null ? IntPtr.Zero : Marshal.StringToHGlobalUni(directory);
 		var info = new CMINVOKECOMMANDINFOEX

@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using MyDesktop.Core;
@@ -367,7 +368,8 @@ internal static class ItemOps
 		var opening = items.ToList();
 		Log.Info($"打开项目：前台 {DesktopHost.DescribeWindow(GetForegroundWindow())}，发起窗口 {DesktopHost.DescribeWindow(hwnd)}");
 		Opening?.Invoke();
-		LaunchForeground.Begin(opening.Select(item => item.FullPath));
+		// 文件夹和系统图标可能由已经打开的文件管理器接手，只续前台权限，不猜测新启动的进程。
+		LaunchForeground.Begin(opening.Where(item => !item.IsFolder && !item.IsVirtual).Select(item => item.FullPath));
 		foreach (var item in opening)
 		{
 			var path = OpenPath(item);
@@ -384,9 +386,9 @@ internal static class ItemOps
 			}
 			try
 			{
-				ExplorerShell.Open(path, item.IsVirtual ? string.Empty : Path.GetDirectoryName(item.FullPath) ?? string.Empty);
+				ExplorerShell.Open(path, WorkingDirectory(item));
 			}
-			catch (Exception ex) when (ex is Win32Exception { NativeErrorCode: ErrorCancelled } || ex.HResult == unchecked((int)0x800704C7))
+			catch (Exception ex) when (IsCancelled(ex))
 			{
 				// 用户在 UAC 等提示中取消
 			}
@@ -397,6 +399,10 @@ internal static class ItemOps
 			}
 		}
 	}
+
+	static bool IsCancelled(Exception ex) => ex is Win32Exception { NativeErrorCode: ErrorCancelled } || ex.HResult == unchecked((int)0x800704C7);
+
+	static string WorkingDirectory(FenceItem item) => item.IsVirtual ? string.Empty : Path.GetDirectoryName(item.FullPath) ?? string.Empty;
 
 	/// <summary>
 	/// 交给资源管理器 ShellExecute 的路径，效果和在资源管理器里双击一样（默认文件管理器换成 Files 等时由它们接手）。
@@ -444,13 +450,116 @@ internal static class ItemOps
 		}
 	}
 
+	internal static DesktopKey? ShellShortcut(Key key, ModifierKeys modifiers) => key switch
+	{
+		Key.Enter when (modifiers & ModifierKeys.Alt) != 0 => DesktopKey.Properties,
+		Key.Apps => DesktopKey.ContextMenu,
+		Key.F10 when (modifiers & ModifierKeys.Shift) != 0 => DesktopKey.ContextMenu,
+		_ => null,
+	};
+
 	public static void ShowContextMenu(IntPtr hwnd, IReadOnlyList<FenceItem> items, bool desktop, POINT point, IReadOnlyList<ExtraMenuItem> extras,
 			Func<string, bool> handleVerb)
 	{
 		using var set = CreateItemSet(items, desktop);
 		if (set != null)
 		{
-			ShellContextMenu.Show(hwnd, set, point, extras, handleVerb);
+			ShellContextMenu.Show(hwnd, set, point, extras, (verb, modifiers) => handleVerb(verb) || TryMenuCommand(items, verb, modifiers));
+		}
+	}
+
+	/// <summary>
+	/// 只转交可独立执行的单选命令。多选不能拆开，带修饰键的启动命令可能要求新窗口或其他行为。
+	/// 系统图标即使有真实路径，属性也可能属于命名空间对象，不能当成普通文件夹处理。
+	/// </summary>
+	internal static string? MenuPath(IReadOnlyList<FenceItem> items, string verb, ModifierKeys modifiers)
+	{
+		if (items is not [var item] || modifiers != ModifierKeys.None)
+		{
+			return null;
+		}
+		if (verb == "open" && item.IsVirtual)
+		{
+			return OpenPath(item);
+		}
+		if (item.IsVirtual || !Path.IsPathFullyQualified(item.FullPath))
+		{
+			return null;
+		}
+		return verb switch
+		{
+			"properties" => item.FullPath,
+			"open" => OpenPath(item),
+			"runas" when !item.IsFolder && Path.GetExtension(item.FullPath).ToLowerInvariant()
+					is ".exe" or ".lnk" or ".bat" or ".cmd" or ".com" or ".msc" => item.FullPath,
+			_ => null,
+		};
+	}
+
+	/// <summary>
+	/// 返回 false 时由调用方在原菜单上下文中执行。资源管理器可能在执行命令后才断开，不能因返回错误而重复启动或再次请求提权。
+	/// </summary>
+	internal static bool TryMenuCommand(IReadOnlyList<FenceItem> items, string verb, ModifierKeys modifiers)
+	{
+		verb = verb.ToLowerInvariant();
+		if (items.Count == 0 || verb is not ("properties" or "open" or "runas"))
+		{
+			return false;
+		}
+		var path = MenuPath(items, verb, modifiers);
+		// 和双击一样，在菜单选定后让分区退回桌面层、结束速览。属性和提权不能把上一次打开的程序提到前台。
+		Opening?.Invoke();
+		LaunchForeground.Stop();
+		if (path == null)
+		{
+			Log.Info($"原菜单执行 {verb}，共 {items.Count} 项，修饰键 {modifiers}");
+			return false;
+		}
+
+		var item = items[0];
+		void PrepareForeground()
+		{
+			if (verb == "open")
+			{
+				LaunchForeground.Begin(item.IsFolder || item.IsVirtual ? [] : [path]);
+			}
+			else if (GetWindowThreadProcessId(GetShellWindow(), out uint pid) != 0)
+			{
+				// 只向资源管理器转让前台权限，不按快捷方式目标寻找属性窗口或已有的非管理员窗口。
+				AllowSetForegroundWindow((int)pid);
+			}
+		}
+		return TryDispatch(verb, path, sent => ExplorerShell.InvokeMenuCommand(verb, path, WorkingDirectory(item), sent), PrepareForeground);
+	}
+
+	/// <summary>
+	/// 在真正执行前才转让前台权限，解析属性对象失败时仍由原窗口负责。返回值表示该命令是否已处理（含用户取消）。
+	/// </summary>
+	internal static bool TryDispatch(string verb, string path, Action<Action> invoke, Action? prepareForeground = null)
+	{
+		bool sent = false;
+		try
+		{
+			invoke(() =>
+			{
+				prepareForeground?.Invoke();
+				sent = true;
+			});
+			Log.Info($"已向资源管理器请求 {verb}：{path}");
+			return true;
+		}
+		catch (Exception ex)
+		{
+			if (sent && verb == "open")
+			{
+				LaunchForeground.Stop();
+			}
+			if (IsCancelled(ex))
+			{
+				return true;
+			}
+			Log.Warn($"资源管理器执行 {verb} 失败（0x{ex.HResult:X8}），{(sent ? "已请求，不重复执行" : "改用原菜单")}：{path}", ex);
+			return sent;
 		}
 	}
 
@@ -461,6 +570,10 @@ internal static class ItemOps
 	{
 		try
 		{
+			if (items.Count == 0 || TryMenuCommand(items, "properties", ModifierKeys.None))
+			{
+				return;
+			}
 			using var set = CreateItemSet(items, desktop);
 			if (set != null)
 			{

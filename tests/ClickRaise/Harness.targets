@@ -4,5 +4,6 @@
 	<ItemGroup>
 		<Compile Include="$(MSBuildThisFileDirectory)ClickRaiseChecks.cs" />
 		<Compile Include="$(MSBuildThisFileDirectory)LaunchChecks.cs" />
+		<Compile Include="$(MSBuildThisFileDirectory)ShellChecks.cs" />
 	</ItemGroup>
 </Project>

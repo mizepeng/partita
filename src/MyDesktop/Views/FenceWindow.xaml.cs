@@ -4874,7 +4874,7 @@ internal partial class FenceWindow : Window
 
 	/// <param name="items">菜单作用的图标，可能包含其他分区和桌面上一起选中的。</param>
 	/// <param name="desktop">它们是不是桌面上的图标。</param>
-	/// <param name="renameTarget">选「重命名」时改名的图标：右键点中的那一个。</param>
+	/// <param name="renameTarget">选「重命名」时改名的图标：右键点中的图标或键盘弹出菜单时的定位项。</param>
 	void ShowItemMenu(List<FenceItem> items, bool desktop, POINT point, FenceItem renameTarget)
 	{
 		if (items.Count == 0)
@@ -4908,10 +4908,6 @@ internal partial class FenceWindow : Window
 			}
 			ItemOps.ShowContextMenu(_hwnd, items, desktop, point, extras, verb =>
 			{
-				if (string.Equals(verb, "open", StringComparison.OrdinalIgnoreCase) || string.Equals(verb, "runas", StringComparison.OrdinalIgnoreCase))
-				{
-					_manager.ReleaseClickRaise(this);
-				}
 				// Shell 自己不会处理重命名（需要视图配合），改为在分区内联编辑
 				if (!string.Equals(verb, "rename", StringComparison.OrdinalIgnoreCase))
 				{
@@ -5711,6 +5707,38 @@ internal partial class FenceWindow : Window
 
 	#region 键盘
 
+	void ShowSelectionCommand(DesktopKey command, object source)
+	{
+		if (IsCollapsed || ItemsList.SelectedItem is not FenceItem first || IsOperating)
+		{
+			return;
+		}
+		var (items, desktop) = _manager.SelectionForShell(this);
+		if (command == DesktopKey.Properties)
+		{
+			ItemOps.ShowProperties(_hwnd, items, desktop);
+			ScheduleRefresh();
+			return;
+		}
+		// 多选时优先在有键盘焦点的选中项弹出菜单，Ctrl 移动焦点可能将它移到未选中项。
+		var anchor = ItemFromSource(source) is { } focus && ItemsList.SelectedItems.Contains(focus) ? focus : first;
+		// GetIconRect 的范围包含详细信息表头，键盘菜单只取列表可见区域。图标放不下时退到选中行的可见部分。
+		var viewport = ItemOps.ScreenRect(ItemsList);
+		var icon = GetIconRect(anchor.FullPath);
+		if (icon == null || !icon.Value.IntersectsWith(viewport))
+		{
+			ItemsList.ScrollIntoView(anchor);
+			ItemsList.UpdateLayout();
+			icon = GetIconRect(anchor.FullPath);
+			if (icon == null && ItemsList.ItemContainerGenerator.ContainerFromItem(anchor) is ListBoxItem container)
+			{
+				icon = ItemOps.ScreenRect(container);
+			}
+		}
+		var rect = icon?.Intersect(viewport) is { Width: > 0, Height: > 0 } visible ? visible : viewport;
+		ShowItemMenu(items, desktop, new POINT(rect.Left + rect.Width / 2, rect.Top + rect.Height / 2), anchor);
+	}
+
 	protected override void OnPreviewKeyDown(KeyEventArgs e)
 	{
 		base.OnPreviewKeyDown(e);
@@ -5743,10 +5771,23 @@ internal partial class FenceWindow : Window
 		bool ctrl = (modifiers & ModifierKeys.Control) != 0;
 		bool shift = (modifiers & ModifierKeys.Shift) != 0;
 		var key = e.Key == Key.System ? e.SystemKey : e.Key;
+		if (ItemOps.ShellShortcut(key, modifiers) is { } command)
+		{
+			e.Handled = true;
+			if (!e.IsRepeat)
+			{
+				ShowSelectionCommand(command, e.OriginalSource);
+			}
+			return;
+		}
 		switch (key)
 		{
 			case Key.Enter:
-				OpenSelected();
+				// Alt+Enter 后先松开 Alt，仍按着的回车不能又把项目打开。
+				if (!e.IsRepeat)
+				{
+					OpenSelected();
+				}
 				break;
 			case Key.Space when modifiers == ModifierKeys.None:
 				if (e.IsRepeat ? Settings.PreviewTool == PreviewProvider.None || !HasSelection : !_manager.ToggleFilePreview(this))
