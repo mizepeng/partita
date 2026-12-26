@@ -20,6 +20,7 @@ use windows::core::{HSTRING, Result};
 use crate::helper::Helper;
 use crate::jobs::Kind;
 use crate::metrics::{log, now};
+use crate::motion::main_color;
 use crate::scene::Group;
 
 /// 文件连着变动时，安静这么久才重列一次；一直不安静也最多等 `LONGEST_MS`。
@@ -37,8 +38,8 @@ pub struct Entry {
 /// 后台线程交给界面线程的结果。`group` 是第几个分区。
 pub enum Update {
 	Listing { group: usize, entries: Vec<Entry> },
-	/// 一个图标，边长固定、预乘透明度的像素。`key` 相同就是同一张图。
-	Icon { group: usize, path: PathBuf, key: u64, pixels: Vec<u8> },
+	/// 一个图标，边长固定、预乘透明度的像素和它的主色。`key` 相同就是同一张图。
+	Icon { group: usize, path: PathBuf, key: u64, pixels: Vec<u8>, tint: [f32; 3] },
 	/// 这一批都处理完了。
 	Done { loaded: usize, failed: usize, seconds: f64 },
 	/// 右键菜单或移动复制的子进程结束了。
@@ -174,7 +175,7 @@ impl Worker {
 			}
 			let mut hasher = DefaultHasher::new();
 			pixels.hash(&mut hasher);
-			self.reporter.send(Update::Icon { group, path, key: hasher.finish(), pixels })?;
+			self.reporter.send(Update::Icon { group, path, key: hasher.finish(), tint: main_color(&pixels), pixels })?;
 		}
 		self.reporter.send(Update::Done { loaded, failed, seconds: now() - start })
 	}

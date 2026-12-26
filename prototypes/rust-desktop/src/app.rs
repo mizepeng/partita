@@ -2,8 +2,9 @@
 
 use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::Foundation::{COLORREF, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::DirectComposition::{DCompositionBoostCompositorClock, DCompositionWaitForCompositorClock};
@@ -29,6 +30,7 @@ use crate::jobs::{self, Kind, Menu};
 use crate::metrics::{Frame, FrameLog, Memory, compositor_frame, cpu_seconds, largest_allocations, log, now, own_breakdown, process_age};
 use crate::content::Highlight;
 use crate::model::{Hit, Metrics, Point, Rect, Roll, Spot, arrange, circle, detached, drag, hit_test, merge_target};
+use crate::motion::{self, Look, approach};
 use crate::scene::{self, Group, Item, Tab};
 use crate::screen::{Screen, Setup};
 use crate::transfer::{self, Action};
@@ -51,6 +53,12 @@ const AFTER_SHOW: f64 = 0.3;
 
 /// 准备好的菜单这么久没有用到就不要了，从鼠标最后一次在分区里移动算起。
 const UNUSED: f64 = 30.0;
+
+/// 鼠标停下、动效做完以后再多醒这么久。鼠标消息隔几毫秒才来一条，不能刚睡下又被叫醒。
+const LINGER: f64 = 0.05;
+
+/// 鼠标不在分区里时收不到它的消息，隔这么久看一眼有没有靠近。
+const GLANCE: f64 = 0.1;
 
 /// 启动选项。
 #[derive(Default)]
@@ -91,6 +99,12 @@ pub enum Step {
 	Roll(usize),
 	/// 上下来回滚动第一个分区，共几格。
 	Scroll(usize),
+	/// 鼠标每毫秒动一下，走几秒，可以同时每秒点几下。只在第几个分区里走，不给就划过整个屏幕。
+	Wander(Option<usize>, f64, u32),
+	/// 先等动效做完，再看接下来几秒里是不是一次也没有提交。
+	Quiet(f64, f64),
+	/// 每种动效摆一个固定的样子，各存一张画面。
+	Poses(PathBuf),
 	/// 等文件夹列完、图标取完，最多等几秒。
 	Loaded(f64),
 	/// 在后台不停改动文件夹，持续几秒，不等它做完。
@@ -120,6 +134,10 @@ pub enum Place {
 pub enum Act {
 	Hover(usize, usize),
 	Leave,
+	/// 鼠标停在分区左边外面，隔这么远。
+	Near(usize, i32),
+	/// 从现在起数每个分区的玻璃画了几次。
+	Count,
 	Click(usize, usize, bool),
 	ClickBlank(usize),
 	DoubleClick(usize, usize),
@@ -166,6 +184,10 @@ pub enum Expect {
 	Has(usize, &'static str),
 	Lacks(usize, &'static str),
 	Opened(usize),
+	/// 分区玻璃的样子，中间一项是说明。
+	Look(usize, &'static str, fn(&Look) -> bool),
+	/// 从 `Act::Count` 起，重画过玻璃的正好是这些分区。
+	Painted(&'static [usize]),
 	/// 结束了几个菜单进程、几个移动复制进程，其中几个没有正常结束。
 	Finished { menus: usize, transfers: usize, failed: usize },
 }
@@ -179,6 +201,7 @@ enum Task {
 	Scrolling { left: usize, total: usize, next: f64 },
 	Loading { until: f64 },
 	Expecting { what: Expect, since: f64, until: f64 },
+	Quieting { from: f64, until: f64, commits: Option<u64> },
 	Idling { until: f64, commits: u64, moves: u64, cpu: f64, from: f64 },
 }
 
@@ -297,6 +320,12 @@ pub struct App {
 	loading: bool,
 	/// 鼠标最后的位置，滚动时底下的图标换了，要重新判断停在谁上面。
 	pointer: Option<(HWND, Point)>,
+	/// 鼠标的屏幕位置，玻璃的光跟着它走。离分区远的时候为空。
+	cursor: Option<Point>,
+	/// 到这个时刻之前一直按每次刷新醒来，玻璃的动效没做完就往后延。
+	lively: f64,
+	/// 下次看鼠标有没有靠近分区的时刻。
+	glance_at: f64,
 	/// 鼠标停在哪个显示器、哪个分区。
 	hover: Option<(usize, usize)>,
 	/// 隔离桌面上没有真实鼠标，也不真的打开文件。
@@ -332,6 +361,8 @@ pub struct App {
 	frame_file: Option<PathBuf>,
 	running: bool,
 	commits: u64,
+	/// 开始数的时候每个分区的玻璃画过几次，按分区的编号排。
+	painted: Vec<u64>,
 	task: Task,
 	steps: VecDeque<Step>,
 	quit: bool,
@@ -471,6 +502,9 @@ impl App {
 			loading: watcher.is_some(),
 			watcher,
 			pointer: None,
+			cursor: None,
+			lively: 0.0,
+			glance_at: 0.0,
 			hover: None,
 			isolated: options.isolated,
 			opened: 0,
@@ -494,6 +528,7 @@ impl App {
 			frame_file: options.frame_file,
 			running: false,
 			commits: 1,
+			painted: Vec::new(),
 			task: Task::None,
 			steps: options.steps,
 			quit: false,
@@ -515,10 +550,12 @@ impl App {
 		if let Some(next) = self.next.take() {
 			return Ok(next);
 		}
+		self.glance();
 		if self.animating() {
 			self.set_running(true);
+			let waited = now();
 			wait_for_compositor();
-			self.frame()?;
+			self.frame(waited)?;
 			return Ok(Next::Again);
 		}
 		self.set_running(false);
@@ -526,13 +563,14 @@ impl App {
 			screen.release_below(&self.gpu)?;
 		}
 		// 没有动画时阻塞到有消息、有后台结果，或者测量步骤、准备菜单到点，不定时唤醒。
-		let deadline = [deadline, self.tend_menu()].into_iter().flatten().reduce(f64::min);
+		let glance = (!self.isolated && self.pointer.is_none()).then_some(self.glance_at);
+		let deadline = [deadline, self.tend_menu(), glance].into_iter().flatten().reduce(f64::min);
 		let timeout = deadline.map_or(u32::MAX, |at| ((at - now()).max(0.0) * 1000.0).ceil() as u32);
 		Ok(Next::Wait(timeout, self.watcher.as_ref().map(|w| w.ready)))
 	}
 
 	fn animating(&self) -> bool {
-		self.drag.is_some() || self.tab_drag.is_some() || self.screens.iter().flat_map(|s| &s.fences).any(|f| f.roll.is_some() || f.scrolling.is_some())
+		now() < self.lively || self.drag.is_some() || self.tab_drag.is_some() || self.screens.iter().flat_map(|s| &s.fences).any(|f| f.roll.is_some() || f.scrolling.is_some())
 	}
 
 	fn set_running(&mut self, running: bool) {
@@ -554,33 +592,30 @@ impl App {
 			if let Some(path) = &self.frame_file {
 				let _ = self.frames.dump(path);
 			}
-			// 拖动中途不更新可点范围：鼠标已被捕获，不需要。
-			for screen in &self.screens {
-				screen.update_region();
-			}
 		}
 	}
 
-	/// 等到一次合成之后，读最新的鼠标位置，画完一次提交。
-	fn frame(&mut self) -> Result<()> {
+	/// 等到一次合成之后，读最新的鼠标位置，画完一次提交。`waited` 是开始等的时刻。
+	fn frame(&mut self, waited: f64) -> Result<()> {
 		let woke = now();
 		let (id, target) = compositor_frame();
-		let mut changed: Vec<Vec<usize>> = vec![Vec::new(); self.screens.len()];
 		let input = now();
+		self.follow(input);
 		self.drag_tab(input)?;
 		if let Some(d) = &self.drag {
 			let screen = &mut self.screens[d.screen];
 			let cursor = d.hand.at(input);
 			let bounds = drag_bounds(screen, d, cursor);
+			self.cursor = Some(cursor);
 			if screen.fences[d.fence].bounds != bounds {
 				screen.fences[d.fence].bounds = bounds;
-				changed[d.screen].push(d.fence);
+				screen.mark(d.fence);
 			}
-			let (screen, hinted) = (d.screen, self.aim(cursor)?);
-			changed[screen].extend(hinted);
+			self.aim(cursor);
 		}
-		for (screen, changed) in self.screens.iter_mut().zip(&mut changed) {
-			for (i, fence) in screen.fences.iter_mut().enumerate() {
+		for screen in &mut self.screens {
+			for i in 0..screen.fences.len() {
+				let fence = &mut screen.fences[i];
 				let Some(roll) = fence.roll else {
 					continue;
 				};
@@ -590,18 +625,46 @@ impl App {
 				}
 				if height != fence.height {
 					fence.height = height;
-					if !changed.contains(&i) {
-						changed.push(i);
-					}
+					screen.mark(i);
 				}
 			}
 		}
-		self.scroll_step(input)?;
+		self.scroll_step(input);
 		self.receive(UPDATES_PER_FRAME)?;
-		self.repaint(&changed)?;
 		let committed = self.commit()?;
-		self.frames.push(Frame { woke, input, done: now(), id, target, committed });
+		self.frames.push(Frame { waited, woke, input, done: now(), id, target, committed });
 		Ok(())
+	}
+
+	/// 真实鼠标在分区上或附近时，每一帧都读最新的位置。
+	fn follow(&mut self, at: f64) {
+		if self.isolated || (self.pointer.is_none() && self.cursor.is_none()) {
+			return;
+		}
+		let cursor = Some(Hand::Real.at(at)).filter(|&p| self.pointer.is_some() || self.nearby(p));
+		if cursor != self.cursor {
+			self.cursor = cursor;
+			self.lively = at + LINGER;
+		}
+	}
+
+	/// 鼠标不在分区里时，隔一会儿看它有没有靠近。
+	fn glance(&mut self) {
+		let at = now();
+		if self.isolated || self.pointer.is_some() || self.cursor.is_some() || at < self.glance_at {
+			return;
+		}
+		self.glance_at = at + GLANCE;
+		let point = Hand::Real.at(at);
+		if self.nearby(point) {
+			self.cursor = Some(point);
+			self.lively = at + LINGER;
+		}
+	}
+
+	/// 这个位置近得能让哪个分区先亮起来，并且露着的是桌面，不是盖在上面的窗口。
+	fn nearby(&self, point: Point) -> bool {
+		self.screens.iter().any(|s| s.visible().iter().any(|&r| approach(r, point, s.metrics.scale) > 0.0)) && over_desktop(point)
 	}
 
 	/// 按住 Shift 拖着标签：在标题栏里就换顺序，离开得够远就拆出来，接着当普通分区拖。
@@ -620,64 +683,64 @@ impl App {
 				t.tab = to;
 				let (screen, fence) = (t.screen, t.fence);
 				let area = Rect::new(0, 0, f.bounds.width(), title);
-				return self.refresh(screen, fence, Some(&[area]));
+				self.refresh(screen, fence, Some(&[area]));
 			}
 			return Ok(());
 		}
 		let origin = detached(s.work, f.size(), title, cursor);
-		let fence = s.detach(&self.gpu, &self.painter, t.fence, t.tab, origin)?;
+		let fence = s.detach(&self.gpu, t.fence, t.tab, origin)?;
 		self.drag = Some(Dragging { screen: t.screen, fence, origin, from: cursor, tab: 0, merge: None, hand: t.hand });
 		self.tab_drag = None;
 		self.dirty = true;
 		Ok(())
 	}
 
-	/// 拖着分区时，看松手会不会合并，换掉标题栏上的提示。返回标题栏变了的分区，玻璃由调用方和别的一起重画。
-	fn aim(&mut self, cursor: Point) -> Result<Vec<usize>> {
+	/// 拖着分区时，看松手会不会合并，换掉标题栏上的提示。
+	fn aim(&mut self, cursor: Point) {
 		let Some(d) = &mut self.drag else {
-			return Ok(Vec::new());
+			return;
 		};
 		// 绕圈的自动拖动只看画面，不合并。
 		if matches!(d.hand, Hand::Circle { .. }) {
-			return Ok(Vec::new());
+			return;
 		}
 		let s = &self.screens[d.screen];
 		let found = merge_target(&s.order, &s.visible(), &s.metrics, cursor, d.fence);
 		let before = std::mem::replace(&mut d.merge, found);
 		if found == before {
-			return Ok(Vec::new());
+			return;
 		}
 		let screen = d.screen;
 		for (fence, highlight) in [(before, None), (found, Some(Highlight::Merge))] {
 			if let Some(fence) = fence {
-				self.hint_merge(screen, fence, highlight)?;
+				self.hint_merge(screen, fence, highlight);
 			}
 		}
-		Ok(before.into_iter().chain(found).collect())
 	}
 
-	/// 换掉一个标题栏上的提示，只画内容。
-	fn hint_merge(&mut self, screen: usize, fence: usize, highlight: Option<Highlight>) -> Result<()> {
+	/// 换掉一个标题栏上的提示。
+	fn hint_merge(&mut self, screen: usize, fence: usize, highlight: Option<Highlight>) {
 		let s = &mut self.screens[screen];
 		s.fences[fence].highlight = highlight;
 		let area = Rect::new(0, 0, s.fences[fence].bounds.width(), s.metrics.title);
-		self.dirty = true;
-		s.paint_content(&self.painter, fence, Some(&[area]))
+		self.refresh(screen, fence, Some(&[area]));
 	}
 
 	/// 换到第几个标签，新旧内容在同一次提交里换掉。
-	fn switch_tab(&mut self, screen: usize, fence: usize, tab: usize) -> Result<()> {
+	fn switch_tab(&mut self, screen: usize, fence: usize, tab: usize) {
 		let f = &mut self.screens[screen].fences[fence];
 		if f.active == tab {
-			return Ok(());
+			return;
 		}
 		f.activate(tab);
-		self.refresh(screen, fence, None)?;
-		self.update_hover()
+		// 正滑到一半时从当时的位置接着滑。
+		f.motion.slide(f.look.capsule, now());
+		self.refresh(screen, fence, None);
+		self.update_hover();
 	}
 
 	/// 推进滚动动画。
-	fn scroll_step(&mut self, at: f64) -> Result<()> {
+	fn scroll_step(&mut self, at: f64) {
 		let mut moved = false;
 		for screen in 0..self.screens.len() {
 			for fence in 0..self.screens[screen].fences.len() {
@@ -693,13 +756,15 @@ impl App {
 					f.tab_mut().scroll = scroll;
 					let size = f.size();
 					let body = self.screens[screen].metrics.body(size);
-					self.refresh(screen, fence, Some(&[body]))?;
+					self.refresh(screen, fence, Some(&[body]));
 					moved = true;
 				}
 			}
 		}
 		// 鼠标没动，底下的图标换了。
-		if moved { self.update_hover() } else { Ok(()) }
+		if moved {
+			self.update_hover();
+		}
 	}
 
 	/// 处理后台线程的结果，最多 `limit` 条。
@@ -737,12 +802,12 @@ impl App {
 					if self.hover == Some((screen, fence)) {
 						self.hover = None;
 					}
-					self.refresh(screen, fence, None)?;
-					self.update_hover()?;
+					self.refresh(screen, fence, None);
+					self.update_hover();
 				}
-				Update::Icon { group, path, key, pixels } => {
+				Update::Icon { group, path, key, pixels, tint } => {
 					let (screen, fence, tab) = self.locate(group);
-					let place = self.painter.add_icon(key, &pixels)?;
+					let place = self.painter.add_icon(key, &pixels, tint)?;
 					let f = &mut self.screens[screen].fences[fence];
 					let shown = tab == f.active;
 					let items = &mut f.tabs[tab].group.items;
@@ -752,7 +817,7 @@ impl App {
 						&& shown
 					{
 						let cell = self.cell(screen, fence, index);
-						self.refresh(screen, fence, Some(&[cell]))?;
+						self.refresh(screen, fence, Some(&[cell]));
 					}
 				}
 				Update::Finished { kind, ok, seconds } => {
@@ -803,33 +868,27 @@ impl App {
 		s.metrics.cell(f.size().0, index).offset(0, -f.tab().scroll).intersect(s.metrics.body(f.size())).unwrap_or_default()
 	}
 
-	/// 重画一个分区的内容，`None` 是整个。提交另外做。
-	fn refresh(&mut self, screen: usize, fence: usize, dirty: Option<&[Rect]>) -> Result<()> {
-		let dragging = self.drag.as_ref().filter(|d| d.screen == screen).map(|d| d.fence);
+	/// 一个分区的内容要重画，`None` 是整个。提交之前一起画。
+	fn refresh(&mut self, screen: usize, fence: usize, dirty: Option<&[Rect]>) {
 		self.dirty = true;
-		self.screens[screen].refresh_content(&self.gpu, &self.painter, fence, dirty, dragging)
+		self.screens[screen].mark_content(fence, dirty);
 	}
 
-	/// 重画列出的分区的玻璃和位置。提交另外做。
-	fn repaint(&mut self, changed: &[Vec<usize>]) -> Result<()> {
-		for (i, changed) in changed.iter().enumerate() {
-			if !changed.is_empty() {
-				let dragging = self.drag.as_ref().filter(|d| d.screen == i).map(|d| d.fence);
-				self.screens[i].repaint(&self.gpu, &self.painter, changed, dragging)?;
-				self.dirty = true;
+	/// 算出玻璃这一刻的样子，连同之前画过的东西统一提交一次。没有变化就不提交。
+	fn commit(&mut self) -> Result<bool> {
+		let at = now();
+		for i in 0..self.screens.len() {
+			let over = self.fence_under_cursor(i);
+			let screen = &mut self.screens[i];
+			if screen.update_looks(&self.painter, at, self.cursor, over) {
+				self.lively = at + LINGER;
+			}
+			self.dirty |= screen.flush(&self.gpu, &self.painter)?;
+			// 分区一停下就要能点，不等玻璃的动效做完。拖动中途不用更新：鼠标已被捕获。
+			if self.drag.is_none() && self.tab_drag.is_none() && screen.fences.iter().all(|f| f.roll.is_none()) {
+				screen.update_region();
 			}
 		}
-		Ok(())
-	}
-
-	fn repaint_one(&mut self, screen: usize, changed: Vec<usize>) -> Result<()> {
-		let mut all = vec![Vec::new(); self.screens.len()];
-		all[screen] = changed;
-		self.repaint(&all)
-	}
-
-	/// 画过的东西统一提交一次。没有画过就不提交。
-	fn commit(&mut self) -> Result<bool> {
 		if !self.dirty {
 			return Ok(false);
 		}
@@ -839,13 +898,26 @@ impl App {
 		Ok(true)
 	}
 
+	/// 鼠标在这个显示器的哪个分区上。拖着分区时就是它。
+	fn fence_under_cursor(&self, screen: usize) -> Option<usize> {
+		let held = self.drag.as_ref().map(|d| (d.screen, d.fence)).or_else(|| self.tab_drag.as_ref().map(|t| (t.screen, t.fence)));
+		if let Some((on, fence)) = held {
+			return (on == screen).then_some(fence);
+		}
+		let window = self.pointer.map(|p| p.0).filter(|&w| w == self.screens[screen].input)?;
+		match self.hit(window, self.cursor?)?.1 {
+			Hit::Title(fence) | Hit::Chevron(fence) | Hit::Body(fence) => Some(fence),
+			Hit::Desktop => None,
+		}
+	}
+
 	/// 按鼠标当前的位置更新悬停的图标，只重画换掉的和新的两格。
-	fn update_hover(&mut self) -> Result<()> {
+	fn update_hover(&mut self) {
 		let idle = self.drag.is_none() && self.tab_drag.is_none();
 		let found = self.pointer.filter(|_| idle).and_then(|(window, point)| self.spot_under(window, point));
 		let before = self.hover.and_then(|(s, f)| self.screens[s].fences[f].hover.map(|i| (s, f, i)));
 		if found == before {
-			return Ok(());
+			return;
 		}
 		self.hover = found.map(|(s, f, _)| (s, f));
 		(self.hover_since, self.prepared) = (now(), false);
@@ -858,10 +930,9 @@ impl App {
 					Spot::Tab(index) => s.metrics.tab(f.bounds.width(), f.tabs.len(), index),
 					Spot::Item(index) => self.cell(screen, fence, index),
 				};
-				self.refresh(screen, fence, Some(&[area]))?;
+				self.refresh(screen, fence, Some(&[area]));
 			}
 		}
-		Ok(())
 	}
 
 	/// 这个位置上的标签或图标。没有合并的分区，标题不算标签。
@@ -891,7 +962,7 @@ impl App {
 	}
 
 	/// 选中一个图标，其余取消。`add` 为真时只切换这一个。`None` 是全部取消。
-	fn select(&mut self, target: Option<(usize, usize, usize)>, add: bool) -> Result<()> {
+	fn select(&mut self, target: Option<(usize, usize, usize)>, add: bool) {
 		for screen in 0..self.screens.len() {
 			for fence in 0..self.screens[screen].fences.len() {
 				let mut dirty = Vec::new();
@@ -905,17 +976,16 @@ impl App {
 					}
 				}
 				if !dirty.is_empty() {
-					self.refresh(screen, fence, Some(&dirty))?;
+					self.refresh(screen, fence, Some(&dirty));
 				}
 			}
 		}
-		Ok(())
 	}
 
 	/// 滚动 `delta`，正数往上，一格滚轮是 120。
-	fn wheel(&mut self, window: HWND, point: Point, delta: i32) -> Result<()> {
+	fn wheel(&mut self, window: HWND, point: Point, delta: i32) {
 		let Some((screen, Hit::Body(fence))) = self.hit(window, point) else {
-			return Ok(());
+			return;
 		};
 		let s = &mut self.screens[screen];
 		let f = &mut s.fences[fence];
@@ -927,17 +997,16 @@ impl App {
 		if to != target {
 			f.scrolling = Some(Roll { from: scroll, to, start: now() });
 		}
-		Ok(())
 	}
 
 	/// 按着图标移动得够远，就开始拖出文件。
-	fn start_drag_out(&mut self, point: Point) -> Result<()> {
+	fn start_drag_out(&mut self, point: Point) {
 		let Some(press) = &self.press else {
-			return Ok(());
+			return;
 		};
 		let (dx, dy) = unsafe { (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG)) };
 		if (point.x - press.from.x).abs() <= dx && (point.y - press.from.y).abs() <= dy {
-			return Ok(());
+			return;
 		}
 		let (window, (screen, fence, _)) = (press.window, press.target);
 		self.press = None;
@@ -945,10 +1014,9 @@ impl App {
 		if !paths.is_empty() {
 			// 接下来鼠标归系统的拖放管，收不到移动和离开。
 			self.pointer = None;
-			self.update_hover()?;
+			self.update_hover();
 			self.next = Some(Next::DragOut(window, paths));
 		}
-		Ok(())
 	}
 
 	fn selected_paths(&self, screen: usize, fence: usize) -> Vec<PathBuf> {
@@ -956,14 +1024,14 @@ impl App {
 	}
 
 	/// 弹出右键菜单。点的图标没有选中时先只选它。
-	fn context_menu(&mut self, window: HWND, point: Point, extended: bool) -> Result<()> {
+	fn context_menu(&mut self, window: HWND, point: Point, extended: bool) {
 		let started = now();
 		self.close_menus();
 		let Some(target @ (screen, fence, index)) = self.item_under(window, point) else {
-			return Ok(());
+			return;
 		};
 		if !self.screens[screen].fences[fence].items()[index].selected {
-			self.select(Some(target), false)?;
+			self.select(Some(target), false);
 		}
 		let paths = self.selected_paths(screen, fence);
 		if !paths.is_empty() {
@@ -977,7 +1045,6 @@ impl App {
 				(self.prepare_at, self.prepared, self.moved) = (Some(started + AFTER_SHOW), false, started);
 			}
 		}
-		Ok(())
 	}
 
 	/// 没有准备好的菜单进程就启动一个，再让它先加载这个图标的菜单。
@@ -1055,11 +1122,21 @@ impl App {
 		for (changed, on) in [(self.target, false), (target, true)] {
 			if let Some((screen, fence, highlight)) = changed {
 				self.screens[screen].fences[fence].highlight = on.then_some(highlight);
-				self.refresh(screen, fence, None)?;
+				self.refresh(screen, fence, None);
 			}
 		}
 		self.target = target;
 		self.commit().map(|_| ())
+	}
+
+	/// 文件放到了这里，玻璃上荡开一圈波纹。
+	pub fn land(&mut self, window: HWND, point: Point) {
+		if let Some((screen, Hit::Title(fence) | Hit::Chevron(fence) | Hit::Body(fence))) = self.hit(window, point) {
+			let s = &mut self.screens[screen];
+			let local = s.local(fence, point);
+			s.fences[fence].motion.land(local, now());
+			self.lively = now() + LINGER;
+		}
 	}
 
 	pub fn transfer(&mut self, action: Action, folder: PathBuf, paths: Vec<PathBuf>) {
@@ -1068,9 +1145,10 @@ impl App {
 		}
 	}
 
-	fn double_click(&mut self, window: HWND, point: Point) -> Result<()> {
+	fn double_click(&mut self, window: HWND, point: Point) {
 		if let Some((screen, Hit::Title(fence))) = self.hit(window, point) {
-			return self.toggle(screen, fence);
+			self.toggle(screen, fence);
+			return;
 		}
 		if let Some((screen, fence, index)) = self.item_under(window, point)
 			&& let Some(path) = self.screens[screen].fences[fence].items()[index].path.clone()
@@ -1083,37 +1161,45 @@ impl App {
 				log(format_args!("打开文件失败：{error}"));
 			}
 		}
-		Ok(())
 	}
 
 	fn handle_events(&mut self) -> Result<()> {
 		while let Some(event) = EVENTS.with_borrow_mut(VecDeque::pop_front) {
 			match event {
 				Event::Move(window, point) => {
+					MOVE_PENDING.store(false, Ordering::Release);
 					// 隔离桌面上鼠标其实不在窗口里，登记以后会马上收到离开。
 					if !self.isolated {
 						let mut track = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: window, dwHoverTime: 0 };
 						let _ = unsafe { TrackMouseEvent(&mut track) };
 					}
 					self.pointer = Some((window, point));
+					self.cursor = Some(point);
 					self.moves += 1;
 					self.moved = now();
+					// 鼠标消息一秒可能有上千条，留给下一帧一起画。
+					self.lively = self.moved + LINGER;
 					if self.watcher.is_some() && self.ready_menu.is_none() {
 						self.prepare_at.get_or_insert(self.moved + DWELL);
 					}
-					self.update_hover()?;
-					self.start_drag_out(point)?;
+					self.update_hover();
+					self.start_drag_out(point);
 				}
 				Event::Leave => {
 					self.pointer = None;
+					self.lively = now() + LINGER;
+					// 真实鼠标可能还在附近，由每一帧去看。
+					if self.isolated {
+						self.cursor = None;
+					}
 					self.moves += 1;
 					if self.menus == 0 {
 						self.prepare_at = None;
 					}
-					self.update_hover()?;
+					self.update_hover();
 				}
 				Event::Down(window, point, keys) => self.press(window, point, keys)?,
-				Event::Wheel(window, point, delta) => self.wheel(window, point, delta)?,
+				Event::Wheel(window, point, delta) => self.wheel(window, point, delta),
 				Event::Up(point) => self.release(Some(point))?,
 				Event::ContextDown(window, point) => {
 					if let Some(target) = self.item_under(window, point) {
@@ -1121,8 +1207,8 @@ impl App {
 						self.prepare_menu(Some(target), true);
 					}
 				}
-				Event::Context(window, point, extended) => self.context_menu(window, point, extended)?,
-				Event::DoubleClick(window, point) => self.double_click(window, point)?,
+				Event::Context(window, point, extended) => self.context_menu(window, point, extended),
+				Event::DoubleClick(window, point) => self.double_click(window, point),
 				Event::Lost => self.release(None)?,
 				Event::Quit => self.quit = true,
 			}
@@ -1149,8 +1235,10 @@ impl App {
 		let (Hit::Title(fence) | Hit::Chevron(fence) | Hit::Body(fence)) = hit else {
 			return Ok(());
 		};
-		let affected = self.screens[screen].bring_to_front(fence)?;
-		self.repaint_one(screen, affected)?;
+		let s = &mut self.screens[screen];
+		s.bring_to_front(fence)?;
+		let local = s.local(fence, point);
+		s.fences[fence].motion.press(local, now(), s.metrics.scale);
 		match hit {
 			Hit::Title(_) => {
 				let hand = match self.script.take() {
@@ -1168,9 +1256,9 @@ impl App {
 					let f = &self.screens[screen].fences[fence];
 					self.drag = Some(Dragging { screen, fence, origin: f.bounds, from: point, tab: tab.unwrap_or(f.active), merge: None, hand });
 				}
-				self.update_hover()?;
+				self.update_hover();
 			}
-			Hit::Chevron(_) => self.toggle(screen, fence)?,
+			Hit::Chevron(_) => self.toggle(screen, fence),
 			Hit::Body(_) => {
 				let item = self.item_under(window, point);
 				let selected = item.is_some_and(|(s, f, i)| self.screens[s].fences[f].items()[i].selected);
@@ -1183,7 +1271,7 @@ impl App {
 				}
 				// 按住 Ctrl 点空白处不改变选中。
 				if (item.is_some() || !add) && !(selected && !add) {
-					self.select(item, add)?;
+					self.select(item, add);
 				}
 			}
 			Hit::Desktop => {}
@@ -1198,14 +1286,16 @@ impl App {
 		{
 			let _ = unsafe { ReleaseCapture() };
 			if press.deferred {
-				self.select(Some(press.target), false)?;
+				self.select(Some(press.target), false);
 			}
 		}
 		if self.tab_drag.take_if(|t| t.hand.real()).is_some() {
 			let _ = unsafe { ReleaseCapture() };
 		}
 		// 松手的位置可能还没有哪一帧画过。
-		let mut changed = if let Some(point) = point { self.aim(point)? } else { Vec::new() };
+		if let Some(point) = point {
+			self.aim(point);
+		}
 		self.tab_drag = None;
 		let Some(d) = self.drag.take() else {
 			return Ok(());
@@ -1217,39 +1307,37 @@ impl App {
 		// 被别的窗口打断时留在当前的位置，也不合并。
 		let bounds = point.map_or(screen.fences[d.fence].bounds, |point| drag_bounds(screen, &d, point));
 		screen.fences[d.fence].bounds = bounds;
+		screen.mark(d.fence);
 		if let Some(to) = d.merge.filter(|_| point.is_some() && bounds != d.origin) {
 			screen.fences[to].highlight = None;
-			// 松手时目标刚好换了一个，旧目标上面的玻璃也要跟着变。合并以后编号会变，所以先画。
-			changed.retain(|&i| i != to);
-			if !changed.is_empty() {
-				screen.repaint(&self.gpu, &self.painter, &changed, None)?;
-			}
 			let to = screen.merge(&self.gpu, &self.painter, d.fence, to)?;
-			screen.update_region();
 			self.dirty = true;
 			let names: Vec<&str> = self.screens[d.screen].fences[to].tabs.iter().map(|t| t.group.title.as_str()).collect();
 			log(format_args!("合并成标签页：{}", names.join("、")));
-			return self.update_hover();
+			self.update_hover();
+			return Ok(());
 		}
 		if let Some(to) = d.merge {
-			self.hint_merge(d.screen, to, None)?;
-			changed.push(to);
+			self.hint_merge(d.screen, to, None);
 		}
-		// 拖动时的高光要去掉，位置没变也重画一次。
-		changed.push(d.fence);
-		self.repaint_one(d.screen, changed)?;
-		if bounds == d.origin && point.is_some() { self.switch_tab(d.screen, d.fence, d.tab) } else { self.update_hover() }
+		if bounds == d.origin && point.is_some() {
+			self.switch_tab(d.screen, d.fence, d.tab);
+		} else {
+			self.update_hover();
+		}
+		Ok(())
 	}
 
-	fn toggle(&mut self, screen: usize, fence: usize) -> Result<()> {
+	fn toggle(&mut self, screen: usize, fence: usize) {
 		let s = &mut self.screens[screen];
 		let title = s.metrics.title;
 		let f = &mut s.fences[fence];
 		f.collapsed = !f.collapsed;
 		let to = if f.collapsed { title } else { f.bounds.height() };
 		f.roll = Some(Roll { from: f.height, to, start: now() });
+		f.motion.roll(now());
 		// 箭头换个方向，和动画的第一帧一起提交。
-		self.refresh(screen, fence, None)
+		self.refresh(screen, fence, None);
 	}
 
 	/// 推进自动测量，返回下一次需要醒来的时刻。
@@ -1322,7 +1410,7 @@ impl App {
 						post(screen, WM_LBUTTONDOWN, point)?;
 					} else {
 						// 箭头被别的分区压住时点不到，直接切换。
-						self.toggle(0, index)?;
+						self.toggle(0, index);
 					}
 				}
 				Task::Scrolling { left, total, next } => {
@@ -1355,7 +1443,26 @@ impl App {
 						return Ok(Some(until));
 					}
 					let took = (at - since) * 1000.0;
-					log(format_args!("操作检查{}：{what:?}，{took:.0} 毫秒", if met { "通过" } else { "不符" }));
+					let result = if met { "通过" } else { "不符" };
+					if let Expect::Look(number, name, _) = what {
+						let look = if met { String::new() } else { format!("，{:?}", self.screens[0].fences[self.locate(number).1].look) };
+						log(format_args!("操作检查{result}：分区 {number} 的玻璃「{name}」，{took:.0} 毫秒{look}"));
+					} else {
+						log(format_args!("操作检查{result}：{what:?}，{took:.0} 毫秒"));
+					}
+					self.task = Task::None;
+				}
+				Task::Quieting { from, until, commits } => {
+					let start = *commits.get_or_insert_with(|| if at < *from { u64::MAX } else { self.commits });
+					if start == u64::MAX {
+						*commits = None;
+						return Ok(Some(*from));
+					}
+					if at < *until {
+						return Ok(Some(*until));
+					}
+					let (count, seconds) = (self.commits - start, *until - *from);
+					log(format_args!("操作检查{}：动效停下以后 {seconds:.1} 秒里提交 {count} 次", if count == 0 { "通过" } else { "不符" }));
 					self.task = Task::None;
 				}
 				Task::Idling { until, commits, moves, cpu, from } => {
@@ -1391,8 +1498,7 @@ impl App {
 				let screen = &self.screens[0];
 				if hit_test(&screen.order, &screen.visible(), &screen.metrics, point) != Hit::Title(target) {
 					// 标题栏被别的分区压住时点不到，先提到最上层。
-					let affected = self.screens[0].bring_to_front(target)?;
-					self.repaint_one(0, affected)?;
+					self.screens[0].bring_to_front(target)?;
 					self.commit()?;
 				}
 				log(format_args!("自动拖动「{}」{seconds} 秒，半径 {radius} 像素", self.screens[0].fences[target].tab().group.title));
@@ -1409,8 +1515,7 @@ impl App {
 				};
 				let (screen, fence, _) = self.locate(number);
 				// 可能被别的分区压住，先提到最上层。
-				let affected = self.screens[screen].bring_to_front(fence)?;
-				self.repaint_one(screen, affected)?;
+				self.screens[screen].bring_to_front(fence)?;
 				self.script = Some(Hand::Line { start: at, from, to, seconds });
 				post_with(&self.screens[screen], WM_LBUTTONDOWN, if shift { MK_SHIFT.0 as usize } else { 0 }, from)?;
 				// 到了以后停一下再松手。
@@ -1443,6 +1548,23 @@ impl App {
 			}
 			Step::Expect(what, seconds) => Task::Expecting { what, since: at, until: at + seconds },
 			Step::Idle(seconds) => Task::Idling { until: at + seconds, commits: self.commits, moves: self.moves, cpu: cpu_seconds(), from: at },
+			Step::Wander(number, seconds, clicks) => {
+				let s = &self.screens[0];
+				// 分区里靠边的地方留出来，不会碰到别的分区。整个屏幕时四边也留一点。
+				let area = number.map_or(s.work.inflate(-20), |n| {
+					let f = &s.fences[self.locate(n).1];
+					let body = s.metrics.body(f.size()).offset(f.bounds.left, f.bounds.top);
+					body.inflate(-body.width().min(body.height()) / 8)
+				});
+				log(format_args!("鼠标{}移动 {seconds} 秒，每秒点 {clicks} 下", number.map_or("划过整个屏幕".to_owned(), |n| format!("在分区 {n} 里"))));
+				wander(s, area, seconds, clicks);
+				Task::Until(at + seconds + 0.1)
+			}
+			Step::Quiet(rest, seconds) => Task::Quieting { from: at + rest, until: at + rest + seconds, commits: None },
+			Step::Poses(path) => {
+				self.poses(&path)?;
+				Task::None
+			}
 			Step::Bench(times) => {
 				self.bench(times)?;
 				Task::None
@@ -1511,8 +1633,7 @@ impl App {
 			Act::Drop { from, name, to, copy, release } => {
 				// 目标可能被前面拖动过的分区压住，先提到最上层。
 				let (_, fence, tab) = self.locate(to);
-				let affected = self.screens[0].bring_to_front(fence)?;
-				self.repaint_one(0, affected)?;
+				self.screens[0].bring_to_front(fence)?;
 				let f = &self.screens[0].fences[fence];
 				let bounds = f.visible();
 				let middle = Point { x: (bounds.left + bounds.right) / 2, y: (bounds.top + bounds.bottom) / 2 };
@@ -1541,8 +1662,7 @@ impl App {
 		if let Act::Tab(number) | Act::Toggle(number) = *act {
 			// 可能被别的分区压住，先提到最上层。
 			let fence = self.locate(number).1;
-			let affected = self.screens[0].bring_to_front(fence)?;
-			self.repaint_one(0, affected)?;
+			self.screens[0].bring_to_front(fence)?;
 		}
 		let screen = &self.screens[0];
 		let middle = |r: Rect| Point { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 };
@@ -1582,6 +1702,14 @@ impl App {
 				Ok(())
 			}
 			Act::Hover(fence, item) => post(screen, WM_MOUSEMOVE, on(fence, item)),
+			Act::Near(number, distance) => {
+				let r = screen.fences[place(number)].visible();
+				post(screen, WM_MOUSEMOVE, Point { x: r.left - distance, y: (r.top + r.bottom) / 2 })
+			}
+			Act::Count => {
+				self.painted = self.count_painted();
+				Ok(())
+			}
 			Act::Leave => unsafe { PostMessageW(Some(screen.input), WM_MOUSELEAVE, WPARAM(0), LPARAM(0)) },
 			Act::Click(fence, item, add) => {
 				post_with(screen, WM_LBUTTONDOWN, if add { MK_CONTROL.0 as usize } else { 0 }, on(fence, item))?;
@@ -1653,8 +1781,31 @@ impl App {
 			Expect::Has(fence, name) => has(*fence, name),
 			Expect::Lacks(fence, name) => !has(*fence, name),
 			Expect::Opened(times) => self.opened == *times,
+			Expect::Look(number, _, meets) => meets(&fence(*number).look),
+			Expect::Painted(numbers) => self.count_painted().iter().zip(&self.painted).enumerate().all(|(i, (now, before))| (now != before) == numbers.contains(&i)),
 			Expect::Finished { menus, transfers, failed } => self.finished == (*menus, *transfers, *failed),
 		}
+	}
+
+	/// 每个编号所在的分区，玻璃画过几次。
+	fn count_painted(&self) -> Vec<u64> {
+		(0..self.tabs().count()).map(|number| self.screens[0].fences[self.locate(number).1].painted).collect()
+	}
+
+	/// 每种动效摆一个固定的样子，全部分区都一样，各存一张画面，用来和 WPF 版的着色器逐像素比较。
+	fn poses(&mut self, path: &Path) -> Result<()> {
+		let screen = &mut self.screens[0];
+		let before: Vec<Look> = screen.fences.iter().map(|f| f.look).collect();
+		for (name, look) in motion::poses(&screen.metrics) {
+			for (f, before) in screen.fences.iter_mut().zip(&before) {
+				f.look = look(*before);
+			}
+			snapshot::save(&self.gpu, &screen.compose(&self.gpu, &self.painter)?, &path.with_extension(format!("{name}.png")))?;
+		}
+		for (f, before) in screen.fences.iter_mut().zip(before) {
+			f.look = before;
+		}
+		Ok(())
 	}
 
 	/// 量最上层分区一帧的耗时：重画玻璃、复制、提交，并等显卡做完。
@@ -1665,7 +1816,8 @@ impl App {
 		let start = now();
 		for _ in 0..times {
 			let at = now();
-			self.screens[0].repaint(&self.gpu, &self.painter, &[top], Some(top))?;
+			self.screens[0].mark(top);
+			self.screens[0].flush(&self.gpu, &self.painter)?;
 			self.gpu.finish()?;
 			worst = worst.max(now() - at);
 		}
@@ -1773,6 +1925,42 @@ fn post_with(screen: &Screen, message: u32, keys: usize, point: Point) -> Result
 	let (x, y) = (point.x - screen.area.left, point.y - screen.area.top);
 	let position = (x as u16 as u32 | (y as u16 as u32) << 16) as isize;
 	unsafe { PostMessageW(Some(screen.input), message, WPARAM(keys), LPARAM(position)) }
+}
+
+/// 自动测试发出的鼠标移动还没处理。
+static MOVE_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// 在后台发鼠标消息，模拟每毫秒报告一次位置的鼠标。
+///
+/// 真实的鼠标移动没有取走之前，系统会合并成一条，这里也是上一条处理完才发下一条。
+fn wander(screen: &Screen, area: Rect, seconds: f64, clicks: u32) {
+	let (window, origin) = (screen.input.0 as isize, (screen.area.left, screen.area.top));
+	std::thread::spawn(move || {
+		let send = |message: u32, point: Point| {
+			let (x, y) = (point.x - origin.0, point.y - origin.1);
+			let position = (x as u16 as u32 | (y as u16 as u32) << 16) as isize;
+			let _ = unsafe { PostMessageW(Some(HWND(window as *mut _)), message, WPARAM(0), LPARAM(position)) };
+		};
+		let (start, mut clicked) = (now(), 0);
+		loop {
+			let t = now() - start;
+			if t >= seconds {
+				return;
+			}
+			// 横竖两个方向的快慢不同，路线不重复。
+			let along = |low: i32, high: i32, speed: f64| low + (f64::from(high - low) * (0.5 + 0.5 * (t * speed).sin())) as i32;
+			let point = Point { x: along(area.left, area.right, 2.3), y: along(area.top, area.bottom, 3.7) };
+			if !MOVE_PENDING.swap(true, Ordering::AcqRel) {
+				send(WM_MOUSEMOVE, point);
+			}
+			if t * f64::from(clicks) > f64::from(clicked) {
+				clicked += 1;
+				send(WM_LBUTTONDOWN, point);
+				send(WM_LBUTTONUP, point);
+			}
+			std::thread::sleep(std::time::Duration::from_millis(1));
+		}
+	});
 }
 
 struct Monitor {
@@ -1906,6 +2094,13 @@ unsafe fn common(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> 
 		}
 		_ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
 	}
+}
+
+/// 这个位置露着的是不是桌面。只查窗口，不发消息。
+fn over_desktop(point: Point) -> bool {
+	let mut name = [0u16; 32];
+	let length = unsafe { GetClassNameW(GetAncestor(WindowFromPoint(POINT { x: point.x, y: point.y }), GA_ROOT), &mut name) } as usize;
+	matches!(String::from_utf16_lossy(&name[..length]).as_str(), "Progman" | "WorkerW")
 }
 
 /// 紧挨在桌面上方的那个窗口。插在它后面，就正好压在桌面之上、所有应用之下。

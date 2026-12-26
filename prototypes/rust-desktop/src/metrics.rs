@@ -229,6 +229,8 @@ pub fn cpu_seconds() -> f64 {
 /// 一次合成器唤醒的记录，时刻单位都是秒。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Frame {
+	/// 开始等合成器时钟的时刻。
+	pub waited: f64,
 	/// 等到合成器时钟的时刻。
 	pub woke: f64,
 	/// 读到鼠标位置的时刻。
@@ -264,10 +266,10 @@ impl FrameLog {
 
 	/// 把逐帧数据追加到 CSV，时刻单位毫秒，供事后分析漏帧。
 	pub fn dump(&self, path: &Path) -> std::io::Result<()> {
-		let mut text = String::from("id,woke,input,done,target,committed\n");
+		let mut text = String::from("id,woke,input,done,target,committed,waited\n");
 		for f in &self.frames {
 			let ms = |at: f64| at * 1000.0;
-			text += &format!("{},{:.3},{:.3},{:.3},{:.3},{}\n", f.id, ms(f.woke), ms(f.input), ms(f.done), ms(f.target), u8::from(f.committed));
+			text += &format!("{},{:.3},{:.3},{:.3},{:.3},{},{:.3}\n", f.id, ms(f.woke), ms(f.input), ms(f.done), ms(f.target), u8::from(f.committed), ms(f.waited));
 		}
 		OpenOptions::new().create(true).append(true).open(path)?.write_all(text.as_bytes())
 	}
@@ -394,7 +396,7 @@ mod tests {
 	use super::*;
 
 	fn frame(id: u64, at: f64, committed: bool) -> Frame {
-		Frame { woke: at, input: at + 0.0001, done: at + 0.001, id, target: at + 0.004, committed }
+		Frame { waited: at - 0.003, woke: at, input: at + 0.0001, done: at + 0.001, id, target: at + 0.004, committed }
 	}
 
 	/// 每 4 毫秒刷新一次，第 0 毫秒正好有一次刷新。

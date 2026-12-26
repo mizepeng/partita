@@ -23,6 +23,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::gpu::Gpu;
 use crate::model::{Metrics, Rect, Spot, tile};
+use crate::motion::main_color;
 use crate::scene::{Item, Tab};
 
 /// 图标大图每行放几个。
@@ -104,15 +105,21 @@ pub struct Icons {
 	/// 图标内容的指纹对应第几格。
 	places: HashMap<u64, usize>,
 	free: Vec<usize>,
+	/// 每一格图标的主色，鼠标停在上面时玻璃透出这个颜色。
+	tints: Vec<[f32; 3]>,
 }
 
 impl Icons {
 	fn new(context: &ID2D1DeviceContext, size: i32, capacity: usize) -> Result<Self> {
-		Ok(Self { bitmap: sheet(context, size, capacity)?, size, capacity, places: HashMap::new(), free: (0..capacity).rev().collect() })
+		Ok(Self { bitmap: sheet(context, size, capacity)?, size, capacity, places: HashMap::new(), free: (0..capacity).rev().collect(), tints: vec![[0.0; 3]; capacity] })
 	}
 
 	pub fn len(&self) -> usize {
 		self.places.len()
+	}
+
+	pub fn tint(&self, place: usize) -> [f32; 3] {
+		self.tints[place]
 	}
 
 	/// 不再有人用的图标把格子让出来。
@@ -166,8 +173,8 @@ impl Painter {
 		}
 	}
 
-	/// 存一张图标，返回它在大图里的序号。`pixels` 是边长固定、预乘透明度的像素。
-	pub fn add_icon(&mut self, key: u64, pixels: &[u8]) -> Result<usize> {
+	/// 存一张图标，返回它在大图里的序号。`pixels` 是边长固定、预乘透明度的像素，`tint` 是它的主色。
+	pub fn add_icon(&mut self, key: u64, pixels: &[u8], tint: [f32; 3]) -> Result<usize> {
 		if let Some(&place) = self.icons.places.get(&key) {
 			return Ok(place);
 		}
@@ -178,12 +185,14 @@ impl Painter {
 			self.icons.bitmap = larger;
 			self.icons.capacity = old * 2;
 			self.icons.free = (old..old * 2).rev().collect();
+			self.icons.tints.resize(old * 2, [0.0; 3]);
 		}
 		let place = self.icons.free.pop().expect("刚扩过容量");
 		let at = tile(place, ICON_COLUMNS, self.icons.size);
 		let area = D2D_RECT_U { left: at.left as u32, top: at.top as u32, right: at.right as u32, bottom: at.bottom as u32 };
 		unsafe { self.icons.bitmap.CopyFromMemory(Some(&area), pixels.as_ptr().cast(), self.icons.size as u32 * 4)? };
 		self.icons.places.insert(key, place);
+		self.icons.tints[place] = tint;
 		Ok(place)
 	}
 
@@ -192,7 +201,7 @@ impl Painter {
 		let size = self.icons.size;
 		let mut pixels = vec![0u8; (size * size * 4) as usize];
 		load_icon(wic, STOCK[index % STOCK.len()], size, &mut pixels, size as usize * 4)?;
-		self.add_icon(index as u64, &pixels)
+		self.add_icon(index as u64, &pixels, main_color(&pixels))
 	}
 
 	/// 把分区内容的一块画到 `surface` 上。
@@ -296,11 +305,8 @@ impl Painter {
 			}
 		}
 		if let Some(icon) = item.icon {
-			let left = (cell.left + (cell.width() - metrics.icon) / 2) as f32;
 			// 滚动量是整数，图标总落在整像素上，不会发虚。
-			let top = (cell.top as f32 + 2.0 * self.scale).round();
-			let size = metrics.icon as f32;
-			let area = D2D_RECT_F { left, top, right: left + size, bottom: top + size };
+			let area = float(metrics.picture(cell));
 			let from = float(tile(icon, ICON_COLUMNS, metrics.icon));
 			unsafe { self.context.DrawBitmap(&self.icons.bitmap, Some(&area), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, Some(&from), None) };
 		}

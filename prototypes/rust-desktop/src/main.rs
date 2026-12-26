@@ -13,6 +13,7 @@ mod jobs;
 mod menu;
 mod metrics;
 mod model;
+mod motion;
 mod scene;
 mod screen;
 mod snapshot;
@@ -23,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use app::{Act, Expect, Options, Place, Step};
+use motion::Look;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 
@@ -172,7 +174,6 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 			"--stages" => options.stages = true,
 			"--driver-threads" => options.device.driver_threads = true,
 			"--warp" => options.device.warp = true,
-			"--whole-wallpaper" => options.device.whole_wallpaper = true,
 			"--full-glass" => options.device.full_glass = true,
 			"--glass-file" => options.device.glass_file = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
 			"--measure" => options.steps.extend(measure(10.0, 60.0, 5.0).into_iter().chain([Step::Quit])),
@@ -191,6 +192,9 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 			"--check-tabs" => options.steps.extend(check_tabs()),
 			"--measure-tabs" => options.steps.extend(measure_tabs().into_iter().chain([Step::Quit])),
 			"--snapshot-tabs" => options.steps.extend(snapshot_tabs(&PathBuf::from(value()?))),
+			"--check-motion" => options.steps.extend(check_motion()),
+			"--measure-motion" => options.steps.extend(measure_motion().into_iter().chain([Step::Quit])),
+			"--snapshot-motion" => options.steps.extend([Step::Loaded(20.0), Step::Quiet(0.5, 0.1), Step::Poses(value()?.into()), Step::Quit]),
 			"--time-menu" => options.steps.extend(time_menu()),
 			"--measure-jobs" => options.steps.extend(measure_jobs(4096).into_iter().chain([Step::Quit])),
 			// 只看内存时不复制大文件，免得占硬盘。
@@ -210,7 +214,7 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 				options.steps.extend(snapshot_files(path));
 			}
 			"--snapshot-bottom" => {
-				// 分区放到屏幕最下面，看壁纸两张纹理的接缝。
+				// 分区放到屏幕最下面，看屏幕边缘的玻璃怎么取壁纸。
 				let path = value()?.into();
 				options.steps.extend([Step::Loaded(20.0), Step::Act(Act::DragBy(3, 0, 2000)), Step::Wait(0.3), Step::Act(Act::DragBy(4, -200, 2000)), Step::Wait(0.3)]);
 				options.steps.extend([Step::Snapshot(path), Step::Quit]);
@@ -419,7 +423,8 @@ fn measure_tabs() -> Vec<Step> {
 	let split_all = || (1..6).map(|n| Step::Carry(n, Place::By(700, 300 + 60 * n as i32), 0.2, true));
 	let mut steps = vec![Step::Loaded(20.0)];
 	steps.extend(merge_all(0.4));
-	steps.extend([Step::Churn(4.0), Step::Drag(0, 4.0, 250.0), Step::Switch(300)]);
+	// 连续切换时不等刷新，要等松手后的动效停下，免得算成漏帧。
+	steps.extend([Step::Churn(4.0), Step::Drag(0, 4.0, 250.0), Step::Wait(2.0), Step::Switch(300)]);
 	// 反复拆开再并回去，看内存会不会越用越多。
 	for _ in 0..3 {
 		steps.extend(split_all());
@@ -430,6 +435,114 @@ fn measure_tabs() -> Vec<Step> {
 	steps.extend([Step::Expect(Expect::Group(&[0], 0), 2.0), Step::Wait(3.0), Step::Memory("全部拆开，静置 3 秒")]);
 	steps.extend(merge_all(0.2));
 	steps.extend([Step::Wait(1.0), Step::Idle(29.0), Step::Memory("合并成一组，静置 30 秒")]);
+	steps
+}
+
+/// 玻璃动效的检查：每种动效该出现时出现、做完就停、只重画变化的分区，约 35 秒。
+fn check_motion() -> Vec<Step> {
+	const FILE: &str = "动效测试.txt";
+	let look = |number, name, meets: fn(&Look) -> bool| Step::Expect(Expect::Look(number, name, meets), 0.5);
+	let drop = |from, to| Step::Act(Act::Drop { from, name: FILE, to, copy: false, release: true });
+	vec![
+		Step::Loaded(20.0),
+		Step::Quiet(0.2, 0.5),
+		// 鼠标进来，亮起、抬起，停在图标上透出颜色，然后停住。
+		Step::Act(Act::Hover(0, 1)),
+		look(0, "抬起", |l| l.elastic[1] > 0.5),
+		look(0, "亮着、归位", |l| l.hover == 1.0 && l.elastic[1] == 0.0),
+		look(0, "图标的光", |l| l.icon[3] > 0.0 && l.tint != [0.0; 3]),
+		Step::Quiet(0.1, 1.0),
+		// 在同一个分区里移动，只重画它自己。
+		Step::Act(Act::Count),
+		Step::Act(Act::Hover(0, 0)),
+		Step::Wait(0.2),
+		Step::Expect(Expect::Painted(&[0]), 0.1),
+		Step::Quiet(0.0, 0.5),
+		Step::Act(Act::Leave),
+		look(0, "熄灭", |l| l.hover == 0.0 && l.icon == [0.0; 4]),
+		Step::Quiet(0.5, 0.5),
+		// 靠近但没有进来，先亮一点。
+		Step::Act(Act::Near(0, 30)),
+		look(0, "靠近", |l| l.elastic[0] > 0.3 && l.hover == 0.0),
+		Step::Quiet(0.1, 0.5),
+		Step::Act(Act::Leave),
+		look(0, "走远", |l| l.elastic[0] == 0.0),
+		// 点击的水波，连着点会叠加。
+		Step::Act(Act::ClickBlank(0)),
+		look(0, "一道水波", |l| l.wave_count == 1),
+		Step::Act(Act::Click(0, 0, false)),
+		Step::Act(Act::Click(0, 2, false)),
+		look(0, "三道水波", |l| l.wave_count == 3),
+		Step::Quiet(1.18, 0.5),
+		look(0, "水波散尽", |l| l.wave_count == 0),
+		// 拖动时变形，松手后弹回来。
+		Step::Carry(1, Place::By(500, 200), 0.3, false),
+		look(1, "松手以后还在变形", |l| l.travel != [0.0; 4]),
+		// 玻璃还在弹，分区已经停下，这时就要点得到。
+		Step::CheckHit,
+		Step::Expect(Expect::Look(1, "弹回来", |l| l.travel == [0.0; 4]), 1.5),
+		Step::Quiet(0.6, 0.5),
+		Step::Act(Act::Toggle(4)),
+		look(4, "卷起的回弹", |l| l.elastic[2] > 0.1),
+		Step::Expect(Expect::Collapsed(4, true), 0.5),
+		Step::Quiet(1.2, 0.5),
+		Step::Act(Act::Toggle(4)),
+		Step::Quiet(1.2, 0.5),
+		// 滚动边缘。
+		look(0, "下面还有内容", |l| l.scroll[2] == 0.0 && l.scroll[3] > 0.0),
+		Step::Act(Act::Wheel(0, -9)),
+		Step::Expect(Expect::Bottom(0), 1.0),
+		look(0, "上面还有内容", |l| l.scroll[2] > 0.0 && l.scroll[3] == 0.0),
+		// 相邻分区。
+		look(3, "旁边有分区", |l| l.near[2] > 0.0),
+		// 标签的胶囊滑过去。
+		Step::Carry(2, Place::Tab(0), 0.25, false),
+		Step::Expect(Expect::Group(&[0, 2], 2), 1.0),
+		look(0, "胶囊在右边", |l| l.capsule[0] > 100.0),
+		Step::Act(Act::Tab(0)),
+		look(0, "胶囊滑到左边", |l| l.capsule[0] > 0.0 && l.capsule[0] < 60.0),
+		Step::Quiet(1.2, 0.5),
+		// 放下文件荡开一圈。
+		Step::Act(Act::Create(1, FILE)),
+		Step::Expect(Expect::Has(1, FILE), 2.0),
+		drop(1, 3),
+		look(3, "落下的波纹", |l| l.landing[3] > 0.1),
+		Step::Expect(Expect::Has(3, FILE), 5.0),
+		Step::Quiet(1.8, 0.5),
+		look(3, "波纹散尽", |l| l.landing == [0.0; 4] && !l.target),
+		Step::Act(Act::Delete(3, FILE)),
+		Step::Expect(Expect::Lacks(3, FILE), 2.0),
+		Step::Wait(0.1),
+		Step::CheckHit,
+		Step::Quit,
+	]
+}
+
+/// 玻璃动效的完整测量，约 65 秒：移动、点击、拖动、切换标签和卷起时的画面，然后看静止和内存。
+fn measure_motion() -> Vec<Step> {
+	let mut steps = vec![
+		Step::Loaded(20.0),
+		Step::Quiet(0.5, 0.1),
+		Step::Wander(Some(0), 4.0, 0),
+		Step::Wait(1.5),
+		Step::Wander(None, 6.0, 0),
+		Step::Wait(1.5),
+		Step::Wander(Some(0), 4.0, 8),
+		Step::Wait(1.5),
+		// 小圈、大圈，大圈途中会压过别的分区。
+		Step::Drag(1, 3.0, 60.0),
+		Step::Wait(1.5),
+		Step::Drag(3, 5.0, 600.0),
+		Step::Wait(1.5),
+		// 压着别的分区时再在上下两层之间移动。
+		Step::Wander(None, 4.0, 4),
+		Step::Wait(1.5),
+		Step::Carry(2, Place::Tab(0), 0.3, false),
+	];
+	for _ in 0..4 {
+		steps.extend([Step::Act(Act::Tab(0)), Step::Wait(0.1), Step::Act(Act::Tab(2)), Step::Wait(0.4)]);
+	}
+	steps.extend([Step::Roll(6), Step::Wait(1.0), Step::Idle(29.0), Step::Memory("动效都用过，静置 30 秒")]);
 	steps
 }
 

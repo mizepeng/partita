@@ -204,6 +204,7 @@ impl IDropTarget_Impl for Target_Impl {
 			&& let Some(app) = APP.with_borrow(Clone::clone)
 			&& let Ok(mut app) = app.try_borrow_mut()
 		{
+			app.land(self.window(), Point { x: at.x, y: at.y });
 			app.transfer(action, folder, paths);
 		}
 		Ok(())
