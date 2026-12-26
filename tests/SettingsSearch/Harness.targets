@@ -1,0 +1,7 @@
+<Project>
+	<!-- 隔离验证不打包右键菜单，也不进入格律的启动流程。 -->
+	<Target Name="PackDesktopMenu" />
+	<ItemGroup Condition="'$(StartupObject)' == 'MyDesktop.Tests.SettingsSearchChecks'">
+		<Compile Include="$(MSBuildThisFileDirectory)SettingsSearchChecks.cs" />
+	</ItemGroup>
+</Project>
