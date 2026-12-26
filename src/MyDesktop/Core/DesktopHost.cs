@@ -947,10 +947,10 @@ internal static class DesktopHost
 
 	/// <summary>
 	/// 查层级问题用（用户反馈：显示桌面后整个分区不见了，只剩它的亚克力）：检查每个显示着的分区都在桌面之上，
-	/// 全部显示着的亚克力窗口在分区下面、桌面之上。都对时返回 null，不对时返回问题和当时的层级快照（从上到下）。
+	/// 背景窗口在正确的分区下面、桌面之上。都对时返回 null，不对时返回问题和当时的层级快照（从上到下）。
 	/// </summary>
 	/// <param name="labels">本程序窗口在快照里的名字。</param>
-	public static string? CheckZOrder(IReadOnlyList<(IntPtr Fence, IntPtr Backdrop)> pairs, IReadOnlyDictionary<IntPtr, string> labels)
+	public static string? CheckZOrder(IReadOnlyList<(IntPtr Fence, IntPtr Backdrop, int GlassPadding)> pairs, IReadOnlyDictionary<IntPtr, string> labels)
 	{
 		if (_lifted || _lifting)
 		{
@@ -969,8 +969,30 @@ internal static class DesktopHost
 		{
 			return null;
 		}
+		// 只在归属、层级和实际窗口范围都能核实时扣除阴影与泛光。交接、错位或缺失信息时仍按完整窗口检查。
+		var glass = new Dictionary<IntPtr, (RECT Body, bool Paired)>();
+		foreach (var (front, background, padding) in pairs)
+		{
+			if (padding <= 0 || !order.TryGetValue(front, out int frontIndex) || !order.TryGetValue(background, out int backgroundIndex)
+					|| frontIndex >= backgroundIndex || !IsWindowVisible(front) || IsCloaked(front)
+					|| pairs.Count(p => p.Backdrop == background || p.Fence == front) != 1)
+			{
+				continue;
+			}
+			bool registered = GlassFronts.TryGetValue(background, out var owner);
+			if (registered && owner != front)
+			{
+				continue;
+			}
+			var body = GetWindowRect(background).Inflate(-padding);
+			if (body.Width > 0 && body.Height > 0 && body.Equals(GetWindowRect(front)))
+			{
+				// 显示器取景时，背板紧贴自身前景，可随它一起叠在其他分区之上（见 GetBackdropInsertAfter）。
+				glass[background] = (body, registered && backgroundIndex == frontIndex + 1);
+			}
+		}
 		string? problem = null;
-		foreach (var (fence, backdrop) in pairs)
+		foreach (var (fence, backdrop, _) in pairs)
 		{
 			bool backdropShown = backdrop != IntPtr.Zero && IsWindowVisible(backdrop) && !IsCloaked(backdrop);
 			if (!IsWindowVisible(fence))
@@ -1001,7 +1023,9 @@ internal static class DesktopHost
 			// 以前也报，日志里反复出现带整份层级快照的误报（2026-10）
 			var fenceRect = GetWindowRect(fence);
 			var coveringBackdrop = Backdrops.FirstOrDefault(h => IsWindowVisible(h) && order.TryGetValue(h, out int index) && index < fenceIndex
-					&& ExpandedBackdropCovers(h, fence) && GetWindowRect(h).IntersectsWith(fenceRect));
+					&& ExpandedBackdropCovers(h, fence) && (h != backdrop && glass.TryGetValue(h, out var info)
+							? !info.Paired && info.Body.IntersectsWith(fenceRect)
+							: GetWindowRect(h).IntersectsWith(fenceRect)));
 			if (coveringBackdrop != IntPtr.Zero)
 			{
 				problem = $"{labels.GetValueOrDefault(coveringBackdrop)}在{labels.GetValueOrDefault(fence)}上面";

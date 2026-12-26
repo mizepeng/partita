@@ -8,6 +8,7 @@ using Microsoft.Win32;
 using static MyDesktop.Native.NativeMethods;
 
 // dotnet run --project tools/Win10DesktopProbe -c Release -- <MyDesktop.exe 或 MyDesktop.dll>
+// 只检查玻璃层级时，在候选文件路径前加 --glass-zorder。
 // 不运行格律入口。测试进程和线程池都绑定到新建的非输入桌面，只允许使用本探针创建的模拟窗口。
 static class Program
 {
@@ -52,6 +53,10 @@ static class Program
 
 	static int Main(string[] args)
 	{
+		if (args is ["--glass-zorder", var glassCandidate])
+		{
+			return Run(Path.GetFullPath(glassCandidate), "glass");
+		}
 		if (args is [string candidate])
 		{
 			var file = Path.GetFullPath(candidate);
@@ -83,13 +88,17 @@ static class Program
 				throw new InvalidOperationException("无法隔离注册表读取");
 			}
 			var assembly = LoadCandidate(path);
+			var host = assembly.GetType("MyDesktop.Core.DesktopHost", true)!;
+			if (version == "glass")
+			{
+				return new Scenarios(host).CheckGlassOrder();
+			}
 			// 只在探针子进程的 DesktopHost 静态初始化时模拟版本号，不改操作系统或候选程序集。
 			var actual = Environment.OSVersion;
 			bool win10 = version == "10";
 			bool emulate = (actual.Version.Build < 22000) != win10;
 			var field = emulate ? typeof(Environment).GetField("s_osVersion", BindingFlags.NonPublic | BindingFlags.Static) : null;
 			field?.SetValue(null, new OperatingSystem(PlatformID.Win32NT, new Version(10, 0, win10 ? 19045 : 26300, 0)));
-			var host = assembly.GetType("MyDesktop.Core.DesktopHost", true)!;
 			bool selected = (bool)host.GetField("IsWindows10")!.GetValue(null)!;
 			field?.SetValue(null, actual);
 			if (selected != win10)
