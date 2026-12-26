@@ -17,6 +17,10 @@
 		<ApplicationIcon>Assets\app.ico</ApplicationIcon>
 		<!-- 自定义入口：右键菜单服务进程不加载 WPF -->
 		<StartupObject>MyDesktop.Program</StartupObject>
+		<!-- 任务管理器等系统界面显示的是「文件说明」，它取自 AssemblyTitle，不写会用程序集名 MyDesktop；公司同理。
+			 这里不能跟随界面语言，中英文名一起写 -->
+		<AssemblyTitle>格律 Partita</AssemblyTitle>
+		<Company>Partita</Company>
 		<Product>Partita</Product>
 		<Description>Desktop zones for Windows</Description>
 		<Version>1.26.0</Version>

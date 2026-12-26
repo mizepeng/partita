@@ -37,6 +37,9 @@ AppName={cm:ProductName}
 AppVersion={#AppVersion}
 VersionInfoVersion={#AppVersion}
 VersionInfoProductTextVersion={#AppVersion}
+; AppName 含按语言切换的常量，编译时推不出文件属性里的说明和产品名称，要直接写
+VersionInfoDescription=格律 Partita Setup
+VersionInfoProductName=Partita
 AppPublisher=Partita
 AppCopyright=Copyright © {#GetDateTimeString('yyyy', '', '')} Partita
 #ifdef Offline
