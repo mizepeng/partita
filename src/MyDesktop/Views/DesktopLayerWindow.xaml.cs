@@ -296,7 +296,7 @@ internal partial class DesktopLayerWindow : Window
 				continue;
 			}
 			// 仅大小写不同的改名会命中旧条目，此时按新名称重建
-			if (existing.TryGetValue(entry.Key, out var item) && string.Equals(item.FullPath, entry.Key, StringComparison.Ordinal))
+			if (existing.TryGetValue(entry.Key, out var item) && item.Matches(entry))
 			{
 				if (item.Update(entry))
 				{
@@ -362,22 +362,7 @@ internal partial class DesktopLayerWindow : Window
 		}
 	}
 
-	void RequestIcon(FenceItem item)
-	{
-		int pixels = _iconPixels;
-		if (pixels <= 0 || item.IconPixelSize == pixels)
-		{
-			return;
-		}
-		item.IconPixelSize = pixels;
-		ShellIconLoader.Request(item.FullPath, pixels, item.Modified, image =>
-		{
-			if (image != null && item.IconPixelSize == pixels)
-			{
-				item.Icon = image;
-			}
-		}, item.IconKey);
-	}
+	void RequestIcon(FenceItem item) => item.RequestIcon(_iconPixels);
 
 	/// <summary>
 	/// 各图标可点中范围（屏幕物理像素），供鼠标钩子区分「点在图标上」和「点在桌面空白处」。

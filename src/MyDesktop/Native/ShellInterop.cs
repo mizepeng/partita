@@ -550,13 +550,18 @@ internal sealed class ShellItemSet : IDisposable
 			Marshal.Release(desktopPtr);
 			throw;
 		}
-		var children = order.Where(found.ContainsKey).Select(k => found[k]).Distinct().ToArray();
-		if (children.Length == 0)
+		// 本进程的桌面枚举可能缺少仅 Explorer 可见的项目。不可把剩余项目作为整组选区交给菜单或拖放。
+		if (found.Count == 0 || found.Count != order.Count)
 		{
+			foreach (var child in found.Values)
+			{
+				Marshal.FreeCoTaskMem(child);
+			}
 			Marshal.ReleaseComObject(desktop);
 			Marshal.Release(desktopPtr);
 			return null;
 		}
+		var children = order.Select(k => found[k]).ToArray();
 		return new ShellItemSet(children.ToList(), children, desktopPtr, desktop);
 	}
 

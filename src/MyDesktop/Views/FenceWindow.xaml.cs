@@ -3523,7 +3523,7 @@ internal partial class FenceWindow : Window
 				continue;
 			}
 			// 仅大小写不同的重命名会命中旧条目，此时按新名称重建
-			if (existing.TryGetValue(entry.Key, out var item) && string.Equals(item.FullPath, entry.Key, StringComparison.Ordinal))
+			if (existing.TryGetValue(entry.Key, out var item) && item.Matches(entry))
 			{
 				if (item.Update(entry))
 				{
@@ -3886,22 +3886,7 @@ internal partial class FenceWindow : Window
 		}
 	}
 
-	void RequestIcon(FenceItem item)
-	{
-		int pixels = (int)Math.Round(IconDip * ScaleFactor);
-		if (item.IconPixelSize == pixels)
-		{
-			return;
-		}
-		item.IconPixelSize = pixels;
-		ShellIconLoader.Request(item.FullPath, pixels, item.Modified, image =>
-		{
-			if (image != null && item.IconPixelSize == pixels)
-			{
-				item.Icon = image;
-			}
-		}, item.IconKey);
-	}
+	void RequestIcon(FenceItem item) => item.RequestIcon((int)Math.Round(IconDip * ScaleFactor));
 
 	void StartWatcher()
 	{
@@ -4902,7 +4887,7 @@ internal partial class FenceWindow : Window
 				extras.Add(new ExtraMenuItem(L.MenuPin(allPinned), () => SetPinned(own, !allPinned)));
 			}
 			// 映射分区显示的是文件夹本身，整理规则只往桌面分区里归
-			if (!Model.IsPortal)
+			if (!Model.IsPortal && items.All(i => i.Disk == null))
 			{
 				extras.Add(new ExtraMenuItem(L.MenuAddRuleFromItems, () => _manager.AddRuleFromItems(this, paths)));
 			}
@@ -5762,7 +5747,7 @@ internal partial class FenceWindow : Window
 				DeleteItems(_manager.AllSelectedItems(), shift);
 				break;
 			case Key.F2:
-				if (SelectedItems.FirstOrDefault() is { } item)
+				if (SelectedItems.FirstOrDefault() is { } item && _manager.AllSelectedItems().All(i => i.Disk == null))
 				{
 					BeginRename(item);
 				}
@@ -5956,6 +5941,15 @@ internal partial class FenceWindow : Window
 	{
 		base.OnDrop(e);
 		_dragVersion++;
+		if (DesktopDrag.Current is { LayoutOnly: true } drag && (!IsDesktopFence || IsLockedAway || !_dropFromDesktop
+				|| _dropKeys == null || !_dropKeys.SequenceEqual(drag.Keys) || !drag.CanDropLayout(_manager.DesktopItems?.Snapshot)))
+		{
+			_forwarder.Leave();
+			EndDragInside(true);
+			e.Effects = DragDropEffects.None;
+			e.Handled = true;
+			return;
+		}
 		if (_forwarder.Drop(e) is DragDropEffects done)
 		{
 			// 图标自己完成了放置（移进文件夹、用程序打开、删除到回收站）
