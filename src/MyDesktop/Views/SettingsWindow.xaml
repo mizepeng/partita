@@ -567,6 +567,25 @@
 						</StackPanel>
 					</Border>
 
+					<Border Style="{StaticResource Card}" IsEnabled="{Binding IsChecked, ElementName=SnapBox}">
+						<StackPanel>
+							<TextBlock Text="{x:Static core:L.ScreenMarginLabel}" />
+							<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.ScreenMarginHint}" />
+							<DockPanel Margin="0,8,0,0">
+								<TextBlock x:Name="ScreenMarginText" Width="64" VerticalAlignment="Center" DockPanel.Dock="Right" TextAlignment="Right" />
+								<Slider x:Name="ScreenMarginSlider" IsSnapToTickEnabled="True" Maximum="48" Minimum="0" TickFrequency="2" ValueChanged="ScreenMarginSlider_ValueChanged" />
+							</DockPanel>
+						</StackPanel>
+					</Border>
+					<Border Style="{StaticResource Card}">
+						<CheckBox x:Name="SnapGuidesBox" Click="Setting_Changed">
+							<StackPanel>
+								<TextBlock Text="{x:Static core:L.ZoneGuidesLabel}" />
+								<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.ZoneGuidesHint}" />
+							</StackPanel>
+						</CheckBox>
+					</Border>
+
 					<TextBlock Style="{StaticResource SectionTitle}" Text="{x:Static core:L.FolderZones}" />
 					<Border Style="{StaticResource Card}">
 						<CheckBox x:Name="ShowHiddenBox" Click="Setting_Changed">

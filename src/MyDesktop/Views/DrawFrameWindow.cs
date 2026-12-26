@@ -13,6 +13,9 @@ namespace MyDesktop.Views;
 /// </summary>
 internal sealed class DrawFrameWindow : IDisposable
 {
+	static readonly Color GuideBlue = Color.FromRgb(0x60, 0xA5, 0xFA);
+	static readonly Color GuideGold = Color.FromRgb(0xFF, 0xCE, 0x55);
+	static readonly Color GuideOutline = Color.FromArgb(0x90, 0x11, 0x18, 0x27);
 	static readonly Color Fill = Color.FromArgb(0x33, 0x3B, 0x82, 0xF6);
 
 	readonly IntPtr _hwnd;
@@ -72,8 +75,45 @@ internal sealed class DrawFrameWindow : IDisposable
 		int radius = Math.Min((int)Math.Round(_radiusDip * scale), Math.Min(width, height) / 2);
 		EnsureBitmap(width, height);
 		Draw(width, height, border, radius);
+		Present(rect);
+	}
+
+	public static DrawFrameWindow CreateGuide() => new(GuideBlue, 1, 0);
+
+	// 只分配一条窄带。间距用带端点的金色短线，普通对齐用蓝线，深色轮廓保证浅色背景上的反差。
+	public unsafe void ShowGuide(ZoneSnap.Guide line, double scale)
+	{
+		int length = line.To - line.From;
+		if (length <= 0)
+		{
+			Hide();
+			return;
+		}
+		int stroke = Math.Max(1, (int)Math.Round(scale));
+		int thickness = stroke + 2 + (line.Gap ? 6 * stroke : 0);
+		int cross = line.At - thickness / 2;
+		var rect = line.Horizontal ? new RECT(line.From, cross, line.To, cross + thickness) : new RECT(cross, line.From, cross + thickness, line.To);
+		EnsureBitmap(rect.Width, rect.Height, line.Horizontal);
+		int ink = Premultiply(line.Gap ? GuideGold : GuideBlue, 1);
+		int shadow = Premultiply(GuideOutline, 1);
+		int padding = (thickness - stroke) / 2;
+		for (int i = 0; i < length; i++)
+		{
+			int tip = line.Gap ? Math.Min(i, length - i - 1) : int.MaxValue;
+			for (int j = 0; j < thickness; j++)
+			{
+				int offset = line.Horizontal ? j * _bitmapWidth + i : i * _bitmapWidth + j;
+				int edge = Math.Min(j, thickness - 1 - j);
+				((int*)_bits)[offset] = edge >= padding || tip < stroke ? ink : edge == padding - 1 || tip == stroke ? shadow : 0;
+			}
+		}
+		Present(rect);
+	}
+
+	void Present(RECT rect)
+	{
 		var destination = new POINT(rect.Left, rect.Top);
-		var size = new SIZE(width, height);
+		var size = new SIZE(rect.Width, rect.Height);
 		var source = new POINT(0, 0);
 		var blend = new BLENDFUNCTION { BlendOp = AC_SRC_OVER, SourceConstantAlpha = 255, AlphaFormat = AC_SRC_ALPHA };
 		if (!UpdateLayeredWindow(_hwnd, IntPtr.Zero, ref destination, ref size, _dc, ref source, 0, ref blend, ULW_ALPHA) && !_failureLogged)
@@ -116,14 +156,14 @@ internal sealed class DrawFrameWindow : IDisposable
 	/// <summary>
 	/// 位图不够大时换一张更大的（多留一些，拖动选框时不用每次都重新分配）。
 	/// </summary>
-	void EnsureBitmap(int width, int height)
+	void EnsureBitmap(int width, int height, bool? horizontalGuide = null)
 	{
 		if (width <= _bitmapWidth && height <= _bitmapHeight)
 		{
 			return;
 		}
-		int newWidth = Math.Max(width, _bitmapWidth) + 256;
-		int newHeight = Math.Max(height, _bitmapHeight) + 256;
+		int newWidth = Math.Max(width, _bitmapWidth) + (horizontalGuide == false ? 0 : 256);
+		int newHeight = Math.Max(height, _bitmapHeight) + (horizontalGuide == true ? 0 : 256);
 		var info = new BITMAPINFO
 		{
 			bmiHeader = new BITMAPINFOHEADER

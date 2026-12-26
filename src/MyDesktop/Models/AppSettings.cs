@@ -404,6 +404,13 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 
 	public bool SnapToEdges { get; set; } = true;
 
+	public bool ShowSnapGuides { get; set; } = true;
+
+	/// <summary>
+	/// 吸附到屏幕工作区边缘时的留白（DIP），独立于相邻分区间距。
+	/// </summary>
+	public double SnapScreenMargin { get; set; }
+
 	/// <summary>
 	/// 吸附到相邻分区时两者之间的间距（DIP），0 表示紧贴。
 	/// </summary>
