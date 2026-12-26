@@ -222,6 +222,10 @@ internal partial class FenceWindow
 	Vector4 _iconColor;
 	bool _glassDrag;
 	int _glassPadding;
+
+	// 层级诊断使用上次实际摆放背板时的物理扩边，切换材质后不沿用玻璃的旧值。
+	internal int GlassPadding => _backdrop is GlassBackdrop ? _glassPadding : 0;
+
 	// 交集稳定时重复利用 WPF 画布和对照缓冲区。发给渲染线程的像素始终只读。
 	sealed class OverlayCache(GlassLayers layers, int width, int height)
 	{

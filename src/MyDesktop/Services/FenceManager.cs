@@ -4260,7 +4260,7 @@ internal sealed partial class FenceManager
 	}
 
 	/// <summary>
-	/// 查层级问题用：每 2 秒检查一次分区、亚克力窗口和桌面的上下关系（见 DesktopHost.CheckZOrder），连续两次不对才记日志，
+	/// 查层级问题用：每 2 秒检查一次分区、背景窗口和桌面的上下关系（见 DesktopHost.CheckZOrder），连续两次不对才记日志，
 	/// 免得把切换标签等一两帧的中间状态当成问题；恢复正常前不重复记。
 	/// </summary>
 	void StartZOrderCheck()
@@ -4270,8 +4270,8 @@ internal sealed partial class FenceManager
 		timer.Tick += (_, _) =>
 		{
 			var labels = new Dictionary<IntPtr, string>();
-			var pairs = new List<(IntPtr, IntPtr)>();
-			// 没显示的标签也查：分区没显示、它的亚克力却显示着也是问题
+			var pairs = new List<(IntPtr Fence, IntPtr Backdrop, int GlassPadding)>();
+			// 没显示的标签也查：分区没显示、它的背景却显示着也是问题
 			foreach (var window in _windows)
 			{
 				labels[window.Handle] = $"分区「{window.Model.Title}」";
@@ -4280,7 +4280,7 @@ internal sealed partial class FenceManager
 					string material = window.UsesGlass ? "液态玻璃" : "亚克力";
 					labels[window.BackdropHandle] = $"{material}「{window.Model.Title}」";
 				}
-				pairs.Add((window.Handle, window.BackdropHandle));
+				pairs.Add((window.Handle, window.BackdropHandle, window.GlassPadding));
 			}
 			var problem = DesktopHost.CheckZOrder(pairs, labels);
 			failures = problem == null ? 0 : failures + 1;
