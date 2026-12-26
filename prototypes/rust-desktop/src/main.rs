@@ -19,10 +19,10 @@ mod snapshot;
 mod transfer;
 mod wallpaper;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use app::{Act, Expect, Options, Step};
+use app::{Act, Expect, Options, Place, Step};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 
@@ -187,6 +187,9 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 			"--scroll-files" => options.steps.extend([Step::Loaded(20.0), Step::Wait(3.0), Step::Act(Act::Hover(0, 5)), Step::Scroll(40), Step::Wait(0.5), Step::Quit]),
 			"--check-files" => options.steps.extend(check_files()),
 			"--check-jobs" => options.steps.extend(check_jobs()),
+			"--check-tabs" => options.steps.extend(check_tabs()),
+			"--measure-tabs" => options.steps.extend(measure_tabs().into_iter().chain([Step::Quit])),
+			"--snapshot-tabs" => options.steps.extend(snapshot_tabs(&PathBuf::from(value()?))),
 			"--time-menu" => options.steps.extend(time_menu()),
 			"--measure-jobs" => options.steps.extend(measure_jobs(4096).into_iter().chain([Step::Quit])),
 			// 只看内存时不复制大文件，免得占硬盘。
@@ -353,6 +356,101 @@ fn check_jobs() -> Vec<Step> {
 	}
 	steps.push(Step::Quit);
 	steps
+}
+
+/// 标签页的检查：合并、切换、排序、拆开，以及对不显示的标签的操作，约 15 秒。
+fn check_tabs() -> Vec<Step> {
+	const FILE: &str = "标签测试.txt";
+	// 拖过去的时间短一点，真人也就这么快。
+	let merge = |from, to| Step::Carry(from, Place::Tab(to), 0.25, false);
+	let away = |number, x, y| Step::Carry(number, Place::By(x, y), 0.25, true);
+	let mut steps = vec![Step::Loaded(20.0)];
+	for (step, expects) in [
+		// 没拖到标题栏上，不合并。
+		(Step::Carry(1, Place::By(40, 90), 0.2, false), vec![Expect::Group(&[0], 0), Expect::Group(&[1], 1)]),
+		(merge(1, 0), vec![Expect::Group(&[0, 1], 1), Expect::Group(&[2], 2)]),
+		(Step::Act(Act::Tab(0)), vec![Expect::Group(&[0, 1], 0)]),
+		// 不显示的标签里来了新文件，切过去就有。
+		(Step::Act(Act::Create(1, FILE)), vec![Expect::Has(1, FILE)]),
+		// 换标签时取消选中，免得操作到看不见的图标。
+		(Step::Act(Act::Click(0, 3, false)), vec![Expect::Selected(vec![(0, 3)])]),
+		(Step::Act(Act::Tab(1)), vec![Expect::Group(&[0, 1], 1), Expect::Selected(Vec::new())]),
+		(Step::Act(Act::Hover(1, 2)), vec![Expect::Hover(Some((1, 2)))]),
+		(merge(2, 0), vec![Expect::Group(&[0, 1, 2], 2)]),
+		// 按住 Shift 拖标签，换顺序，当前标签不变。
+		(Step::Carry(2, Place::Tab(0), 0.3, true), vec![Expect::Group(&[2, 0, 1], 2)]),
+		(Step::Carry(2, Place::Tab(1), 0.3, true), vec![Expect::Group(&[0, 1, 2], 2)]),
+		(Step::Carry(0, Place::Tab(1), 0.3, true), vec![Expect::Group(&[1, 0, 2], 2)]),
+		// 不按 Shift 拖任何一个标签都是移动整组，也不切换。
+		(Step::Carry(0, Place::By(300, 90), 0.25, false), vec![Expect::Group(&[1, 0, 2], 2)]),
+		// 整组并到别的分区。
+		(merge(2, 3), vec![Expect::Group(&[3, 1, 0, 2], 2)]),
+		// 拆出不显示的，再拆出正显示的：后一个的位置由后面的标签补上，没有就是最后一个。
+		(away(1, 500, 300), vec![Expect::Group(&[3, 0, 2], 2), Expect::Group(&[1], 1)]),
+		(away(2, 600, -400), vec![Expect::Group(&[3, 0], 0), Expect::Group(&[2], 2)]),
+		// 拆出来以后不松手，直接并到别的分区。
+		(Step::Carry(0, Place::Tab(5), 0.4, true), vec![Expect::Group(&[3], 3), Expect::Group(&[5, 0], 0)]),
+		// 文件放到不显示的标签上，进它的文件夹，不切换。
+		(Step::Act(Act::Drop { from: 1, name: FILE, to: 5, copy: false, release: true }), vec![Expect::Has(5, FILE), Expect::Lacks(1, FILE), Expect::Lacks(0, FILE), Expect::Group(&[5, 0], 0)]),
+		(Step::Act(Act::Delete(5, FILE)), vec![Expect::Lacks(5, FILE)]),
+		// 滚动的位置各记各的。
+		(Step::Act(Act::Wheel(0, -9)), vec![Expect::Bottom(0)]),
+		(Step::Act(Act::Tab(5)), vec![Expect::Group(&[5, 0], 5), Expect::Top(5)]),
+		(Step::Act(Act::Tab(0)), vec![Expect::Group(&[5, 0], 0), Expect::Bottom(0)]),
+		// 卷起的分区：并进去的跟着卷起，拆出来的也还是卷起的。
+		(Step::Act(Act::Toggle(4)), vec![Expect::Collapsed(4, true)]),
+		(merge(3, 4), vec![Expect::Group(&[4, 3], 3), Expect::Collapsed(3, true)]),
+		(Step::Act(Act::Tab(4)), vec![Expect::Group(&[4, 3], 4), Expect::Collapsed(4, true)]),
+		(away(3, 100, 400), vec![Expect::Group(&[3], 3), Expect::Collapsed(3, true), Expect::Collapsed(4, true)]),
+		(Step::Act(Act::Toggle(3)), vec![Expect::Collapsed(3, false)]),
+	] {
+		steps.push(step);
+		steps.extend(expects.into_iter().map(|e| Step::Expect(e, 2.0)));
+	}
+	// 动画停下来以后才更新接鼠标的范围。
+	steps.extend([Step::Wait(0.1), Step::CheckHit, Step::Quit]);
+	steps
+}
+
+/// 标签页的完整测量，约 65 秒：合并、拖整组、拆开时的画面，切换的耗时，然后比较合并着和分开着的内存，再看静止。
+fn measure_tabs() -> Vec<Step> {
+	let merge_all = |seconds| (1..6).map(move |n| Step::Carry(n, Place::Tab(0), seconds, false));
+	let split_all = || (1..6).map(|n| Step::Carry(n, Place::By(700, 300 + 60 * n as i32), 0.2, true));
+	let mut steps = vec![Step::Loaded(20.0)];
+	steps.extend(merge_all(0.4));
+	steps.extend([Step::Churn(4.0), Step::Drag(0, 4.0, 250.0), Step::Switch(300)]);
+	// 反复拆开再并回去，看内存会不会越用越多。
+	for _ in 0..3 {
+		steps.extend(split_all());
+		steps.extend(merge_all(0.2));
+	}
+	steps.extend([Step::Expect(Expect::Group(&[0, 1, 2, 3, 4, 5], 5), 2.0), Step::Wait(3.0), Step::Memory("合并成一组，静置 3 秒")]);
+	steps.extend(split_all());
+	steps.extend([Step::Expect(Expect::Group(&[0], 0), 2.0), Step::Wait(3.0), Step::Memory("全部拆开，静置 3 秒")]);
+	steps.extend(merge_all(0.2));
+	steps.extend([Step::Wait(1.0), Step::Idle(29.0), Step::Memory("合并成一组，静置 30 秒")]);
+	steps
+}
+
+/// 标签页的画面：合并、停在标签上、拖着分区停在标题栏上、拖着文件停在标签上。
+fn snapshot_tabs(path: &Path) -> Vec<Step> {
+	let name = |part: &str| path.with_extension(format!("{part}.png"));
+	let merge = |from, to| Step::Carry(from, Place::Tab(to), 0.2, false);
+	vec![
+		Step::Loaded(20.0),
+		merge(1, 0),
+		merge(2, 0),
+		Step::Act(Act::Tab(1)),
+		Step::Wait(0.3),
+		Step::Snapshot(name("merged")),
+		Step::Act(Act::Drop { from: 1, name: "山谷.zip", to: 2, copy: false, release: false }),
+		Step::Wait(0.3),
+		Step::Snapshot(name("drop")),
+		Step::Act(Act::Leave),
+		Step::Hold(4, Place::Tab(0), 0.2),
+		Step::Snapshot(name("merge")),
+		Step::Quit,
+	]
 }
 
 /// 菜单多久出现，约 45 秒。除了注明的以外，按下右键 0.1 秒后松开，和真人差不多。

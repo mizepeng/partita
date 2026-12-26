@@ -18,6 +18,15 @@ pub struct Group {
 	pub items: Vec<Item>,
 }
 
+/// 一个标签。不显示的标签只有这些，没有画面。
+pub struct Tab {
+	/// 是全部分区里的第几个，后台线程用这个编号。
+	pub number: usize,
+	pub group: Group,
+	/// 内容向下滚了多少。
+	pub scroll: i32,
+}
+
 /// 前几个演示分区。图标由调用方按顺序填。
 pub fn demo(count: usize) -> Vec<Group> {
 	let item = |name: &&str| Item { name: (*name).to_owned(), path: None, icon: None, selected: false };

@@ -7,28 +7,25 @@ use windows::Win32::Graphics::Dxgi::IDXGISurface;
 use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RGN_OR, SetWindowRgn};
 use windows::core::{Interface, Result};
 
-use crate::content::{Content, Painter, Region};
+use crate::content::{Content, Highlight, Painter, Region};
 use crate::gpu::{Gpu, Layer, Stack, Wallpaper};
-use crate::model::{Metrics, Rect, Roll, layers_below, raise, repaint_order};
-use crate::scene::Group;
+use crate::model::{Metrics, Rect, Roll, Spot, active_after, layers_below, raise, repaint_order, without};
+use crate::scene::{Item, Tab};
 
 pub struct Fence {
-	pub group: Group,
-	/// 是全部分区里的第几个，后台线程用这个编号。
-	pub number: usize,
+	/// 合并在一起的标签，至少一个。只有当前标签的内容画在表面上。
+	pub tabs: Vec<Tab>,
+	pub active: usize,
 	/// 展开时的屏幕范围。
 	pub bounds: Rect,
 	pub collapsed: bool,
 	pub roll: Option<Roll>,
 	/// 当前看得见的高度，卷起动画期间逐帧变化。
 	pub height: i32,
-	/// 内容向下滚了多少。
-	pub scroll: i32,
-	/// 滚动动画，从哪里滚到哪里。
+	/// 当前标签的滚动动画，从哪里滚到哪里。
 	pub scrolling: Option<Roll>,
-	pub hover: Option<usize>,
-	/// 正拖着文件停在上面。
-	pub target: bool,
+	pub hover: Option<Spot>,
+	pub highlight: Option<Highlight>,
 	/// 内容每重画一次加一，叠放画面据此判断要不要重新合成。
 	revision: u64,
 	visual: IDCompositionVisual2,
@@ -49,8 +46,44 @@ impl Fence {
 		(self.bounds.width(), self.bounds.height())
 	}
 
+	/// 当前标签。
+	pub fn tab(&self) -> &Tab {
+		&self.tabs[self.active]
+	}
+
+	pub fn tab_mut(&mut self) -> &mut Tab {
+		&mut self.tabs[self.active]
+	}
+
+	pub fn items(&self) -> &[Item] {
+		&self.tab().group.items
+	}
+
+	/// 当前标签要被换下去了：取消选中，正在滚动的直接到位。
+	fn put_away(&mut self) {
+		let motion = self.scrolling.take();
+		self.hover = None;
+		let tab = self.tab_mut();
+		tab.scroll = motion.map_or(tab.scroll, |m| m.to);
+		tab.group.items.iter_mut().for_each(|i| i.selected = false);
+	}
+
+	/// 换成第 `index` 个标签。内容由调用方重画。
+	pub fn activate(&mut self, index: usize) {
+		self.put_away();
+		self.active = index;
+	}
+
+	/// 把第 `from` 个标签挪到第 `to` 个，当前标签还是原来那个。
+	pub fn move_tab(&mut self, from: usize, to: usize) {
+		let active = self.tab().number;
+		let tab = self.tabs.remove(from);
+		self.tabs.insert(to, tab);
+		self.active = self.tabs.iter().position(|t| t.number == active).expect("只换了顺序");
+	}
+
 	fn content(&self) -> Content<'_> {
-		Content { title: &self.group.title, items: &self.group.items, scroll: self.scroll, hover: self.hover, target: self.target, collapsed: self.collapsed }
+		Content { tabs: &self.tabs, active: self.active, hover: self.hover, highlight: self.highlight, collapsed: self.collapsed }
 	}
 }
 
@@ -96,7 +129,7 @@ pub struct Setup {
 }
 
 impl Screen {
-	pub fn new(gpu: &Gpu, painter: &Painter, setup: Setup, wallpaper: Wallpaper, groups: Vec<(usize, Group, Rect)>) -> Result<Self> {
+	pub fn new(gpu: &Gpu, painter: &Painter, setup: Setup, wallpaper: Wallpaper, tabs: Vec<(Tab, Rect)>) -> Result<Self> {
 		let Setup { canvas, input, area, work, metrics } = setup;
 		let (target, root) = unsafe {
 			let target = gpu.composition.CreateTargetForHwnd(canvas, true)?;
@@ -104,7 +137,7 @@ impl Screen {
 			target.SetRoot(&root)?;
 			(target, root)
 		};
-		let fences = groups.into_iter().map(|(number, group, bounds)| create_fence(gpu, &metrics, number, group, bounds)).collect::<Result<Vec<_>>>()?;
+		let fences = tabs.into_iter().map(|(tab, bounds)| create_fence(gpu, &metrics, tab, bounds)).collect::<Result<Vec<_>>>()?;
 		let mut screen = Self {
 			canvas,
 			input,
@@ -160,12 +193,8 @@ impl Screen {
 	pub fn refresh_content(&mut self, gpu: &Gpu, painter: &Painter, index: usize, dirty: Option<&[Rect]>, dragging: Option<usize>) -> Result<()> {
 		self.paint_content(painter, index, dirty)?;
 		let visible = self.visible();
-		for upper in repaint_order(&self.order, &visible, &visible, &[index]) {
-			if upper != index {
-				self.paint_glass(gpu, painter, &visible, upper, dragging == Some(upper))?;
-			}
-		}
-		Ok(())
+		let uppers: Vec<usize> = repaint_order(&self.order, &visible, &visible, &[index]).into_iter().filter(|&i| i != index).collect();
+		self.paint_glasses(gpu, painter, &visible, &uppers, dragging)
 	}
 
 	/// 重画变化了的分区的玻璃，以及能透出它们的上层玻璃，并更新位置。提交由调用方统一做一次。
@@ -174,9 +203,7 @@ impl Screen {
 	pub fn repaint(&mut self, gpu: &Gpu, painter: &Painter, changed: &[usize], dragging: Option<usize>) -> Result<usize> {
 		let after = self.visible();
 		let list = repaint_order(&self.order, &self.shown, &after, changed);
-		for &index in &list {
-			self.paint_glass(gpu, painter, &after, index, dragging == Some(index))?;
-		}
+		self.paint_glasses(gpu, painter, &after, &list, dragging)?;
 		for &index in changed {
 			let f = &self.fences[index];
 			let height = f.height as f32;
@@ -190,14 +217,23 @@ impl Screen {
 		Ok(list.len())
 	}
 
-	fn paint_glass(&mut self, gpu: &Gpu, painter: &Painter, visible: &[Rect], index: usize, dragging: bool) -> Result<()> {
-		let margin = self.metrics.margin;
-		let lowers = layers_below(&self.order, visible, index);
-		if !lowers.is_empty() {
-			self.prepare_below(gpu, painter, visible, &lowers)?;
+	/// 重画几块玻璃，`list` 从下到上排列。
+	fn paint_glasses(&mut self, gpu: &Gpu, painter: &Painter, visible: &[Rect], list: &[usize], dragging: Option<usize>) -> Result<()> {
+		let lowers: Vec<Vec<usize>> = list.iter().map(|&i| layers_below(&self.order, visible, i)).collect();
+		// 叠放画面一次留够位置，往上的玻璃就能接着叠，不用每块都从头来。
+		let room = lowers.iter().flatten().map(|&i| visible[i].inflate(self.metrics.margin)).reduce(Rect::union).unwrap_or_default();
+		for (&index, lowers) in list.iter().zip(&lowers) {
+			if !lowers.is_empty() {
+				self.prepare_below(gpu, painter, visible, lowers, room)?;
+			}
+			self.paint_glass(gpu, visible[index], index, !lowers.is_empty(), dragging == Some(index))?;
 		}
-		let below = self.below.as_ref().filter(|_| !lowers.is_empty()).map(|b| Stack { view: &b.layer.view, area: b.area });
-		let bounds = visible[index];
+		Ok(())
+	}
+
+	fn paint_glass(&mut self, gpu: &Gpu, bounds: Rect, index: usize, overlapping: bool, dragging: bool) -> Result<()> {
+		let margin = self.metrics.margin;
+		let below = self.below.as_ref().filter(|_| overlapping).map(|b| Stack { view: &b.layer.view, area: b.area });
 		gpu.draw_glass(&self.scratch, bounds, &self.metrics, &self.wallpaper, below.as_ref(), dragging);
 		let fence = &mut self.fences[index];
 		let height = bounds.height() + 2 * margin;
@@ -206,24 +242,28 @@ impl Screen {
 		Ok(())
 	}
 
-	/// 备好 `lowers` 叠在一起的画面，没有变化就沿用上次的。
-	fn prepare_below(&mut self, gpu: &Gpu, painter: &Painter, visible: &[Rect], lowers: &[usize]) -> Result<()> {
+	/// 备好 `lowers` 叠在一起的画面，没有变化就沿用上次的，只是上面多了几层就接着叠。纹理至少覆盖 `room`。
+	fn prepare_below(&mut self, gpu: &Gpu, painter: &Painter, visible: &[Rect], lowers: &[usize], room: Rect) -> Result<()> {
 		let parts: Vec<_> = lowers.iter().map(|&i| (i, visible[i], self.fences[i].revision)).collect();
 		if self.below.as_ref().is_some_and(|b| b.parts == parts) {
 			return Ok(());
 		}
-		let region = lowers.iter().map(|&i| visible[i].inflate(self.metrics.margin)).reduce(Rect::union).unwrap_or_default();
-		let old = self.below.take().map(|b| b.layer);
-		let layer = reserve(gpu, old, region.width(), region.height())?;
-		let area = Rect::new(region.left, region.top, layer.width, layer.height);
+		let old = self.below.take();
+		if let Some(b) = old.as_ref().filter(|b| !b.parts.is_empty() && parts.starts_with(&b.parts) && b.area.encloses(room)) {
+			self.stack(gpu, painter, visible, &lowers[b.parts.len()..], &b.layer, b.area)?;
+			self.below = old.map(|b| Below { parts, ..b });
+			return Ok(());
+		}
+		let layer = reserve(gpu, old.map(|b| b.layer), room.width(), room.height())?;
+		let area = Rect::new(room.left, room.top, layer.width, layer.height);
+		gpu.clear(&layer);
 		self.stack(gpu, painter, visible, lowers, &layer, area)?;
 		self.below = Some(Below { layer, area, parts });
 		Ok(())
 	}
 
-	/// 把几个分区从下到上叠进一张透明底的纹理，每层玻璃都能透出它下面的。
+	/// 把几个分区从下到上叠到纹理已有的画面上，每层玻璃都能透出它下面的。
 	fn stack(&self, gpu: &Gpu, painter: &Painter, visible: &[Rect], order: &[usize], layer: &Layer, area: Rect) -> Result<()> {
-		gpu.clear(layer);
 		let surface: IDXGISurface = layer.texture.cast()?;
 		for &i in order {
 			let inner = visible[i].offset(-area.left, -area.top);
@@ -262,6 +302,59 @@ impl Screen {
 		Ok(affected)
 	}
 
+	/// 把分区 `from` 的标签全部接到 `to` 后面，当前标签是 `from` 原来的那个。返回 `to` 的新编号。
+	///
+	/// `from` 必须在最上层，这样没有别的分区透出它，不用另外重画。
+	pub fn merge(&mut self, gpu: &Gpu, painter: &Painter, from: usize, to: usize) -> Result<usize> {
+		debug_assert_eq!(self.order.last(), Some(&from), "拖着的分区总在最上层");
+		let dragged = self.fences.remove(from);
+		self.shown.remove(from);
+		self.order = without(&self.order, from);
+		if let Some(below) = &mut self.below {
+			// 编号变了，叠好的画面不能再按编号对。
+			below.parts.clear();
+		}
+		unsafe { self.root.RemoveVisual(&dragged.visual)? };
+		let to = if to > from { to - 1 } else { to };
+		let mut changed = self.bring_to_front(to)?;
+		if !changed.contains(&to) {
+			changed.push(to);
+		}
+		let f = &mut self.fences[to];
+		f.put_away();
+		f.active = f.tabs.len() + dragged.active;
+		f.tabs.extend(dragged.tabs);
+		let size = f.size();
+		for tab in &mut f.tabs {
+			tab.scroll = tab.scroll.min(self.metrics.max_scroll(size, tab.group.items.len()));
+		}
+		self.paint_content(painter, to, None)?;
+		self.repaint(gpu, painter, &changed, None)?;
+		Ok(to)
+	}
+
+	/// 把第 `tab` 个标签拆成独立的分区，放在最上层的 `bounds` 处。返回它的编号。
+	pub fn detach(&mut self, gpu: &Gpu, painter: &Painter, index: usize, tab: usize, bounds: Rect) -> Result<usize> {
+		let f = &mut self.fences[index];
+		f.put_away();
+		let taken = f.tabs.remove(tab);
+		f.active = active_after(f.active, tab, f.tabs.len());
+		let collapsed = f.collapsed;
+		let mut fence = create_fence(gpu, &self.metrics, taken, bounds)?;
+		if collapsed {
+			(fence.collapsed, fence.height) = (true, self.metrics.title);
+		}
+		let new = self.fences.len();
+		self.shown.push(fence.visible());
+		self.fences.push(fence);
+		self.put_on_top(new, self.order.last().copied())?;
+		self.order.push(new);
+		self.paint_content(painter, index, None)?;
+		self.paint_content(painter, new, None)?;
+		self.repaint(gpu, painter, &[index, new], Some(new))?;
+		Ok(new)
+	}
+
 	/// 把视觉对象加在 `below` 的正上方。总是给出参照，不依赖参照为空时的先后约定。
 	fn put_on_top(&self, index: usize, below: Option<usize>) -> Result<()> {
 		let visual = &self.fences[index].visual;
@@ -295,6 +388,7 @@ impl Screen {
 		let size = (self.area.width(), self.area.height());
 		let whole = Rect::new(0, 0, size.0, size.1);
 		let fences = gpu.create_layer(size.0, size.1)?;
+		gpu.clear(&fences);
 		self.stack(gpu, painter, &self.visible(), &self.order, &fences, self.area)?;
 		let picture = gpu.create_layer(size.0, size.1)?;
 		for part in &self.wallpaper.parts {
@@ -314,7 +408,7 @@ fn reserve(gpu: &Gpu, old: Option<Layer>, width: i32, height: i32) -> Result<Lay
 	}
 }
 
-fn create_fence(gpu: &Gpu, metrics: &Metrics, number: usize, group: Group, bounds: Rect) -> Result<Fence> {
+fn create_fence(gpu: &Gpu, metrics: &Metrics, tab: Tab, bounds: Rect) -> Result<Fence> {
 	let outer = bounds.inflate(metrics.margin);
 	let glass_surface = gpu.create_surface(outer.width(), outer.height())?;
 	let content_surface = gpu.create_surface(bounds.width(), bounds.height())?;
@@ -331,21 +425,21 @@ fn create_fence(gpu: &Gpu, metrics: &Metrics, number: usize, group: Group, bound
 		(visual, content_visual)
 	};
 	Ok(Fence {
-		number,
-		group,
+		tabs: vec![tab],
+		active: 0,
 		bounds,
 		collapsed: false,
 		roll: None,
 		height: bounds.height(),
-		scroll: 0,
 		scrolling: None,
 		hover: None,
-		target: false,
+		highlight: None,
 		revision: 0,
 		visual,
 		content_visual,
 		glass_surface,
 		content_surface,
-		uploaded: 0,
+		// 系统要求第一次把表面画满，卷起的分区也一样。
+		uploaded: outer.height(),
 	})
 }

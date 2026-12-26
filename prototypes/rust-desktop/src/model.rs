@@ -56,6 +56,10 @@ impl Rect {
 		}
 	}
 
+	pub const fn encloses(self, other: Self) -> bool {
+		self.left <= other.left && self.top <= other.top && self.right >= other.right && self.bottom >= other.bottom
+	}
+
 	pub const fn inflate(self, by: i32) -> Self {
 		Self { left: self.left - by, top: self.top - by, right: self.right + by, bottom: self.bottom + by }
 	}
@@ -81,6 +85,8 @@ pub struct Metrics {
 	pub gap: i32,
 	pub snap: i32,
 	pub radius: f32,
+	/// 标签之间、标签和标题栏边缘之间的空隙。
+	pub tab_gap: i32,
 	/// 玻璃画面比分区多出的一圈，留给外投影。算法同 `FenceWindow.PaddingForGlass`。
 	pub margin: i32,
 }
@@ -98,6 +104,7 @@ impl Metrics {
 			gap: px(12.0),
 			snap: px(10.0),
 			radius: 8.0 * scale,
+			tab_gap: px(4.0),
 			margin: (34.0 * scale).ceil() as i32,
 		}
 	}
@@ -150,6 +157,24 @@ impl Metrics {
 		let top = self.title + (track - height) * scroll.clamp(0, most) / most;
 		let width = (self.padding / 3).max(2);
 		Some(Rect::new(size.0 - 2 * width, top, width, height))
+	}
+
+	/// 第 `index` 个标签接收鼠标的范围，坐标相对分区左上角。`count` 个标签平分标题栏，高度是整个标题栏。
+	pub fn tab(&self, fence_width: i32, count: usize, index: usize) -> Rect {
+		// 每个标签的右边自带一份空隙，加上这里留的一份，最后一个和卷起按钮隔开两份。
+		let (start, end) = (self.tab_gap, fence_width - self.title - self.tab_gap);
+		let edge = |i: usize| start + (end - start).max(0) * i as i32 / count as i32;
+		Rect { left: edge(index), top: 0, right: edge(index + 1), bottom: self.title }
+	}
+
+	/// 标签看得见的部分。
+	pub const fn tab_face(&self, tab: Rect) -> Rect {
+		Rect { left: tab.left, top: tab.top + self.tab_gap, right: tab.right - self.tab_gap, bottom: tab.bottom - self.tab_gap }
+	}
+
+	/// 标题栏上横坐标为 `x` 的地方是第几个标签。两头的空隙算旁边的标签。
+	pub fn tab_at(&self, fence_width: i32, count: usize, x: i32) -> usize {
+		(0..count).find(|&i| x < self.tab(fence_width, count, i).right).unwrap_or(count - 1)
 	}
 
 	/// 标题栏右端的卷起按钮，坐标相对分区左上角。
@@ -243,6 +268,37 @@ pub fn hit_test(order: &[usize], bounds: &[Rect], metrics: &Metrics, point: Poin
 		};
 	}
 	Hit::Desktop
+}
+
+/// 鼠标停在哪里，标签或者图标。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spot {
+	Tab(usize),
+	Item(usize),
+}
+
+/// 拖着分区 `dragged` 时松手会合并到哪个分区：除它以外最上面的那个，并且鼠标在标题栏上。
+pub fn merge_target(order: &[usize], bounds: &[Rect], metrics: &Metrics, point: Point, dragged: usize) -> Option<usize> {
+	let under = order.iter().rev().copied().find(|&i| i != dragged && bounds[i].contains(point))?;
+	(point.y < bounds[under].top + metrics.title).then_some(under)
+}
+
+/// 从标签组里拆出来的分区放在哪里：标题栏中间对着鼠标，不超出工作区。
+pub fn detached(work: Rect, size: (i32, i32), title: i32, cursor: Point) -> Rect {
+	let x = (cursor.x - size.0 / 2).min(work.right - size.0).max(work.left);
+	let y = (cursor.y - title / 2).min(work.bottom - size.1).max(work.top);
+	Rect::new(x, y, size.0, size.1)
+}
+
+/// 去掉第 `removed` 个标签以后，剩下 `left` 个里哪个是当前的。去掉的正是当前的，就换成它后面那个。
+pub fn active_after(active: usize, removed: usize, left: usize) -> usize {
+	let next = if removed < active { active - 1 } else { active };
+	next.min(left - 1)
+}
+
+/// 分区 `index` 没有了以后的叠放顺序，后面的编号都往前挪一个。
+pub fn without(order: &[usize], index: usize) -> Vec<usize> {
+	order.iter().copied().filter(|&i| i != index).map(|i| if i > index { i - 1 } else { i }).collect()
 }
 
 /// 把分区提到最上层，返回新的顺序。
@@ -367,6 +423,7 @@ mod tests {
 		assert_eq!(a.union(b), Rect::new(0, 0, 150, 160));
 		// 只是贴着，不算相交。
 		assert_eq!(a.intersect(Rect::new(100, 0, 10, 10)), None);
+		assert!(a.encloses(a) && a.encloses(Rect::new(10, 10, 90, 90)) && !a.encloses(b));
 	}
 
 	#[test]
@@ -539,6 +596,57 @@ mod tests {
 		// 比屏幕宽的图片左右居中。
 		let wide = place_wallpaper((2000, 500), (1000, 500), Fit::Fill);
 		assert_eq!((wide.left, wide.top), (-500, 0));
+	}
+
+	#[test]
+	fn tabs_share_the_title_bar() {
+		let m = Metrics::new(1.5);
+		let width = m.fence_size(4, 3).0;
+		let tabs: Vec<Rect> = (0..3).map(|i| m.tab(width, 3, i)).collect();
+		assert_eq!((tabs[0].left, tabs[2].right), (m.tab_gap, m.chevron(width).left - m.tab_gap));
+		assert!(tabs.windows(2).all(|t| t[0].right == t[1].left && (t[0].width() - t[1].width()).abs() <= 1));
+		for (i, tab) in tabs.iter().enumerate() {
+			assert_eq!(m.tab_at(width, 3, tab.left), i);
+			assert_eq!(m.tab_at(width, 3, tab.right - 1), i);
+			assert!(m.tab_face(*tab).height() < tab.height());
+		}
+		// 两头的空隙算旁边的标签。
+		assert_eq!((m.tab_at(width, 3, 0), m.tab_at(width, 3, width)), (0, 2));
+	}
+
+	#[test]
+	fn merge_needs_the_topmost_title_bar() {
+		let m = Metrics::new(1.0);
+		// 1 压在 0 上面，2 正被拖着。
+		let bounds = [Rect::new(0, 0, 200, 200), Rect::new(100, 10, 200, 200), Rect::new(0, 0, 200, 200)];
+		let order = [0, 1, 2];
+		assert_eq!(merge_target(&order, &bounds, &m, at(50, 5), 2), Some(0));
+		assert_eq!(merge_target(&order, &bounds, &m, at(150, 15), 2), Some(1));
+		// 0 的标题栏在这里被 1 的内容区压住。
+		assert_eq!(merge_target(&order, &[bounds[0], Rect::new(100, -50, 200, 200), bounds[2]], &m, at(150, 5), 2), None);
+		assert_eq!(merge_target(&order, &bounds, &m, at(50, 100), 2), None);
+		assert_eq!(merge_target(&order, &bounds, &m, at(500, 5), 2), None);
+	}
+
+	#[test]
+	fn detached_tab_is_centered_and_stays_inside() {
+		assert_eq!(detached(WORK, (400, 300), 30, at(1000, 500)), Rect::new(800, 485, 400, 300));
+		assert_eq!(detached(WORK, (400, 300), 30, at(10, 5)), Rect::new(0, 0, 400, 300));
+		assert_eq!(detached(WORK, (400, 300), 30, at(3839, 2087)), Rect::new(3440, 1788, 400, 300));
+	}
+
+	#[test]
+	fn removing_a_tab_keeps_the_active_one() {
+		assert_eq!(active_after(2, 0, 3), 1);
+		assert_eq!(active_after(0, 2, 3), 0);
+		// 去掉的是当前的：换成后面那个，没有就换成最后一个。
+		assert_eq!(active_after(1, 1, 3), 1);
+		assert_eq!(active_after(3, 3, 3), 2);
+	}
+
+	#[test]
+	fn removing_a_fence_renumbers_the_rest() {
+		assert_eq!(without(&[3, 0, 2, 1], 1), vec![2, 0, 1]);
 	}
 
 	#[test]

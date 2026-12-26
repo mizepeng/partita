@@ -22,8 +22,8 @@ use windows::core::{Interface, PCWSTR, Result, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::gpu::Gpu;
-use crate::model::{Metrics, Rect, tile};
-use crate::scene::Item;
+use crate::model::{Metrics, Rect, Spot, tile};
+use crate::scene::{Item, Tab};
 
 /// 图标大图每行放几个。
 const ICON_COLUMNS: usize = 8;
@@ -49,16 +49,25 @@ const STOCK: [SHSTOCKICONID; 12] = [
 
 /// 一个分区要画的内容。
 pub struct Content<'a> {
-	pub title: &'a str,
-	pub items: &'a [Item],
-	/// 向下滚了多少。
-	pub scroll: i32,
-	/// 鼠标停在第几个图标上。
-	pub hover: Option<usize>,
-	/// 正拖着文件停在上面，松手就放进来。
-	pub target: bool,
+	/// 只有一个时标题栏上是标题，多个时是标签。
+	pub tabs: &'a [Tab],
+	/// 正显示第几个标签。
+	pub active: usize,
+	pub hover: Option<Spot>,
+	pub highlight: Option<Highlight>,
 	/// 只影响标题栏右端箭头的方向。
 	pub collapsed: bool,
+}
+
+/// 正拖着东西停在上面，松手会怎样。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Highlight {
+	/// 文件放进当前标签的文件夹。
+	Fence,
+	/// 文件放进这个标签的文件夹。
+	Tab(usize),
+	/// 拖着的分区合并进来。
+	Merge,
 }
 
 /// 画到表面的哪里、画分区的哪一块。
@@ -76,6 +85,7 @@ pub struct Painter {
 	write: IDWriteFactory,
 	name_format: IDWriteTextFormat,
 	title_format: IDWriteTextFormat,
+	tab_format: IDWriteTextFormat,
 	white: ID2D1SolidColorBrush,
 	black: ID2D1SolidColorBrush,
 	/// 悬停和选中的底色，用之前再设透明度。
@@ -145,9 +155,14 @@ impl Painter {
 			let title_format = format(13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
 			title_format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
 			title_format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+			let tab_format = format(13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
+			tab_format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+			tab_format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+			tab_format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+			tab_format.SetTrimming(&trimming, &ellipsis)?;
 			let brush = |r, a| context.CreateSolidColorBrush(&D2D1_COLOR_F { r, g: r, b: r, a }, None);
 			let icons = Icons::new(&context, Metrics::new(scale).icon, ICON_CAPACITY)?;
-			Ok(Self { white: brush(1.0, 1.0)?, black: brush(0.0, 0.55)?, tint: brush(1.0, 1.0)?, icons, context, write, name_format, title_format, scale })
+			Ok(Self { white: brush(1.0, 1.0)?, black: brush(0.0, 0.55)?, tint: brush(1.0, 1.0)?, icons, context, write, name_format, title_format, tab_format, scale })
 		}
 	}
 
@@ -197,28 +212,39 @@ impl Painter {
 			}
 			// 卷起时只剩标题栏，高亮就画在标题栏上。
 			let title = Rect { left: 0, top: 0, right: size.0, bottom: metrics.title };
-			let highlight = content.target.then_some(if content.collapsed { title } else { metrics.body(size) });
+			let highlight = match content.highlight {
+				Some(Highlight::Fence) if !content.collapsed => Some(metrics.body(size)),
+				Some(Highlight::Fence | Highlight::Merge) => Some(title),
+				Some(Highlight::Tab(_)) | None => None,
+			};
 			if let Some(area) = highlight {
 				let (area, radius) = (area.inflate(-(3.0 * self.scale) as i32), 6.0 * self.scale);
 				self.block(area, radius, 0.08);
 				self.outline(area, radius, 0.46);
 			}
+			let tab = &content.tabs[content.active];
 			if clip.top < metrics.title {
-				let title_width = (size.0 - metrics.title - 2 * metrics.padding) as f32;
-				self.text(content.title, &self.title_format, ((metrics.padding + metrics.padding / 2) as f32, 0.0), (title_width, metrics.title as f32))?;
+				let room = Rect { left: metrics.padding + metrics.padding / 2, right: size.0 - metrics.title, ..title };
+				if content.highlight == Some(Highlight::Merge) {
+					self.text("松手合并为标签页", &self.tab_format, room, 1.0)?;
+				} else if content.tabs.len() == 1 {
+					self.text(&tab.group.title, &self.title_format, room, 1.0)?;
+				} else {
+					self.tabs(metrics, size.0, content)?;
+				}
 				self.chevron(metrics, size.0, content.collapsed);
 			}
 			// 滚上去的图标不能盖住标题栏。
 			let body = metrics.body(size);
 			c.PushAxisAlignedClip(&float(body), D2D1_ANTIALIAS_MODE_ALIASED);
 			if let Some(shown) = body.intersect(clip) {
-				for (i, item) in content.items.iter().enumerate() {
-					let cell = metrics.cell(size.0, i).offset(0, -content.scroll);
+				for (i, item) in tab.group.items.iter().enumerate() {
+					let cell = metrics.cell(size.0, i).offset(0, -tab.scroll);
 					if cell.intersect(shown).is_some() {
-						self.item(metrics, cell, item, content.hover == Some(i))?;
+						self.item(metrics, cell, item, content.hover == Some(Spot::Item(i)))?;
 					}
 				}
-				if let Some(thumb) = metrics.thumb(size, content.items.len(), content.scroll) {
+				if let Some(thumb) = metrics.thumb(size, tab.group.items.len(), tab.scroll) {
 					self.block(thumb, thumb.width() as f32 / 2.0, 0.46);
 				}
 			}
@@ -228,6 +254,29 @@ impl Painter {
 			c.SetTarget(None);
 			result
 		}
+	}
+
+	/// 标签条。当前标签有底色，鼠标停着的标签有浅一些的底色和边。
+	unsafe fn tabs(&self, metrics: &Metrics, width: i32, content: &Content) -> Result<()> {
+		for (i, tab) in content.tabs.iter().enumerate() {
+			let face = metrics.tab_face(metrics.tab(width, content.tabs.len(), i));
+			// 圆角、不透明度和文字的深浅取自 WPF 版标签模板的玻璃样式。
+			let radius = face.height() as f32 / 2.0;
+			let (active, hover, target) = (i == content.active, content.hover == Some(Spot::Tab(i)), content.highlight == Some(Highlight::Tab(i)));
+			if active {
+				self.block(face, radius, 0.235);
+			} else if hover {
+				self.block(face, radius, 0.145);
+				self.outline(face, radius, 0.148);
+			}
+			if target {
+				self.outline(face, radius, 0.46);
+			}
+			let inset = metrics.padding.min(face.width() / 4);
+			let room = Rect { left: face.left + inset, right: face.right - inset, ..face };
+			unsafe { self.text(&tab.group.title, &self.tab_format, room, if active { 1.0 } else { 0.6 })? };
+		}
+		Ok(())
 	}
 
 	/// 一个图标：底色、图、名称。
@@ -255,10 +304,9 @@ impl Painter {
 			let from = float(tile(icon, ICON_COLUMNS, metrics.icon));
 			unsafe { self.context.DrawBitmap(&self.icons.bitmap, Some(&area), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, Some(&from), None) };
 		}
-		let name_top = metrics.icon as f32 + 6.0 * self.scale;
-		let inset = 2.0 * self.scale;
-		let room = (cell.width() as f32 - 2.0 * inset, cell.height() as f32 - name_top);
-		unsafe { self.text(&item.name, &self.name_format, (cell.left as f32 + inset, cell.top as f32 + name_top), room) }
+		let inset = (2.0 * self.scale) as i32;
+		let room = Rect { left: cell.left + inset, top: cell.top + metrics.icon + (6.0 * self.scale) as i32, right: cell.right - inset, ..cell };
+		unsafe { self.text(&item.name, &self.name_format, room, 1.0) }
 	}
 
 	fn outline(&self, area: Rect, radius: f32, opacity: f32) {
@@ -280,13 +328,15 @@ impl Painter {
 	}
 
 	/// 白字加一层向下偏一像素的黑影，浅色壁纸上也看得清。
-	unsafe fn text(&self, text: &str, format: &IDWriteTextFormat, at: (f32, f32), room: (f32, f32)) -> Result<()> {
+	unsafe fn text(&self, text: &str, format: &IDWriteTextFormat, room: Rect, opacity: f32) -> Result<()> {
 		let text: Vec<u16> = text.encode_utf16().collect();
 		unsafe {
-			let layout = self.write.CreateTextLayout(&text, format, room.0, room.1)?;
-			let shadow = Vector2 { x: at.0 + 1.0, y: at.1 + 1.0 };
-			self.context.DrawTextLayout(shadow, &layout, &self.black, D2D1_DRAW_TEXT_OPTIONS_NONE);
-			self.context.DrawTextLayout(Vector2 { x: at.0, y: at.1 }, &layout, &self.white, D2D1_DRAW_TEXT_OPTIONS_NONE);
+			let layout = self.write.CreateTextLayout(&text, format, room.width() as f32, room.height() as f32)?;
+			let at = Vector2 { x: room.left as f32, y: room.top as f32 };
+			self.white.SetOpacity(opacity);
+			self.black.SetOpacity(opacity);
+			self.context.DrawTextLayout(Vector2 { x: at.x + 1.0, y: at.y + 1.0 }, &layout, &self.black, D2D1_DRAW_TEXT_OPTIONS_NONE);
+			self.context.DrawTextLayout(at, &layout, &self.white, D2D1_DRAW_TEXT_OPTIONS_NONE);
 		}
 		Ok(())
 	}
@@ -297,6 +347,7 @@ impl Painter {
 		let (wing, rise) = (4.5 * self.scale, if collapsed { 2.0 } else { -2.0 } * self.scale);
 		let tip = Vector2 { x, y: y + rise };
 		unsafe {
+			self.white.SetOpacity(1.0);
 			for side in [-wing, wing] {
 				self.context.DrawLine(Vector2 { x: x + side, y: y - rise }, tip, &self.white, 1.4 * self.scale, None);
 			}
