@@ -207,6 +207,7 @@ internal partial class SettingsWindow : Window
 		FenceSingleClickOpenBox.IsChecked = Settings.FenceSingleClickOpen;
 		DesktopSingleClickOpenBox.IsChecked = Settings.DesktopSingleClickOpen;
 		SnapBox.IsChecked = Settings.SnapToEdges;
+		SnapGuidesBox.IsChecked = Settings.ShowSnapGuides;
 		SnapGridBox.IsChecked = Settings.SnapToGrid;
 		ShowHiddenBox.IsChecked = Settings.ShowHiddenFiles;
 		PortalExplorerBox.IsChecked = Settings.OpenPortalFoldersInExplorer;
@@ -236,6 +237,7 @@ internal partial class SettingsWindow : Window
 		BlurRadiusSlider.Value = Settings.BlurRadius;
 		UpdateBlurControls();
 		SnapGapSlider.Value = Settings.SnapGap;
+		ScreenMarginSlider.Value = Settings.SnapScreenMargin;
 		IconSizeBox.ItemsSource = Enum.GetValues<IconSizeMode>().Select(s => s.DisplayName()).ToList();
 		IconSizeBox.SelectedIndex = (int)Settings.DefaultIconSize;
 		BuildColorSwatches();
@@ -987,6 +989,7 @@ internal partial class SettingsWindow : Window
 		Settings.FenceSingleClickOpen = FenceSingleClickOpenBox.IsChecked == true;
 		Settings.DesktopSingleClickOpen = DesktopSingleClickOpenBox.IsChecked == true;
 		Settings.SnapToEdges = SnapBox.IsChecked == true;
+		Settings.ShowSnapGuides = SnapGuidesBox.IsChecked == true;
 		Settings.SnapToGrid = SnapGridBox.IsChecked == true;
 		Settings.AutoOrganize = AutoOrganizeBox.IsChecked == true;
 		Settings.ShowHiddenFiles = showHidden;
@@ -1553,6 +1556,17 @@ internal partial class SettingsWindow : Window
 		}
 	}
 
+	void ScreenMarginSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+	{
+		if (_loading || ScreenMarginText == null)
+		{
+			return;
+		}
+		UpdateSliderTexts();
+		Settings.SnapScreenMargin = ScreenMarginSlider.Value;
+		_manager.SaveSoon();
+	}
+
 	void SnapGapSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
 	{
 		if (_loading || SnapGapText == null)
@@ -1622,6 +1636,7 @@ internal partial class SettingsWindow : Window
 		OpacityText.Text = $"{OpacitySlider.Value:0}%";
 		RadiusText.Text = $"{RadiusSlider.Value:0}";
 		BlurRadiusText.Text = $"{BlurRadiusSlider.Value:0}";
+		ScreenMarginText.Text = ScreenMarginSlider.Value == 0 ? L.SnapGapTouching : $"{ScreenMarginSlider.Value:0}";
 		SnapGapText.Text = SnapGapSlider.Value == 0 ? L.SnapGapTouching : $"{SnapGapSlider.Value:0}";
 		TabHoverDelayText.Text = TabHoverDelaySlider.Value == 0 ? L.Immediately : L.Milliseconds(TabHoverDelaySlider.Value);
 		CollapseDelayText.Text = L.Milliseconds(CollapseDelaySlider.Value);
@@ -1767,6 +1782,8 @@ internal partial class SettingsWindow : Window
 				Settings.SnapToEdges = defaults.SnapToEdges;
 				Settings.SnapToGrid = defaults.SnapToGrid;
 				Settings.SnapGap = defaults.SnapGap;
+				Settings.SnapScreenMargin = defaults.SnapScreenMargin;
+				Settings.ShowSnapGuides = defaults.ShowSnapGuides;
 				Settings.ShowHiddenFiles = defaults.ShowHiddenFiles;
 				Settings.OpenPortalFoldersInExplorer = defaults.OpenPortalFoldersInExplorer;
 				_manager.ApplyMouseHookSettings();

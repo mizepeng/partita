@@ -32,7 +32,6 @@ internal partial class FenceWindow : Window
 	// 分区的边框粗细（Frame 的 BorderThickness）
 	const double FrameBorderDip = 1;
 	const double ResizeBorderDip = 5;
-	const double SnapDistanceDip = 12;
 	const double FadeMilliseconds = 180;
 	// 毛玻璃在拖动开始时淡出、松手或换壁纸后淡入的时长
 	const double BlurFadeOutMilliseconds = 100;
@@ -489,6 +488,7 @@ internal partial class FenceWindow : Window
 		{
 			if (!IsVisible)
 			{
+				EndAlignment();
 				_manager.ReleaseClickRaise(this);
 			}
 			// 先记下展开置顶再摆亚克力，免得亚克力按平时的规则落到桌面层、再被提上来闪一下
@@ -543,6 +543,7 @@ internal partial class FenceWindow : Window
 
 	protected override void OnClosed(EventArgs e)
 	{
+		EndAlignment();
 		base.OnClosed(e);
 		_manager.ReleaseClickRaise(this);
 		_manager.Glass.SetContentWindow(_hwnd, false);
@@ -618,6 +619,7 @@ internal partial class FenceWindow : Window
 				_slideVersion++;
 				// 拖动、调整大小时盖住旁边的分区
 				_manager.BringToFront(this);
+				EndAlignment();
 				_dragCursorStart = NativeMethods.GetCursorPos();
 				_dragRectStart = GetBounds();
 				_dragLastRect = null;
@@ -654,7 +656,7 @@ internal partial class FenceWindow : Window
 				SetMergeTarget(_companions.Count == 0 ? _manager.MergeTargetAt(this, NativeMethods.GetCursorPos()) : null);
 				if (Settings.SnapToEdges)
 				{
-					SnapMoving(lParam);
+					AlignDrag(lParam, 0, ([], []));
 					MoveCompanionsWith(lParam);
 					handled = true;
 					return new IntPtr(1);
@@ -665,11 +667,13 @@ internal partial class FenceWindow : Window
 			case WM_SIZING:
 			{
 				HideBlurWhileMoving();
+				// 缩放只改当前分区，其他选中分区也参与避让。
+				_companions.Clear();
 				_heightResized |= (int)wParam is not (WMSZ_LEFT or WMSZ_RIGHT);
 				_widthResized |= (int)wParam is not (WMSZ_TOP or WMSZ_BOTTOM);
 				var grid = GridSizes();
 				// 不吸附时也要接管：被拖动的边要止于相邻分区
-				SnapSizing((int)wParam, lParam, grid);
+				AlignDrag(lParam, (int)wParam, grid);
 				ShowGridHint(Marshal.PtrToStructure<RECT>(lParam), grid);
 				handled = true;
 				return new IntPtr(1);
@@ -677,6 +681,7 @@ internal partial class FenceWindow : Window
 			case WM_EXITSIZEMOVE:
 			{
 				GridHint.Visibility = Visibility.Collapsed;
+				EndAlignment();
 				_dragFinished = true;
 				// 等系统的拖动循环完全结束后再收尾
 				Dispatcher.InvokeAsync(FinishMoveSize, DispatcherPriority.Input);
@@ -768,206 +773,6 @@ internal partial class FenceWindow : Window
 		double a = Math.Max(0, r - dx), b = Math.Max(0, r - dy);
 		double inner = Math.Max(0, r - border - 2 * scale);
 		return dx + dy <= 17 * scale || a * a + b * b > inner * inner;
-	}
-
-	sealed class SnapLines
-	{
-		public readonly List<int> Left = [];
-		public readonly List<int> Right = [];
-		public readonly List<int> Top = [];
-		public readonly List<int> Bottom = [];
-	}
-
-	/// <summary>
-	/// 收集吸附线：所在显示器工作区边缘，以及相邻分区的对齐线与留缝邻接线。
-	/// </summary>
-	SnapLines CollectSnapLines(RECT rect)
-	{
-		var lines = new SnapLines();
-		var (work, _) = GetMonitorWorkArea(MonitorFromRect(ref rect, MONITOR_DEFAULTTONEAREST));
-		lines.Left.Add(work.Left);
-		lines.Right.Add(work.Right);
-		lines.Top.Add(work.Top);
-		lines.Bottom.Add(work.Bottom);
-		int gap = (int)Math.Round(Settings.SnapGap * ScaleFactor);
-		int near = (int)(SnapDistanceDip * ScaleFactor);
-		foreach (var other in _manager.Windows)
-		{
-			// 一起移动的分区不当作吸附对象，免得跟着自己的同伴抖动
-			if (other == this || !other.IsVisible || _companions.Any(c => c.Window == other))
-			{
-				continue;
-			}
-			var o = other.GetBounds();
-			// 只与另一方向上重叠或挨得很近的分区对齐，避免被远处分区的延长线"吸住"
-			if (rect.Top < o.Bottom + near && o.Top < rect.Bottom + near)
-			{
-				lines.Left.Add(o.Left);
-				lines.Left.Add(o.Right + gap);
-				lines.Right.Add(o.Right);
-				lines.Right.Add(o.Left - gap);
-			}
-			if (rect.Left < o.Right + near && o.Left < rect.Right + near)
-			{
-				lines.Top.Add(o.Top);
-				lines.Top.Add(o.Bottom + gap);
-				lines.Bottom.Add(o.Bottom);
-				lines.Bottom.Add(o.Top - gap);
-			}
-		}
-		return lines;
-	}
-
-	/// <summary>
-	/// 系统按「上一次结果 + 鼠标增量」推算新位置，被吸附改写掉的位移会丢失，窗口因此被粘住拖不走；
-	/// 这里改按鼠标相对拖动起点的绝对位移计算，越过吸附距离后自然脱离。
-	/// </summary>
-	void SnapMoving(IntPtr lParam)
-	{
-		var proposed = Marshal.PtrToStructure<RECT>(lParam);
-		var cursor = NativeMethods.GetCursorPos();
-		int left = _dragRectStart.Left + cursor.X - _dragCursorStart.X;
-		int top = _dragRectStart.Top + cursor.Y - _dragCursorStart.Y;
-		var rect = new RECT(left, top, left + proposed.Width, top + proposed.Height);
-		var lines = CollectSnapLines(rect);
-		int threshold = (int)(SnapDistanceDip * ScaleFactor);
-		int dx = Closer(Snap(rect.Left, lines.Left, threshold), Snap(rect.Right, lines.Right, threshold));
-		int dy = Closer(Snap(rect.Top, lines.Top, threshold), Snap(rect.Bottom, lines.Bottom, threshold));
-		rect = new RECT(rect.Left + dx, rect.Top + dy, rect.Right + dx, rect.Bottom + dy);
-		Marshal.StructureToPtr(rect, lParam, false);
-		_dragLastRect = rect;
-	}
-
-	/// <summary>
-	/// 与移动同理，被拖动的边按鼠标相对起点的绝对位移计算后再吸附，最后止于相邻分区。
-	/// </summary>
-	void SnapSizing(int edge, IntPtr lParam, (List<int> Widths, List<int> Heights) grid)
-	{
-		var rect = Marshal.PtrToStructure<RECT>(lParam);
-		var cursor = NativeMethods.GetCursorPos();
-		int dx = cursor.X - _dragCursorStart.X;
-		int dy = cursor.Y - _dragCursorStart.Y;
-		bool left = edge is WMSZ_LEFT or WMSZ_TOPLEFT or WMSZ_BOTTOMLEFT;
-		bool right = edge is WMSZ_RIGHT or WMSZ_TOPRIGHT or WMSZ_BOTTOMRIGHT;
-		bool top = edge is WMSZ_TOP or WMSZ_TOPLEFT or WMSZ_TOPRIGHT;
-		bool bottom = edge is WMSZ_BOTTOM or WMSZ_BOTTOMLEFT or WMSZ_BOTTOMRIGHT;
-		if (left)
-		{
-			rect.Left = _dragRectStart.Left + dx;
-		}
-		if (right)
-		{
-			rect.Right = _dragRectStart.Right + dx;
-		}
-		if (top)
-		{
-			rect.Top = _dragRectStart.Top + dy;
-		}
-		if (bottom)
-		{
-			rect.Bottom = _dragRectStart.Bottom + dy;
-		}
-		var lines = Settings.SnapToEdges ? CollectSnapLines(rect) : new SnapLines();
-		if (Settings.SnapToGrid && !IsCollapsed)
-		{
-			// 按图标整行、整列吸附：候选尺寸换算成被拖动那条边的位置
-			lines.Left.AddRange(grid.Widths.Select(w => rect.Right - w));
-			lines.Right.AddRange(grid.Widths.Select(w => rect.Left + w));
-			lines.Top.AddRange(grid.Heights.Select(h => rect.Bottom - h));
-			lines.Bottom.AddRange(grid.Heights.Select(h => rect.Top + h));
-		}
-		int threshold = (int)(SnapDistanceDip * ScaleFactor);
-		if (left)
-		{
-			rect.Left += Snap(rect.Left, lines.Left, threshold) ?? 0;
-		}
-		if (right)
-		{
-			rect.Right += Snap(rect.Right, lines.Right, threshold) ?? 0;
-		}
-		if (top)
-		{
-			rect.Top += Snap(rect.Top, lines.Top, threshold) ?? 0;
-		}
-		if (bottom)
-		{
-			rect.Bottom += Snap(rect.Bottom, lines.Bottom, threshold) ?? 0;
-		}
-		int minWidth = (int)Math.Ceiling(MinWidth * ScaleFactor);
-		int minHeight = (int)Math.Ceiling(MinHeight * ScaleFactor);
-		if (rect.Width < minWidth)
-		{
-			if (left)
-			{
-				rect.Left = rect.Right - minWidth;
-			}
-			else
-			{
-				rect.Right = rect.Left + minWidth;
-			}
-		}
-		if (rect.Height < minHeight)
-		{
-			if (top)
-			{
-				rect.Top = rect.Bottom - minHeight;
-			}
-			else
-			{
-				rect.Bottom = rect.Top + minHeight;
-			}
-		}
-		// 卷起的分区只占收起的那一条，窗口却可能是悬停展开的样子，松手后再统一处理重叠
-		if (!Model.RolledUp)
-		{
-			StopAtNeighbors(ref rect, left, right, top, bottom);
-		}
-		Marshal.StructureToPtr(rect, lParam, false);
-		_dragLastRect = rect;
-	}
-
-	/// <summary>
-	/// 分区之间不重叠：调整大小时被拖动的边碰到相邻分区就停住（留出吸附间距），最多退回拖动前的位置；
-	/// 拖动前就与之重叠的分区不管。同时压住一个分区的两条边时，退回得少的那条停住。
-	/// </summary>
-	void StopAtNeighbors(ref RECT rect, bool left, bool right, bool top, bool bottom)
-	{
-		var start = _dragRectStart;
-		int gap = (int)Math.Round(Settings.SnapGap * ScaleFactor);
-		foreach (var other in _manager.Windows)
-		{
-			var o = other.GetLayoutBounds();
-			if (other == this || o.IntersectsWith(start) || !o.Inflate(gap).IntersectsWith(rect))
-			{
-				continue;
-			}
-			// 各条边需要退回多少，只算朝这个分区伸过去的边
-			int pullRight = right && o.Left >= start.Right ? rect.Right - Math.Max(start.Right, o.Left - gap) : 0;
-			int pullLeft = left && o.Right <= start.Left ? Math.Min(start.Left, o.Right + gap) - rect.Left : 0;
-			int pullBottom = bottom && o.Top >= start.Bottom ? rect.Bottom - Math.Max(start.Bottom, o.Top - gap) : 0;
-			int pullTop = top && o.Bottom <= start.Top ? Math.Min(start.Top, o.Bottom + gap) - rect.Top : 0;
-			int pull = new[] { pullRight, pullLeft, pullBottom, pullTop }.Where(p => p > 0).DefaultIfEmpty(0).Min();
-			if (pull == 0)
-			{
-				continue;
-			}
-			if (pull == pullRight)
-			{
-				rect.Right -= pull;
-			}
-			else if (pull == pullLeft)
-			{
-				rect.Left += pull;
-			}
-			else if (pull == pullBottom)
-			{
-				rect.Bottom -= pull;
-			}
-			else
-			{
-				rect.Top += pull;
-			}
-		}
 	}
 
 	/// <summary>
@@ -1302,29 +1107,6 @@ internal partial class FenceWindow : Window
 		}
 	}
 
-	static int? Snap(int edge, List<int> lines, int threshold)
-	{
-		int? best = null;
-		foreach (var line in lines)
-		{
-			int delta = line - edge;
-			if (Math.Abs(delta) <= threshold && (best == null || Math.Abs(delta) < Math.Abs(best.Value)))
-			{
-				best = delta;
-			}
-		}
-		return best;
-	}
-
-	static int Closer(int? a, int? b)
-	{
-		if (a is int x && (b is not int y || Math.Abs(x) <= Math.Abs(y)))
-		{
-			return x;
-		}
-		return b ?? 0;
-	}
-
 	void SaveBounds()
 	{
 		var rect = GetBounds();
@@ -1358,7 +1140,7 @@ internal partial class FenceWindow : Window
 	/// 收向的一侧与窗口对齐，另一方向上的尺寸只在用户拖动了对应的边时才更新；
 	/// 自动方向时，收起的那一条被拖到屏幕下边或左右边就改为收向那条边，临时展开时按新位置重新确定。
 	/// </summary>
-	void SaveRolledBounds(RECT window)
+	(RECT Expanded, RollEdge Edge) RolledBoundsAfterDrag(RECT window)
 	{
 		bool vertical = IsVerticalRoll;
 		int width = vertical && !_widthResized ? Model.Width : window.Width;
@@ -1388,6 +1170,12 @@ internal partial class FenceWindow : Window
 				edge = AutoRollEdge(expanded);
 			}
 		}
+		return (expanded, edge);
+	}
+
+	void SaveRolledBounds(RECT window)
+	{
+		var (expanded, edge) = RolledBoundsAfterDrag(window);
 		Model.X = expanded.Left;
 		Model.Y = expanded.Top;
 		Model.Width = expanded.Width;
@@ -1700,10 +1488,12 @@ internal partial class FenceWindow : Window
 	/// </summary>
 	RECT CollapsedRect() => CollapsedRect(ExpandedRect);
 
-	RECT CollapsedRect(RECT r)
+	RECT CollapsedRect(RECT r) => CollapsedRect(r, Model.RollEdge);
+
+	RECT CollapsedRect(RECT r, RollEdge edge)
 	{
 		int thickness = CollapsedHeight();
-		return Model.RollEdge switch
+		return edge switch
 		{
 			RollEdge.Top => new RECT(r.Left, r.Top, r.Right, r.Top + thickness),
 			RollEdge.Bottom => new RECT(r.Left, r.Bottom - thickness, r.Right, r.Bottom),
@@ -3956,6 +3746,11 @@ internal partial class FenceWindow : Window
 		{
 			return;
 		}
+		// 右键点已选分区的空白处也能批量排列，隐藏标题栏时仍有入口。
+		if (e.ChangedButton == MouseButton.Right && _manager.HasArrangementSelection(this) && ItemFromSource(e.OriginalSource) == null)
+		{
+			return;
+		}
 		if (ItemFromSource(e.OriginalSource) is FenceItem item && ItemsList.SelectedItems.Contains(item))
 		{
 			return;
@@ -4182,6 +3977,11 @@ internal partial class FenceWindow : Window
 			if (!ExceedsDragThreshold(current))
 			{
 				return;
+			}
+			// 右键在已选分区空白处超过拖动阈值，按普通图标框选处理。
+			if (_rubberRight && _fenceSelected && !IsAdditive)
+			{
+				_manager.OnSelectionScopeActivated(this);
 			}
 			_rubberShown = true;
 		}
@@ -4700,6 +4500,10 @@ internal partial class FenceWindow : Window
 			]),
 			separator,
 		};
+		if (_manager.ArrangementMenu(this) is { } arrange)
+		{
+			items.Insert(0, arrange);
+		}
 		if (!inShellMenu)
 		{
 			items.Add(new(L.MenuPaste, PasteFromClipboard, Enabled: folderExists && !IsLockedAway && ItemOps.ClipboardHasFiles()));
