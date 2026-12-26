@@ -184,14 +184,8 @@ internal static class ExplorerShell
 			}
 			try
 			{
-				var names = paths.Select(Path.GetFileName).ToArray();
-				// 分号是筛选分隔符，快捷方式可能按目标名称匹配。遇到这些项目只尝试完整目录快照。
-				if (names.All(n => !string.IsNullOrEmpty(n) && !n.AsSpan().ContainsAny(';', '*', '?') && !n.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)))
-				{
-					const int flags = (int)(NativeMethods.SHCONTF_FOLDERS | NativeMethods.SHCONTF_NONFOLDERS | NativeMethods.SHCONTF_INCLUDEHIDDEN);
-					((dynamic)collection).Filter(flags, string.Join(';', names));
-				}
-				if (MatchesSelection(collection, paths))
+				// 全选可见项时直接使用原集合，避免名称筛选漏掉其中的目录。只在最终核对通过后执行一次。
+				if (MatchesSelection(collection, paths) || FilterSelection(collection, paths))
 				{
 					action(collection);
 				}
@@ -201,6 +195,40 @@ internal static class ExplorerShell
 				Marshal.ReleaseComObject(collection);
 			}
 		});
+	}
+
+	static bool FilterSelection(dynamic items, string[] paths)
+	{
+		const int flags = (int)(NativeMethods.SHCONTF_FOLDERS | NativeMethods.SHCONTF_NONFOLDERS | NativeMethods.SHCONTF_INCLUDEHIDDEN);
+		var names = paths.Select(p => Path.GetFileName(p)).ToArray();
+		// 分号是筛选分隔符，快捷方式可能按目标名称匹配，这两类仍只尝试完整目录快照。
+		if (names.Any(n => n.Length == 0 || n.AsSpan().ContainsAny(';', '*', '?') || n.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)))
+		{
+			return false;
+		}
+		items.Filter(flags, string.Join(';', names));
+		if (MatchesSelection(items, paths))
+		{
+			return true;
+		}
+
+		// 实测 Shell 在组合筛选中可能漏掉以中文结尾的目录。仅补取候选，绝不放宽完整路径的逐项核对。
+		bool retry = false;
+		for (int i = 0; i < names.Length; i++)
+		{
+			var name = names[i];
+			if (!char.IsAscii(name[^1]) && !char.IsSurrogate(name[^1]))
+			{
+				names[i] = name[..^1] + "?";
+				retry = true;
+			}
+		}
+		if (!retry)
+		{
+			return false;
+		}
+		items.Filter(flags, string.Join(';', names));
+		return MatchesSelection(items, paths);
 	}
 
 	static bool MatchesSelection(dynamic items, string[] paths)

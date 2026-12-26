@@ -118,10 +118,10 @@ internal sealed partial class FenceManager
 			var two = AddFile("two files.txt");
 			var third = AddFile("third.txt");
 			var sub = Directory.CreateDirectory(Path.Combine(folder.FullName, "sub")).FullName;
-			bool Matches(params string[] paths)
+			bool MatchesIn(string directory, params string[] paths)
 			{
 				int calls = 0;
-				ExplorerShell.WithSelection(app, folder.FullName, paths, items =>
+				ExplorerShell.WithSelection(app, directory, paths, items =>
 				{
 					Check((int)items.Count == paths.Length, "snapshot size");
 					calls++;
@@ -129,6 +129,21 @@ internal sealed partial class FenceManager
 				Check(calls <= 1, "only one combined property sheet");
 				return calls == 1;
 			}
+			bool Matches(params string[] paths) => MatchesIn(folder.FullName, paths);
+
+			// 两个目录与视频、压缩包混选。部分系统按完整名称筛选时会遗漏以中文结尾的目录。
+			var mods = Directory.CreateDirectory(Path.Combine(sub, "mods")).FullName;
+			var chinese = Directory.CreateDirectory(Path.Combine(sub, "格律文件预览测试")).FullName;
+			var video = Path.Combine(sub, "示例视频.mp4");
+			var archive = Path.Combine(sub, "示例压缩包.zip");
+			File.WriteAllText(video, "probe");
+			File.WriteAllText(archive, "probe");
+			Check(MatchesIn(sub, mods, chinese, video, archive), "all visible items including Chinese folder");
+			Check(MatchesIn(sub, mods, chinese, video), "exact subset including Chinese folder");
+			Check(MatchesIn(sub, archive, chinese, mods), "mixed selection in different order");
+			var similar = Directory.CreateDirectory(Path.Combine(sub, "格律文件预览测甲")).FullName;
+			Check(!MatchesIn(sub, mods, Path.Combine(sub, "格律文件预览测乙"), archive), "never substitute another folder with the same prefix");
+			Check(MatchesIn(sub, mods, chinese, similar, video, archive), "both similar names selected");
 			Check(ExplorerShell.SelectionDirectory([one, two]) == folder.FullName, "local selection");
 			Check(ExplorerShell.SelectionDirectory([one, file]) == null && ExplorerShell.SelectionDirectory([one, one]) == null, "mixed folders and duplicates");
 			Check(ExplorerShell.SelectionDirectory([@"\\server\share\a", @"\\server\share\b"]) == null, "avoid network enumeration");
