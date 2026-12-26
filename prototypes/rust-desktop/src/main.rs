@@ -6,10 +6,12 @@ mod bc7;
 mod content;
 mod demo;
 mod files;
+mod film;
 mod gpu;
 mod helper;
 mod isolate;
 mod jobs;
+mod live;
 mod menu;
 mod metrics;
 mod model;
@@ -22,8 +24,10 @@ mod wallpaper;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use app::{Act, Expect, Options, Place, Step};
+use live::{Source, State};
 use motion::Look;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
@@ -182,6 +186,35 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 			"--bench" => options.steps.extend([Step::Wait(0.5), Step::Bench(300), Step::Quit]),
 			"--memory" => options.steps.extend(memory()),
 			"--check" => options.steps.extend(check()),
+			"--live" => {
+				options.live = Some(match value()?.as_str() {
+					"off" => Source::Off,
+					"desktop" => Source::Desktop,
+					"missing" => Source::Missing,
+					"moving" => Source::Moving,
+					"sixty" => Source::Sixty,
+					"still" => Source::Still,
+					_ => return Err(argument.clone()),
+				});
+			}
+			"--live-interval" => options.live_interval = Some(value()?.parse().map(Duration::from_micros).map_err(|_| argument.clone())?),
+			"--play" => options.steps.extend([Step::Loaded(20.0), Step::Expect(Expect::Live(State::Playing), 3.0), Step::Play(25.0), Step::Quit]),
+			"--play-parts" => {
+				// 分区越压越多，看 CPU 跟着涨多少。
+				options.steps.push_back(Step::Loaded(20.0));
+				for step in [Step::Wait(0.0), Step::Drag(1, 4.0, 250.0), Step::Drag(0, 4.0, 600.0), Step::Roll(12)] {
+					options.steps.extend([step, Step::Wait(1.0), Step::Play(8.0)]);
+				}
+				options.steps.push_back(Step::Quit);
+			}
+			"--live-memory" => {
+				// 分区压在一起播放，再停止取景，看多占的有没有归还。
+				options.steps.extend([Step::Loaded(20.0), Step::Drag(1, 2.0, 250.0), Step::Drag(0, 2.0, 600.0), Step::Roll(12), Step::Wait(3.0), Step::Memory("播放中")]);
+				options.steps.extend([Step::Act(Act::Film(false)), Step::Expect(Expect::Live(State::Gone), 1.5), Step::Wait(1.0), Step::Memory("停止取景以后"), Step::Quit]);
+			}
+			"--check-live" => options.steps.extend(check_live()),
+			"--same-glass" => options.steps.extend([Step::Loaded(20.0), Step::Expect(Expect::Live(State::Playing), 3.0), Step::Wait(0.5), Step::SameGlass, Step::Quit]),
+			"--measure-live" => options.steps.extend(measure_live().into_iter().chain([Step::Quit])),
 			"--measure-files" => options.steps.extend(measure_files(60.0, 6.0).into_iter().chain([Step::Quit])),
 			"--measure-files-long" => options.steps.extend(measure_files(60.0, 6.0).into_iter().chain(settle(5.0, 60.0, 240.0)).chain([Step::Quit])),
 			"--plain-priority" => options.plain_priority = true,
@@ -212,6 +245,13 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 			"--snapshot-files" => {
 				let path: PathBuf = value()?.into();
 				options.steps.extend(snapshot_files(path));
+			}
+			"--snapshot-live" => {
+				// 几个分区压在一起以后换上新的一帧。这时下层只画了看得到的部分，和整块重画的应该一样。
+				let state = |state| Step::Expect(Expect::Live(state), 3.0);
+				options.steps.extend([Step::Loaded(20.0), Step::Drag(1, 0.45, 250.0), Step::Drag(0, 0.45, 600.0), Step::Drag(3, 0.45, 300.0)]);
+				options.steps.extend([Step::Act(Act::Film(false)), state(State::Gone), Step::Act(Act::Film(true)), state(State::Playing)]);
+				options.steps.extend([Step::Wait(0.5), Step::Snapshot(value()?.into()), Step::Quit]);
 			}
 			"--snapshot-bottom" => {
 				// 分区放到屏幕最下面，看屏幕边缘的玻璃怎么取壁纸。
@@ -671,6 +711,67 @@ fn memory() -> Vec<Step> {
 		Step::Wait(5.0),
 		Step::Memory("拖动之后"),
 		Step::Quit,
+	]
+}
+
+/// 动态壁纸的开始、停止和换回，约 20 秒。画面用测试画面。
+fn check_live() -> Vec<Step> {
+	let state = |state, seconds| Step::Expect(Expect::Live(state), seconds);
+	vec![
+		// 图标没取完时内容会接着变，后面的「不再提交」就不准了。
+		Step::Loaded(60.0),
+		state(State::Playing, 3.0),
+		Step::Play(2.0),
+		// 露出一部分时照常播放。
+		Step::Act(Act::Cover(50)),
+		Step::Wait(1.8),
+		state(State::Playing, 0.0),
+		// 全部盖住就停，之后不再提交。
+		Step::Act(Act::Cover(100)),
+		state(State::Paused, 1.5),
+		Step::Quiet(0.2, 2.0),
+		Step::Act(Act::Cover(0)),
+		state(State::Playing, 0.5),
+		// 只盖住一会儿不停。
+		Step::Act(Act::Cover(100)),
+		Step::Wait(0.6),
+		Step::Act(Act::Cover(0)),
+		Step::Wait(0.6),
+		state(State::Playing, 0.0),
+		// 壁纸程序退出，换回静态壁纸。再打开，接着播。
+		Step::Act(Act::Film(false)),
+		state(State::Gone, 1.0),
+		Step::Quiet(0.2, 2.0),
+		Step::Act(Act::Film(true)),
+		state(State::Playing, 1.0),
+		// 盖住的时候退出。
+		Step::Act(Act::Cover(100)),
+		state(State::Paused, 1.5),
+		Step::Act(Act::Film(false)),
+		state(State::Gone, 1.0),
+		Step::Act(Act::Cover(0)),
+		Step::Quiet(0.5, 1.0),
+		Step::Quit,
+	]
+}
+
+/// 播放动态壁纸时的帧率、CPU、拖动和内存，再停止取景看有没有归还，约 70 秒。
+fn measure_live() -> Vec<Step> {
+	vec![
+		Step::Loaded(20.0),
+		Step::Expect(Expect::Live(State::Playing), 3.0),
+		Step::Play(10.0),
+		Step::Drag(1, 5.0, 250.0),
+		// 压过别的分区，叠放的画面每一帧都要重来。
+		Step::Drag(0, 5.0, 600.0),
+		Step::Roll(12),
+		Step::Wait(1.0),
+		Step::Play(30.0),
+		Step::Memory("播放 30 秒之后"),
+		Step::Act(Act::Film(false)),
+		Step::Expect(Expect::Live(State::Gone), 1.5),
+		Step::Wait(1.0),
+		Step::Memory("停止取景以后"),
 	]
 }
 

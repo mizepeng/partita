@@ -18,7 +18,8 @@ use windows::Win32::System::Memory::{
 };
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::ProcessStatus::{GetMappedFileNameW, GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2};
-use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ};
+use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThread, GetProcessTimes, OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ};
+use windows::Win32::System::WindowsProgramming::{QueryProcessCycleTime, QueryThreadCycleTime};
 
 const MB: f64 = 1024.0 * 1024.0;
 
@@ -213,6 +214,29 @@ pub fn inspect(id: u32) -> windows::core::Result<String> {
 		let _ = CloseHandle(process);
 		Ok(text)
 	}
+}
+
+/// 进程用掉的 CPU 时间，单位秒，按处理器周期算。
+///
+/// `cpu_seconds` 是系统每 15.6 毫秒抽样一次记的，对每秒只醒几十次、每次不到一毫秒的程序很不准。
+pub fn exact_cpu_seconds() -> f64 {
+	static RATE: OnceLock<f64> = OnceLock::new();
+	let rate = *RATE.get_or_init(|| {
+		// 当前线程空转 20 毫秒，看走了多少周期。
+		let cycles = || {
+			let mut value = 0;
+			let _ = unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut value) };
+			value
+		};
+		let (from, start) = (cycles(), now());
+		while now() - start < 0.02 {
+			std::hint::spin_loop();
+		}
+		(cycles() - from) as f64 / (now() - start)
+	});
+	let mut value = 0;
+	let _ = unsafe { QueryProcessCycleTime(GetCurrentProcess(), &mut value) };
+	value as f64 / rate
 }
 
 /// 本进程累计的 CPU 时间，单位秒。

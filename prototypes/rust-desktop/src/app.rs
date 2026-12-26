@@ -5,11 +5,12 @@ use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use windows::Win32::Foundation::{COLORREF, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::DirectComposition::{DCompositionBoostCompositorClock, DCompositionWaitForCompositorClock};
-use windows::Win32::Graphics::Dwm::DwmFlush;
-use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWINDOWATTRIBUTE, DwmFlush, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, GetWindowRgnBox, HDC, HMONITOR, MONITORINFO, RGN_ERROR};
 use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, IWICImagingFactory};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -25,17 +26,18 @@ use windows::core::{BOOL, Error, HRESULT, Result, w};
 
 use crate::content::Painter;
 use crate::files::{self, Update, Watcher};
-use crate::gpu::{DeviceOptions, Gpu, create_device};
+use crate::gpu::{DeviceOptions, Gpu, Wallpaper, create_device};
 use crate::jobs::{self, Kind, Menu};
-use crate::metrics::{Frame, FrameLog, Memory, compositor_frame, cpu_seconds, largest_allocations, log, now, own_breakdown, process_age};
+use crate::live::{self, Change, Live, Source, State};
+use crate::metrics::{Frame, FrameLog, Memory, compositor_frame, cpu_seconds, exact_cpu_seconds, largest_allocations, log, now, own_breakdown, process_age};
 use crate::content::Highlight;
-use crate::model::{Hit, Metrics, Point, Rect, Roll, Spot, arrange, circle, detached, drag, hit_test, merge_target};
+use crate::model::{Hit, Metrics, Point, Rect, Roll, Spot, arrange, circle, covered, detached, drag, hit_test, merge_target};
 use crate::motion::{self, Look, approach};
 use crate::scene::{self, Group, Item, Tab};
 use crate::screen::{Screen, Setup};
 use crate::transfer::{self, Action};
 use crate::menu::Request;
-use crate::{demo, helper, snapshot, wallpaper};
+use crate::{demo, film, helper, snapshot, wallpaper};
 
 const HOTKEY: i32 = 1;
 
@@ -60,6 +62,12 @@ const LINGER: f64 = 0.05;
 /// 鼠标不在分区里时收不到它的消息，隔这么久看一眼有没有靠近。
 const GLANCE: f64 = 0.1;
 
+/// 有动态壁纸时，隔这么久看一次分区是不是都被别的窗口盖住了。
+const LOOK: f64 = 0.25;
+
+/// 全部盖住这么久才停止取景，来回切换窗口时不反复开关。
+const HIDDEN: f64 = 1.0;
+
 /// 启动选项。
 #[derive(Default)]
 pub struct Options {
@@ -75,6 +83,10 @@ pub struct Options {
 	pub folder: Option<PathBuf>,
 	/// 动画期间不提高画面线程的优先级，用来对照。
 	pub plain_priority: bool,
+	/// 动态壁纸从哪里来。不给时按有没有在隔离桌面上决定，自动测试默认不取真实桌面的画面。
+	pub live: Option<Source>,
+	/// 动态壁纸两帧最少隔多久，比较不同限制时用。
+	pub live_interval: Option<Duration>,
 	/// 逐帧数据写到这个文件。
 	pub frame_file: Option<PathBuf>,
 	pub steps: VecDeque<Step>,
@@ -113,6 +125,10 @@ pub enum Step {
 	/// 等到符合预期，最多等几秒。
 	Expect(Expect, f64),
 	Idle(f64),
+	/// 播放动态壁纸，看这几秒里跟上了多少帧、花了多少 CPU。
+	Play(f64),
+	/// 同一张图，比较取景得到的和直接当壁纸用的画出来差多少。
+	SameGlass,
 	/// 连续重画最上层分区并等显卡做完，量一帧的实际耗时。
 	Bench(usize),
 	CheckHit,
@@ -160,6 +176,10 @@ pub enum Act {
 	Forget,
 	/// 结束准备好的菜单进程，界面不知道。
 	Kill,
+	/// 动态壁纸开始或者退出，只对测试画面有效。
+	Film(bool),
+	/// 用一个窗口从右边起盖住屏幕的百分之几，零是拿走。只在隔离桌面上做。
+	Cover(i32),
 	/// 记一行说明。
 	Note(&'static str),
 	/// 在后台一个接一个地弹出几次菜单，不等它做完。
@@ -184,6 +204,8 @@ pub enum Expect {
 	Has(usize, &'static str),
 	Lacks(usize, &'static str),
 	Opened(usize),
+	/// 动态壁纸的状态。
+	Live(State),
 	/// 分区玻璃的样子，中间一项是说明。
 	Look(usize, &'static str, fn(&Look) -> bool),
 	/// 从 `Act::Count` 起，重画过玻璃的正好是这些分区。
@@ -201,7 +223,9 @@ enum Task {
 	Scrolling { left: usize, total: usize, next: f64 },
 	Loading { until: f64 },
 	Expecting { what: Expect, since: f64, until: f64 },
-	Quieting { from: f64, until: f64, commits: Option<u64> },
+	/// 最后一项是开始时提交过几次、内容重画过几块。
+	Quieting { from: f64, until: f64, start: Option<(u64, u64)> },
+	Playing { until: f64, from: f64, commits: u64, contents: u64, cpu: (f64, f64), sent: u64, frame: u64 },
 	Idling { until: f64, commits: u64, moves: u64, cpu: f64, from: f64 },
 }
 
@@ -297,7 +321,7 @@ enum Next {
 	Again,
 	Quit,
 	/// 等到有消息、有后台结果，或者过了这么多毫秒。
-	Wait(u32, Option<HANDLE>),
+	Wait(u32, Vec<HANDLE>),
 	/// 从这个窗口拖出这些文件。
 	DragOut(HWND, Vec<PathBuf>),
 	/// 自动测试：把文件拖到第一个窗口的这个位置。
@@ -316,6 +340,14 @@ pub struct App {
 	/// 自动测试时下一次按下标题栏以后怎么移动。
 	script: Option<Hand>,
 	watcher: Option<Watcher>,
+	/// 盯着动态壁纸的线程。
+	live: Option<Live>,
+	source: Source,
+	/// 下次看分区有没有被盖住的时刻，和从什么时候起全都盖住了。
+	look_at: f64,
+	hidden_since: Option<f64>,
+	/// 自动测试时盖在上面的窗口。
+	cover: Option<HWND>,
 	/// 后台还有没取完的图标。
 	loading: bool,
 	/// 鼠标最后的位置，滚动时底下的图标换了，要重新判断停在谁上面。
@@ -410,7 +442,7 @@ fn run_loop(app: &RefCell<App>, targets: &[IDropTarget]) -> Result<()> {
 			Next::Again => {}
 			Next::Quit => return Ok(()),
 			Next::Wait(timeout, ready) => {
-				unsafe { MsgWaitForMultipleObjectsEx(ready.as_ref().map(std::slice::from_ref), timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+				unsafe { MsgWaitForMultipleObjectsEx(Some(&ready), timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
 			}
 			Next::DragOut(window, paths) => {
 				if let Err(error) = transfer::drag_out(window, &paths) {
@@ -484,6 +516,8 @@ impl App {
 				return Err(error);
 			}
 		}
+		let source = options.live.unwrap_or(if options.isolated { Source::Off } else { Source::Desktop });
+		let live = live::watch(source, options.live_interval.unwrap_or(live::INTERVAL), &gpu.device, monitors.iter().map(|m| m.area).reduce(Rect::union).unwrap_or_default())?;
 		let watcher = if folders.is_empty() { None } else { Some(files::watch(folders, screens[0].metrics.icon)?) };
 		log(format_args!(
 			"启动完成：{} 个显示器，{} 个分区，{}，设备选项 {:?}",
@@ -499,6 +533,11 @@ impl App {
 			drag: None,
 			tab_drag: None,
 			script: None,
+			live,
+			source,
+			look_at: 0.0,
+			hidden_since: None,
+			cover: None,
 			loading: watcher.is_some(),
 			watcher,
 			pointer: None,
@@ -540,6 +579,7 @@ impl App {
 		// 没有动画时先收后台结果，测量步骤才看得到最新的状态。动画期间由每一帧来收。
 		if !self.animating() {
 			self.receive(usize::MAX)?;
+			self.play()?;
 			self.commit()?;
 		}
 		let deadline = self.advance()?;
@@ -551,6 +591,7 @@ impl App {
 			return Ok(next);
 		}
 		self.glance();
+		let look = self.look();
 		if self.animating() {
 			self.set_running(true);
 			let waited = now();
@@ -559,14 +600,60 @@ impl App {
 			return Ok(Next::Again);
 		}
 		self.set_running(false);
-		for screen in &mut self.screens {
-			screen.release_below(&self.gpu)?;
+		if self.live_state() != State::Playing {
+			for screen in &mut self.screens {
+				screen.release_below(&self.gpu)?;
+			}
 		}
 		// 没有动画时阻塞到有消息、有后台结果，或者测量步骤、准备菜单到点，不定时唤醒。
 		let glance = (!self.isolated && self.pointer.is_none()).then_some(self.glance_at);
-		let deadline = [deadline, self.tend_menu(), glance].into_iter().flatten().reduce(f64::min);
+		let deadline = [deadline, self.tend_menu(), glance, look].into_iter().flatten().reduce(f64::min);
 		let timeout = deadline.map_or(u32::MAX, |at| ((at - now()).max(0.0) * 1000.0).ceil() as u32);
-		Ok(Next::Wait(timeout, self.watcher.as_ref().map(|w| w.ready)))
+		Ok(Next::Wait(timeout, self.watcher.iter().map(|w| w.ready).chain(self.live.iter().map(|l| l.ready)).collect()))
+	}
+
+	fn live_state(&self) -> State {
+		self.live.as_ref().map_or(State::Gone, |l| l.state)
+	}
+
+	/// 动态壁纸有新画面就换上，停了就收拾。真正重画在提交的时候。
+	fn play(&mut self) -> Result<()> {
+		let Some(live) = &mut self.live else {
+			return Ok(());
+		};
+		match live.next(&self.gpu)? {
+			None => {}
+			Some(Change::Frame(paper)) => self.screens.iter_mut().for_each(|s| s.show_live(Some(paper.clone()))),
+			Some(Change::Stopped(state)) => {
+				for screen in &mut self.screens {
+					if state == State::Paused {
+						screen.shrink_live(&self.gpu)?;
+					} else {
+						screen.show_live(None);
+						screen.flush(&self.gpu, &self.painter)?;
+						self.dirty = true;
+					}
+				}
+				live.release();
+				self.screens[0].reclaim(&self.gpu)?;
+			}
+		}
+		Ok(())
+	}
+
+	/// 有动态壁纸时，隔一会儿看分区是不是全都看不见，决定要不要取景。返回下次再看的时刻。
+	fn look(&mut self) -> Option<f64> {
+		let live = self.live.as_ref().filter(|l| l.state != State::Gone)?;
+		let at = now();
+		if at >= self.look_at {
+			self.look_at = at + LOOK;
+			let own: Vec<HWND> = self.screens.iter().flat_map(|s| [s.canvas, s.input]).collect();
+			let covers = windows_above(&own);
+			let hidden = live::locked() || self.screens.iter().all(|s| s.visible().iter().all(|&r| covered(r, &covers)));
+			self.hidden_since = hidden.then(|| self.hidden_since.unwrap_or(at));
+			live.want(self.hidden_since.is_none_or(|since| at - since < HIDDEN));
+		}
+		Some(self.look_at)
 	}
 
 	fn animating(&self) -> bool {
@@ -631,6 +718,7 @@ impl App {
 		}
 		self.scroll_step(input);
 		self.receive(UPDATES_PER_FRAME)?;
+		self.play()?;
 		let committed = self.commit()?;
 		self.frames.push(Frame { waited, woke, input, done: now(), id, target, committed });
 		Ok(())
@@ -893,6 +981,9 @@ impl App {
 			return Ok(false);
 		}
 		unsafe { self.gpu.composition.Commit()? };
+		if let Some(live) = &mut self.live {
+			live.committed(now());
+		}
 		self.dirty = false;
 		self.commits += 1;
 		Ok(true)
@@ -1452,17 +1543,42 @@ impl App {
 					}
 					self.task = Task::None;
 				}
-				Task::Quieting { from, until, commits } => {
-					let start = *commits.get_or_insert_with(|| if at < *from { u64::MAX } else { self.commits });
-					if start == u64::MAX {
-						*commits = None;
+				Task::Quieting { from, until, start } => {
+					if at < *from {
 						return Ok(Some(*from));
 					}
+					let (from, until, start) = (*from, *until, *start);
+					let now = (self.commits, self.count_contents());
+					let Some(start) = start else {
+						self.task = Task::Quieting { from, until, start: Some(now) };
+						return Ok(Some(until));
+					};
+					if at < until {
+						return Ok(Some(until));
+					}
+					// 内容有变化说明是文件或图标变了，不是动效没停。
+					let (count, contents, seconds) = (now.0 - start.0, now.1 - start.1, until - from);
+					log(format_args!("操作检查{}：动效停下以后 {seconds:.1} 秒里提交 {count} 次，内容重画 {contents} 块", if count == 0 { "通过" } else { "不符" }));
+					self.task = Task::None;
+				}
+				Task::Playing { until, from, commits, contents, cpu, sent, frame } => {
 					if at < *until {
 						return Ok(Some(*until));
 					}
-					let (count, seconds) = (self.commits - start, *until - *from);
-					log(format_args!("操作检查{}：动效停下以后 {seconds:.1} 秒里提交 {count} 次", if count == 0 { "通过" } else { "不符" }));
+					let (from, used, sampled) = (*from, exact_cpu_seconds() - cpu.0, cpu_seconds() - cpu.1);
+					let seconds = at - from;
+					let (sent, composed) = (self.live.as_ref().map_or(0, Live::sent) - *sent, compositor_frame().0 - *frame);
+					let (commits, contents) = (*commits, *contents);
+					let (commits, contents) = (self.commits - commits, self.count_contents() - contents);
+					let shown = self.live.as_mut().and_then(|l| l.shown.take()).unwrap_or_default();
+					let each: Vec<usize> = (0..seconds as usize).map(|s| shown.iter().filter(|f| (f.0 - from) as usize == s).count()).collect();
+					let mut delays: Vec<f32> = shown.iter().map(|f| f.1).collect();
+					delays.sort_by(f32::total_cmp);
+					let pick = |part: usize| delays.get((delays.len() * part / 100).min(delays.len().saturating_sub(1))).map_or(0.0, |d| d * 1000.0);
+					log(format_args!(
+						"播放 {seconds:.1} 秒：系统合成 {composed} 次，送来 {sent} 帧，换上 {} 帧，每秒 {:.1} 帧；从送来到提交中位 {:.2} 毫秒，99 分位 {:.2}，最慢 {:.2}；提交 {commits} 次，内容重画 {contents} 块，CPU {:.1} 毫秒，相当于单核的 {:.2}%（系统抽样 {:.2}%）；每一秒的帧数 {each:?}",
+						delays.len(), delays.len() as f64 / seconds, pick(50), pick(99), pick(100), used * 1000.0, used / seconds * 100.0, sampled / seconds * 100.0
+					));
 					self.task = Task::None;
 				}
 				Task::Idling { until, commits, moves, cpu, from } => {
@@ -1548,6 +1664,16 @@ impl App {
 			}
 			Step::Expect(what, seconds) => Task::Expecting { what, since: at, until: at + seconds },
 			Step::Idle(seconds) => Task::Idling { until: at + seconds, commits: self.commits, moves: self.moves, cpu: cpu_seconds(), from: at },
+			Step::Play(seconds) => {
+				if let Some(live) = &mut self.live {
+					live.shown = Some(Vec::new());
+				}
+				Task::Playing { until: at + seconds, from: at, commits: self.commits, contents: self.count_contents(), cpu: (exact_cpu_seconds(), cpu_seconds()), sent: self.live.as_ref().map_or(0, Live::sent), frame: compositor_frame().0 }
+			}
+			Step::SameGlass => {
+				self.compare_glass()?;
+				Task::None
+			}
 			Step::Wander(number, seconds, clicks) => {
 				let s = &self.screens[0];
 				// 分区里靠边的地方留出来，不会碰到别的分区。整个屏幕时四边也留一点。
@@ -1560,7 +1686,7 @@ impl App {
 				wander(s, area, seconds, clicks);
 				Task::Until(at + seconds + 0.1)
 			}
-			Step::Quiet(rest, seconds) => Task::Quieting { from: at + rest, until: at + rest + seconds, commits: None },
+			Step::Quiet(rest, seconds) => Task::Quieting { from: at + rest, until: at + rest + seconds, start: None },
 			Step::Poses(path) => {
 				self.poses(&path)?;
 				Task::None
@@ -1571,6 +1697,10 @@ impl App {
 			}
 			Step::CheckHit => {
 				self.check_hit();
+				Task::None
+			}
+			Step::Snapshot(_) if self.source == Source::Desktop => {
+				log("正在用真实桌面的动态壁纸，不保存画面");
 				Task::None
 			}
 			Step::Snapshot(path) => {
@@ -1697,6 +1827,11 @@ impl App {
 				self.ready_menu.iter().for_each(Menu::kill);
 				Ok(())
 			}
+			Act::Film(present) => {
+				self.live.iter().for_each(|l| l.present(present));
+				Ok(())
+			}
+			Act::Cover(percent) => self.cover(percent),
 			Act::Note(text) => {
 				log(text);
 				Ok(())
@@ -1781,6 +1916,7 @@ impl App {
 			Expect::Has(fence, name) => has(*fence, name),
 			Expect::Lacks(fence, name) => !has(*fence, name),
 			Expect::Opened(times) => self.opened == *times,
+			Expect::Live(state) => self.live_state() == *state,
 			Expect::Look(number, _, meets) => meets(&fence(*number).look),
 			Expect::Painted(numbers) => self.count_painted().iter().zip(&self.painted).enumerate().all(|(i, (now, before))| (now != before) == numbers.contains(&i)),
 			Expect::Finished { menus, transfers, failed } => self.finished == (*menus, *transfers, *failed),
@@ -1790,6 +1926,42 @@ impl App {
 	/// 每个编号所在的分区，玻璃画过几次。
 	fn count_painted(&self) -> Vec<u64> {
 		(0..self.tabs().count()).map(|number| self.screens[0].fences[self.locate(number).1].painted).collect()
+	}
+
+	fn count_contents(&self) -> u64 {
+		self.screens.iter().map(|s| s.contents).sum()
+	}
+
+	/// 盖一个不透明的窗口，当作别的程序。
+	fn cover(&mut self, percent: i32) -> Result<()> {
+		if let Some(window) = self.cover.take() {
+			unsafe { DestroyWindow(window)? };
+		}
+		if percent > 0 && self.isolated {
+			let area = self.screens[0].area;
+			let width = area.width() * percent / 100;
+			let style = WS_POPUP | WS_VISIBLE;
+			self.cover = Some(unsafe { CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("Static"), w!("遮挡"), style, area.right - width, area.top, width, area.height(), None, None, None, None)? });
+		}
+		Ok(())
+	}
+
+	/// 测试画面不动时，取景得到的壁纸和直接画出来的壁纸，各叠一遍全部分区，逐像素比较。
+	fn compare_glass(&mut self) -> Result<()> {
+		let screen = &mut self.screens[0];
+		let live = screen.paper().clone();
+		let captured = snapshot::read(&self.gpu, &screen.compose(&self.gpu, &self.painter)?)?;
+		let drawn = film::paint(&self.gpu, (live.width, live.height))?;
+		screen.show_live(Some(Wallpaper { view: drawn.view, ..live.clone() }));
+		let expected = snapshot::read(&self.gpu, &screen.compose(&self.gpu, &self.painter)?)?;
+		screen.show_live(Some(live));
+		let worst = captured.iter().zip(&expected).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+		let (captured, expected) = (captured.as_chunks::<4>().0, expected.as_chunks::<4>().0);
+		let different = captured.iter().zip(expected).filter(|(a, b)| a != b).count();
+		let colors: HashSet<&[u8; 4]> = captured.iter().step_by(997).collect();
+		let good = self.live_state() == State::Playing && worst <= 2;
+		log(format_args!("操作检查{}：取景的玻璃和直接画的最大差 {worst}/255，{different} 个像素不同，画面里约有 {} 种颜色", if good { "通过" } else { "不符" }, colors.len()));
+		Ok(())
 	}
 
 	/// 每种动效摆一个固定的样子，全部分区都一样，各存一张画面，用来和 WPF 版的着色器逐像素比较。
@@ -2101,6 +2273,41 @@ fn over_desktop(point: Point) -> bool {
 	let mut name = [0u16; 32];
 	let length = unsafe { GetClassNameW(GetAncestor(WindowFromPoint(POINT { x: point.x, y: point.y }), GA_ROOT), &mut name) } as usize;
 	matches!(String::from_utf16_lossy(&name[..length]).as_str(), "Progman" | "WorkerW")
+}
+
+/// 盖在本程序上面的不透明窗口的范围。拿不准能不能透出下面的都不算，宁可多画。
+fn windows_above(own: &[HWND]) -> Vec<Rect> {
+	struct Search<'a> {
+		own: &'a [HWND],
+		found: Vec<Rect>,
+	}
+	unsafe extern "system" fn visit(window: HWND, state: LPARAM) -> BOOL {
+		let search = unsafe { &mut *(state.0 as *mut Search) };
+		// 从上往下找，到本程序为止。
+		if search.own.contains(&window) {
+			return false.into();
+		}
+		unsafe {
+			let read = |what: DWMWINDOWATTRIBUTE, value: *mut core::ffi::c_void, size: usize| DwmGetWindowAttribute(window, what, value, size as u32).is_ok();
+			let see_through = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP;
+			if !IsWindowVisible(window).as_bool() || IsIconic(window).as_bool() || GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & see_through.0 != 0 {
+				return true.into();
+			}
+			let (mut cloaked, mut bounds) = (0u32, RECT::default());
+			read(DWMWA_CLOAKED, (&raw mut cloaked).cast(), size_of_val(&cloaked));
+			if cloaked != 0 || GetWindowRgnBox(window, &mut bounds) != RGN_ERROR {
+				return true.into();
+			}
+			if read(DWMWA_EXTENDED_FRAME_BOUNDS, (&raw mut bounds).cast(), size_of_val(&bounds)) || GetWindowRect(window, &mut bounds).is_ok() {
+				search.found.push(rect(bounds));
+			}
+		}
+		true.into()
+	}
+	let mut search = Search { own, found: Vec::new() };
+	// 找到本程序时提前结束，系统会当成失败返回，不用管。
+	let _ = unsafe { EnumWindows(Some(visit), LPARAM(&raw mut search as isize)) };
+	search.found
 }
 
 /// 紧挨在桌面上方的那个窗口。插在它后面，就正好压在桌面之上、所有应用之下。

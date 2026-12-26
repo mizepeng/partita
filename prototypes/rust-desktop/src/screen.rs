@@ -41,6 +41,8 @@ pub struct Fence {
 	content_surface: IDCompositionSurface,
 	/// 合成表面里上次写到的高度，变矮时要把多出来的部分清掉。
 	uploaded: i32,
+	/// 图标和文字的画面，只在播放动态壁纸、并且压在别的分区下面时才有。
+	kept: Option<Layer>,
 }
 
 impl Fence {
@@ -116,7 +118,12 @@ pub struct Screen {
 	pub fences: Vec<Fence>,
 	/// 从下到上的叠放顺序。
 	pub order: Vec<usize>,
+	/// 静态壁纸。
 	wallpaper: Wallpaper,
+	/// 动态壁纸现在的画面，没有时用静态的。
+	live: Option<Wallpaper>,
+	/// 内容画过几次，检查播放动态壁纸时有没有多画用。
+	pub contents: u64,
 	/// 画玻璃的草稿，所有分区共用一张，画完复制进各自的合成表面。
 	scratch: Layer,
 	below: Option<Below>,
@@ -169,6 +176,8 @@ impl Screen {
 			region: Vec::new(),
 			fences,
 			wallpaper,
+			live: None,
+			contents: 0,
 			root,
 			_target: target,
 		};
@@ -184,6 +193,26 @@ impl Screen {
 
 	pub fn visible(&self) -> Vec<Rect> {
 		self.fences.iter().map(Fence::visible).collect()
+	}
+
+	/// 玻璃现在透出的壁纸。
+	pub fn paper(&self) -> &Wallpaper {
+		self.live.as_ref().unwrap_or(&self.wallpaper)
+	}
+
+	/// 换动态壁纸的画面，空的是换回静态壁纸，全部玻璃都要重画。
+	pub fn show_live(&mut self, paper: Option<Wallpaper>) {
+		self.live = paper;
+		for (index, fence) in self.fences.iter_mut().enumerate() {
+			fence.revision += 1;
+			self.changed.push(index);
+		}
+	}
+
+	/// 分区都看不见了，把动态壁纸缩成一小张留着，不用重画。露出来以后、新画面来之前万一要画，不会闪回静态壁纸。
+	pub fn shrink_live(&mut self, gpu: &Gpu) -> Result<()> {
+		self.live = self.live.take().map(|paper| gpu.shrink(&paper)).transpose()?;
+		Ok(())
 	}
 
 	/// 记下内容里要重画的几块，`None` 是整个，提交之前一起画。只在内容、滚动或卷起状态变化时调用。
@@ -296,6 +325,10 @@ impl Screen {
 		let (changed, touched) = (std::mem::take(&mut self.changed), std::mem::take(&mut self.touched));
 		for index in 0..self.fences.len() {
 			let parts: Vec<_> = touched.iter().filter(|t| t.0 == index).map(|t| t.1).collect();
+			self.contents += parts.len() as u64;
+			if !parts.is_empty() {
+				self.fences[index].kept = None;
+			}
 			self.paint_content(painter, index, &parts)?;
 		}
 		let after = self.visible();
@@ -321,6 +354,10 @@ impl Screen {
 	/// 重画几块玻璃，`list` 从下到上排列。
 	fn paint_glasses(&mut self, gpu: &Gpu, painter: &Painter, visible: &[Rect], list: &[usize]) -> Result<()> {
 		let lowers: Vec<Vec<usize>> = list.iter().map(|&i| layers_below(&self.order, visible, i)).collect();
+		if list.len() == self.fences.len() {
+			// 全部重画时才知道谁不再压在下面，留着的图标和文字可以放掉了。
+			self.fences.iter_mut().enumerate().filter(|(i, _)| !lowers.iter().flatten().any(|l| l == i)).for_each(|(_, f)| f.kept = None);
+		}
 		// 叠放画面一次留够位置，往上的玻璃就能接着叠，不用每块都从头来。
 		let room = lowers.iter().flatten().map(|&i| visible[i].inflate(self.metrics.margin)).reduce(Rect::union).unwrap_or_default();
 		for (&index, lowers) in list.iter().zip(&lowers) {
@@ -335,7 +372,7 @@ impl Screen {
 	fn paint_glass(&mut self, gpu: &Gpu, bounds: Rect, index: usize, overlapping: bool) -> Result<()> {
 		let margin = self.metrics.margin;
 		let below = self.below.as_ref().filter(|_| overlapping).map(|b| Stack { view: &b.layer.view, area: b.area });
-		gpu.draw_glass(&self.scratch, bounds, &self.metrics, &self.wallpaper, below.as_ref(), &self.fences[index].look);
+		gpu.draw_glass(&self.scratch, bounds, &self.metrics, self.paper(), below.as_ref(), &self.fences[index].look);
 		let fence = &mut self.fences[index];
 		let height = bounds.height() + 2 * margin;
 		gpu.upload(&fence.glass_surface, &self.scratch, bounds.width() + 2 * margin, height.max(fence.uploaded))?;
@@ -350,30 +387,56 @@ impl Screen {
 		if self.below.as_ref().is_some_and(|b| b.parts == parts) {
 			return Ok(());
 		}
+		if self.live.is_some() {
+			self.keep_contents(gpu, painter, lowers)?;
+		}
 		let old = self.below.take();
 		if let Some(b) = old.as_ref().filter(|b| !b.parts.is_empty() && parts.starts_with(&b.parts) && b.area.encloses(room)) {
-			self.stack(gpu, painter, visible, &lowers[b.parts.len()..], &b.layer, b.area)?;
+			self.stack(gpu, painter, visible, &lowers[b.parts.len()..], (&b.layer, b.area), true)?;
 			self.below = old.map(|b| Below { parts, ..b });
 			return Ok(());
 		}
 		let layer = reserve(gpu, old.map(|b| b.layer), room.width(), room.height())?;
 		let area = Rect::new(room.left, room.top, layer.width, layer.height);
 		gpu.clear(&layer);
-		self.stack(gpu, painter, visible, lowers, &layer, area)?;
+		self.stack(gpu, painter, visible, lowers, (&layer, area), true)?;
 		self.below = Some(Below { layer, area, parts });
 		Ok(())
 	}
 
+	/// 把这几个分区的图标和文字各画成一张纹理留着，已经有的不用再画。
+	///
+	/// 动态壁纸每来一帧下层都要重新叠，图标和文字却没有变，重画它们比画玻璃还费 CPU。只在播放时留，平时不多占内存。
+	fn keep_contents(&mut self, gpu: &Gpu, painter: &Painter, lowers: &[usize]) -> Result<()> {
+		for &i in lowers {
+			let f = &mut self.fences[i];
+			if f.kept.is_none() {
+				let size = f.size();
+				let layer = gpu.create_temporary_layer(size.0, size.1)?;
+				let region = Region { at: (0, 0), size, clip: Rect::new(0, 0, size.0, size.1) };
+				painter.paint(&layer.texture.cast()?, &region, true, &self.metrics, &f.content())?;
+				f.kept = Some(layer);
+			}
+		}
+		Ok(())
+	}
+
 	/// 把几个分区从下到上叠到纹理已有的画面上，每层玻璃都能透出它下面的。
-	fn stack(&self, gpu: &Gpu, painter: &Painter, visible: &[Rect], order: &[usize], layer: &Layer, area: Rect) -> Result<()> {
+	///
+	/// `use_kept` 为真时，图标和文字有留着的就直接用。
+	fn stack(&self, gpu: &Gpu, painter: &Painter, visible: &[Rect], order: &[usize], (layer, area): (&Layer, Rect), use_kept: bool) -> Result<()> {
 		let surface: IDXGISurface = layer.texture.cast()?;
 		for &i in order {
 			let inner = visible[i].offset(-area.left, -area.top);
 			let outer = inner.inflate(self.metrics.margin);
 			let below = Stack { view: &layer.view, area };
-			gpu.draw_glass(&self.scratch, visible[i], &self.metrics, &self.wallpaper, Some(&below), &self.fences[i].look);
+			gpu.draw_glass(&self.scratch, visible[i], &self.metrics, self.paper(), Some(&below), &self.fences[i].look);
 			gpu.draw_layer(layer, &self.scratch.view, (self.scratch.width, self.scratch.height), (outer.left, outer.top), outer);
 			let f = &self.fences[i];
+			if let Some(kept) = f.kept.as_ref().filter(|_| use_kept) {
+				gpu.draw_layer(layer, &kept.view, (kept.width, kept.height), (inner.left, inner.top), inner);
+				continue;
+			}
 			// 卷起一半时只画看得见的高度，布局仍按展开时的大小算。
 			let region = Region { at: (inner.left, inner.top), size: f.size(), clip: Rect::new(0, 0, inner.width(), inner.height()) };
 			painter.paint(&surface, &region, false, &self.metrics, &f.content())?;
@@ -383,10 +446,16 @@ impl Screen {
 
 	/// 拖动和动画都结束后，叠放画面不再需要，先放掉。
 	pub fn release_below(&mut self, gpu: &Gpu) -> Result<()> {
+		self.fences.iter_mut().for_each(|f| f.kept = None);
 		if self.below.take().is_some() {
 			gpu.reclaim(&self.scratch)?;
 		}
 		Ok(())
+	}
+
+	/// 刚放掉大块纹理，让驱动马上收回。
+	pub fn reclaim(&self, gpu: &Gpu) -> Result<()> {
+		gpu.reclaim(&self.scratch)
 	}
 
 	/// 提到最上层。
@@ -494,9 +563,10 @@ impl Screen {
 		let whole = Rect::new(0, 0, size.0, size.1);
 		let fences = gpu.create_layer(size.0, size.1)?;
 		gpu.clear(&fences);
-		self.stack(gpu, painter, &self.visible(), &self.order, &fences, self.area)?;
+		self.stack(gpu, painter, &self.visible(), &self.order, (&fences, self.area), false)?;
 		let picture = gpu.create_layer(size.0, size.1)?;
-		gpu.draw_layer(&picture, &self.wallpaper.view, (self.wallpaper.width, self.wallpaper.height), (0, 0), whole);
+		let paper = self.paper();
+		gpu.draw_layer(&picture, &paper.view, (paper.width, paper.height), (paper.left - self.area.left, paper.top - self.area.top), whole);
 		gpu.draw_layer(&picture, &fences.view, size, (0, 0), whole);
 		Ok(picture)
 	}
@@ -547,5 +617,6 @@ fn create_fence(gpu: &Gpu, metrics: &Metrics, tab: Tab, bounds: Rect) -> Result<
 		content_surface,
 		// 系统要求第一次把表面画满，卷起的分区也一样。
 		uploaded: outer.height(),
+		kept: None,
 	})
 }

@@ -154,7 +154,8 @@ fn talk(mut pipe: ChildStdin, (process, id): (isize, u32), receiver: &mut Receiv
 			Order::Kill => unsafe {
 				let process = HANDLE(process as *mut _);
 				let _ = TerminateProcess(process, 1);
-				WaitForSingleObject(process, 1000);
+				// 刚加载完扩展的进程，电脑忙的时候一秒退不干净。
+				WaitForSingleObject(process, 5000);
 			},
 			Order::Close => {
 				if menu::write_close(&mut pipe).is_err() {

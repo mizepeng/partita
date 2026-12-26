@@ -46,7 +46,8 @@ pub struct Layer {
 	pub height: i32,
 }
 
-/// 一屏壁纸，左上角对应屏幕上的 `left`、`top`。
+/// 一张壁纸，左上角对应屏幕上的 `left`、`top`。大小是屏幕上的，纹理本身可以小一些。
+#[derive(Clone)]
 pub struct Wallpaper {
 	pub view: ID3D11ShaderResourceView,
 	pub left: i32,
@@ -282,6 +283,14 @@ impl Gpu {
 		self.prepare(&target.target, &self.layer, &self.layer_constants, true);
 		self.draw(area, [Some(source), None]);
 		self.unbind();
+	}
+
+	/// 缩成边长四分之一的一张，停止取景以后先顶着用。
+	pub fn shrink(&self, paper: &Wallpaper) -> Result<Wallpaper> {
+		let small = self.create_temporary_layer(paper.width / 4, paper.height / 4)?;
+		let size = (small.width, small.height);
+		self.draw_layer(&small, &paper.view, size, (0, 0), Rect::new(0, 0, size.0, size.1));
+		Ok(Wallpaper { view: small.view, ..paper.clone() })
 	}
 
 	/// 让驱动真正收回刚释放的纹理。只释放引用时，要等之后又有绘制才会处理，静止时就一直占着。

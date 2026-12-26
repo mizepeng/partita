@@ -326,6 +326,22 @@ pub fn layers_below(order: &[usize], bounds: &[Rect], upper: usize) -> Vec<usize
 	found
 }
 
+/// `area` 有没有被这些矩形合起来完全盖住。
+pub fn covered(area: Rect, covers: &[Rect]) -> bool {
+	let Some((i, hole)) = covers.iter().enumerate().find_map(|(i, c)| c.intersect(area).map(|h| (i, h))) else {
+		return area.is_empty();
+	};
+	// 盖住的部分挖掉，剩下上下左右四块接着看后面的。
+	[
+		Rect { bottom: hole.top, ..area },
+		Rect { top: hole.bottom, ..area },
+		Rect { left: area.left, right: hole.left, ..hole },
+		Rect { left: hole.right, right: area.right, ..hole },
+	]
+	.into_iter()
+	.all(|rest| rest.is_empty() || covered(rest, &covers[i + 1..]))
+}
+
 /// 有分区变化时需要重画玻璃的全部分区，按从下到上的绘制顺序排列。
 ///
 /// 上层玻璃里能看到下层，下层在旧位置或新位置碰到上层时，上层也要跟着重画，并继续往上传。
@@ -638,6 +654,24 @@ mod tests {
 		// 去掉的是当前的：换成后面那个，没有就换成最后一个。
 		assert_eq!(active_after(1, 1, 3), 1);
 		assert_eq!(active_after(3, 3, 3), 2);
+	}
+
+	#[test]
+	fn windows_cover_a_fence_together() {
+		let fence = Rect::new(100, 100, 200, 200);
+		let (left, right) = (Rect::new(0, 0, 180, 500), Rect::new(180, 50, 400, 300));
+		assert!(!covered(fence, &[]));
+		assert!(covered(fence, &[Rect::new(0, 0, 500, 500)]));
+		assert!(covered(fence, &[fence]));
+		assert!(covered(fence, &[left, right]));
+		assert!(covered(fence, &[Rect::new(120, 120, 10, 10), right, left]));
+		// 各露出一条边、中间露一个洞。
+		assert!(!covered(fence, &[left, right.offset(1, 0)]));
+		assert!(!covered(fence, &[fence.offset(0, 1)]));
+		assert!(!covered(fence, &[fence.inflate(-1)]));
+		let around = [Rect::new(0, 0, 500, 150), Rect::new(0, 160, 500, 500), Rect::new(0, 0, 150, 500), Rect::new(160, 0, 500, 500)];
+		assert!(!covered(fence, &around));
+		assert!(covered(fence, &[around[0], around[1], around[2], around[3], Rect::new(150, 150, 10, 10)]));
 	}
 
 	#[test]

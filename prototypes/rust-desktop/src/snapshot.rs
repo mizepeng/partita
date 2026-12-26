@@ -17,6 +17,11 @@ use windows::core::{HSTRING, Result};
 use crate::gpu::{Gpu, Layer};
 
 pub fn save(gpu: &Gpu, layer: &Layer, path: &Path) -> Result<()> {
+	encode(&read(gpu, layer)?, layer.width as u32, layer.height as u32, path)
+}
+
+/// 读回像素，每个四字节，从上往下排。
+pub fn read(gpu: &Gpu, layer: &Layer) -> Result<Vec<u8>> {
 	let (width, height) = (layer.width as usize, layer.height as usize);
 	let staging = gpu.create_texture(layer.width, layer.height, 0, D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ.0 as u32)?;
 	let mut pixels = vec![0u8; width * height * 4];
@@ -30,7 +35,7 @@ pub fn save(gpu: &Gpu, layer: &Layer, path: &Path) -> Result<()> {
 		}
 		gpu.context.Unmap(&staging, 0);
 	}
-	encode(&pixels, layer.width as u32, layer.height as u32, path)
+	Ok(pixels)
 }
 
 /// 让系统把窗口合成后的画面画出来，核对合成表面和视觉对象的位置，不含壁纸。
