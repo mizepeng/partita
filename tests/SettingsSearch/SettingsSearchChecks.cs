@@ -343,6 +343,36 @@ namespace MyDesktop.Views
 			CheckTarget("liquid glass", BackgroundBox, true);
 			CheckTarget("自定义顺序", OverlaySettings.ModeBox, true);
 			CheckTarget("分区间距", SnapBox, true);
+			if (FindName("SnapGuidesBox") is CheckBox guides)
+			{
+				foreach (string query in new[] { "对齐辅助线", "fzx", "智能对齐", "等间距", "snap guides", "alignment guides" })
+				{
+					CheckTarget(query, guides);
+				}
+				Check(SnapBox.IsChecked == false, "finding guides does not require snapping");
+			}
+			else
+			{
+				Check(!_settingsCatalog!.Any(entry => entry.Title == L.SearchSnapGuides), "absent alignment guides");
+			}
+			if (FindName("ScreenMarginSlider") is Slider margin)
+			{
+				CheckTarget("屏幕边缘留白", SnapBox, true);
+				Check(SearchGuidance.Text == L.SearchEnable(L.SnapLabel) && SnapBox.IsChecked == false, "screen margin prerequisite");
+				SnapBox.IsChecked = true;
+				foreach (string query in new[] { "留白", "屏幕边距", "屏幕边缘间距", "pmlb", "screen margin", "screen edge margin" })
+				{
+					CheckTarget(query, margin);
+				}
+				CheckTarget("分区间距", SnapGapSlider);
+				CheckTarget("zone spacing", SnapGapSlider);
+				SnapBox.IsChecked = false;
+				CheckTarget("屏幕留白", SnapBox, true);
+			}
+			else
+			{
+				Check(!_settingsCatalog!.Any(entry => entry.Title == L.SearchScreenMargin), "absent screen margin");
+			}
 			CheckTarget("快捷方式箭头", OverlaySettings.ShortcutArrowBox);
 			CheckTarget("配置文件", DataDirText);
 			CheckTarget("release notes", UpdateCard, true);

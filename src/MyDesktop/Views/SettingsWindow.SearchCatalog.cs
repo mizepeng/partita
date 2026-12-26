@@ -123,6 +123,14 @@ internal partial class SettingsWindow
 		Add(SnapBox, () => L.SnapLabel);
 		Add(SnapGridBox, () => L.SnapGridLabel);
 		Add(SnapGapSlider, () => L.SnapGapLabel, Alias.Gap, () => new(SnapBox, L.SearchEnable(L.SnapLabel)));
+		if (FindName("ScreenMarginSlider") is Slider screenMargin)
+		{
+			Add(screenMargin, () => L.SearchScreenMargin, Alias.ScreenMargin, () => new(SnapBox, L.SearchEnable(L.SnapLabel)));
+		}
+		if (FindName("SnapGuidesBox") is CheckBox snapGuides)
+		{
+			Add(snapGuides, () => L.SearchSnapGuides, Alias.SnapGuides);
+		}
 		Section(() => L.FolderZones);
 		Add(ShowHiddenBox, () => L.ShowHiddenLabel);
 		Add(PortalExplorerBox, () => L.OpenFoldersInExplorerLabel);

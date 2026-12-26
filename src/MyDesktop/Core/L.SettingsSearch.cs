@@ -18,6 +18,8 @@ internal static partial class L
 	public static string SearchInstalledEverything => T("使用已安装的 Everything", "Use my installed copy of Everything");
 	public static string SearchDetectEverything => T("重新检测 Everything", "Detect Everything again");
 	public static string SearchIconLayout => T("图标大小和间距", "Icon size and spacing");
+	public static string SearchScreenMargin => T("吸附时屏幕边缘留白", "Screen margin when snapping");
+	public static string SearchSnapGuides => T("吸附时显示对齐辅助线", "Show alignment guides when snapping");
 	public static string SearchFenceFontSize => T("分区文字大小", "Zone font size");
 	public static string SearchDesktopFontSize => T("桌面图标文字大小", "Desktop icon font size");
 	public static string SearchVersion => T("版本信息", "Version information");
@@ -68,6 +70,8 @@ internal static partial class L
 		public const string Roll = "悬停展开|hover expand";
 		public const string Align = "标签对齐|左对齐|右对齐|align tabs";
 		public const string Gap = "分区间距|zone spacing";
+		public const string ScreenMargin = "屏幕留白|屏幕边距|屏幕边缘间距|屏幕边缘距离|边缘留白|工作区边距|screen edge margin|screen padding|edge spacing|work area margin";
+		public const string SnapGuides = "对齐辅助线|智能对齐|智能参考线|吸附辅助线|间距辅助线|等间距|对齐线|snap guides|smart guides|alignment guides|spacing guides|equal spacing";
 		public const string Color = "自定义颜色|调色|custom color";
 		public const string Opacity = "透明度|背景透明度|transparency";
 		public const string Effect = "毛玻璃|半透明|系统亚克力|acrylic|frosted glass|translucent";
