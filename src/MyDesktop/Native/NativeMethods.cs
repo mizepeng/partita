@@ -689,6 +689,12 @@ internal static class NativeMethods
 	[DllImport("shell32.dll")]
 	public static extern void ILFree(IntPtr pidl);
 
+	[DllImport("shell32.dll")]
+	public static extern bool ILIsEqual(IntPtr first, IntPtr second);
+
+	[DllImport("shell32.dll")]
+	public static extern int SHGetIDListFromObject(IntPtr item, out IntPtr pidl);
+
 	public const uint SIGDN_PARENTRELATIVEPARSING = 0x80018001;
 
 	[DllImport("shell32.dll")]

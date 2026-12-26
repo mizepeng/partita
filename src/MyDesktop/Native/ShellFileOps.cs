@@ -95,12 +95,13 @@ internal static class ShellFileOps
 	/// 以 Shell 数据对象发起拖放，拖到资源管理器、桌面或其他程序时行为与资源管理器一致。
 	/// </summary>
 	/// <param name="image">拖动预览图，位图的所有权随之转移；为 null 时由系统按大图标生成默认预览图。</param>
-	public static void DoDragDrop(IntPtr hwnd, ShellItemSet items, SHDRAGIMAGE? image)
+	/// <param name="items">为空时只拖动格律内的图标，选中的任何项目都不导出给其他程序。</param>
+	public static void DoDragDrop(IntPtr hwnd, ShellItemSet? items, SHDRAGIMAGE? image)
 	{
 		var bitmap = image?.hbmpDragImage ?? IntPtr.Zero;
 		try
 		{
-			var dataObject = items.GetUIObject(hwnd, IID_IDataObject);
+			var dataObject = items == null ? CreateLayoutData() : items.GetUIObject(hwnd, IID_IDataObject);
 			try
 			{
 				// 预先放入数据对象的预览图会被 SHDoDragDrop 沿用，成功后位图归 IDragSourceHelper 所有
@@ -108,7 +109,8 @@ internal static class ShellFileOps
 				{
 					bitmap = IntPtr.Zero;
 				}
-				SHDoDragDrop(hwnd, dataObject, IntPtr.Zero, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK, out _);
+				uint effects = items == null ? DROPEFFECT_MOVE : DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
+				SHDoDragDrop(hwnd, dataObject, IntPtr.Zero, effects, out _);
 			}
 			finally
 			{
@@ -122,6 +124,14 @@ internal static class ShellFileOps
 				DeleteObject(bitmap);
 			}
 		}
+	}
+
+	// OLE 只带无内容的专用标志。真正的布局键由 DesktopDrag.Current 在进程内传递。
+	internal static IntPtr CreateLayoutData()
+	{
+		var data = new System.Windows.DataObject();
+		data.SetData("MyDesktop.DesktopLayout", new MemoryStream([1]), autoConvert: false);
+		return Marshal.GetComInterfaceForObject(data, typeof(IDataObject));
 	}
 
 	static bool SetDragImage(IntPtr dataObject, SHDRAGIMAGE image)

@@ -22,9 +22,23 @@ namespace MyDesktop.Views;
 /// <param name="Files">其中真正的文件和文件夹，只有它们可以移动、复制（系统图标不行，用户文件夹的解析名虽是路径也不行）。</param>
 /// <param name="FromDesktop">是否为桌面上的项目（散放图标或桌面分区中的图标）。</param>
 /// <param name="Source">发起拖动的窗口。</param>
-internal sealed record DesktopDrag(IReadOnlyList<string> Keys, IReadOnlyList<string> Files, bool FromDesktop, object Source)
+/// <param name="Disks">拖动开始时的磁盘对象。只要有一个，整组只能改布局，Files 为空。</param>
+internal sealed record DesktopDrag(IReadOnlyList<string> Keys, IReadOnlyList<string> Files, bool FromDesktop, object Source, DesktopDisk[] Disks)
 {
 	public static DesktopDrag? Current { get; private set; }
+
+	public bool LayoutOnly => Disks.Length != 0;
+
+	public static DesktopDrag Create(IReadOnlyList<FenceItem> items, bool desktop, object source)
+	{
+		var disks = items.Select(i => i.Disk).OfType<DesktopDisk>().ToArray();
+		var files = disks.Length == 0 ? items.Where(i => !i.IsVirtual).Select(i => i.FullPath).ToArray() : [];
+		return new DesktopDrag(items.Select(i => i.FullPath).ToArray(), files, desktop, source, disks);
+	}
+
+	// 松手时必须仍是同一组选中项。普通文件和私有项一起拖时，不能只移动还留在视图里的部分。
+	public bool CanDropLayout(DesktopSnapshot? snapshot) => !LayoutOnly || FromDesktop && snapshot != null && Disks.All(d => d.IsCurrent)
+			&& Keys.All(snapshot.ByKey.ContainsKey) && Keys.Select(k => snapshot.ByKey[k].Disk).OfType<DesktopDisk>().SequenceEqual(Disks);
 
 	/// <summary>
 	/// 拖动开始和结束时在界面线程上触发，散放图标层据此在拖动期间接收放置。
@@ -34,9 +48,9 @@ internal sealed record DesktopDrag(IReadOnlyList<string> Keys, IReadOnlyList<str
 	public static void Run(DesktopDrag drag, Action doDragDrop)
 	{
 		Current = drag;
-		CurrentChanged?.Invoke();
 		try
 		{
+			CurrentChanged?.Invoke();
 			doDragDrop();
 		}
 		finally
@@ -177,12 +191,21 @@ internal sealed class ItemDropForwarder
 	FenceItem? _item;
 	IOleDropTarget? _target;
 	bool _accepts;
+	bool _blocked;
 
 	/// <summary>
 	/// 拖动经过 item（为 null 表示不在图标上）。图标接受时返回它给出的效果，否则返回 null。
 	/// </summary>
 	public DragDropEffects? Over(IntPtr hwnd, FenceItem? item, bool desktop, DragEventArgs e)
 	{
+		if (item?.Disk != null || DesktopDrag.Current?.LayoutOnly == true)
+		{
+			Leave();
+			// 拖到磁盘上不能落回分区背景的文件操作。拖动磁盘本身则只让桌面和桌面分区处理布局。
+			_blocked = item?.Disk != null;
+			return _blocked ? DragDropEffects.None : null;
+		}
+		_blocked = false;
 		var point = NativeMethods.GetCursorPos();
 		uint keys = (uint)e.KeyStates;
 		uint effect = (uint)e.AllowedEffects;
@@ -211,6 +234,7 @@ internal sealed class ItemDropForwarder
 
 	public void Leave()
 	{
+		_blocked = false;
 		if (_target != null)
 		{
 			var target = _target;
@@ -224,6 +248,11 @@ internal sealed class ItemDropForwarder
 	/// </summary>
 	public DragDropEffects? Drop(DragEventArgs e)
 	{
+		if (_blocked)
+		{
+			Leave();
+			return DragDropEffects.None;
+		}
 		if (_target == null || !_accepts || e.Data is not ComIDataObject data)
 		{
 			Leave();
@@ -324,12 +353,16 @@ internal static class ItemOps
 	/// </summary>
 	public static ShellItemSet? CreateItemSet(IReadOnlyList<FenceItem> items, bool desktop)
 	{
+		if (items.Any(item => item.Disk != null))
+		{
+			return null;
+		}
 		var keys = items.Select(i => i.FullPath).ToList();
 		return desktop ? ShellItemSet.CreateDesktop(keys) : ShellItemSet.Create(keys);
 	}
 
 	/// <summary>
-	/// 菜单和键盘属性必须对应整组选中项。桌面统一使用桌面根的子 PIDL，映射分区只能把同一父目录的子 PIDL 一起交给 Shell。
+	/// 菜单、键盘属性与 Shell 拖动必须对应整组选中项。桌面统一使用桌面根的子 PIDL，映射分区只接受同一父目录的子 PIDL。
 	/// </summary>
 	internal static ShellItemSet? CreateMenuSet(IReadOnlyList<FenceItem> items, bool desktop)
 	{
@@ -339,14 +372,14 @@ internal static class ItemOps
 			if (parent == null || items.Any(item => item.IsVirtual || !Path.IsPathFullyQualified(item.FullPath) || Path.GetDirectoryName(item.FullPath) != parent)
 					|| items.Select(item => item.FullPath).Distinct(StringComparer.OrdinalIgnoreCase).Count() != items.Count)
 			{
-				Log.Warn("映射分区菜单的选择范围不一致，取消操作");
+				Log.Warn("映射分区的选择范围不一致，取消操作");
 				return null;
 			}
 		}
 		var set = CreateItemSet(items, desktop);
 		if (set != null && set.Count != items.Count)
 		{
-			Log.Warn($"菜单选中 {items.Count} 项，只解析到 {set.Count} 项，取消操作");
+			Log.Warn($"选中 {items.Count} 项，只解析到 {set.Count} 项，取消操作");
 			set.Dispose();
 			return null;
 		}
@@ -388,15 +421,37 @@ internal static class ItemOps
 	/// </summary>
 	public static event Action? Opening;
 
-	public static void Open(IntPtr hwnd, IEnumerable<FenceItem> items, bool desktop)
+	public static async void Open(IntPtr hwnd, IEnumerable<FenceItem> items, bool desktop)
 	{
 		var opening = items.ToList();
+		if (opening.Any(i => i.Disk != null))
+		{
+			var disks = opening.Select(i => i.Disk).OfType<DesktopDisk>().ToArray();
+			bool ready = false;
+			try
+			{
+				ready = await Task.Run(() => disks.All(d => d.IsMounted()));
+			}
+			catch (Exception ex)
+			{
+				Log.Warn("核对桌面磁盘图标的挂载卷失败", ex);
+			}
+			if (!ready || disks.Any(d => !d.IsCurrent))
+			{
+				MessageDialog.Show(L.OpenFailedTitle, L.DiskChanged, L.Ok);
+				return;
+			}
+		}
 		Log.Info($"打开项目：前台 {DesktopHost.DescribeWindow(GetForegroundWindow())}，发起窗口 {DesktopHost.DescribeWindow(hwnd)}");
 		Opening?.Invoke();
 		// 文件夹和系统图标可能由已经打开的文件管理器接手，只续前台权限，不猜测新启动的进程。
 		LaunchForeground.Begin(opening.Where(item => !item.IsFolder && !item.IsVirtual).Select(item => item.FullPath));
 		foreach (var item in opening)
 		{
+			if (item.Disk is { IsCurrent: false })
+			{
+				return;
+			}
 			var path = OpenPath(item);
 			Log.Info($"打开 {item.FullPath}：{(path == null ? "本进程默认命令" : $"资源管理器 ShellExecute {path}")}");
 			// 给搜索框排「常用」；映射分区里的图标不在搜索范围内，不用记
@@ -486,6 +541,14 @@ internal static class ItemOps
 	public static void ShowContextMenu(IntPtr hwnd, IReadOnlyList<FenceItem> items, bool desktop, POINT point, IReadOnlyList<ExtraMenuItem> extras,
 			Func<string, bool> handleVerb)
 	{
+		if (items.Any(i => i.Disk != null))
+		{
+			// 私有磁盘对象不能交给通用菜单转发。仅由 Open 复核整组卷身份后打开原对象。
+			using var menu = new NativeMenu();
+			AddDiskMenuItems(menu, items, extras, () => Open(hwnd, items, desktop));
+			menu.Show(hwnd, point, canInvoke: () => items.All(i => i.Disk is not { IsCurrent: false }));
+			return;
+		}
 		using var set = CreateMenuSet(items, desktop);
 		if (set != null)
 		{
@@ -498,7 +561,7 @@ internal static class ItemOps
 	/// </summary>
 	internal static string? MenuPath(IReadOnlyList<FenceItem> items, string verb, ModifierKeys modifiers)
 	{
-		if (items is not [var item] || modifiers != ModifierKeys.None)
+		if (items is not [var item] || modifiers != ModifierKeys.None || item.Disk != null)
 		{
 			return null;
 		}
@@ -530,6 +593,11 @@ internal static class ItemOps
 	/// </summary>
 	internal static bool TryMenuCommand(IReadOnlyList<FenceItem> items, string verb, ModifierKeys modifiers)
 	{
+		// 返回 false 会让 Shell 继续执行原命令。包含私有磁盘对象时整组拦截，不能回落成磁盘根或普通文件子集。
+		if (items.Any(item => item.Disk != null))
+		{
+			return true;
+		}
 		verb = verb.ToLowerInvariant();
 		if (items.Count == 0 || verb is not ("properties" or "open" or "runas"))
 		{
@@ -617,11 +685,24 @@ internal static class ItemOps
 		}
 	}
 
+	static void AddDiskMenuItems(NativeMenu menu, IReadOnlyList<FenceItem> items, IReadOnlyList<ExtraMenuItem> extras, Action open)
+	{
+		menu.Add(L.Open, open, enabled: items.All(i => i.Disk is not { CanOpen: false }), isDefault: true);
+		if (extras.Count > 0)
+		{
+			menu.AddSeparator().AddItems(extras);
+		}
+	}
+
 	/// <summary>
 	/// 打开属性对话框（Alt+Enter）。
 	/// </summary>
 	public static void ShowProperties(IntPtr hwnd, IReadOnlyList<FenceItem> items, bool desktop)
 	{
+		if (BlockDiskAction(items))
+		{
+			return;
+		}
 		try
 		{
 			if (items.Count == 0 || TryMenuCommand(items, "properties", ModifierKeys.None))
@@ -640,9 +721,23 @@ internal static class ItemOps
 		}
 	}
 
+	static bool BlockDiskAction(IEnumerable<FenceItem> items)
+	{
+		if (!items.Any(i => i.Disk != null))
+		{
+			return false;
+		}
+		MessageDialog.Show(L.DiskIcon, L.DiskActionUnavailable, L.Ok);
+		return true;
+	}
+
 	public static void Delete(IntPtr hwnd, IEnumerable<FenceItem> items, bool permanent)
 	{
 		var list = items.ToList();
+		if (BlockDiskAction(list))
+		{
+			return;
+		}
 		var paths = list.Where(i => !i.IsVirtual).Select(i => i.FullPath).ToList();
 		// 此电脑、控制面板这类系统图标交给它们自己的「删除」命令，效果是从桌面移除图标，与在资源管理器里删除一致。
 		// 用户文件夹等解析名是真实路径的系统图标不经键盘删除（可以用右键菜单），以免误伤整个文件夹
@@ -710,7 +805,12 @@ internal static class ItemOps
 
 	public static void CopyToClipboard(IEnumerable<FenceItem> items, bool cut)
 	{
-		var paths = items.Where(i => !i.IsVirtual).Select(i => i.FullPath).ToArray();
+		var list = items.ToList();
+		if (BlockDiskAction(list))
+		{
+			return;
+		}
+		var paths = list.Where(i => !i.IsVirtual).Select(i => i.FullPath).ToArray();
 		if (paths.Length == 0)
 		{
 			return;
@@ -958,15 +1058,18 @@ internal static class ItemOps
 		var bitmap = image?.hbmpDragImage ?? IntPtr.Zero;
 		try
 		{
-			using var set = CreateItemSet(items, desktop);
-			if (set == null)
+			var drag = DesktopDrag.Create(items, desktop, source);
+			using var set = drag.LayoutOnly ? null : CreateMenuSet(items, desktop);
+			if (drag.LayoutOnly ? !desktop || drag.Disks.Any(d => !d.IsCurrent) : set == null)
 			{
 				return;
 			}
-			// 位图交给拖放后由系统释放
-			bitmap = IntPtr.Zero;
-			var drag = new DesktopDrag(items.Select(i => i.FullPath).ToList(), items.Where(i => !i.IsVirtual).Select(i => i.FullPath).ToList(), desktop, source);
-			DesktopDrag.Run(drag, () => ShellFileOps.DoDragDrop(hwnd, set, image));
+			DesktopDrag.Run(drag, () =>
+			{
+				// 位图交给拖放后由系统释放
+				bitmap = IntPtr.Zero;
+				ShellFileOps.DoDragDrop(hwnd, set, image);
+			});
 		}
 		catch (Exception ex)
 		{
