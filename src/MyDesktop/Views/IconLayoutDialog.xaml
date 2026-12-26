@@ -1,0 +1,65 @@
+<Window x:Class="MyDesktop.Views.IconLayoutDialog"
+		x:ClassModifier="internal"
+		xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+		xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+		xmlns:core="clr-namespace:MyDesktop.Core"
+		ThemeMode="System"
+		Width="480"
+		SizeToContent="Height"
+		ResizeMode="NoResize"
+		WindowStartupLocation="CenterScreen"
+		Topmost="True"
+		ShowInTaskbar="False"
+		Icon="/Assets/app.ico">
+	<Window.Resources>
+		<Style x:Key="LayoutSlider" TargetType="Slider" BasedOn="{StaticResource {x:Type Slider}}">
+			<Setter Property="IsSnapToTickEnabled" Value="True" />
+			<Setter Property="TickFrequency" Value="1" />
+			<Setter Property="SmallChange" Value="1" />
+			<Setter Property="LargeChange" Value="10" />
+			<EventSetter Event="ValueChanged" Handler="LayoutSlider_Changed" />
+		</Style>
+	</Window.Resources>
+	<Grid Margin="24,18,24,20">
+		<Grid.RowDefinitions>
+			<RowDefinition Height="*" />
+			<RowDefinition Height="Auto" />
+		</Grid.RowDefinitions>
+		<ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,0,-16,0" Padding="0,0,16,0" Focusable="False">
+			<StackPanel>
+				<TextBlock x:Name="ScopeHint" TextWrapping="Wrap" />
+				<DockPanel Margin="0,16,0,0">
+					<CheckBox x:Name="UseGlobalSize" DockPanel.Dock="Right" Content="{x:Static core:L.FollowGlobalButton}" Click="FollowGlobal_Click" />
+					<TextBlock VerticalAlignment="Center" FontWeight="SemiBold" Text="{x:Static core:L.MenuIconSize}" />
+				</DockPanel>
+				<DockPanel>
+					<TextBlock x:Name="SizeValue" DockPanel.Dock="Right" Width="68" TextAlignment="Right" VerticalAlignment="Center" />
+					<Slider x:Name="IconSizeSlider" Style="{StaticResource LayoutSlider}" AutomationProperties.Name="{x:Static core:L.MenuIconSize}" />
+				</DockPanel>
+				<DockPanel Margin="0,12,0,0">
+					<CheckBox x:Name="UseGlobalHorizontal" DockPanel.Dock="Right" Content="{x:Static core:L.FollowGlobalButton}" Click="FollowGlobal_Click" />
+					<TextBlock VerticalAlignment="Center" FontWeight="SemiBold" Text="{x:Static core:L.IconHorizontalSpacing}" />
+				</DockPanel>
+				<DockPanel>
+					<TextBlock x:Name="HorizontalValue" DockPanel.Dock="Right" Width="68" TextAlignment="Right" VerticalAlignment="Center" />
+					<Slider x:Name="HorizontalSpacingSlider" Style="{StaticResource LayoutSlider}" AutomationProperties.Name="{x:Static core:L.IconHorizontalSpacing}" />
+				</DockPanel>
+				<DockPanel Margin="0,12,0,0">
+					<CheckBox x:Name="UseGlobalVertical" DockPanel.Dock="Right" Content="{x:Static core:L.FollowGlobalButton}" Click="FollowGlobal_Click" />
+					<TextBlock VerticalAlignment="Center" FontWeight="SemiBold" Text="{x:Static core:L.IconVerticalSpacing}" />
+				</DockPanel>
+				<DockPanel>
+					<TextBlock x:Name="VerticalValue" DockPanel.Dock="Right" Width="68" TextAlignment="Right" VerticalAlignment="Center" />
+					<Slider x:Name="VerticalSpacingSlider" Style="{StaticResource LayoutSlider}" AutomationProperties.Name="{x:Static core:L.IconVerticalSpacing}" />
+				</DockPanel>
+				<TextBlock Margin="0,8,0,0" FontSize="12" Opacity="0.75" TextWrapping="Wrap" Text="{x:Static core:L.IconSpacingHint}" />
+			</StackPanel>
+		</ScrollViewer>
+		<DockPanel Grid.Row="1" Margin="0,20,0,0" LastChildFill="False">
+			<Button x:Name="ResetLayoutButton" Content="{x:Static core:L.ResetPageButton}" Click="ResetLayout_Click" />
+			<Button x:Name="CancelLayoutButton" DockPanel.Dock="Right" MinWidth="88" Margin="8,0,0,0" Content="{x:Static core:L.Cancel}" IsCancel="True" />
+			<Button x:Name="AcceptLayoutButton" DockPanel.Dock="Right" MinWidth="88" Content="{x:Static core:L.Ok}" IsDefault="True"
+					Style="{DynamicResource AccentButtonStyle}" Click="AcceptLayout_Click" />
+		</DockPanel>
+	</Grid>
+</Window>

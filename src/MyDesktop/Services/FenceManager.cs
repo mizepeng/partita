@@ -2697,7 +2697,7 @@ internal sealed partial class FenceManager
 	}
 
 	/// <summary>
-	/// 分区菜单「外观应用到所有分区」：确认后把这个分区的颜色、不透明度、背景效果、边框、图标大小和图标名称（含「跟随全局」）
+	/// 分区菜单「外观应用到所有分区」：确认后把这个分区的颜色、不透明度、背景效果、边框、图标大小、间距和图标名称（含「跟随全局」）
 	/// 照搬到其他所有分区，不动位置、大小、名称和内容；照搬前先备份配置。
 	/// </summary>
 	public void ApplyAppearanceToAll(FenceWindow source)
@@ -2726,7 +2726,7 @@ internal sealed partial class FenceManager
 		{
 			(other.Color, other.Opacity, other.Effect, other.Border) = (model.Color, model.Opacity, model.Effect, model.Border);
 			other.GlassMaterial = model.GlassMaterial;
-			(other.IconSize, other.ShowIconNames) = (model.IconSize, model.ShowIconNames);
+			(other.IconOptions, other.ShowIconNames) = (model.IconOptions, model.ShowIconNames);
 		}
 		Log.Info($"分区「{model.Title}」的外观应用到其他 {others.Count} 个分区");
 		RefreshAllAppearance();
@@ -2744,7 +2744,7 @@ internal sealed partial class FenceManager
 	}
 
 	/// <summary>
-	/// 清除各分区单独设置的颜色、不透明度、背景效果、边框、图标大小和图标名称，统一跟随全局。
+	/// 清除各分区单独设置的颜色、不透明度、背景效果、边框、图标大小、间距和图标名称，统一跟随全局。
 	/// </summary>
 	public void ResetAllAppearance()
 	{
@@ -2759,7 +2759,7 @@ internal sealed partial class FenceManager
 			model.Opacity = null;
 			model.Effect = null;
 			model.Border = null;
-			model.IconSize = null;
+			model.IconOptions = default;
 			model.ShowIconNames = null;
 		}
 		RefreshAllAppearance();

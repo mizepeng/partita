@@ -236,8 +236,7 @@ internal partial class SettingsWindow : Window
 		BlurRadiusSlider.Value = Settings.BlurRadius;
 		UpdateBlurControls();
 		SnapGapSlider.Value = Settings.SnapGap;
-		IconSizeBox.ItemsSource = Enum.GetValues<IconSizeMode>().Select(s => s.DisplayName()).ToList();
-		IconSizeBox.SelectedIndex = (int)Settings.DefaultIconSize;
+		LoadIconLayout();
 		BuildColorSwatches();
 		UpdateColorPreview();
 		var version = typeof(App).Assembly.GetName().Version;
@@ -1628,17 +1627,6 @@ internal partial class SettingsWindow : Window
 		AutoHideRevealDelayText.Text = AutoHideRevealDelaySlider.Value == 0 ? L.Immediately : L.Milliseconds(AutoHideRevealDelaySlider.Value);
 	}
 
-	void IconSizeBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
-	{
-		if (_loading || IconSizeBox.SelectedIndex < 0)
-		{
-			return;
-		}
-		Settings.DefaultIconSize = (IconSizeMode)IconSizeBox.SelectedIndex;
-		_manager.RefreshAllViewMode();
-		_manager.SaveSoon();
-	}
-
 	void ResetAppearance_Click(object sender, RoutedEventArgs e)
 	{
 		if (MessageDialog.Show(L.ResetAppearanceTitle, L.ResetAppearanceConfirm, L.ResetAllAppearance, L.Cancel) == 0)
@@ -1801,7 +1789,7 @@ internal partial class SettingsWindow : Window
 				_manager.Wallpaper.Refresh();
 				Settings.DefaultBorder = defaults.DefaultBorder;
 				Settings.CornerRadius = defaults.CornerRadius;
-				Settings.DefaultIconSize = defaults.DefaultIconSize;
+				Settings.DefaultIconLayout = defaults.DefaultIconLayout;
 				Settings.FenceFontFamily = defaults.FenceFontFamily;
 				Settings.FenceFontSize = defaults.FenceFontSize;
 				Settings.DesktopFontFamily = defaults.DesktopFontFamily;

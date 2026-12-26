@@ -34,6 +34,20 @@ internal sealed class FreeGridPanel : Panel
 	/// </summary>
 	public (int Column, int Row)? CellOf(UIElement element) => _cells.TryGetValue(element, out var cell) ? cell : null;
 
+	/// <summary>
+	/// 使用面板自己的坐标计算落点，允许拖到现有行的下方留出空行。
+	/// </summary>
+	public (int Column, int Row)? CellAt(Point point)
+	{
+		if (CellWidth <= 0 || CellHeight <= 0)
+		{
+			return null;
+		}
+		return (Math.Clamp((int)Math.Floor(point.X / CellWidth), 0, Columns - 1), Math.Max(0, (int)Math.Floor(point.Y / CellHeight)));
+	}
+
+	public Rect CellBounds((int Column, int Row) cell) => new(cell.Column * CellWidth, cell.Row * CellHeight, CellWidth, CellHeight);
+
 	protected override Size MeasureOverride(Size availableSize)
 	{
 		double width = 0;
@@ -86,7 +100,9 @@ internal sealed class FreeGridPanel : Panel
 		{
 			if (_cells.TryGetValue(child, out var cell))
 			{
-				child.Arrange(new Rect(cell.Column * CellWidth, cell.Row * CellHeight, CellWidth, child.DesiredSize.Height));
+				var slot = CellBounds(cell);
+				slot.Height = child.DesiredSize.Height;
+				child.Arrange(slot);
 			}
 		}
 		// 图标换了格子而面板大小没变时不会重画，五线谱开着就要求重画（重画只在下一次渲染，不会再触发排版）

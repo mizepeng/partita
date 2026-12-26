@@ -82,10 +82,10 @@ internal static partial class L
 
 	public static string ApplyAppearanceConfirm(string title, int others)
 	{
-		return T($"把分区「{title}」的外观应用到其他 {others} 个分区？\n\n会照搬背景颜色、不透明度、背景效果、边框、图标大小和是否显示图标名称；各分区的位置、大小、名称和里面的内容不变。\n\n应用前会自动备份当前配置，可以在设置里恢复。",
+		return T($"把分区「{title}」的外观应用到其他 {others} 个分区？\n\n会照搬背景颜色、不透明度、背景效果、边框、图标大小、间距和是否显示图标名称。各分区的位置、大小、名称和里面的内容不变。\n\n应用前会自动备份当前配置，可以在设置里恢复。",
 				$"Apply the appearance of \"{title}\" to the other {(others == 1 ? "zone" : $"{others} zones")}?\n\n"
-				+ "This copies the background color, opacity, background effect, border, icon size and whether icon names are shown. Each zone keeps its position, size, name and "
-				+ "contents.\n\n"
+				+ "This copies the background color, opacity, background effect, border, icon size, spacing and whether icon names are shown. "
+				+ "Each zone keeps its position, size, name and contents.\n\n"
 				+ "Your current settings are backed up first, and you can restore them in settings.");
 	}
 
