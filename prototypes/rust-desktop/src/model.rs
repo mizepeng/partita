@@ -334,6 +334,15 @@ pub fn place_wallpaper(image: (u32, u32), screen: (i32, i32), fit: Fit) -> Rect 
 	Rect::new(((sw - width) / 2.0).round() as i32, top.round() as i32, width as i32, height as i32)
 }
 
+/// 壁纸分成上下两张纹理时，上面一张有几行。不值得分时返回空。
+///
+/// 驱动按 512 行一档给 BC7 纹理分配内存（RTX 5080 实测），2160 行要占 2560 行的。拆出零头，4K 屏能省 1.4 MB。
+pub fn wallpaper_split(height: i32) -> Option<i32> {
+	const STEP: i32 = 512;
+	let rest = height % STEP;
+	(height > STEP && rest > 0 && rest <= STEP / 2).then_some(height - rest)
+}
+
 /// 自动测试用的拖动轨迹：匀速绕圈，每次刷新都会移动。返回相对起点的位移。
 pub fn circle(seconds: f64, radius: f64, speed: f64) -> Point {
 	let angle = seconds * speed / radius;
@@ -530,6 +539,16 @@ mod tests {
 		// 比屏幕宽的图片左右居中。
 		let wide = place_wallpaper((2000, 500), (1000, 500), Fit::Fill);
 		assert_eq!((wide.left, wide.top), (-500, 0));
+	}
+
+	#[test]
+	fn wallpaper_splits_only_when_it_saves() {
+		assert_eq!(wallpaper_split(2160), Some(2048));
+		assert_eq!(wallpaper_split(1080), Some(1024));
+		// 零头大，拆了也省不了多少。
+		assert_eq!(wallpaper_split(1440), None);
+		assert_eq!(wallpaper_split(2048), None);
+		assert_eq!(wallpaper_split(200), None);
 	}
 
 	#[test]

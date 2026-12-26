@@ -108,6 +108,8 @@ pub enum Act {
 	ClickBlank(usize),
 	DoubleClick(usize, usize),
 	Wheel(usize, i32),
+	/// 按住标题栏，把分区拖开这么远再松手。
+	DragBy(usize, i32, i32),
 	/// 在第几个分区的文件夹里新建、改名、删除一个文件。
 	Create(usize, &'static str),
 	Rename(usize, &'static str, &'static str),
@@ -1277,6 +1279,12 @@ impl App {
 			Point { x: bounds.left + cell.x, y: bounds.top + cell.y }
 		};
 		match *act {
+			Act::DragBy(fence, x, y) => {
+				let bounds = screen.fences[fence].bounds;
+				let from = Point { x: bounds.left + bounds.width() / 3, y: bounds.top + screen.metrics.title / 2 };
+				post(screen, WM_LBUTTONDOWN, from)?;
+				post(screen, WM_LBUTTONUP, Point { x: from.x + x, y: from.y + y })
+			}
 			Act::MenuDown(fence, item) => post(screen, WM_RBUTTONDOWN, on(fence, item)),
 			Act::Forget => {
 				(self.ready_menu, self.prepare_at) = (None, None);

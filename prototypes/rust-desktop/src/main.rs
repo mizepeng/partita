@@ -172,6 +172,7 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 			"--stages" => options.stages = true,
 			"--driver-threads" => options.device.driver_threads = true,
 			"--warp" => options.device.warp = true,
+			"--whole-wallpaper" => options.device.whole_wallpaper = true,
 			"--full-glass" => options.device.full_glass = true,
 			"--measure" => options.steps.extend(measure(10.0, 60.0, 5.0).into_iter().chain([Step::Quit])),
 			"--measure-long" => options.steps.extend(measure(10.0, 60.0, 5.0).into_iter().chain(settle(10.0, 60.0, 240.0)).chain([Step::Quit])),
@@ -187,8 +188,10 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 			"--check-files" => options.steps.extend(check_files()),
 			"--check-jobs" => options.steps.extend(check_jobs()),
 			"--time-menu" => options.steps.extend(time_menu()),
-			"--measure-jobs" => options.steps.extend(measure_jobs().into_iter().chain([Step::Quit])),
-			"--measure-jobs-long" => options.steps.extend(measure_jobs().into_iter().chain(settle(0.0, 60.0, 240.0)).chain([Step::Quit])),
+			"--measure-jobs" => options.steps.extend(measure_jobs(4096).into_iter().chain([Step::Quit])),
+			// 只看内存时不复制大文件，免得占硬盘。
+			"--measure-memory" => options.steps.extend(measure_jobs(1).into_iter().chain([Step::Quit])),
+			"--measure-jobs-long" => options.steps.extend(measure_jobs(4096).into_iter().chain(settle(0.0, 60.0, 240.0)).chain([Step::Quit])),
 			"--still" => {
 				let path: PathBuf = value()?.into();
 				options.steps.extend([Step::Snapshot(path), Step::Quit]);
@@ -201,6 +204,12 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 			"--snapshot-files" => {
 				let path: PathBuf = value()?.into();
 				options.steps.extend(snapshot_files(path));
+			}
+			"--snapshot-bottom" => {
+				// 分区放到屏幕最下面，看壁纸两张纹理的接缝。
+				let path = value()?.into();
+				options.steps.extend([Step::Loaded(20.0), Step::Act(Act::DragBy(3, 0, 2000)), Step::Wait(0.3), Step::Act(Act::DragBy(4, -200, 2000)), Step::Wait(0.3)]);
+				options.steps.extend([Step::Snapshot(path), Step::Quit]);
 			}
 			"--snapshot-drop" => {
 				// 拖着文件停在分区上，看高亮。
@@ -391,8 +400,8 @@ fn time_menu() -> Vec<Step> {
 	steps
 }
 
-/// 菜单和拖放的完整测量，约 65 秒：菜单加载时拖动、文件复制时拖动，再静置 30 秒看内存。
-fn measure_jobs() -> Vec<Step> {
+/// 菜单和拖放的完整测量，约 65 秒，复制的文件有 `size` MB：菜单加载时拖动、文件复制时拖动，再静置 30 秒看内存。
+fn measure_jobs(size: u64) -> Vec<Step> {
 	const FILE: &str = "复制测试.bin";
 	let finished = |menus, transfers| Step::Expect(Expect::Finished { menus, transfers, failed: 0 }, 20.0);
 	vec![
@@ -404,7 +413,7 @@ fn measure_jobs() -> Vec<Step> {
 		Step::Act(Act::Menus(4)),
 		Step::Drag(1, 6.0, 250.0),
 		finished(6, 0),
-		Step::Act(Act::Fill(1, FILE, 4096)),
+		Step::Act(Act::Fill(1, FILE, size)),
 		Step::Expect(Expect::Has(1, FILE), 5.0),
 		Step::Act(Act::Drop { from: 1, name: FILE, to: 4, copy: true, release: true }),
 		Step::Drag(3, 4.0, 250.0),

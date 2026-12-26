@@ -297,7 +297,9 @@ impl Screen {
 		let fences = gpu.create_layer(size.0, size.1)?;
 		self.stack(gpu, painter, &self.visible(), &self.order, &fences, self.area)?;
 		let picture = gpu.create_layer(size.0, size.1)?;
-		gpu.draw_layer(&picture, &self.wallpaper.view, (self.wallpaper.width, self.wallpaper.height), (0, 0), whole);
+		for part in &self.wallpaper.parts {
+			gpu.draw_layer(&picture, &part.view, (self.wallpaper.width, part.last - part.first), (0, part.first), whole);
+		}
 		gpu.draw_layer(&picture, &fences.view, size, (0, 0), whole);
 		Ok(picture)
 	}
@@ -338,7 +340,7 @@ fn create_fence(gpu: &Gpu, metrics: &Metrics, number: usize, group: Group, bound
 		scroll: 0,
 		scrolling: None,
 		hover: None,
-				target: false,
+		target: false,
 		revision: 0,
 		visual,
 		content_visual,

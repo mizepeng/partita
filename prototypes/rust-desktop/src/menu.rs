@@ -37,6 +37,9 @@ const LINGER: f64 = 1.0;
 /// 提前加载好的菜单放了这么久就重新取一次，文件可能已经变了。
 const FRESH: f64 = 3.0;
 
+/// 加载一次超过这么多毫秒就记进日志，头一次要半秒左右是正常的。
+const SLOW: f64 = 1000.0;
+
 /// 自动测试时菜单显示这么久就自己关掉。
 const PROBE_MS: u32 = 300;
 const HIDE_TIMER: usize = 1;
@@ -145,6 +148,10 @@ impl Loaded {
 			loaded.menu.QueryContextMenu(loaded.popup, 0, FIRST, LAST, flags).ok()?;
 			loaded.since = now();
 			loaded.took = (loaded.since - start) * 1000.0;
+			if loaded.took > SLOW {
+				let kind = loaded.paths[0].extension().unwrap_or_default().to_string_lossy();
+				log(format_args!("〔菜单〕加载 {} 个 {kind} 文件的菜单用了 {:.0} 毫秒", loaded.paths.len(), loaded.took));
+			}
 			Ok(loaded)
 		}
 	}
@@ -381,12 +388,16 @@ fn wait_until_idle(host: HWND, probe: &str) {
 }
 
 /// 本进程看得见的窗口，不含菜单的主人。
+///
+/// 不能激活的不算：实测进程里会冒出 `UAC_InputIndicatorOverlayWnd` 这样的浮层，不是命令打开的，也不会自己关，
+/// 等它们的话进程就永远不退出。
 fn own_windows(host: HWND) -> Vec<HWND> {
 	unsafe extern "system" fn collect(window: HWND, state: LPARAM) -> BOOL {
 		let mut id = 0;
 		unsafe {
 			GetWindowThreadProcessId(window, Some(&mut id));
-			if id == std::process::id() && IsWindowVisible(window).as_bool() {
+			let style = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32;
+			if id == std::process::id() && IsWindowVisible(window).as_bool() && style & WS_EX_NOACTIVATE.0 == 0 {
 				(*(state.0 as *mut Vec<HWND>)).push(window);
 			}
 		}

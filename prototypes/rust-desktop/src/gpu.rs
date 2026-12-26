@@ -32,6 +32,8 @@ pub struct DeviceOptions {
 	pub warp: bool,
 	/// 用 WPF 版原样的完整玻璃着色器，用来核对画面和内存。
 	pub full_glass: bool,
+	/// 壁纸不分成两张，用来核对画面和内存。
+	pub whole_wallpaper: bool,
 }
 
 /// 能画进去、也能给着色器取样的纹理。
@@ -45,11 +47,19 @@ pub struct Layer {
 
 /// 一屏壁纸，左上角对应屏幕上的 `left`、`top`。
 pub struct Wallpaper {
-	pub view: ID3D11ShaderResourceView,
+	/// 一整张，或者分成上下两张，见 `model::wallpaper_split`。
+	pub parts: Vec<Part>,
 	pub left: i32,
 	pub top: i32,
 	pub width: i32,
 	pub height: i32,
+}
+
+/// 壁纸纹理的一张，存着第 `first` 行到第 `last` 行，不含后者。
+pub struct Part {
+	pub view: ID3D11ShaderResourceView,
+	pub first: i32,
+	pub last: i32,
 }
 
 /// 叠好的下层画面，`area` 是整张纹理对应的屏幕范围。
@@ -61,6 +71,8 @@ pub struct Stack<'a> {
 pub struct Gpu {
 	pub device: ID3D11Device,
 	pub context: ID3D11DeviceContext,
+	/// 玻璃着色器能不能从两张纹理里取壁纸。完整的着色器不能。
+	pub split_wallpaper: bool,
 	adapter: IDXGIAdapter3,
 	pub composition: IDCompositionDesktopDevice,
 	vertex: ID3D11VertexShader,
@@ -126,6 +138,7 @@ impl Gpu {
 			let gpu = Self {
 				glass_constants: constant_buffer(&device, GLASS_FLOATS)?,
 				layer_constants: constant_buffer(&device, 8)?,
+				split_wallpaper: !options.full_glass && !options.whole_wallpaper,
 				adapter,
 				composition,
 				vertex: vertex.unwrap(),
@@ -226,7 +239,7 @@ impl Gpu {
 		}
 	}
 
-	fn draw(&self, viewport: Rect, first: Option<&ID3D11ShaderResourceView>, second: Option<&ID3D11ShaderResourceView>) {
+	fn draw(&self, viewport: Rect, textures: [Option<&ID3D11ShaderResourceView>; 3]) {
 		let viewport = D3D11_VIEWPORT {
 			TopLeftX: viewport.left as f32,
 			TopLeftY: viewport.top as f32,
@@ -237,7 +250,7 @@ impl Gpu {
 		};
 		unsafe {
 			self.context.RSSetViewports(Some(&[viewport]));
-			self.context.PSSetShaderResources(0, Some(&[first.cloned(), second.cloned()]));
+			self.context.PSSetShaderResources(0, Some(&textures.map(|t| t.cloned())));
 			self.context.Draw(3, 0);
 		}
 	}
@@ -245,7 +258,7 @@ impl Gpu {
 	/// 解除绑定。画完的纹理接着要当输入用，不能同时还是输出。
 	fn unbind(&self) {
 		unsafe {
-			self.context.PSSetShaderResources(0, Some(&[None, None]));
+			self.context.PSSetShaderResources(0, Some(&[None, None, None]));
 			self.context.OMSetRenderTargets(None, None);
 		}
 	}
@@ -261,7 +274,8 @@ impl Gpu {
 		unsafe { self.context.UpdateSubresource(&self.glass_constants, 0, None, values.as_ptr().cast(), 0, 0) };
 		self.prepare(&layer.target, &self.glass, &self.glass_constants, false);
 		let outer = bounds.inflate(metrics.margin);
-		self.draw(Rect::new(0, 0, outer.width(), outer.height()), Some(&wallpaper.view), stack.map(|s| s.view));
+		let part = |i: usize| wallpaper.parts.get(i).map(|p| &p.view);
+		self.draw(Rect::new(0, 0, outer.width(), outer.height()), [part(0), stack.map(|s| s.view), part(1)]);
 		self.unbind();
 	}
 
@@ -275,7 +289,7 @@ impl Gpu {
 		let values: [f32; 8] = [1.0 / width, 1.0 / height, -at.0 as f32 / width, -at.1 as f32 / height, 1.0, 0.0, 0.0, 0.0];
 		unsafe { self.context.UpdateSubresource(&self.layer_constants, 0, None, values.as_ptr().cast(), 0, 0) };
 		self.prepare(&target.target, &self.layer, &self.layer_constants, true);
-		self.draw(area, Some(source), None);
+		self.draw(area, [Some(source), None, None]);
 		self.unbind();
 	}
 
@@ -330,6 +344,13 @@ fn glass_constants(bounds: Rect, metrics: &Metrics, wallpaper: &Wallpaper, stack
 		let (w, h) = (area.width() as f32, area.height() as f32);
 		[screen_width / w, screen_height / h, (wallpaper.left - area.left) as f32 / w, (wallpaper.top - area.top) as f32 / h]
 	});
+	// 接缝在两张重叠部分的正中，上面一张的缩放，下面一张的缩放和偏移。
+	let split = if let [upper, lower] = &wallpaper.parts[..] {
+		let rows = (lower.last - lower.first) as f32;
+		[(upper.last + lower.first) as f32 / 2.0 / screen_height, screen_height / upper.last as f32, screen_height / rows, -lower.first as f32 / rows]
+	} else {
+		[0.0; 4]
+	};
 	let rows: [[f32; 4]; 30] = [
 		// size、offset
 		[width, height, (outer.left - wallpaper.left) as f32, (outer.top - wallpaper.top) as f32],
@@ -343,8 +364,8 @@ fn glass_constants(bounds: Rect, metrics: &Metrics, wallpaper: &Wallpaper, stack
 		[1.0, 1.0, margin, 1.0],
 		// samples、aa、lighting、hdr
 		[2.0, 1.0, 2.0, 0.0],
-		// mTravel
-		[0.0; 4],
+		// mTravel，精简版借来放壁纸怎么分成两张
+		split,
 		// mLanding
 		[0.0; 4],
 		// mState：拖动、标签胶囊、全屏、可读性

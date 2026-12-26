@@ -14,29 +14,40 @@ use windows::Win32::UI::Shell::{
 use windows::core::{Interface, PCWSTR, Result};
 
 use crate::bc7;
-use crate::gpu::{Gpu, Wallpaper};
+use crate::gpu::{Gpu, Part, Wallpaper};
 use crate::metrics::{log, now};
-use crate::model::{Fit, Rect, place_wallpaper};
+use crate::model::{Fit, Rect, place_wallpaper, wallpaper_split};
 
 /// 每次解码、压缩并上传的行数，必须是 4 的倍数。分条处理可以避免在内存里留一整份。
 const STRIP: i32 = 64;
+
+/// 壁纸分成两张时重叠的行数，必须是 4 的倍数。
+const OVERLAP: i32 = 4;
 
 pub fn load(gpu: &Gpu, wic: &IWICImagingFactory, monitor: Rect) -> Result<Wallpaper> {
 	// 压缩纹理的边长必须是 4 的倍数，多出来的几像素在屏幕外。
 	let round = |v: i32| (v + 3) / 4 * 4;
 	let (width, height) = (round(monitor.width()), round(monitor.height()));
 	// 不压缩的 4K 纹理会让私有内存多 32 MB，因为系统给每张显存纹理都留了同样大的后备空间。
-	let texture = gpu.create_formatted(DXGI_FORMAT_BC7_UNORM, width, height, D3D11_BIND_SHADER_RESOURCE.0 as u32, D3D11_USAGE_DEFAULT, 0, 0)?;
+	let create = |first: i32, last: i32| -> Result<(ID3D11Texture2D, i32, i32)> {
+		let texture = gpu.create_formatted(DXGI_FORMAT_BC7_UNORM, width, last - first, D3D11_BIND_SHADER_RESOURCE.0 as u32, D3D11_USAGE_DEFAULT, 0, 0)?;
+		Ok((texture, first, last))
+	};
+	let textures = match wallpaper_split(height).filter(|_| gpu.split_wallpaper) {
+		Some(rows) => vec![create(0, rows)?, create(rows - OVERLAP, height)?],
+		None => vec![create(0, height)?],
+	};
 	let started = now();
-	if let Err(error) = decode(wic, monitor).and_then(|(source, place)| upload(gpu, &texture, (width, height), |top, rows| read(&source, place, top, width, rows))) {
+	if let Err(error) = decode(wic, monitor).and_then(|(source, place)| upload(gpu, &textures, (width, height), |top, rows| read(&source, place, top, width, rows))) {
 		log(format_args!("壁纸读取失败，改用渐变底图：{error}"));
-		upload(gpu, &texture, (width, height), |top, rows| {
+		upload(gpu, &textures, (width, height), |top, rows| {
 			gradient(top, (width, height), rows);
 			Ok(())
 		})?;
 	}
 	log(format_args!("壁纸解码、压缩和上传用了 {:.0} 毫秒", (now() - started) * 1000.0));
-	Ok(Wallpaper { view: gpu.view(&texture)?, left: monitor.left, top: monitor.top, width, height })
+	let parts = textures.iter().map(|(texture, first, last)| Ok(Part { view: gpu.view(texture)?, first: *first, last: *last })).collect::<Result<_>>()?;
+	Ok(Wallpaper { parts, left: monitor.left, top: monitor.top, width, height })
 }
 
 fn decode(wic: &IWICImagingFactory, monitor: Rect) -> Result<(IWICBitmapSource, Rect)> {
@@ -71,7 +82,7 @@ fn decode(wic: &IWICImagingFactory, monitor: Rect) -> Result<(IWICBitmapSource, 
 }
 
 /// 逐条取像素、压缩、上传。`fill` 按给定的起始行写满一条 BGRA。
-fn upload(gpu: &Gpu, texture: &ID3D11Texture2D, (width, height): (i32, i32), mut fill: impl FnMut(i32, &mut [u8]) -> Result<()>) -> Result<()> {
+fn upload(gpu: &Gpu, textures: &[(ID3D11Texture2D, i32, i32)], (width, height): (i32, i32), mut fill: impl FnMut(i32, &mut [u8]) -> Result<()>) -> Result<()> {
 	let pitch = width as usize * 4;
 	let packed_pitch = width as usize / 4 * bc7::BLOCK;
 	let mut pixels = vec![0u8; pitch * STRIP as usize];
@@ -84,8 +95,14 @@ fn upload(gpu: &Gpu, texture: &ID3D11Texture2D, (width, height): (i32, i32), mut
 		for (rows, output) in strip.chunks_exact(pitch * 4).zip(packed.chunks_exact_mut(packed_pitch)) {
 			bc7::encode_rows(rows, width as usize, output);
 		}
-		let to = D3D11_BOX { left: 0, top: top as u32, front: 0, right: width as u32, bottom: (top + rows) as u32, back: 1 };
-		unsafe { gpu.context.UpdateSubresource(texture, 0, Some(&to), packed.as_ptr().cast(), packed_pitch as u32, 0) };
+		for (texture, first, last) in textures {
+			let (from, until) = (top.max(*first), (top + rows).min(*last));
+			if from < until {
+				let to = D3D11_BOX { left: 0, top: (from - first) as u32, front: 0, right: width as u32, bottom: (until - first) as u32, back: 1 };
+				let data = &packed[(from - top) as usize / 4 * packed_pitch..];
+				unsafe { gpu.context.UpdateSubresource(texture, 0, Some(&to), data.as_ptr().cast(), packed_pitch as u32, 0) };
+			}
+		}
 		// 等这一条传完再传下一条，驱动就能反复用同一小块中转内存，不会攒出一整张图。
 		gpu.finish()?;
 	}
