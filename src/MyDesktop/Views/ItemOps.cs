@@ -329,6 +329,31 @@ internal static class ItemOps
 	}
 
 	/// <summary>
+	/// 菜单和键盘属性必须对应整组选中项。桌面统一使用桌面根的子 PIDL，映射分区只能把同一父目录的子 PIDL 一起交给 Shell。
+	/// </summary>
+	internal static ShellItemSet? CreateMenuSet(IReadOnlyList<FenceItem> items, bool desktop)
+	{
+		if (!desktop && items.Count > 1)
+		{
+			var parent = Path.GetDirectoryName(items[0].FullPath);
+			if (parent == null || items.Any(item => item.IsVirtual || !Path.IsPathFullyQualified(item.FullPath) || Path.GetDirectoryName(item.FullPath) != parent)
+					|| items.Select(item => item.FullPath).Distinct(StringComparer.OrdinalIgnoreCase).Count() != items.Count)
+			{
+				Log.Warn("映射分区菜单的选择范围不一致，取消操作");
+				return null;
+			}
+		}
+		var set = CreateItemSet(items, desktop);
+		if (set != null && set.Count != items.Count)
+		{
+			Log.Warn($"菜单选中 {items.Count} 项，只解析到 {set.Count} 项，取消操作");
+			set.Dispose();
+			return null;
+		}
+		return set;
+	}
+
+	/// <summary>
 	/// 选择变化后决定哪个图标展开完整名称：刚选中的里面最后一个，它不再选中时换成还选中的里面最后一个，都没有就不展开。
 	/// </summary>
 	/// <param name="enabled">为 false 时（列表视图）不展开，原来展开的收起。</param>
@@ -461,7 +486,7 @@ internal static class ItemOps
 	public static void ShowContextMenu(IntPtr hwnd, IReadOnlyList<FenceItem> items, bool desktop, POINT point, IReadOnlyList<ExtraMenuItem> extras,
 			Func<string, bool> handleVerb)
 	{
-		using var set = CreateItemSet(items, desktop);
+		using var set = CreateMenuSet(items, desktop);
 		if (set != null)
 		{
 			ShellContextMenu.Show(hwnd, set, point, extras, (verb, modifiers) => handleVerb(verb) || TryMenuCommand(items, verb, modifiers));
@@ -469,8 +494,7 @@ internal static class ItemOps
 	}
 
 	/// <summary>
-	/// 只转交可独立执行的单选命令。多选不能拆开，带修饰键的启动命令可能要求新窗口或其他行为。
-	/// 系统图标即使有真实路径，属性也可能属于命名空间对象，不能当成普通文件夹处理。
+	/// 单选命令的路径或解析名。系统图标即使有真实路径，属性也可能属于命名空间对象，不能当成普通文件夹处理。
 	/// </summary>
 	internal static string? MenuPath(IReadOnlyList<FenceItem> items, string verb, ModifierKeys modifiers)
 	{
@@ -478,11 +502,16 @@ internal static class ItemOps
 		{
 			return null;
 		}
-		if (verb == "open" && item.IsVirtual)
+		if (item.IsVirtual)
 		{
-			return OpenPath(item);
+			return verb switch
+			{
+				"open" => OpenPath(item),
+				"properties" when ExplorerShell.SupportsSystemProperties(item.FullPath) => item.FullPath,
+				_ => null,
+			};
 		}
-		if (item.IsVirtual || !Path.IsPathFullyQualified(item.FullPath))
+		if (!Path.IsPathFullyQualified(item.FullPath))
 		{
 			return null;
 		}
@@ -506,10 +535,13 @@ internal static class ItemOps
 		{
 			return false;
 		}
+		BeginMenuCommand();
+		if (verb == "properties" && modifiers == ModifierKeys.None && items.Count > 1 && items.All(item => !item.IsVirtual))
+		{
+			var paths = items.Select(item => item.FullPath).ToArray();
+			return TryDispatch(verb, $"共 {paths.Length} 项", sent => ExplorerShell.InvokeSelectionProperties(paths, sent), AllowExplorerForeground);
+		}
 		var path = MenuPath(items, verb, modifiers);
-		// 和双击一样，在菜单选定后让分区退回桌面层、结束速览。属性和提权不能把上一次打开的程序提到前台。
-		Opening?.Invoke();
-		LaunchForeground.Stop();
 		if (path == null)
 		{
 			Log.Info($"原菜单执行 {verb}，共 {items.Count} 项，修饰键 {modifiers}");
@@ -517,19 +549,36 @@ internal static class ItemOps
 		}
 
 		var item = items[0];
-		void PrepareForeground()
+		void PrepareOpen() => LaunchForeground.Begin(item.IsFolder || item.IsVirtual ? [] : [path]);
+		return TryDispatch(verb, path, sent => ExplorerShell.InvokeMenuCommand(verb, path, WorkingDirectory(item), sent),
+				verb == "open" ? PrepareOpen : AllowExplorerForeground);
+	}
+
+	// 映射分区空白处的属性针对当前目录本身，不能借用此时选中的文件或退回到映射根目录。
+	internal static bool TryFolderProperties(string folder, string verb, ModifierKeys modifiers)
+	{
+		if (!string.Equals(verb, "properties", StringComparison.OrdinalIgnoreCase) || modifiers != ModifierKeys.None || !Path.IsPathFullyQualified(folder))
 		{
-			if (verb == "open")
-			{
-				LaunchForeground.Begin(item.IsFolder || item.IsVirtual ? [] : [path]);
-			}
-			else if (GetWindowThreadProcessId(GetShellWindow(), out uint pid) != 0)
-			{
-				// 只向资源管理器转让前台权限，不按快捷方式目标寻找属性窗口或已有的非管理员窗口。
-				AllowSetForegroundWindow((int)pid);
-			}
+			return false;
 		}
-		return TryDispatch(verb, path, sent => ExplorerShell.InvokeMenuCommand(verb, path, WorkingDirectory(item), sent), PrepareForeground);
+		BeginMenuCommand();
+		return TryDispatch("properties", folder, sent => ExplorerShell.InvokeFolderProperties(folder, sent), AllowExplorerForeground);
+	}
+
+	static void BeginMenuCommand()
+	{
+		// 和双击一样，在菜单选定后让分区退回桌面层、结束速览。属性和提权不能把上一次打开的程序提到前台。
+		Opening?.Invoke();
+		LaunchForeground.Stop();
+	}
+
+	static void AllowExplorerForeground()
+	{
+		// 只向资源管理器转让前台权限，不按快捷方式目标寻找属性窗口或已有的非管理员窗口。
+		if (GetWindowThreadProcessId(GetShellWindow(), out uint pid) != 0)
+		{
+			AllowSetForegroundWindow((int)pid);
+		}
 	}
 
 	/// <summary>
@@ -545,6 +594,11 @@ internal static class ItemOps
 				prepareForeground?.Invoke();
 				sent = true;
 			});
+			if (!sent)
+			{
+				Log.Info($"无法完整核对目标，原菜单执行 {verb}：{path}");
+				return false;
+			}
 			Log.Info($"已向资源管理器请求 {verb}：{path}");
 			return true;
 		}
@@ -574,7 +628,7 @@ internal static class ItemOps
 			{
 				return;
 			}
-			using var set = CreateItemSet(items, desktop);
+			using var set = CreateMenuSet(items, desktop);
 			if (set != null)
 			{
 				ShellContextMenu.InvokeVerb(hwnd, set, "properties");

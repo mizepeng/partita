@@ -239,7 +239,7 @@ internal partial class DesktopLayerWindow : Window
 
 	IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
 	{
-		if (ShellContextMenu.TryHandleMenuMessage(msg, wParam, lParam, out var menuResult))
+		if (ShellContextMenu.TryHandleMenuMessage(hwnd, msg, wParam, lParam, out var menuResult))
 		{
 			handled = true;
 			return menuResult;

@@ -590,7 +590,7 @@ internal partial class FenceWindow : Window
 
 	IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
 	{
-		if (ShellContextMenu.TryHandleMenuMessage(msg, wParam, lParam, out var menuResult))
+		if (ShellContextMenu.TryHandleMenuMessage(hwnd, msg, wParam, lParam, out var menuResult))
 		{
 			handled = true;
 			return menuResult;
@@ -4644,7 +4644,7 @@ internal partial class FenceWindow : Window
 	void ShowBackgroundMenu(POINT point)
 	{
 		var folder = CurrentFolder;
-		if (IsDesktopFence || !Directory.Exists(folder))
+		if (IsDesktopFence || IsLockedAway || !Directory.Exists(folder))
 		{
 			ShowFenceMenu(point);
 			return;
@@ -4652,7 +4652,8 @@ internal partial class FenceWindow : Window
 		BeginFenceMenu();
 		try
 		{
-			ShellContextMenu.ShowFolderBackground(_hwnd, folder, point, FenceMenuItems(true));
+			ShellContextMenu.ShowFolderBackground(_hwnd, folder, point, FenceMenuItems(true), (verb, modifiers) =>
+					IsLockedAway || ItemOps.TryFolderProperties(folder, verb, modifiers));
 		}
 		catch (Exception ex)
 		{

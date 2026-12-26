@@ -24,28 +24,55 @@ internal static class ShellContextMenu
 	const int LastShellId = 0x7FFF;
 	const int FirstExtraId = 0x8000;
 
-	static IContextMenu2? _active2;
-	static IContextMenu3? _active3;
+	[ThreadStatic]
+	static (IntPtr Owner, IContextMenu2? Menu2, IContextMenu3? Menu3) _active;
+
+	// 跟踪菜单时会处理窗口消息，扩展可能在此期间又弹出菜单。内层结束后还要继续处理外层菜单的消息。
+	internal static int TrackMenu(IntPtr hwnd, IContextMenu contextMenu, Func<int> track)
+	{
+		var previous = _active;
+		_active = (hwnd, contextMenu as IContextMenu2, contextMenu as IContextMenu3);
+		try
+		{
+			return track();
+		}
+		finally
+		{
+			_active = previous;
+		}
+	}
 
 	/// <summary>
 	/// 菜单显示期间，宿主窗口需把绘制/子菜单初始化消息转交给 Shell，"发送到""打开方式"等动态子菜单才能正常展开。
 	/// </summary>
-	public static bool TryHandleMenuMessage(int msg, IntPtr wParam, IntPtr lParam, out IntPtr result)
+	public static bool TryHandleMenuMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, out IntPtr result)
 	{
 		result = IntPtr.Zero;
-		if (msg != WM_INITMENUPOPUP && msg != WM_DRAWITEM && msg != WM_MEASUREITEM && msg != WM_MENUCHAR)
+		if (hwnd != _active.Owner || msg is not (WM_INITMENUPOPUP or WM_DRAWITEM or WM_MEASUREITEM or WM_MENUCHAR))
+		{
+			return false;
+		}
+		// 控件的自绘消息不属于菜单。
+		bool draw = msg is WM_DRAWITEM or WM_MEASUREITEM;
+		if (draw && wParam != IntPtr.Zero)
 		{
 			return false;
 		}
 		try
 		{
-			if (_active3 != null)
+			if (_active.Menu3 is { } menu3)
 			{
-				return _active3.HandleMenuMsg2((uint)msg, wParam, lParam, out result) == 0;
+				if (menu3.HandleMenuMsg2((uint)msg, wParam, lParam, out var value) != 0)
+				{
+					return false;
+				}
+				result = value;
+				return true;
 			}
-			if (_active2 != null)
+			if (_active.Menu2 is { } menu2 && menu2.HandleMenuMsg((uint)msg, wParam, lParam) == 0)
 			{
-				return _active2.HandleMenuMsg((uint)msg, wParam, lParam) == 0;
+				result = draw ? 1 : 0;
+				return true;
 			}
 		}
 		catch (Exception ex)
@@ -75,22 +102,10 @@ internal static class ShellContextMenu
 	/// <param name="folder">文件夹路径。</param>
 	/// <param name="point">屏幕坐标（物理像素）。</param>
 	/// <param name="extraItems">自定义项，插在「属性」前面。</param>
-	public static void ShowFolderBackground(IntPtr hwnd, string folder, POINT point, IReadOnlyList<ExtraMenuItem> extraItems)
+	/// <param name="handleVerb">仅拦截主菜单上的指定命令，其他命令保留文件夹视图站点和工作目录。</param>
+	public static void ShowFolderBackground(IntPtr hwnd, string folder, POINT point, IReadOnlyList<ExtraMenuItem> extraItems, Func<string, ModifierKeys, bool> handleVerb)
 	{
-		var menuPtr = GetFolderBackgroundMenu(hwnd, folder);
-		// 资源管理器的背景菜单以文件夹视图为站点，「授予访问权限」、PowerToys 的「新建+」等扩展从站点取当前文件夹，
-		// 没有站点时子菜单是空的、展不开（实测）。菜单用完前撤掉站点，免得扩展一直引用着它
-		var withSite = (IObjectWithSite)Marshal.GetObjectForIUnknown(menuPtr);
-		try
-		{
-			Marshal.ThrowExceptionForHR(withSite.SetSite(new FolderViewSite(folder)));
-			Show(hwnd, menuPtr, CMF_NORMAL, folder, point, extraItems, null);
-		}
-		finally
-		{
-			withSite.SetSite(null);
-			Marshal.ReleaseComObject(withSite);
-		}
+		Show(hwnd, GetFolderBackgroundMenu(hwnd, folder), CMF_NORMAL, folder, point, extraItems, handleVerb);
 	}
 
 	/// <summary>
@@ -136,14 +151,28 @@ internal static class ShellContextMenu
 	/// <param name="baseFlags">QueryContextMenu 的标志，按住 Shift 时再加上扩展命令。</param>
 	/// <param name="directory">执行命令时传给 Shell 的工作目录，见 <see cref="Invoke"/>。</param>
 	static void Show(IntPtr hwnd, IntPtr menuPtr, uint baseFlags, string? directory, POINT point, IReadOnlyList<ExtraMenuItem> extraItems,
-			Func<string, ModifierKeys, bool>? handleVerb)
+			Func<string, ModifierKeys, bool> handleVerb)
 	{
 		var contextMenu = (IContextMenu)Marshal.GetObjectForIUnknown(menuPtr);
+		IObjectWithSite? site = null;
 		var menu = CreatePopupMenu();
 		var actions = new List<Action?>();
 		var bitmaps = new List<IntPtr>();
 		try
 		{
+			// 「授予访问权限」、PowerToys 的「新建+」等扩展需要从背景菜单的站点取当前目录，否则子菜单为空。
+			if (directory != null && contextMenu is IObjectWithSite withSite)
+			{
+				int hr = withSite.SetSite(new FolderViewSite(directory));
+				if (hr >= 0)
+				{
+					site = withSite;
+				}
+				else
+				{
+					Log.Warn($"设置文件夹菜单站点失败：0x{hr:X8}");
+				}
+			}
 			bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
 			uint flags = baseFlags | (shift ? CMF_EXTENDEDVERBS : 0);
 			Marshal.ThrowExceptionForHR(contextMenu.QueryContextMenu(menu, 0, FirstShellId, LastShellId, flags));
@@ -169,20 +198,9 @@ internal static class ShellContextMenu
 				}
 			}
 
-			int command;
-			_active2 = contextMenu as IContextMenu2;
-			_active3 = contextMenu as IContextMenu3;
-			try
-			{
-				// 宿主不在前台时，点击菜单外部菜单不会消失（用键盘在桌面上呼出菜单时前台还是资源管理器）
-				ForceForegroundWindow(hwnd);
-				command = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.X, point.Y, hwnd, IntPtr.Zero);
-			}
-			finally
-			{
-				_active2 = null;
-				_active3 = null;
-			}
+			// 宿主不在前台时，点击菜单外部菜单不会消失（用键盘在桌面上呼出菜单时前台还是资源管理器）
+			ForceForegroundWindow(hwnd);
+			int command = TrackMenu(hwnd, contextMenu, () => TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.X, point.Y, hwnd, IntPtr.Zero));
 			if (command >= FirstExtraId)
 			{
 				int index = command - FirstExtraId;
@@ -191,15 +209,10 @@ internal static class ShellContextMenu
 					actions[index]?.Invoke();
 				}
 			}
-			else if (command >= FirstShellId)
+			else
 			{
 				// 取动词或联系资源管理器期间按键可能已经松开。回退时传用户选中命令那一刻的状态。
-				var modifiers = Keyboard.Modifiers;
-				uint offset = (uint)(command - FirstShellId);
-				if (handleVerb == null || !IsTopLevelCommand(menu, command) || !handleVerb(GetVerb(contextMenu, offset), modifiers))
-				{
-					Invoke(contextMenu, hwnd, offset, point, modifiers, directory);
-				}
+				DispatchCommand(hwnd, contextMenu, menu, command, point, Keyboard.Modifiers, directory, handleVerb);
 			}
 		}
 		finally
@@ -207,9 +220,25 @@ internal static class ShellContextMenu
 			// DestroyMenu 会递归销毁挂在其上的子菜单
 			DestroyMenu(menu);
 			bitmaps.ForEach(b => DeleteObject(b));
+			site?.SetSite(null);
 			Marshal.ReleaseComObject(contextMenu);
 			Marshal.Release(menuPtr);
 		}
+	}
+
+	internal static void DispatchCommand(IntPtr hwnd, IContextMenu contextMenu, IntPtr menu, int command, POINT point, ModifierKeys modifiers,
+			string? directory, Func<string, ModifierKeys, bool> handleVerb)
+	{
+		if (command is < FirstShellId or > LastShellId)
+		{
+			return;
+		}
+		uint offset = (uint)(command - FirstShellId);
+		if (IsTopLevelCommand(menu, command) && GetVerb(contextMenu, offset) is { Length: > 0 } verb && handleVerb(verb, modifiers))
+		{
+			return;
+		}
+		Invoke(contextMenu, hwnd, offset, point, modifiers, directory);
 	}
 
 	/// <summary>
@@ -351,25 +380,25 @@ internal static class ShellContextMenu
 		}
 	}
 
-	static string GetVerb(IContextMenu contextMenu, uint offset)
+	static unsafe string GetVerb(IContextMenu contextMenu, uint offset)
 	{
-		const int capacity = 256;
-		var buffer = Marshal.AllocHGlobal(capacity * 2);
+		Span<char> buffer = stackalloc char[256];
+		buffer.Clear();
 		try
 		{
-			Marshal.WriteInt16(buffer, 0);
-			int hr = contextMenu.GetCommandString((UIntPtr)offset, GCS_VERBW, IntPtr.Zero, buffer, capacity);
-			return hr == 0 ? Marshal.PtrToStringUni(buffer) ?? string.Empty : string.Empty;
+			// 扩展填满缓冲区却没写结束符时，不能越界读或拿截断的动词转交。
+			fixed (char* name = buffer)
+			{
+				int hr = contextMenu.GetCommandString((UIntPtr)offset, GCS_VERBW, IntPtr.Zero, (IntPtr)name, (uint)buffer.Length);
+				int end = buffer.IndexOf('\0');
+				return hr == 0 && end > 0 ? new string(buffer[..end]) : string.Empty;
+			}
 		}
 		catch (Exception ex)
 		{
 			// 部分第三方扩展的 GetCommandString 实现不规范，取不到动词时按普通命令执行
 			Log.Warn("获取菜单命令动词失败", ex);
 			return string.Empty;
-		}
-		finally
-		{
-			Marshal.FreeHGlobal(buffer);
 		}
 	}
 

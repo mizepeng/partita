@@ -46,7 +46,8 @@ internal sealed partial class FenceManager
 				}
 				RunPrivateChecks(id);
 				File.WriteAllText(report, $"PASS {id} 128 handoffs, 128 leave cycles, reentrant release, renewal and replacement, disable and close; "
-						+ "hover yield on open, app switch, menu, setting off; 32 peek handoffs; launched window lookup; shell shortcuts, menu routing and item identity");
+						+ "hover yield on open, app switch, menu, setting off; 32 peek handoffs; launched window lookup; shell shortcuts, menu routing and item identity; "
+						+ "namespace, folder background, exact multi-selection, extension messages and commands");
 				result = 0;
 			}
 			catch (Exception ex)
@@ -78,6 +79,7 @@ internal sealed partial class FenceManager
 			}
 		});
 		CheckShellCommands();
+		CheckExtensionCommands();
 	}
 
 	void CheckClickRaiseLifecycle()

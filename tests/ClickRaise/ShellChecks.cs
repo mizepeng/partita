@@ -96,18 +96,68 @@ internal sealed partial class FenceManager
 					continue;
 				}
 				string? found = null;
-				ExplorerShell.WithFile(app, path, item => found = item.Path);
+				ExplorerShell.WithPropertyItem(app, path, false, item => found = item.Path);
 				Check(found == path, $"property target: {found} != {path}");
 			}
-			try
+			var missing = Path.Combine(AppPaths.DataDir, "missing.txt");
+			ExplorerShell.WithPropertyItem(app, missing, false, _ => throw new InvalidOperationException("missing item accepted"));
+			foreach (var key in new[] { "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", "::{645FF040-5081-101B-9F08-00AA002F954E}", folder.FullName })
 			{
-				ExplorerShell.WithFile(app, Path.Combine(AppPaths.DataDir, "missing.txt"), _ => throw new InvalidOperationException("wrong item"));
-				throw new InvalidOperationException("missing item accepted");
+				string? found = null;
+				ExplorerShell.WithPropertyItem(app, key, true, item => found = item.Path);
+				Check(found == key, $"folder self: {found} != {key}");
 			}
-			catch (IOException)
+
+			string AddFile(string leaf)
 			{
-				// 找不到原项目时应在执行命令前回退。
+				var path = Path.Combine(folder.FullName, leaf);
+				File.WriteAllText(path, "probe");
+				return path;
 			}
+			var one = AddFile("一.txt");
+			var two = AddFile("two files.txt");
+			var third = AddFile("third.txt");
+			var sub = Directory.CreateDirectory(Path.Combine(folder.FullName, "sub")).FullName;
+			bool Matches(params string[] paths)
+			{
+				int calls = 0;
+				ExplorerShell.WithSelection(app, folder.FullName, paths, items =>
+				{
+					Check((int)items.Count == paths.Length, "snapshot size");
+					calls++;
+				});
+				Check(calls <= 1, "only one combined property sheet");
+				return calls == 1;
+			}
+			Check(ExplorerShell.SelectionDirectory([one, two]) == folder.FullName, "local selection");
+			Check(ExplorerShell.SelectionDirectory([one, file]) == null && ExplorerShell.SelectionDirectory([one, one]) == null, "mixed folders and duplicates");
+			Check(ExplorerShell.SelectionDirectory([@"\\server\share\a", @"\\server\share\b"]) == null, "avoid network enumeration");
+			Check(ExplorerShell.SelectionDirectory(Enumerable.Range(0, 65).Select(i => Path.Combine(folder.FullName, $"{i}.txt")).ToArray()) == null, "large selection");
+			Check(Matches(two, one) && Matches(sub, third), "exact subset, file and directory");
+			Check(!Matches(one, Path.Combine(folder.FullName, "TWO FILES.TXT")), "preserve exact file name casing");
+			Check(!Matches(one, Path.Combine(folder.FullName, "missing.txt")) && !Matches(two, two), "missing or duplicate item");
+			var link = Link(Path.Combine(folder.FullName, "also.lnk"), one);
+			var special = AddFile("一.txt;two files.txt");
+			Check(!Matches(special, one) && !Matches(link, third), "ambiguous filters cannot change the selected items");
+			Check(Matches(one, two, third, link, special, sub), "complete folder with shortcut and semicolon");
+			Check(!Matches(one, two, third, link, special, Path.Combine(folder.FullName, "wrong")), "same count but wrong object");
+
+			var first = FenceItem.Create(new FileInfo(one));
+			var second = FenceItem.Create(new FileInfo(two));
+			var other = FenceItem.Create(new FileInfo(file));
+			using var complete = ItemOps.CreateMenuSet([first, second], false);
+			Check(complete?.Count == 2, "complete native PIDL set");
+			Check(ItemOps.CreateMenuSet([first, first], false) == null && ItemOps.CreateMenuSet([first, other], false) == null, "invalid mapped selection");
+			var absent = FenceItem.Create(new DesktopEntry(Path.Combine(folder.FullName, "missing", "item.txt"), "missing", true, false, default));
+			Check(ItemOps.CreateMenuSet([first, absent], false) == null, "missing parent");
+			var gone = FenceItem.Create(new DesktopEntry(Path.Combine(folder.FullName, "gone.txt"), "gone", true, false, default));
+			Check(ExplorerShell.SelectionDirectory([one, gone.FullPath]) == null, "no partial automation selection");
+			using var incomplete = ItemOps.CreateMenuSet([first, gone], false);
+			Check(incomplete == null, "never invoke a multi-selection command with just one remaining PIDL");
+			Check(!ItemOps.TryFolderProperties(folder.FullName, "open", 0) && !ItemOps.TryFolderProperties(folder.FullName, "properties", ModifierKeys.Control),
+					"background commands stay with the site");
+			Check(!ItemOps.TryMenuCommand([first, second], "properties", ModifierKeys.Shift) && !ItemOps.TryMenuCommand([first, second], "open", 0),
+					"modified properties and bulk open preserve the original context");
 		}
 		finally
 		{
@@ -126,7 +176,9 @@ internal sealed partial class FenceManager
 		Check(Route(document, "properties") == file && Route(document, "open") == file, "single file");
 		Check(Route(directory, "properties") == folder.FullName && Route(directory, "open") == folder.FullName + "\\", "distinguish directory and shortcut");
 		Check(Route(computer, "open") == "shell:" + computer.FullPath && Route(virtualPath, "open") == folder.FullName + "\\", "virtual open");
-		Check(Route(computer, "properties") == null && Route(virtualPath, "properties") == null && Route(Virtual("unknown"), "open") == null, "namespace fallback");
+		Check(Route(computer, "properties") == computer.FullPath && Route(virtualPath, "properties") == null && Route(Virtual("unknown"), "open") == null, "namespace fallback");
+		var recycle = Virtual("::{645FF040-5081-101B-9F08-00AA002F954E}");
+		Check(Route(recycle, "properties") == recycle.FullPath && Route(Virtual("::{00000000-0000-0000-0000-000000000000}"), "properties") == null, "exact namespace IDs");
 		Check(Route(program, "runas") == program.FullPath && Route(linkItem, "runas") == shortcut, "explicit runas");
 		Check(Route(document, "runas") == null && Route(directory, "runas") == null && Route(computer, "runas") == null, "runas restrictions");
 		foreach (string verb in new[] { "open", "properties", "runas" })
@@ -153,6 +205,7 @@ internal sealed partial class FenceManager
 		foreach (var verb in new[] { "open", "runas", "properties" })
 		{
 			int prepared = 0;
+			Check(!ItemOps.TryDispatch(verb, shortcut, _ => { }, () => prepared++) && prepared == 0, $"unmatched selection: {verb}");
 			var disconnected = new COMException("disconnected", unchecked((int)0x80010108));
 			Check(!ItemOps.TryDispatch(verb, shortcut, _ => throw disconnected, () => prepared++) && prepared == 0, $"fallback before {verb}");
 			Check(ItemOps.TryDispatch(verb, shortcut, sent =>
