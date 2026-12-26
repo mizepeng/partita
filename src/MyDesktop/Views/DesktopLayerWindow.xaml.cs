@@ -239,7 +239,7 @@ internal partial class DesktopLayerWindow : Window
 
 	IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
 	{
-		if (ShellContextMenu.TryHandleMenuMessage(msg, wParam, lParam, out var menuResult))
+		if (ShellContextMenu.TryHandleMenuMessage(hwnd, msg, wParam, lParam, out var menuResult))
 		{
 			handled = true;
 			return menuResult;
@@ -901,10 +901,9 @@ internal partial class DesktopLayerWindow : Window
 		bool shift = (modifiers & ModifierKeys.Shift) != 0;
 		bool alt = (modifiers & ModifierKeys.Alt) != 0;
 		var key = e.Key == Key.System ? e.SystemKey : e.Key;
-		DesktopKey? command = key switch
+		DesktopKey? command = ItemOps.ShellShortcut(key, modifiers) ?? key switch
 		{
 			Key.Space when modifiers == ModifierKeys.None => DesktopKey.Preview,
-			Key.Enter when alt => DesktopKey.Properties,
 			Key.Enter => DesktopKey.Open,
 			Key.Delete => shift ? DesktopKey.DeletePermanently : DesktopKey.Delete,
 			Key.F2 => DesktopKey.Rename,
@@ -915,8 +914,6 @@ internal partial class DesktopLayerWindow : Window
 			Key.Z when ctrl => DesktopKey.Undo,
 			Key.Y when ctrl => DesktopKey.Redo,
 			Key.D when ctrl => DesktopKey.Delete,
-			Key.Apps => DesktopKey.ContextMenu,
-			Key.F10 when shift => DesktopKey.ContextMenu,
 			Key.Left when !ctrl => DesktopKey.Left,
 			Key.Up when !ctrl => DesktopKey.Up,
 			Key.Right when !ctrl => DesktopKey.Right,
@@ -927,6 +924,11 @@ internal partial class DesktopLayerWindow : Window
 		};
 		if (command is DesktopKey value)
 		{
+			if (e.IsRepeat && value is DesktopKey.Open or DesktopKey.Properties or DesktopKey.ContextMenu)
+			{
+				e.Handled = true;
+				return;
+			}
 			e.Handled = value == DesktopKey.Preview && e.IsRepeat
 					? _takeover.Settings.PreviewTool != PreviewProvider.None && HasPreviewSelection
 					: _takeover.HandleKey(value, shift);

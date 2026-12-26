@@ -492,6 +492,8 @@ internal sealed class ShellItemSet : IDisposable
 	readonly IntPtr _parentPtr;
 	readonly IShellFolder _parent;
 
+	public int Count => _childPidls.Length;
+
 	ShellItemSet(List<IntPtr> absolutePidls, IntPtr[] childPidls, IntPtr parentPtr)
 			: this(absolutePidls, childPidls, parentPtr, (IShellFolder)Marshal.GetObjectForIUnknown(parentPtr))
 	{
