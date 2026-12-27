@@ -58,6 +58,31 @@ pub fn create(root: &Path) -> Result<()> {
 	Ok(())
 }
 
+/// 在 `root` 里生成一个假的桌面文件夹，给替身桌面用。返回那个文件夹。
+pub fn create_desktop(root: &Path) -> Result<PathBuf> {
+	if root.exists() {
+		return Err(Error::new(ErrorKind::AlreadyExists, "目录已经存在，没有改动它"));
+	}
+	let folder = root.join("桌面");
+	fs::create_dir_all(&folder)?;
+	fs::write(root.join(MARK), "")?;
+	let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32");
+	let programs = PROGRAMS.iter().map(|p| system.join(p)).filter(|p| p.is_file());
+	let names: Vec<&str> = FENCES.iter().flat_map(|f| f.items).copied().collect();
+	for (name, program) in names.iter().zip(programs.take(8)) {
+		shortcut(&program, &folder.join(format!("{name}.lnk")))?;
+	}
+	for (i, name) in names.iter().skip(8).take(24).enumerate() {
+		let kind = KINDS[i % KINDS.len()];
+		let content = if kind == "bmp" { picture(i * 17) } else { Vec::new() };
+		fs::write(folder.join(format!("{name}.{kind}")), content)?;
+	}
+	for name in names.iter().skip(32).take(4) {
+		fs::create_dir(folder.join(name))?;
+	}
+	Ok(folder)
+}
+
 /// 在另一个线程里不停地改动前两个分区：新建、删除，并更新已有文件的修改时间。结束时删掉自己建的文件。
 pub fn churn(folders: Vec<PathBuf>, seconds: f64) {
 	std::thread::spawn(move || {

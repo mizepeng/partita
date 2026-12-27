@@ -220,6 +220,11 @@ pub fn inspect(id: u32) -> windows::core::Result<String> {
 ///
 /// `cpu_seconds` 是系统每 15.6 毫秒抽样一次记的，对每秒只醒几十次、每次不到一毫秒的程序很不准。
 pub fn exact_cpu_seconds() -> f64 {
+	exact_cpu_seconds_of(unsafe { GetCurrentProcess() })
+}
+
+/// 同上，另一个进程的。
+pub fn exact_cpu_seconds_of(process: HANDLE) -> f64 {
 	static RATE: OnceLock<f64> = OnceLock::new();
 	let rate = *RATE.get_or_init(|| {
 		// 当前线程空转 20 毫秒，看走了多少周期。
@@ -235,7 +240,7 @@ pub fn exact_cpu_seconds() -> f64 {
 		(cycles() - from) as f64 / (now() - start)
 	});
 	let mut value = 0;
-	let _ = unsafe { QueryProcessCycleTime(GetCurrentProcess(), &mut value) };
+	let _ = unsafe { QueryProcessCycleTime(process, &mut value) };
 	value as f64 / rate
 }
 

@@ -1,0 +1,254 @@
+//! 配置文件的读写和备份。
+
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use windows::Win32::Foundation::SYSTEMTIME;
+use windows::Win32::Storage::FileSystem::{REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW};
+use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::core::HSTRING;
+
+use super::AppSettings;
+use crate::metrics::log;
+use crate::text;
+
+const FILE_NAME: &str = "settings.json";
+const MAX_BACKUPS: usize = 30;
+
+/// 备份的起因，写在备份的文件名里。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackupReason {
+	Manual,
+	Organize,
+	DeleteFence,
+	Restore,
+	ApplyAppearance,
+	ResetAll,
+}
+
+impl BackupReason {
+	const ALL: [Self; 6] = [Self::Manual, Self::Organize, Self::DeleteFence, Self::Restore, Self::ApplyAppearance, Self::ResetAll];
+
+	fn name(self) -> &'static str {
+		match self {
+			Self::Manual => "Manual",
+			Self::Organize => "Organize",
+			Self::DeleteFence => "DeleteFence",
+			Self::Restore => "Restore",
+			Self::ApplyAppearance => "ApplyAppearance",
+			Self::ResetAll => "ResetAll",
+		}
+	}
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Backup {
+	pub file: PathBuf,
+	/// `yyyyMMdd-HHmmss-fff`，本地时间。
+	pub time: String,
+	pub reason: BackupReason,
+}
+
+/// 配置、备份和分类表所在的文件夹。
+pub struct Store {
+	folder: PathBuf,
+}
+
+impl Store {
+	/// 原型阶段不碰正式版的数据，指到那里就拒绝。
+	pub fn new(folder: &Path) -> io::Result<Self> {
+		let folder = std::path::absolute(folder)?;
+		let taken = |variable| std::env::var_os(variable).is_some_and(|root| folder.starts_with(Path::new(&root).join("MyDesktop")));
+		if ["APPDATA", "LOCALAPPDATA"].into_iter().any(taken) {
+			return Err(io::Error::new(io::ErrorKind::PermissionDenied, "这是正式版的数据文件夹，原型不使用它"));
+		}
+		Ok(Self { folder })
+	}
+
+	pub fn folder(&self) -> &Path {
+		&self.folder
+	}
+
+	fn file(&self) -> PathBuf {
+		self.folder.join(FILE_NAME)
+	}
+
+	fn previous(&self) -> PathBuf {
+		self.folder.join(format!("{FILE_NAME}.bak"))
+	}
+
+	/// 返回配置，以及是不是第一次运行。读坏了就另存原文件，用上一版恢复，上一版也坏了才用默认的。
+	pub fn load(&self) -> (AppSettings, bool) {
+		let file = self.file();
+		if !file.exists() {
+			return (AppSettings::default(), true);
+		}
+		match read(&file) {
+			Ok(settings) => return (settings, false),
+			Err(error) => log(format_args!("配置文件读取失败，另存原文件：{error}")),
+		}
+		let _ = fs::copy(&file, self.folder.join(format!("{FILE_NAME}.broken-{}", &stamp().replace('-', "")[..14])));
+		let previous = self.previous();
+		if previous.exists() {
+			match read(&previous) {
+				Ok(settings) => {
+					// 立即写回去，免得下次保存把坏文件换成上一版。
+					let restored = fs::copy(&previous, &file);
+					log(format_args!("已用上一版配置恢复{}", if restored.is_ok() { "" } else { "，但没能写回配置文件" }));
+					return (settings, false);
+				}
+				Err(error) => log(format_args!("上一版配置也读取失败，使用默认设置：{error}")),
+			}
+		}
+		(AppSettings::default(), false)
+	}
+
+	/// 先写临时文件并刷到磁盘再替换，写到一半断电也不会留下坏配置。换下来的上一版留作 `.bak`。
+	pub fn save(&self, settings: &AppSettings) -> io::Result<()> {
+		fs::create_dir_all(&self.folder)?;
+		let file = self.file();
+		let temporary = self.folder.join(format!("{FILE_NAME}.tmp"));
+		let mut output = File::create(&temporary)?;
+		output.write_all(settings.to_json()?.as_bytes())?;
+		output.sync_all()?;
+		drop(output);
+		if !file.exists() {
+			return fs::rename(&temporary, &file);
+		}
+		let [file, temporary, previous] = [&file, &temporary, &self.previous()].map(|p| HSTRING::from(p.as_path()));
+		unsafe { ReplaceFileW(&file, &temporary, &previous, REPLACEFILE_IGNORE_MERGE_ERRORS, None, None) }.map_err(io::Error::other)
+	}
+
+	/// 写一份备份，并清掉超出份数的旧备份。清理失败不算备份失败。
+	pub fn back_up(&self, settings: &AppSettings, reason: BackupReason) -> io::Result<()> {
+		let folder = self.folder.join("backups");
+		fs::create_dir_all(&folder)?;
+		fs::write(folder.join(format!("{}-{}.json", stamp(), reason.name())), settings.to_json()?)?;
+		for old in self.backups().iter().skip(MAX_BACKUPS) {
+			if let Err(error) = fs::remove_file(&old.file) {
+				log(format_args!("清理旧备份失败：{error}"));
+			}
+		}
+		Ok(())
+	}
+
+	/// 全部备份，新的在前。名称不对的文件不算。
+	pub fn backups(&self) -> Vec<Backup> {
+		let Ok(files) = fs::read_dir(self.folder.join("backups")) else {
+			return Vec::new();
+		};
+		let mut backups: Vec<Backup> = files.flatten().filter_map(|f| parse_backup(f.path())).collect();
+		backups.sort_by(|a, b| b.time.cmp(&a.time));
+		backups
+	}
+}
+
+fn read(file: &Path) -> io::Result<AppSettings> {
+	Ok(AppSettings::parse(&fs::read_to_string(file)?)?)
+}
+
+/// 读备份或导出的配置。随便选一个别的 JSON 文件会被拒绝，免得把配置清空。
+pub fn read_exported(file: &Path) -> Result<AppSettings, String> {
+	let content = fs::read_to_string(file).map_err(|e| e.to_string())?;
+	let value: serde_json::Value = serde_json::from_str(content.trim_start_matches('\u{feff}')).map_err(|_| text::not_settings_file())?;
+	if value.get("Fences").is_none() {
+		return Err(text::not_settings_file());
+	}
+	AppSettings::parse(&content).map_err(|_| text::not_settings_file())
+}
+
+fn parse_backup(file: PathBuf) -> Option<Backup> {
+	const TIME: usize = "yyyyMMdd-HHmmss-fff".len();
+	let name = file.file_name()?.to_str()?.strip_suffix(".json")?.to_owned();
+	let (time, reason) = (name.get(..TIME)?, name.get(TIME..)?.strip_prefix('-')?);
+	let numeric = time.char_indices().all(|(i, c)| if i == 8 || i == 15 { c == '-' } else { c.is_ascii_digit() });
+	let reason = BackupReason::ALL.into_iter().find(|r| r.name() == reason)?;
+	numeric.then(|| Backup { time: time.to_owned(), reason, file })
+}
+
+/// 现在的本地时间，写成 `yyyyMMdd-HHmmss-fff`。
+fn stamp() -> String {
+	let SYSTEMTIME { wYear, wMonth, wDay, wHour, wMinute, wSecond, wMilliseconds, .. } = unsafe { GetLocalTime() };
+	format!("{wYear:04}{wMonth:02}{wDay:02}-{wHour:02}{wMinute:02}{wSecond:02}-{wMilliseconds:03}")
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// 每个测试用自己的临时文件夹，结束时删掉。
+	struct Folder(Store);
+
+	impl Folder {
+		fn new(name: &str) -> Self {
+			let folder = std::env::temp_dir().join(format!("partita-store-{}-{name}", std::process::id()));
+			let _ = fs::remove_dir_all(&folder);
+			fs::create_dir_all(&folder).unwrap();
+			Self(Store::new(&folder).unwrap())
+		}
+	}
+
+	impl Drop for Folder {
+		fn drop(&mut self) {
+			let _ = fs::remove_dir_all(self.0.folder());
+		}
+	}
+
+	#[test]
+	fn official_data_is_off_limits() {
+		for variable in ["APPDATA", "LOCALAPPDATA"] {
+			let root = PathBuf::from(std::env::var_os(variable).unwrap());
+			assert!(Store::new(&root.join("MyDesktop")).is_err());
+			assert!(Store::new(&root.join("MyDesktop").join("x")).is_err());
+			assert!(Store::new(&root.join("mydesktop-rust-test")).is_ok());
+		}
+	}
+
+	#[test]
+	fn saving_keeps_the_previous_version() {
+		let Folder(store) = &Folder::new("save");
+		assert!(store.load().1);
+		let mut settings = AppSettings { snap_gap: 1.0, ..Default::default() };
+		store.save(&settings).unwrap();
+		settings.snap_gap = 2.0;
+		store.save(&settings).unwrap();
+		assert_eq!(store.load(), (settings, false));
+		assert_eq!(read(&store.previous()).unwrap().snap_gap, 1.0);
+		assert!(!store.folder().join("settings.json.tmp").exists());
+	}
+
+	#[test]
+	fn a_damaged_file_is_restored() {
+		let Folder(store) = &Folder::new("damaged");
+		let settings = AppSettings { snap_gap: 5.0, ..Default::default() };
+		store.save(&settings).unwrap();
+		store.save(&settings).unwrap();
+		fs::write(store.file(), "{ \"SnapGap\": ").unwrap();
+		assert_eq!(store.load().0.snap_gap, 5.0);
+		assert_eq!(read(&store.file()).unwrap().snap_gap, 5.0);
+		let broken = |f: fs::DirEntry| f.file_name().to_string_lossy().starts_with("settings.json.broken-2");
+		assert!(fs::read_dir(store.folder()).unwrap().flatten().any(broken));
+		fs::write(store.file(), "").unwrap();
+		fs::write(store.previous(), "[]").unwrap();
+		assert_eq!(store.load(), (AppSettings::default(), false));
+	}
+
+	#[test]
+	fn only_the_newest_backups_stay() {
+		let Folder(store) = &Folder::new("backups");
+		let folder = store.folder().join("backups");
+		fs::create_dir_all(&folder).unwrap();
+		for i in 0..33 {
+			fs::write(folder.join(format!("20200101-0000{i:02}-000-Manual.json")), "{}").unwrap();
+		}
+		fs::write(folder.join("别的文件.json"), "{}").unwrap();
+		store.back_up(&AppSettings::default(), BackupReason::Organize).unwrap();
+		let backups = store.backups();
+		assert_eq!((backups.len(), backups[0].reason), (30, BackupReason::Organize));
+		assert_eq!(backups[29].time, "20200101-000004-000");
+		assert!(folder.join("别的文件.json").exists());
+		assert!(read_exported(&backups[0].file).is_ok());
+		assert!(read_exported(&folder.join("别的文件.json")).is_err());
+	}
+}

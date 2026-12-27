@@ -1,0 +1,247 @@
+//! 跨进程读写资源管理器的桌面图标视图。
+//!
+//! 图标的排列、顺序、位置、间距和大小都以它为准，用户在桌面右键「查看」「排序方式」里的改动也就自然跟着变。
+//! 资源管理器没有反应时这里的调用会一直等，所以只在桌面助手进程里用。
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use windows::Win32::Foundation::{E_FAIL, POINT, RPC_E_DISCONNECTED};
+use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
+use windows::Win32::System::Com::Marshal::CoUnmarshalInterface;
+use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, CoCreateInstance, CoTaskMemFree, IServiceProvider, STREAM_SEEK_SET};
+use windows::Win32::System::SystemServices::{SFGAO_CANDELETE, SFGAO_CANRENAME, SFGAO_FILESYSTEM, SFGAO_FOLDER, SFGAO_STREAM};
+use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Shell::Common::{ITEMIDLIST, STRRET};
+use windows::Win32::UI::Shell::{
+	FOLDERID_Desktop, FOLDERID_PublicDesktop, GIL_FORSHELL, IExtractIconW, IFolderView2, IShellBrowser, IShellFolder, IShellView, IShellWindows, KF_FLAG_DEFAULT, SHBindToObject,
+	SHCreateMemStream, SHGDN_FORPARSING, SHGDN_NORMAL, SHGDNF, SHGetDesktopFolder, SHGetKnownFolderPath, SHParseDisplayName, SID_STopLevelBrowser, SVGIO_ALLVIEW, SVSI_DESELECTOTHERS,
+	SVSI_NOTAKEFOCUS, SVSI_POSITIONITEM, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellWindows, StrRetToStrW,
+};
+use windows::core::{Error, GUID, HSTRING, Interface, PWSTR, Result};
+
+use super::host::{self, Desktop};
+use super::layout::{Entry, Snapshot};
+use crate::model::Point;
+use crate::text::{fold, same};
+
+/// 从哪里取得桌面视图。
+#[derive(Clone, Debug, PartialEq)]
+pub enum Source {
+	Explorer,
+	/// 隔离桌面里的替身，见 [`super::stand_in`]。
+	StandIn(PathBuf),
+}
+
+/// 一个项目的标识，用完自动释放。
+struct Id(*mut ITEMIDLIST);
+
+impl Drop for Id {
+	fn drop(&mut self) {
+		unsafe { CoTaskMemFree(Some(self.0.cast_const().cast())) };
+	}
+}
+
+impl Id {
+	fn get(&self) -> *const ITEMIDLIST {
+		self.0
+	}
+}
+
+pub struct View {
+	view: IFolderView2,
+	folder: IShellFolder,
+	/// 真正的桌面文件夹：用户自己的和公用的。
+	places: Vec<PathBuf>,
+	pub desktop: Desktop,
+}
+
+/// 交出系统分配的字符串。
+fn take(text: PWSTR) -> String {
+	let result = unsafe { String::from_utf16_lossy(text.as_wide()) };
+	unsafe { CoTaskMemFree(Some(text.0.cast_const().cast())) };
+	result
+}
+
+fn known_folder(id: &GUID) -> Option<PathBuf> {
+	unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }.ok().map(|path| take(path).into())
+}
+
+/// 用户桌面和公用桌面。每次都重新问，它们可能被 OneDrive 等搬到别处。
+pub fn desktop_folders() -> Vec<PathBuf> {
+	[&FOLDERID_Desktop, &FOLDERID_PublicDesktop].into_iter().filter_map(known_folder).collect()
+}
+
+fn explorer_view() -> Result<IShellView> {
+	unsafe {
+		let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
+		// `CSIDL_DESKTOP`
+		let (place, root) = (VARIANT::from(0i32), VARIANT::default());
+		let mut window = 0;
+		let found = windows.FindWindowSW(&place, &root, SWC_DESKTOP, &mut window, SWFO_NEEDDISPATCH)?;
+		found.cast::<IServiceProvider>()?.QueryService::<IShellBrowser>(&SID_STopLevelBrowser)?.QueryActiveShellView()
+	}
+}
+
+/// 替身交出来的视图：第一行是文件夹，其余是打包好的接口。
+fn stand_in_view(bridge: &Path) -> Result<(IFolderView2, IShellFolder, PathBuf)> {
+	let content = std::fs::read(bridge).map_err(|_| Error::from(E_FAIL))?;
+	let end = content.iter().position(|&b| b == b'\n').ok_or(Error::from(E_FAIL))?;
+	let folder = PathBuf::from(String::from_utf8_lossy(&content[..end]).into_owned());
+	unsafe {
+		let stream = SHCreateMemStream(Some(&content[end + 1..])).ok_or(Error::from(E_FAIL))?;
+		stream.Seek(0, STREAM_SEEK_SET, None)?;
+		let view = CoUnmarshalInterface(&stream)?;
+		let mut id = std::ptr::null_mut();
+		SHParseDisplayName(&HSTRING::from(folder.as_path()), None, &mut id, 0, None)?;
+		let id = Id(id);
+		Ok((view, SHBindToObject(None, id.get(), None)?, folder))
+	}
+}
+
+impl View {
+	/// 每次都核对拿到的视图就是屏幕上那个桌面的，不是就不用。
+	pub fn open(source: &Source, desktop: Desktop) -> Result<Self> {
+		let (view, folder, places) = match source {
+			Source::Explorer => {
+				// 这个查询不分桌面，在隔离桌面上会拿到用户真正的桌面。
+				if !host::on_real_desktop() {
+					return Err(Error::new(E_FAIL, "隔离桌面上不读取真实桌面"));
+				}
+				(explorer_view()?.cast()?, unsafe { SHGetDesktopFolder()? }, desktop_folders())
+			}
+			Source::StandIn(bridge) => {
+				let (view, folder, place) = stand_in_view(bridge)?;
+				(view, folder, vec![place])
+			}
+		};
+		if unsafe { view.cast::<IShellView>()?.GetWindow()? } != desktop.view {
+			return Err(Error::new(RPC_E_DISCONNECTED, "取到的视图不是现在的桌面"));
+		}
+		Ok(Self { view, folder, places, desktop })
+	}
+
+	fn name(&self, id: &Id, kind: SHGDNF) -> Option<String> {
+		let (mut name, mut text) = (STRRET::default(), PWSTR::null());
+		unsafe {
+			self.folder.GetDisplayNameOf(id.get(), kind, &mut name).ok()?;
+			StrRetToStrW(&mut name, Some(id.get()), &mut text).ok()?;
+		}
+		Some(take(text))
+	}
+
+	fn count(&self) -> Result<i32> {
+		unsafe { self.view.ItemCount(SVGIO_ALLVIEW) }
+	}
+
+	fn id(&self, index: i32) -> Option<Id> {
+		unsafe { self.view.Item(index) }.ok().filter(|id| !id.is_null()).map(Id)
+	}
+
+	/// 真正放在桌面文件夹里的才按文件处理。用户文件夹、OneDrive 这类系统图标的解析名也是完整路径，
+	/// 按文件去删除或移动会动到真实的文件夹。
+	fn is_on_desktop(&self, key: &str) -> bool {
+		Path::new(key).parent().is_some_and(|parent| self.places.iter().any(|place| same(&place.to_string_lossy(), &parent.to_string_lossy())))
+	}
+
+	/// 系统图标现在用的是哪张图，例如回收站空和满时不一样。
+	fn icon_of(&self, id: &Id) -> Option<String> {
+		let mut place = [0u16; 260];
+		let (mut index, mut flags) = (0, 0);
+		unsafe {
+			let extract: IExtractIconW = self.folder.GetUIObjectOf(Default::default(), &[id.get()], None).ok()?;
+			extract.GetIconLocation(GIL_FORSHELL, &mut place, &mut index, &mut flags).ok()?;
+		}
+		let end = place.iter().position(|&c| c == 0).unwrap_or(place.len());
+		Some(format!("{},{index}", String::from_utf16_lossy(&place[..end])))
+	}
+
+	pub fn read(&self) -> Result<Snapshot> {
+		let (mut spacing, mut mode, mut icon_size) = (POINT::default(), Default::default(), 0);
+		let auto_arrange = unsafe {
+			self.view.GetSpacing(&mut spacing)?;
+			let _ = self.view.GetViewModeAndIconSize(&mut mode, &mut icon_size);
+			// 没开时返回 `S_FALSE`，绑定会把它当成功，要直接看返回码。
+			(Interface::vtable(&self.view).base__.GetAutoArrange)(self.view.as_raw()).0 == 0
+		};
+		let mut items = Vec::new();
+		for id in (0..self.count()?).filter_map(|i| self.id(i)) {
+			let Some(key) = self.name(&id, SHGDN_FORPARSING) else {
+				continue;
+			};
+			let at = unsafe { self.view.GetItemPosition(id.get()) }.unwrap_or_default();
+			let mut attributes = SFGAO_FILESYSTEM.0 | SFGAO_FOLDER.0 | SFGAO_STREAM.0 | SFGAO_CANRENAME.0 | SFGAO_CANDELETE.0;
+			let _ = unsafe { self.folder.GetAttributesOf(&[id.get()], &mut attributes) };
+			let has = |flag: u32| attributes & flag != 0;
+			let file = has(SFGAO_FILESYSTEM.0) && self.is_on_desktop(&key);
+			items.push(Entry {
+				name: self.name(&id, SHGDN_NORMAL).unwrap_or_else(|| key.clone()),
+				icon: if file { None } else { self.icon_of(&id) },
+				key,
+				file,
+				// 压缩包也自称文件夹，同时又是文件流，按文件处理。
+				folder: has(SFGAO_FOLDER.0) && !has(SFGAO_STREAM.0),
+				at: Point { x: at.x, y: at.y },
+				can_rename: has(SFGAO_CANRENAME.0),
+				can_delete: has(SFGAO_CANDELETE.0),
+			});
+		}
+		let icon_size = if icon_size > 0 { icon_size } else { 48 };
+		let mut snapshot = Snapshot { auto_arrange, spacing: Point { x: spacing.x, y: spacing.y }, icon_size, list: self.desktop.bounds(), items };
+		let (mut dpi, mut same) = (0, 0);
+		let list_dpi = unsafe {
+			let _ = GetDpiForMonitor(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY), MDT_EFFECTIVE_DPI, &mut dpi, &mut same);
+			GetDpiForWindow(self.desktop.list)
+		};
+		snapshot.correct_spacing(list_dpi, dpi);
+		Ok(snapshot)
+	}
+
+	/// 只改位置，不选中，不抢焦点。返回找到了几个。
+	pub fn place(&self, keys: &[String], points: &[Point]) -> Result<usize> {
+		let wanted: HashMap<String, usize> = keys.iter().enumerate().map(|(i, key)| (fold(key), i)).collect();
+		let mut found: Vec<(usize, Id)> = Vec::new();
+		for id in (0..self.count()?).filter_map(|i| self.id(i)) {
+			if let Some(&index) = self.name(&id, SHGDN_FORPARSING).and_then(|key| wanted.get(&fold(&key)))
+				&& points.len() > index
+			{
+				found.push((index, id));
+			}
+		}
+		// 先后顺序有讲究：先摆的把格子让出来，后摆的才不会被挤开。
+		found.sort_by_key(|(index, _)| *index);
+		if !found.is_empty() {
+			let ids: Vec<*const ITEMIDLIST> = found.iter().map(|(_, id)| id.get()).collect();
+			let points: Vec<POINT> = found.iter().map(|(i, _)| POINT { x: points[*i].x, y: points[*i].y }).collect();
+			unsafe { self.view.SelectAndPositionItems(ids.len() as u32, ids.as_ptr(), Some(points.as_ptr()), (SVSI_POSITIONITEM.0 | SVSI_NOTAKEFOCUS.0) as u32)? };
+		}
+		Ok(found.len())
+	}
+
+	/// 取消隐藏列表里的选择，免得有按键漏过去作用在看不见的图标上。
+	pub fn clear_selection(&self) -> Result<()> {
+		if self.count()? > 0 {
+			// 不带「选中」，对第 0 项本身也是取消。
+			unsafe { self.view.SelectItem(0, (SVSI_DESELECTOTHERS.0 | SVSI_NOTAKEFOCUS.0) as u32)? };
+		}
+		Ok(())
+	}
+
+	/// 对一个图标做 `SVSI_…` 里的动作，只给测试用。
+	pub fn select(&self, key: &str, action: u32) -> Result<()> {
+		let index = (0..self.count()?).find(|&i| self.id(i).and_then(|id| self.name(&id, SHGDN_FORPARSING)).is_some_and(|name| same(&name, key)));
+		unsafe { self.view.SelectItem(index.ok_or(Error::from(E_FAIL))?, action) }
+	}
+
+	/// 现在有焦点的项目，也就是刚新建、正要改名的那个。
+	pub fn focused(&self) -> Option<String> {
+		let index = unsafe { self.view.GetFocusedItem() }.ok().filter(|&i| i >= 0)?;
+		self.name(&self.id(index)?, SHGDN_FORPARSING)
+	}
+
+	/// 让资源管理器重新列一遍桌面。
+	pub fn refresh(&self) -> Result<()> {
+		unsafe { self.view.cast::<IShellView>()?.Refresh() }
+	}
+}

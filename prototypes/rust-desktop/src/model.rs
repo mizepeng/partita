@@ -1,14 +1,16 @@
 //! 布局、吸附、命中、重叠和卷起动画的计算。全部是纯函数，不引用系统接口。
 
+use serde::{Deserialize, Serialize};
+
 /// 物理像素坐标下的点。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Point {
 	pub x: i32,
 	pub y: i32,
 }
 
 /// 物理像素坐标下的矩形，右边和下边不含在内。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rect {
 	pub left: i32,
 	pub top: i32,

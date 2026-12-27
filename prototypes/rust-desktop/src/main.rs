@@ -1,10 +1,12 @@
-//! 格律的 Rust 最小原型。只用来量内存和拖动，不接管桌面，不读写正式配置。
+//! 格律的 Rust 最小原型。用来量内存和拖动，不读写正式配置。
 #![windows_subsystem = "windows"]
 
 mod app;
 mod bc7;
 mod content;
 mod demo;
+#[allow(dead_code)]
+mod desktop;
 mod files;
 mod film;
 mod gpu;
@@ -18,7 +20,12 @@ mod model;
 mod motion;
 mod scene;
 mod screen;
+// 写好了还没有全部接上，接完再去掉。
+#[allow(dead_code)]
+mod settings;
 mod snapshot;
+#[allow(dead_code)]
+mod text;
 mod transfer;
 mod wallpaper;
 
@@ -68,7 +75,10 @@ fn main() -> ExitCode {
 	if let Some(mode @ ("--menu" | "--transfer")) = arguments.first().map(String::as_str) {
 		return serve_job(mode, &arguments[1..]);
 	}
-	let Parsed { mut options, log: log_path, made } = match parse(&arguments) {
+	if let Some(mode @ ("--desktop" | "--stand-in" | "--hold-desktop")) = arguments.first().map(String::as_str) {
+		return serve_desktop(mode);
+	}
+	let Parsed { mut options, log: log_path, made, check_desktop } = match parse(&arguments) {
 		Ok(parsed) => parsed,
 		Err(unknown) => {
 			let _ = metrics::open_log(&default_log());
@@ -94,6 +104,21 @@ fn main() -> ExitCode {
 			}
 			Err(error) => {
 				metrics::log(format_args!("生成测试文件夹失败：{error}"));
+				ExitCode::FAILURE
+			}
+		};
+	}
+	if let Some(root) = check_desktop {
+		if desktop::host::on_real_desktop() {
+			metrics::log("接管桌面的检查只能在隔离桌面上跑，前面要加 --isolated");
+			return ExitCode::FAILURE;
+		}
+		return match demo::create_desktop(&root).map(|_| desktop::check::run(&root)) {
+			Ok(Ok(true)) => ExitCode::SUCCESS,
+			Ok(Ok(false)) => ExitCode::FAILURE,
+			Ok(Err(error)) => report(Err(error)),
+			Err(error) => {
+				metrics::log(format_args!("生成假桌面失败：{error}"));
 				ExitCode::FAILURE
 			}
 		};
@@ -152,17 +177,43 @@ fn serve_job(mode: &str, arguments: &[String]) -> ExitCode {
 	report(started.and_then(|()| transfer::serve(arguments.first().map_or("", String::as_str), &paths)))
 }
 
+/// 桌面助手和测试用的替身桌面的入口。后面依次是日志和各自的路径。
+fn serve_desktop(mode: &str) -> ExitCode {
+	let mut rest = std::env::args_os().skip(2).map(PathBuf::from);
+	let _ = metrics::open_log(&rest.next().unwrap_or_else(default_log));
+	unsafe {
+		let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+	}
+	let (first, second) = (rest.next(), rest.next());
+	report(match (mode, first, second) {
+		("--desktop", None, _) => desktop::agent::serve(desktop::view::Source::Explorer),
+		("--desktop", Some(bridge), _) => desktop::agent::serve(desktop::view::Source::StandIn(bridge)),
+		("--hold-desktop", Some(bridge), _) => {
+			desktop::check::hold(&bridge);
+			Ok(())
+		}
+		(_, Some(folder), Some(bridge)) => {
+			let free = std::env::args().any(|a| a == "--free");
+			unsafe { windows::Win32::System::Ole::OleInitialize(None) }.and_then(|()| desktop::stand_in::serve(&folder, &bridge, !free))
+		}
+		_ => Err(windows::Win32::Foundation::E_INVALIDARG.into()),
+	})
+}
+
 struct Parsed {
 	options: Options,
 	log: PathBuf,
 	/// 只生成测试文件夹，不启动原型。
 	made: Option<PathBuf>,
+	/// 只检查桌面助手，参数是要新建的测试目录。
+	check_desktop: Option<PathBuf>,
 }
 
 fn parse(arguments: &[String]) -> Result<Parsed, String> {
 	let mut options = Options { fences: scene::FENCES.len(), ..Default::default() };
 	let mut log = default_log();
 	let mut made = None;
+	let mut check_desktop = None;
 	let mut rest = arguments.iter();
 	while let Some(argument) = rest.next() {
 		let mut value = || rest.next().ok_or_else(|| argument.clone());
@@ -171,6 +222,7 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 			"--fences" => options.fences = value()?.parse::<usize>().map_err(|_| argument.clone())?.clamp(1, scene::FENCES.len()),
 			"--folder" => options.folder = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
 			"--make-folder" => made = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
+			"--check-desktop" => check_desktop = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
 			"--log" => log = value()?.into(),
 			"--frames" => options.frame_file = Some(value()?.into()),
 			"--drag" => options.steps.extend([Step::Wait(1.0), Step::Drag(0, 8.0, 250.0), Step::Quit]),
@@ -271,7 +323,7 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 			_ => return Err(argument.clone()),
 		}
 	}
-	Ok(Parsed { options, log, made })
+	Ok(Parsed { options, log, made, check_desktop })
 }
 
 /// 拖动、动画和拖动前后的内存。拖动放在最前面，完整跑时约 37 秒就结束，全程约 73 秒。
