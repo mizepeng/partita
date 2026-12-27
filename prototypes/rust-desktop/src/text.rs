@@ -72,9 +72,15 @@ texts! {
 	column_size: "大小", "Size";
 
 	// 对话框
+	open_failed_title: "打开失败", "Couldn't open";
 	ok: "确定", "OK";
 	cancel: "取消", "Cancel";
 	delete: "删除", "Delete";
+	delete_mixed_title: "删除多个项目", "Delete multiple items";
+	rename_title: "重命名", "Rename";
+	rename_invalid_chars: "文件名不能包含下列任何字符：\n\\ / : * ? \" < > |", "A file name can't contain any of the following characters:\n\\ / : * ? \" < > |";
+	drop_failed_title: "拖放失败", "Couldn't drop";
+	new_folder_name: "新建文件夹", "New folder";
 	pick_portal_folder: "选择要映射到分区的文件夹", "Choose a folder to show in a zone";
 	pick_new_portal_folder: "选择要映射的文件夹", "Choose a folder";
 	new_portal_fence_title: "新建映射分区", "New folder zone";
@@ -85,6 +91,10 @@ texts! {
 	tidy_up_nothing: "桌面上没有需要整理的图标。", "There are no icons on the desktop to tidy up.";
 	tidy_up_anyway: "仍然整理", "Tidy up anyway";
 	tidy_up_start: "开始整理", "Tidy up";
+	add_rule_title: "添加整理规则", "Add rule";
+	add_rule_folders: "    · 所有文件夹", "    · All folders";
+	add_rule_no_type: "这些图标既没有扩展名也不是能读出目标的快捷方式，没法按类型建规则。", "These icons have no extension and aren't shortcuts with a readable target, so a rule can't be made from their type.";
+	add_rule_button: "添加规则", "Add rule";
 	continue_without_backup: "不备份，继续", "Continue without backup";
 	new_smart_fence_title: "新建智能分区", "New smart zone";
 	map_to_zone: "映射到桌面分区", "Map to a desktop zone";
@@ -104,11 +114,26 @@ texts! {
 	menu_new_fence: "分区", "Zone";
 	menu_new_portal_fence: "文件夹映射分区…", "Folder zone…";
 	menu_new_smart_fence: "智能分区", "Smart zone";
+	menu_copy: "复制", "Copy";
+	menu_paste: "粘贴\tCtrl+V", "Paste\tCtrl+V";
+	menu_new_folder: "新建文件夹", "New folder";
 	menu_refresh: "刷新\tF5", "Refresh\tF5";
 	menu_sort_by: "排序方式", "Sort by";
 	menu_ascending: "递增", "Ascending";
 	menu_descending: "递减", "Descending";
+	menu_free_layout: "自由摆放（可以留空格）", "Free layout (gaps allowed)";
+	menu_compact_layout: "去掉空格，重新排紧", "Remove gaps";
 	menu_view: "查看", "View";
+	menu_highlight: "高亮", "Highlight";
+	highlight_red: "红色", "Red";
+	highlight_orange: "橙色", "Orange";
+	highlight_yellow: "黄色", "Yellow";
+	highlight_green: "绿色", "Green";
+	highlight_blue: "蓝色", "Blue";
+	highlight_purple: "紫色", "Purple";
+	menu_custom_color: "自定义颜色…", "Custom color…";
+	remove_highlight: "取消高亮", "Remove highlight";
+	menu_add_rule: "以后把这类文件都放到这里…", "Always put files like these here…";
 	menu_list: "列表", "List";
 	menu_details: "详细信息", "Details";
 	menu_icon_size_global: "图标大小跟随全局", "Use global icon size";
@@ -281,6 +306,26 @@ pub fn tidy_up_categories_missing(file: &str, missing: &[String], ambiguous: &[S
 	text
 }
 
+pub fn add_rule_extensions(extensions: &[String]) -> String {
+	let list = extensions.join(list_separator());
+	pick!("    · 扩展名为 {list} 的文件", "    · Files with the extension {list}")
+}
+
+pub fn add_rule_targets(targets: &[String]) -> String {
+	let list = targets.join(list_separator());
+	pick!("    · 指向 {list} 的快捷方式", "    · Shortcuts to {list}")
+}
+
+pub fn add_rule_confirm(title: &str, lines: &[String]) -> String {
+	let list = lines.join("\n");
+	match language() {
+		Language::Chinese => format!("以后整理桌面时，下面这些项目归入「{title}」分区：\n\n{list}\n\n新规则排在整理规则的最前面，可以在设置的「整理规则」里修改。已经在桌面上的图标不受影响，下次一键整理或自动整理新文件时才按它归入。"),
+		Language::English => format!(
+			"From now on, tidying up puts these items in the \"{title}\" zone:\n\n{list}\n\nThe new rule goes at the top of your rules, and you can change it on the Rules page in settings. Icons already on the desktop aren't affected; the rule applies the next time you tidy up or new files are tidied automatically."
+		),
+	}
+}
+
 /// 每一项是分区名称和图标个数。
 pub fn tidy_up_confirm(groups: &[(&str, usize)]) -> String {
 	let (total, zones): (usize, usize) = (groups.iter().map(|g| g.1).sum(), groups.len());
@@ -372,6 +417,36 @@ pub fn bytes(bytes: u64) -> String {
 		Language::Chinese => format!("{bytes} 字节"),
 		Language::English if bytes == 1 => "1 byte".to_owned(),
 		Language::English => format!("{bytes} bytes"),
+	}
+}
+
+pub fn open_failed(name: &str, error: &str) -> String {
+	pick!("无法打开「{name}」：\n{error}", "Couldn't open \"{name}\":\n{error}")
+}
+
+pub fn new_folder_failed(error: &str) -> String {
+	pick!("创建失败：{error}", "Couldn't create the folder: {error}")
+}
+
+/// 新建的快捷方式叫什么，和资源管理器一样。
+pub fn shortcut_name(name: &str) -> String {
+	pick!("{name} - 快捷方式", "{name} - Shortcut")
+}
+
+/// 真实文件和系统图标混在一起删除时，说清楚各有几个、分别怎么处理。
+pub fn delete_mixed_confirm(files: usize, system: usize, erase: bool) -> String {
+	let total = files + system;
+	match language() {
+		Language::Chinese => {
+			let how = if erase { "被永久删除，无法从回收站恢复" } else { "被移入回收站" };
+			format!("确定删除这 {total} 项吗？\n\n• {files} 个文件或文件夹将{how}。\n• {system} 个系统图标仅从桌面移除，系统功能不受影响。")
+		}
+		Language::English => {
+			let files = if files == 1 { "1 file or folder".to_owned() } else { format!("{files} files or folders") };
+			let how = if erase { "permanently deleted and can't be restored from the Recycle Bin" } else { "moved to the Recycle Bin" };
+			let system = if system == 1 { "1 system icon is".to_owned() } else { format!("{system} system icons are") };
+			format!("Delete these {total} items?\n\n• {files} will be {how}.\n• {system} only removed from the desktop; Windows features aren't affected.")
+		}
 	}
 }
 

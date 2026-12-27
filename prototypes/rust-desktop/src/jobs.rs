@@ -1,32 +1,30 @@
-//! 右键菜单和移动、复制文件都交给用完就退出的子进程，这里负责启动它们，等它们结束。
+//! 右键菜单、对话框和文件操作都交给用完就退出的子进程，这里负责启动它们，等它们结束。
 //!
 //! 第三方扩展加载在子进程里，占的内存跟着它一起释放，崩溃也不影响界面。
 
 use std::io::{BufRead, BufReader, Read, Result};
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use windows::Win32::Foundation::HANDLE;
-use windows::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, SetPriorityClass, TerminateProcess, WaitForSingleObject};
+use windows::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, INFINITE, NORMAL_PRIORITY_CLASS, SetPriorityClass, TerminateProcess, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 
 use crate::ask::Question;
 use crate::files::{Reporter, Update};
-use crate::helper::write_paths;
 use crate::menu::{self, Choice, Request, Subject};
 use crate::metrics::{log, log_path, now};
+use crate::operate::{Outcome, Task};
 use crate::text;
-use crate::transfer::Action;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
 	Menu,
-	Transfer,
+	Operation,
 }
 
 /// 一个菜单进程，可能还在加载扩展，也可能已经弹出。弹出之前丢掉它，那个进程就自己退出。
@@ -180,6 +178,10 @@ fn talk(mut pipe: ChildStdin, (process, id): (isize, u32), receiver: &mut Receiv
 			}
 		}
 	}
+	if shown.get().is_some() {
+		// 管道断了菜单会关掉，弹出以后要一直留着。
+		unsafe { WaitForSingleObject(HANDLE(process as *mut _), INFINITE) };
+	}
 }
 
 /// 问用户一件事。回答和没有回答都会收到 [`Update::Answered`]，编号就是 `number`。
@@ -201,22 +203,30 @@ pub fn ask(number: u64, question: Question, reporter: Reporter) {
 	});
 }
 
-/// 把文件移动或复制到 `folder`。
-pub fn transfer(action: Action, folder: PathBuf, paths: Vec<PathBuf>, reporter: Reporter) {
+/// 做一件文件操作。不管成不成都会收到 [`Update::Operated`]，编号就是 `number`。
+pub fn operate(number: u64, task: Task, reporter: Reporter) {
 	std::thread::spawn(move || {
 		let start = now();
 		let result = (|| {
-			let mut child = spawn(&["--transfer", if action == Action::Move { "move" } else { "copy" }], true, false)?;
+			let mut child = spawn(&["--operate"], true, true)?;
 			let _ = unsafe { AllowSetForegroundWindow(child.id()) };
-			write_paths(&mut child.stdin.take().expect("已要求建管道"), &[vec![folder], paths].concat())?;
-			Ok(child.wait()?.success())
+			serde_json::to_writer(child.stdin.take().expect("已要求建管道"), &task)?;
+			let mut text = String::new();
+			child.stdout.take().expect("已要求建管道").read_to_string(&mut text)?;
+			Ok::<_, std::io::Error>((child.wait()?.success(), serde_json::from_str(&text).ok()))
 		})();
-		report(Kind::Transfer, result, Some(start), &reporter);
+		let (result, outcome) = match result {
+			Ok((ok, outcome)) => (Ok(ok), outcome),
+			Err(error) => (Err(error), None),
+		};
+		// 中途崩溃的说不清做了多少，当作没有做完。
+		let _ = reporter.send(Update::Operated { number, outcome: outcome.unwrap_or(Outcome { aborted: true, ..Default::default() }) });
+		report(Kind::Operation, result, Some(start), &reporter);
 	});
 }
 
 /// `answers` 是要不要读它的标准输出。
-fn spawn(arguments: &[&str], urgent: bool, answers: bool) -> Result<Child> {
+pub fn spawn(arguments: &[&str], urgent: bool, answers: bool) -> Result<Child> {
 	let mut command = Command::new(std::env::current_exe()?);
 	command.args(arguments).arg("--log").arg(log_path()).stdin(Stdio::piped()).stdout(if answers { Stdio::piped() } else { Stdio::null() }).stderr(Stdio::null());
 	command.creation_flags(if urgent { NORMAL_PRIORITY_CLASS } else { BELOW_NORMAL_PRIORITY_CLASS }.0).spawn()

@@ -9,28 +9,32 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE, SIZE};
+use windows::Win32::Foundation::{HANDLE, SIZE};
 use windows::Win32::Graphics::Gdi::{
 	BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDIBits, GetObjectW, HBITMAP,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IPersistFile, STGM_READ};
-use windows::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_SUSPENDED, CreateProcessW, PROCESS_INFORMATION, ResumeThread, STARTUPINFOW};
+use windows::Win32::System::Threading::BELOW_NORMAL_PRIORITY_CLASS;
 use windows::Win32::UI::Shell::{
-	IShellItem, IShellItemImageFactory, IShellLinkW, ShellLink, SEE_MASK_NOASYNC, SHCreateItemFromParsingName, SHELLEXECUTEINFOW, SIGDN_NORMALDISPLAY, SIIGBF, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT,
-	SHDefExtractIconW, SHFILEINFOW, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES, SHGSI_ICONLOCATION, SHGetFileInfoW, SHGetStockIconInfo, SHSTOCKICONINFO, SIID_FOLDER, ShellExecuteExW,
+	IShellItem, IShellItemImageFactory, IShellLinkW, ShellLink, SHCreateItemFromParsingName, SIGDN_NORMALDISPLAY, SIIGBF, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT,
+	SHDefExtractIconW, SHFILEINFOW, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES, SHGSI_ICONLOCATION, SHGetFileInfoW, SHGetStockIconInfo, SHSTOCKICONINFO, SIID_FOLDER,
 };
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
-use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, DestroyIcon, GetIconInfo, HICON, ICONINFO, SW_SHOWNORMAL};
-use windows::core::{HSTRING, Interface, PCWSTR, PWSTR, Result};
+use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
+use windows::core::{HSTRING, Interface, PCWSTR, Result};
 
+use crate::badges::{Badges, Looks};
 use crate::files::ANY_FOLDER;
 use crate::metrics;
+use crate::settings::rules::has_extension;
 
 const NAME: u8 = 1;
 const ICON: u8 = 2;
 const FOLDER_ICON: u8 = 3;
 const KIND: u8 = 4;
 const TARGET: u8 = 5;
+/// 换一套 [`Looks`]，写在路径的位置，没有回答。
+const LOOKS: u8 = 6;
 
 /// 主进程这一侧。丢弃时关掉管道，辅助进程读到结尾就自己退出。
 pub struct Helper {
@@ -59,6 +63,11 @@ impl Helper {
 	/// `.lnk` 指向的文件。指向系统对象的没有路径。错误的含义同 `name`。
 	pub fn target(&mut self, path: &Path) -> std::io::Result<Option<String>> {
 		self.text(TARGET, path)
+	}
+
+	/// 以后按这一套取图标。
+	pub fn look(&mut self, looks: &Looks) -> std::io::Result<()> {
+		write_request(&mut self.requests, LOOKS, Path::new(&serde_json::to_string(looks)?))
 	}
 
 	fn text(&mut self, kind: u8, path: &Path) -> std::io::Result<Option<String>> {
@@ -133,27 +142,17 @@ pub fn read_request(from: &mut impl Read) -> std::io::Result<Option<(u8, PathBuf
 	Ok(Some((head[0], std::ffi::OsString::from_wide(&wide).into())))
 }
 
-/// 把一组路径交给子进程。
-pub fn write_paths(to: &mut impl Write, paths: &[PathBuf]) -> std::io::Result<()> {
-	paths.iter().try_for_each(|path| write_request(to, NAME, path))
-}
-
-/// 子进程从标准输入读一组路径，直到管道关闭。
-pub fn read_paths() -> std::io::Result<Vec<PathBuf>> {
-	let mut from = BufReader::new(std::io::stdin().lock());
-	let mut paths = Vec::new();
-	while let Some((_, path)) = read_request(&mut from)? {
-		paths.push(path);
-	}
-	Ok(paths)
-}
-
 /// 辅助进程这一侧：逐条应答，直到管道关闭。
 pub fn serve() -> std::io::Result<()> {
 	let mut requests = BufReader::new(std::io::stdin().lock());
 	let mut answers = BufWriter::new(std::io::stdout().lock());
+	let mut badges = Badges::default();
 	while let Some((kind, path)) = read_request(&mut requests)? {
 		let answer = match kind {
+			LOOKS => {
+				badges = Badges::new(serde_json::from_str(&path.to_string_lossy())?);
+				continue;
+			}
 			NAME | KIND | TARGET => {
 				let text = match kind {
 					NAME => display_name(&path),
@@ -165,7 +164,7 @@ pub fn serve() -> std::io::Result<()> {
 			_ => {
 				let mut size = [0; 4];
 				requests.read_exact(&mut size)?;
-				load_icon(&path, i32::from_le_bytes(size).clamp(1, 1024), kind == FOLDER_ICON)
+				load_icon(&path, i32::from_le_bytes(size).clamp(1, 1024), kind == FOLDER_ICON, &mut badges)
 			}
 		};
 		match answer {
@@ -178,37 +177,6 @@ pub fn serve() -> std::io::Result<()> {
 		answers.flush()?;
 	}
 	Ok(())
-}
-
-/// 另起一个进程用默认程序打开文件，对方启动得慢也不会卡住界面。
-pub fn open(path: &Path) -> Result<()> {
-	let exe = std::env::current_exe().map_err(|_| windows::core::Error::from_thread())?;
-	let mut command: Vec<u16> = format!("\"{}\" --open \"", exe.display()).encode_utf16().chain(path.as_os_str().encode_wide()).chain([u16::from(b'"'), 0]).collect();
-	let startup = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() };
-	let mut process = PROCESS_INFORMATION::default();
-	unsafe {
-		// 先停住，把「可以切到前台」的资格转给它再放行，打开的窗口才会出现在最前面。
-		CreateProcessW(None, Some(PWSTR(command.as_mut_ptr())), None, None, false, CREATE_SUSPENDED, None, None, &startup, &mut process)?;
-		let _ = AllowSetForegroundWindow(process.dwProcessId);
-		ResumeThread(process.hThread);
-		let _ = CloseHandle(process.hThread);
-		let _ = CloseHandle(process.hProcess);
-	}
-	Ok(())
-}
-
-/// 辅助进程里真正打开文件。
-pub fn open_here(path: &Path) -> Result<()> {
-	let file = HSTRING::from(path);
-	let mut info = SHELLEXECUTEINFOW {
-		cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-		// 本进程马上就退出，要等启动交接完。
-		fMask: SEE_MASK_NOASYNC,
-		lpFile: PCWSTR(file.as_ptr()),
-		nShow: SW_SHOWNORMAL.0,
-		..Default::default()
-	};
-	unsafe { ShellExecuteExW(&mut info) }
 }
 
 fn shell_item(path: &Path) -> Result<IShellItem> {
@@ -247,45 +215,137 @@ fn kind_name(key: &Path) -> String {
 	String::from_utf16_lossy(&info.szTypeName[..end])
 }
 
-/// 取一个图标，居中放进 `size` 见方的像素里。
+/// 取一个图标，居中放进 `size` 见方的像素里，叠上角标。
 ///
-/// 文件优先取缩略图。文件夹只取图标，否则拿到的是系统自带的黄色文件夹，见 `docs/dev/constraints.md`。
-fn load_icon(path: &Path, size: i32, folder: bool) -> Result<Vec<u8>> {
-	let bitmap = if path.as_os_str() == ANY_FOLDER {
-		any_folder(size)?
-	} else {
-		let factory: IShellItemImageFactory = shell_item(path)?.cast()?;
-		let get = |flags: SIIGBF| unsafe { factory.GetImage(SIZE { cx: size, cy: size }, flags) };
-		if folder { get(SIIGBF_ICONONLY)? } else { get(SIIGBF_RESIZETOFIT).or_else(|_| get(SIIGBF_ICONONLY))? }
-	};
+/// 设置里选了的扩展名优先取缩略图，其他的只取类型图标。文件夹只取图标，否则拿到的是系统自带的黄色文件夹，见 `docs/dev/constraints.md`。
+fn load_icon(path: &Path, size: i32, folder: bool, badges: &mut Badges) -> Result<Vec<u8>> {
+	if path.as_os_str() == ANY_FOLDER {
+		return Ok(any_folder(size)?.center(size));
+	}
+	let item = shell_item(path)?;
+	let factory: IShellItemImageFactory = item.cast()?;
+	let get = |flags: SIIGBF| unsafe { factory.GetImage(SIZE { cx: size, cy: size }, flags) };
+	let thumbnail = !folder && has_extension(&badges.looks().thumbnails, path);
+	let bitmap = if thumbnail { get(SIIGBF_RESIZETOFIT).or_else(|_| get(SIIGBF_ICONONLY))? } else { get(SIIGBF_ICONONLY)? };
 	let read = read_bitmap(bitmap);
 	let _ = unsafe { DeleteObject(bitmap.into()) };
-	let (width, height, mut pixels) = read?;
-	premultiply(&mut pixels);
-	Ok(center(&pixels, (width, height), size))
+	let mut picture = read?;
+	premultiply(&mut picture.pixels);
+	let mut pixels = picture.center(size);
+	badges.stamp(path, &item, &mut pixels, size, (picture.width.min(size), picture.height.min(size)));
+	Ok(pixels)
+}
+
+/// 自动测试用：叠了角标和盾牌以后，四个角里哪些和没叠时不一样，次序是左上、右上、左下、右下。
+pub fn stamped(path: &Path, size: i32) -> Vec<usize> {
+	let mut badges = Badges::new(Looks { arrows: true, ..Default::default() });
+	let Ok((item, mut pixels)) = shell_item(path).map(|item| (item, vec![0u8; (size * size * 4) as usize])) else {
+		return Vec::new();
+	};
+	badges.stamp(path, &item, &mut pixels, size, (size, size));
+	let drawn = |i: i32| pixels.as_chunks::<4>().0.iter().enumerate().any(|(at, p)| p[3] != 0 && at as i32 % size / (size / 2) + at as i32 / size / (size / 2) * 2 == i);
+	(0..4).filter(|&i| drawn(i)).map(|i| i as usize).collect()
 }
 
 /// 系统通用的文件夹图标。
-fn any_folder(size: i32) -> Result<HBITMAP> {
+fn any_folder(size: i32) -> Result<Picture> {
 	unsafe {
 		let mut info = SHSTOCKICONINFO { cbSize: size_of::<SHSTOCKICONINFO>() as u32, ..Default::default() };
 		SHGetStockIconInfo(SIID_FOLDER, SHGSI_ICONLOCATION, &mut info)?;
 		let path = info.szPath;
 		let mut icon = HICON::default();
 		SHDefExtractIconW(PCWSTR(path.as_ptr()), info.iIcon, 0, Some(&mut icon), None, size as u32).ok()?;
+		take_icon(icon)
+	}
+}
+
+/// 一张图，预乘透明度的像素，从上到下。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Picture {
+	pub width: i32,
+	pub height: i32,
+	pub pixels: Vec<u8>,
+}
+
+impl Picture {
+	/// 居中放进 `size` 见方的透明画面，超出的部分裁掉。
+	fn center(&self, size: i32) -> Vec<u8> {
+		if (self.width, self.height) == (size, size) {
+			return self.pixels.clone();
+		}
+		let mut result = vec![0u8; (size * size * 4) as usize];
+		self.draw_over(&mut result, size, ((size - self.width) / 2, (size - self.height) / 2));
+		result
+	}
+
+	/// 叠到 `size` 见方的画面上，左上角在 `at`，超出的部分裁掉。
+	pub fn draw_over(&self, onto: &mut [u8], size: i32, at: (i32, i32)) {
+		let onto = onto.as_chunks_mut::<4>().0;
+		for (index, from) in self.pixels.as_chunks::<4>().0.iter().enumerate() {
+			let (x, y) = (at.0 + index as i32 % self.width, at.1 + index as i32 / self.width);
+			if from[3] == 0 || !(0..size).contains(&x) || !(0..size).contains(&y) {
+				continue;
+			}
+			let to = &mut onto[(y * size + x) as usize];
+			let rest = 255 - u32::from(from[3]);
+			for (to, &from) in to.iter_mut().zip(from) {
+				*to = (u32::from(from) + (u32::from(*to) * rest + 127) / 255).min(255) as u8;
+			}
+		}
+	}
+
+	/// 缩成 `size` 见方，每个点取它盖住的那一块的平均值。
+	pub fn shrink(&self, size: i32) -> Self {
+		let across = |length: i32, index: i32| {
+			let scale = length as f32 / size as f32;
+			let (from, to) = (index as f32 * scale, (index + 1) as f32 * scale);
+			(from as i32..(to.ceil() as i32).min(length)).map(move |i| (i, (to.min((i + 1) as f32) - from.max(i as f32)).max(0.0)))
+		};
+		let source = self.pixels.as_chunks::<4>().0;
+		let mut pixels = Vec::with_capacity((size * size * 4) as usize);
+		for y in 0..size {
+			for x in 0..size {
+				let (mut sum, mut total) = ([0.0f32; 4], 0.0);
+				for (sy, height) in across(self.height, y) {
+					for (sx, width) in across(self.width, x) {
+						let from = source[(sy * self.width + sx) as usize];
+						sum.iter_mut().zip(from).for_each(|(sum, from)| *sum += f32::from(from) * width * height);
+						total += width * height;
+					}
+				}
+				pixels.extend(sum.map(|sum| (sum / total).round() as u8));
+			}
+		}
+		Self { width: size, height: size, pixels }
+	}
+}
+
+/// 取出图标的像素，图标随后释放。
+pub fn take_icon(icon: HICON) -> Result<Picture> {
+	unsafe {
 		let mut parts = ICONINFO::default();
 		let found = GetIconInfo(icon, &mut parts);
 		let _ = DestroyIcon(icon);
 		found?;
+		let (color, mask) = (read_bitmap(parts.hbmColor), read_bitmap(parts.hbmMask));
+		let _ = DeleteObject(parts.hbmColor.into());
 		let _ = DeleteObject(parts.hbmMask.into());
-		Ok(parts.hbmColor)
+		let (mut color, mask) = (color?, mask?);
+		// 老式的图标没有透明度，用另一张黑白图说明哪里是透明的，白的是透明。
+		if color.pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
+			for (to, from) in color.pixels.as_chunks_mut::<4>().0.iter_mut().zip(mask.pixels.as_chunks::<4>().0) {
+				*to = if from[0] == 0 { [to[0], to[1], to[2], 255] } else { [0; 4] };
+			}
+		}
+		premultiply(&mut color.pixels);
+		Ok(color)
 	}
 }
 
 /// 按从上到下的行序取出像素。
 ///
 /// Shell 给的位图行序有两种，从尺寸里看不出来，要让 GDI 按实际的行序转换，见 `docs/dev/constraints.md`。
-fn read_bitmap(bitmap: HBITMAP) -> Result<(i32, i32, Vec<u8>)> {
+fn read_bitmap(bitmap: HBITMAP) -> Result<Picture> {
 	unsafe {
 		let mut shape = BITMAP::default();
 		if GetObjectW(bitmap.into(), size_of::<BITMAP>() as i32, Some((&raw mut shape).cast())) == 0 {
@@ -300,7 +360,7 @@ fn read_bitmap(bitmap: HBITMAP) -> Result<(i32, i32, Vec<u8>)> {
 		let memory = CreateCompatibleDC(None);
 		let lines = GetDIBits(memory, bitmap, 0, height as u32, Some(pixels.as_mut_ptr().cast()), &mut info, DIB_RGB_COLORS);
 		let _ = DeleteDC(memory);
-		if lines == height { Ok((width, height, pixels)) } else { Err(windows::core::Error::from_thread()) }
+		if lines == height { Ok(Picture { width, height, pixels }) } else { Err(windows::core::Error::from_thread()) }
 	}
 }
 
@@ -319,25 +379,6 @@ fn premultiply(pixels: &mut [u8]) {
 			}
 		}
 	}
-}
-
-/// 居中放进 `size` 见方的透明画面，超出的部分裁掉。
-fn center(pixels: &[u8], from: (i32, i32), size: i32) -> Vec<u8> {
-	if from == (size, size) {
-		return pixels.to_vec();
-	}
-	let mut result = vec![0u8; (size * size * 4) as usize];
-	let (left, top) = ((size - from.0) / 2, (size - from.1) / 2);
-	for y in 0..size {
-		for x in 0..size {
-			let (sx, sy) = (x - left, y - top);
-			if (0..from.0).contains(&sx) && (0..from.1).contains(&sy) {
-				let (to, source) = (((y * size + x) * 4) as usize, ((sy * from.0 + sx) * 4) as usize);
-				result[to..to + 4].copy_from_slice(&pixels[source..source + 4]);
-			}
-		}
-	}
-	result
 }
 
 #[cfg(test)]
@@ -378,11 +419,30 @@ mod tests {
 	#[test]
 	fn small_and_large_images_are_centered() {
 		// 2×1 放进 4×4：左上角在 (1, 1)。
-		let placed = center(&[9; 8], (2, 1), 4);
+		let placed = Picture { width: 2, height: 1, pixels: vec![9; 8] }.center(4);
 		let filled: Vec<usize> = placed.as_chunks::<4>().0.iter().enumerate().filter(|(_, p)| p[3] != 0).map(|(i, _)| i).collect();
 		assert_eq!(filled, [5, 6]);
 		// 比格子大时裁掉四周。
-		let large: Vec<u8> = (0..16u8).flat_map(|i| [i; 4]).collect();
-		assert_eq!(center(&large, (4, 4), 2), [[5u8; 4], [6; 4], [9; 4], [10; 4]].concat());
+		let large = (0..16u8).flat_map(|i| [i, i, i, 255]).collect();
+		assert_eq!(Picture { width: 4, height: 4, pixels: large }.center(2), [[5u8, 5, 5, 255], [6, 6, 6, 255], [9, 9, 9, 255], [10, 10, 10, 255]].concat());
+	}
+
+	#[test]
+	fn badges_cover_what_is_below() {
+		// 左上角不透明的红，右上角半透明的蓝，下面一行什么都没有。
+		let badge = Picture { width: 2, height: 2, pixels: [[0, 0, 255, 255], [128, 0, 0, 128], [0; 4], [0; 4]].concat() };
+		let mut below = [[100u8, 100, 100, 255]; 4].concat();
+		badge.draw_over(&mut below, 2, (0, 0));
+		assert_eq!(below, [[0u8, 0, 255, 255], [178, 50, 50, 255], [100, 100, 100, 255], [100, 100, 100, 255]].concat());
+	}
+
+	#[test]
+	fn shrinking_averages_whole_pixels() {
+		let one = |c: u8| [c, c, c, 255];
+		let even = Picture { width: 4, height: 2, pixels: [one(0), one(100), one(20), one(20), one(100), one(200), one(20), one(20)].concat() };
+		assert_eq!(even.shrink(2).pixels, [one(50), one(20), one(150), one(20)].concat());
+		// 3 个缩成 2 个：中间那个各占一半。
+		let odd = Picture { width: 3, height: 1, pixels: [one(0), one(90), one(240)].concat() };
+		assert_eq!(odd.shrink(2).pixels[..8], [one(30), one(190)].concat());
 	}
 }

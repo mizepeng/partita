@@ -1,0 +1,447 @@
+//! 打开文件、文件夹和系统图标，再让打开的窗口到最前面。规则与 WPF 版 `Core/ExplorerShell.cs`、`Services/LaunchForeground.cs` 一致。
+//!
+//! 由资源管理器来打开，和在资源管理器里双击一样：打开的程序不继承本程序的环境。找资源管理器的接口、读快捷方式都在用完就退出的子进程里做。
+//! 打开以后的一小段时间里由主程序接着看：新窗口要靠主程序转让前台的资格，转让的到用户下一次操作就被系统收回，启动慢的程序会被压在后面。
+
+use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::windows::ffi::OsStringExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, FILETIME, HWND, LPARAM, RECT};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IDispatch, IPersistFile, STGM_READ};
+use windows::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetWindowsDirectoryW};
+use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Shell::{
+	ILFree, IShellDispatch2, IShellFolderViewDual, IShellLinkW, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SHGetNameFromIDList, SIGDN_PARENTRELATIVEPARSING, SVGIO_BACKGROUND, ShellExecuteExW, ShellLink,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+	ASFW_ANY, AllowSetForegroundWindow, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
+	IsWindowVisible, SW_SHOWNORMAL, SetForegroundWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+};
+use windows::core::{BOOL, BSTR, HSTRING, Interface, PCWSTR, PWSTR, Result};
+
+use crate::files::{Reporter, Update};
+use crate::jobs::spawn;
+use crate::metrics::{log, now};
+
+/// 慢的程序冷启动要十来秒。
+const LIMIT: f64 = 15.0;
+
+const EVERY: Duration = Duration::from_millis(150);
+
+/// 已经开着的程序，窗口过了这么久还没有动静才替它提上来：它可能正要另开一个窗口，提早了会先闪出旧窗口。
+const EXISTING: f64 = 2.5;
+
+const MOST_RAISES: usize = 3;
+
+/// 正在改名、拖动或者开着菜单，先不把别的窗口提上来。
+pub static BUSY: AtomicBool = AtomicBool::new(false);
+
+/// 要打开的一个项目。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Opening {
+	pub name: String,
+	/// 文件是完整路径，系统图标是 `::{CLSID}`。
+	pub path: PathBuf,
+	pub folder: bool,
+}
+
+impl Opening {
+	/// 交给资源管理器的写法。
+	fn wording(&self) -> String {
+		let path = self.path.to_string_lossy();
+		if path.starts_with("::") {
+			format!("shell:{path}")
+		} else if self.folder && !path.ends_with('\\') {
+			// 写明是文件夹，免得没有扩展名的被补上 .lnk，打开了同名的快捷方式。
+			format!("{path}\\")
+		} else {
+			path.into_owned()
+		}
+	}
+}
+
+/// 子进程告诉主程序的事，一行一条。
+#[derive(Debug, Serialize, Deserialize)]
+enum Reply {
+	/// 打开的是哪些程序，要在真的打开之前说。
+	Targets(Vec<Target>),
+	Failed { name: String, error: String },
+}
+
+/// 从打开的路径推出来的程序。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Target {
+	/// 程序文件，认不出来时为空。
+	exe: Option<PathBuf>,
+	/// 商店应用的包系列名，形如 `Name_publisher`。
+	package: Option<String>,
+	/// 不带参数，再次打开就是回到已经开着的窗口。
+	plain: bool,
+}
+
+fn same(a: &str, b: &str) -> bool {
+	crate::text::same(a, b)
+}
+
+fn under(path: &Path, folder: &Path) -> bool {
+	let (path, folder) = (crate::text::fold(&path.to_string_lossy()), crate::text::fold(&folder.to_string_lossy()));
+	path.strip_prefix(folder.trim_end_matches('\\')).is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
+}
+
+impl Target {
+	const fn known(&self) -> bool {
+		self.exe.is_some() || self.package.is_some()
+	}
+
+	/// 就是这个程序本身。
+	fn is(&self, image: &Path) -> bool {
+		match (&self.exe, &self.package) {
+			(Some(exe), _) => same(&exe.to_string_lossy(), &image.to_string_lossy()),
+			// 包的安装目录名是「名称_版本_架构_资源_发布者」，包系列名只有首尾两段。
+			(None, Some(package)) => package.rfind('_').is_some_and(|split| {
+				let (name, publisher) = (crate::text::fold(&package[..=split]), crate::text::fold(&package[split..]));
+				image.iter().map(|part| crate::text::fold(&part.to_string_lossy())).any(|part| part.len() > package.len() && part.starts_with(&name) && part.ends_with(&publisher))
+			}),
+			(None, None) => false,
+		}
+	}
+
+	/// 是这个程序，或者它启动的同目录下的程序。Windows 目录下的程序互不相干，只认本身。
+	fn covers(&self, image: &Path, system: &Path) -> bool {
+		self.is(image) || self.exe.as_deref().and_then(Path::parent).is_some_and(|folder| !under(folder, system) && under(image, folder))
+	}
+}
+
+fn is_exe(path: &Path) -> bool {
+	path.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+}
+
+fn resolve(path: &Path) -> Target {
+	if is_exe(path) {
+		return Target { exe: Some(path.to_owned()), package: None, plain: true };
+	}
+	if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
+		return Target::default();
+	}
+	let (file, item, arguments) = read_link(path).unwrap_or_default();
+	let plain = arguments.is_empty();
+	if !file.is_empty() {
+		let file = PathBuf::from(file);
+		return if is_exe(&file) { Target { exe: Some(file), package: None, plain } } else { Target::default() };
+	}
+	// 商店应用的快捷方式指向应用列表里的一项，解析名是「包系列名!应用」。
+	match item.split_once('!') {
+		Some((package, _)) if package.find('_').is_some_and(|at| at > 0) => Target { exe: None, package: Some(package.to_owned()), plain },
+		_ => Target::default(),
+	}
+}
+
+/// 快捷方式指向的文件、不是文件时的解析名，和参数。不去找挪走了的。
+fn read_link(path: &Path) -> Result<(String, String, String)> {
+	unsafe {
+		let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+		link.cast::<IPersistFile>()?.Load(&HSTRING::from(path), STGM_READ)?;
+		let text = |buffer: &[u16]| String::from_utf16_lossy(&buffer[..buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len())]);
+		let (mut file, mut arguments) = (vec![0u16; 32768], vec![0u16; 32768]);
+		link.GetPath(&mut file, std::ptr::null_mut(), 0)?;
+		link.GetArguments(&mut arguments)?;
+		let (file, arguments) = (text(&file), text(&arguments));
+		let mut item = String::new();
+		if file.is_empty() {
+			let list = link.GetIDList()?;
+			if let Ok(name) = SHGetNameFromIDList(list, SIGDN_PARENTRELATIVEPARSING) {
+				item = String::from_utf16_lossy(name.as_wide());
+				CoTaskMemFree(Some(name.0.cast_const().cast()));
+			}
+			ILFree(Some(list));
+		}
+		Ok((file, item, arguments))
+	}
+}
+
+/// 子进程这一侧：从标准输入读要打开什么，先说是哪些程序，再一个一个打开。
+pub fn serve() -> Result<()> {
+	let mut text = String::new();
+	std::io::stdin().lock().read_to_string(&mut text)?;
+	let Ok(all) = serde_json::from_str::<Vec<Opening>>(&text) else {
+		return Ok(());
+	};
+	let say = |reply: Reply| {
+		let mut output = std::io::stdout().lock();
+		let _ = writeln!(output, "{}", serde_json::to_string(&reply).expect("只有文字"));
+		let _ = output.flush();
+	};
+	say(Reply::Targets(all.iter().map(|o| resolve(&o.path)).collect()));
+	for one in all {
+		if let Err(error) = open_one(&one)
+			&& error.code() != ERROR_CANCELLED.to_hresult()
+		{
+			say(Reply::Failed { name: one.name, error: error.message() });
+		}
+	}
+	Ok(())
+}
+
+fn open_one(one: &Opening) -> Result<()> {
+	let path = one.wording();
+	let folder = if path.starts_with("shell:") { String::new() } else { one.path.parent().map_or(String::new(), |p| p.to_string_lossy().into_owned()) };
+	let explorer = || unsafe {
+		let view: IDispatch = crate::desktop::view::explorer_view()?.GetItemObject(SVGIO_BACKGROUND)?;
+		view.cast::<IShellFolderViewDual>()?.Application()?.cast::<IShellDispatch2>()
+	};
+	match explorer() {
+		Ok(shell) => {
+			let missing = VARIANT::default();
+			unsafe { shell.ShellExecute(&BSTR::from(&path), &missing, &VARIANT::from(BSTR::from(&folder)), &missing, &VARIANT::from(SW_SHOWNORMAL.0)) }
+		}
+		// 资源管理器没在运行或者正在重启，自己来打开。
+		Err(error) => {
+			log(format_args!("没有找到资源管理器的桌面，由本程序打开：{error}"));
+			let (path, folder) = (HSTRING::from(&path), HSTRING::from(&folder));
+			let mut info = SHELLEXECUTEINFOW {
+				cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+				// 本进程马上就退出，要等启动交接完。
+				fMask: SEE_MASK_NOASYNC,
+				lpFile: PCWSTR(path.as_ptr()),
+				lpDirectory: PCWSTR(folder.as_ptr()),
+				nShow: SW_SHOWNORMAL.0,
+				..Default::default()
+			};
+			unsafe { ShellExecuteExW(&mut info) }
+		}
+	}
+}
+
+/// 打开这些项目，马上返回。打不开的由 [`Update::Unopened`] 告诉界面。
+pub fn open(all: Vec<Opening>, reporter: Reporter) {
+	static TURN: AtomicU64 = AtomicU64::new(0);
+	let turn = TURN.fetch_add(1, Ordering::Relaxed) + 1;
+	let watch = Watch::start();
+	std::thread::spawn(move || {
+		let done = (|| {
+			let mut child = spawn(&["--open"], true, true)?;
+			serde_json::to_writer(child.stdin.take().expect("已要求建管道"), &all)?;
+			let mut watch = Some(watch);
+			for reply in BufReader::new(child.stdout.take().expect("已要求建管道")).lines().map_while(std::io::Result::ok).filter_map(|line| serde_json::from_str(&line).ok()) {
+				match reply {
+					Reply::Targets(targets) => {
+						if let Some(watch) = watch.take() {
+							// 再次打开时接替上一次。
+							std::thread::spawn(move || watch.run(&targets, || TURN.load(Ordering::Relaxed) == turn));
+						}
+					}
+					Reply::Failed { name, error } => _ = reporter.send(Update::Unopened { name, error }),
+				}
+			}
+			child.wait().map(|_| ())
+		})();
+		if let Err(error) = done {
+			log(format_args!("启动打开文件的进程失败：{error}"));
+		}
+	});
+}
+
+/// 下一步做什么。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+	/// 前台还停在本程序上：续上前台的资格，窗口出来了没到前面的提一次。
+	Act,
+	/// 打开时在前台的窗口收起了，前台交给了本程序的另一个窗口，改认那个。
+	Adopt,
+	Wait,
+	Stop,
+}
+
+/// 用户切到了别的窗口就停，不抢前台。切换途中、系统确认提示期间前台短暂没有，等着就行。
+fn decide(elapsed: f64, front: Option<isize>, origin: isize, own: bool, origin_shown: bool) -> Step {
+	match front {
+		_ if elapsed > LIMIT => Step::Stop,
+		None => Step::Wait,
+		Some(front) if front == origin => if own { Step::Act } else { Step::Wait },
+		Some(_) if own && !origin_shown => Step::Adopt,
+		Some(_) => Step::Stop,
+	}
+}
+
+/// 看打开的窗口有没有到最前面。
+struct Watch {
+	started: f64,
+	/// 开始时的系统时间，单位 100 纳秒。
+	clock: u64,
+	origin: isize,
+	before: HashSet<isize>,
+}
+
+impl Watch {
+	/// 在界面线程上调用，这时本程序刚收到用户的操作，有资格转让前台。
+	fn start() -> Self {
+		unsafe {
+			let _ = AllowSetForegroundWindow(ASFW_ANY);
+			Self { started: now(), clock: ticks(GetSystemTimeAsFileTime()), origin: GetForegroundWindow().0 as isize, before: app_windows().into_iter().map(|w| w.0).collect() }
+		}
+	}
+
+	fn run(mut self, targets: &[Target], latest: impl Fn() -> bool) {
+		let mut system = [0u16; 260];
+		let length = unsafe { GetWindowsDirectoryW(Some(&mut system)) } as usize;
+		let system = PathBuf::from(std::ffi::OsString::from_wide(&system[..length]));
+		let (mut candidate, mut raises, mut known) = (None, 0, HashMap::new());
+		while latest() {
+			std::thread::sleep(EVERY);
+			let elapsed = now() - self.started;
+			let front = unsafe { GetForegroundWindow() };
+			let shown = unsafe { IsWindowVisible(HWND(self.origin as *mut _)) }.as_bool();
+			match decide(elapsed, (!front.is_invalid()).then_some(front.0 as isize), self.origin, process_of(front) == std::process::id(), shown) {
+				Step::Stop => return log(format_args!("打开后 {elapsed:.1} 秒，前台是 {}", if front.0 as isize == self.origin { "原来的窗口" } else { "别的窗口" })),
+				Step::Wait => continue,
+				Step::Adopt => self.origin = front.0 as isize,
+				Step::Act => {}
+			}
+			if BUSY.load(Ordering::Relaxed) {
+				continue;
+			}
+			let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+			let found = self.find(elapsed, targets, &system, &mut known);
+			// 先留一轮让它自己到前面。
+			if found.is_none() || found != candidate {
+				candidate = found;
+				continue;
+			}
+			if let Some(window) = found.filter(|_| raises < MOST_RAISES) {
+				raises += 1;
+				let raised = unsafe { SetForegroundWindow(HWND(window as *mut _)) }.as_bool();
+				log(format_args!("打开的窗口没有到最前面，提到前台{}", if raised { "" } else { "被系统拒绝" }));
+			}
+		}
+	}
+
+	/// 从上到下找打开以后新出现的窗口。没有新窗口、程序又早就开着时，过一会儿退而找它原来的窗口。
+	fn find(&self, elapsed: f64, targets: &[Target], system: &Path, known: &mut HashMap<u32, (bool, bool)>) -> Option<isize> {
+		let mut existing = None;
+		for (window, process) in app_windows() {
+			let old = self.before.contains(&window);
+			if old && elapsed < EXISTING {
+				continue;
+			}
+			let (fresh, same) = *known.entry(process).or_insert_with(|| {
+				let image = image_of(process);
+				// 文档、网址由哪个程序打开认不出来，只认打开之后才启动的程序。
+				let fresh = |t: &Target| if t.known() { image.as_deref().is_some_and(|i| t.covers(i, system)) } else { started_at(process).is_some_and(|t| t >= self.clock) };
+				(targets.iter().any(fresh), image.as_deref().is_some_and(|i| targets.iter().any(|t| t.plain && t.is(i))))
+			});
+			if !old && fresh {
+				return Some(window);
+			}
+			if old && same {
+				existing = existing.or(Some(window));
+			}
+		}
+		existing
+	}
+}
+
+const fn ticks(time: FILETIME) -> u64 {
+	((time.dwHighDateTime as u64) << 32) | time.dwLowDateTime as u64
+}
+
+fn process_of(window: HWND) -> u32 {
+	let mut process = 0;
+	unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
+	process
+}
+
+pub fn image_of(process: u32) -> Option<PathBuf> {
+	unsafe {
+		let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process).ok()?;
+		let mut path = vec![0u16; 32768];
+		let mut length = path.len() as u32;
+		let found = QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut length);
+		let _ = CloseHandle(handle);
+		found.ok().map(|()| std::ffi::OsString::from_wide(&path[..length as usize]).into())
+	}
+}
+
+fn started_at(process: u32) -> Option<u64> {
+	unsafe {
+		let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process).ok()?;
+		let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
+		let found = GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user);
+		let _ = CloseHandle(handle);
+		found.ok().map(|()| ticks(created))
+	}
+}
+
+/// 其他程序看得见的主窗口和它们的进程，从上到下。工具窗口、通知和附属的窗口都不算。
+fn app_windows() -> Vec<(isize, u32)> {
+	unsafe extern "system" fn visit(window: HWND, state: LPARAM) -> BOOL {
+		let found = unsafe { &mut *(state.0 as *mut Vec<(isize, u32)>) };
+		unsafe {
+			let style = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32;
+			if !IsWindowVisible(window).as_bool() || IsIconic(window).as_bool() || GetWindow(window, GW_OWNER).is_ok() || style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE).0 != 0 {
+				return true.into();
+			}
+			let (mut area, mut cloaked, mut name) = (RECT::default(), 0u32, [0u16; 32]);
+			let _ = DwmGetWindowAttribute(window, DWMWA_CLOAKED, (&raw mut cloaked).cast(), size_of_val(&cloaked) as u32);
+			let sized = GetWindowRect(window, &mut area).is_ok() && area.right > area.left && area.bottom > area.top;
+			let length = GetClassNameW(window, &mut name) as usize;
+			let desktop = matches!(String::from_utf16_lossy(&name[..length]).as_str(), "Progman" | "WorkerW");
+			let process = process_of(window);
+			if process != std::process::id() && sized && cloaked == 0 && !desktop {
+				found.push((window.0 as isize, process));
+			}
+		}
+		true.into()
+	}
+	let mut found = Vec::new();
+	let _ = unsafe { EnumWindows(Some(visit), LPARAM(&raw mut found as isize)) };
+	found
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn explorer_gets_the_right_wording() {
+		let wording = |path: &str, folder| Opening { name: String::new(), path: path.into(), folder }.wording();
+		assert_eq!(wording("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", true), "shell:::{20D04FE0-3AEA-1069-A2D8-08002B30309D}");
+		assert_eq!(wording(r"C:\桌面\资料", true), r"C:\桌面\资料\");
+		assert_eq!(wording(r"C:\", true), r"C:\");
+		assert_eq!(wording(r"C:\桌面\说明.txt", false), r"C:\桌面\说明.txt");
+	}
+
+	#[test]
+	fn a_program_covers_its_own_folder() {
+		let system = Path::new(r"C:\Windows");
+		let target = |exe: &str| Target { exe: Some(exe.into()), package: None, plain: true };
+		let app = target(r"D:\软件\编辑器\Update.exe");
+		assert!(app.covers(Path::new(r"d:\软件\编辑器\app-1.0\编辑器.exe"), system));
+		assert!(!app.is(Path::new(r"D:\软件\编辑器\app-1.0\编辑器.exe")));
+		assert!(!app.covers(Path::new(r"D:\软件\编辑器二\编辑器.exe"), system));
+		let note = target(r"C:\Windows\System32\notepad.exe");
+		assert!(note.covers(Path::new(r"C:\WINDOWS\system32\Notepad.exe"), system));
+		assert!(!note.covers(Path::new(r"C:\Windows\System32\cmd.exe"), system));
+		let store = Target { exe: None, package: Some("Contoso.Notes_abc123".into()), plain: true };
+		assert!(store.is(Path::new(r"C:\Program Files\WindowsApps\Contoso.Notes_1.2.0.0_x64__abc123\Notes.exe")));
+		assert!(!store.is(Path::new(r"C:\Program Files\WindowsApps\Contoso.NotesPlus_1.2.0.0_x64__abc123\Notes.exe")));
+	}
+
+	#[test]
+	fn it_stops_when_the_user_moves_on() {
+		assert_eq!(decide(1.0, Some(7), 7, true, true), Step::Act);
+		// 桌面在前台时按的回车，前台不归本程序管，等着就行。
+		assert_eq!(decide(1.0, Some(7), 7, false, true), Step::Wait);
+		assert_eq!(decide(1.0, None, 7, false, true), Step::Wait);
+		assert_eq!(decide(1.0, Some(9), 7, true, false), Step::Adopt);
+		assert_eq!(decide(1.0, Some(9), 7, true, true), Step::Stop);
+		assert_eq!(decide(1.0, Some(9), 7, false, false), Step::Stop);
+		assert_eq!(decide(16.0, Some(7), 7, true, true), Step::Stop);
+	}
+}

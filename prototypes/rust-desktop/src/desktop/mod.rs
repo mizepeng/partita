@@ -2,7 +2,7 @@
 
 pub mod agent;
 pub mod check;
-mod folder;
+pub mod folder;
 pub mod host;
 pub mod layout;
 pub mod members;

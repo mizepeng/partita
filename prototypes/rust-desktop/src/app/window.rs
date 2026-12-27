@@ -5,6 +5,8 @@ use std::os::windows::ffi::OsStrExt;
 use windows::Win32::Foundation::GlobalFree;
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows::Win32::UI::Input::Ime::{HIMC, ImmAssociateContext};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_F4, VK_F10, VK_LEFT, VK_RETURN};
 
 use super::edit::Typed;
 use super::*;
@@ -26,12 +28,16 @@ pub(super) enum Event {
 	/// 松开了鼠标侧面的后退键。
 	Back(HWND, Point),
 	Lost,
+	/// 本程序的窗口有焦点时按下的键。
+	Key(u16),
 	/// 输入框里的操作，前一项是哪个编辑框。
 	Field(HWND, Typed),
 	/// 显示器增减、改了分辨率或缩放比例，或者工作区变了。
 	Displays,
 	/// 换了桌面壁纸。
 	Wallpaper,
+	/// 剪贴板的内容变了。
+	Clipboard,
 	Quit,
 }
 
@@ -63,19 +69,6 @@ pub(super) fn copy_text(text: &Path) -> Result<()> {
 		let _ = CloseClipboard();
 		done
 	}
-}
-
-/// 桌面上方第一个窗口是谁，只查不显示任何窗口。用来在真实桌面上预先核对层级。
-pub fn describe_place() -> String {
-	let Some(window) = window_above_desktop() else {
-		return "没有找到桌面窗口".to_owned();
-	};
-	if window == HWND_TOP {
-		return "桌面上方只有置顶窗口，会放在普通窗口的最上层".to_owned();
-	}
-	let mut name = [0u16; 128];
-	let length = unsafe { GetClassNameW(window, &mut name) } as usize;
-	format!("会插在 {window:?}（类名 {}）下面", String::from_utf16_lossy(&name[..length]))
 }
 
 /// 自动测试发出的鼠标移动还没处理。
@@ -145,13 +138,19 @@ pub(super) type WindowProcedure = unsafe extern "system" fn(HWND, u32, WPARAM, L
 
 /// 画面和鼠标分在两个窗口里：窗口区域会连同画面一起裁掉，合在一起时外投影要么显示不出来，要么挡住桌面的点击。
 pub(super) fn create_windows(area: Rect, topmost: bool) -> Result<(HWND, HWND)> {
-	let base = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | if topmost { WS_EX_TOPMOST } else { WINDOW_EX_STYLE(0) };
+	let base = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | if topmost { WS_EX_TOPMOST } else { WINDOW_EX_STYLE(0) };
 	unsafe {
 		let instance = GetModuleHandleW(None)?.into();
 		let create = |style, class| CreateWindowExW(style, class, w!("格律 Rust 原型"), WS_POPUP, area.left, area.top, area.width(), area.height(), None, None, Some(instance), None);
-		let canvas = create(base | WS_EX_LAYERED | WS_EX_TRANSPARENT, w!("PartitaRustCanvas"))?;
+		let canvas = create(base | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT, w!("PartitaRustCanvas"))?;
 		SetLayeredWindowAttributes(canvas, COLORREF(0), 255, LWA_ALPHA)?;
-		Ok((canvas, create(base, w!("PartitaRustInput"))?))
+		let input = create(base, w!("PartitaRustInput"))?;
+		// 打字是用来找图标的，不经过输入法。
+		ImmAssociateContext(input, HIMC::default());
+		for window in [canvas, input] {
+			layers::enroll(window, topmost);
+		}
+		Ok((canvas, input))
 	}
 }
 
@@ -183,14 +182,22 @@ unsafe extern "system" fn input_procedure(window: HWND, message: u32, wparam: WP
 		WM_RBUTTONUP => push(Event::Context(window, point(), wparam.0 & MK_SHIFT.0 as usize != 0)),
 		WM_XBUTTONUP if (wparam.0 >> 16) as u16 == XBUTTON1 => push(Event::Back(window, point())),
 		WM_CAPTURECHANGED => push(Event::Lost),
+		WM_CLIPBOARDUPDATE => push(Event::Clipboard),
+		WM_TIMER if wparam.0 == transfer::TICK => transfer::tick(),
 		WM_SETCURSOR if CURSOR.get() != IDC_ARROW => {
 			if let Ok(cursor) = unsafe { LoadCursorW(None, CURSOR.get()) } {
 				unsafe { SetCursor(Some(cursor)) };
 			}
 			return LRESULT(1);
 		}
-		// 点击不抢前台，也不改变层级。
-		WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+		// 点了就拿到焦点，才收得到按键。层级由 `WM_WINDOWPOSCHANGING` 保持不变。
+		WM_MOUSEACTIVATE => return LRESULT(MA_ACTIVATE as isize),
+		WM_KEYDOWN => push(Event::Key(wparam.0 as u16)),
+		// 吞掉 Alt+F4，分区不能被这样关掉。其余带 Alt 的归系统，只有这几个是本程序的。
+		WM_SYSKEYDOWN if wparam.0 == usize::from(VK_F4.0) => {}
+		WM_SYSKEYDOWN if [VK_RETURN, VK_LEFT, VK_F10].iter().any(|k| wparam.0 == usize::from(k.0)) => push(Event::Key(wparam.0 as u16)),
+		// 不吞掉的话，按 Alt+回车会响一声。
+		WM_SYSCHAR => {}
 		_ => return unsafe { common(window, message, wparam, lparam) },
 	}
 	LRESULT(0)
@@ -199,14 +206,7 @@ unsafe extern "system" fn input_procedure(window: HWND, message: u32, wparam: WP
 unsafe fn common(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
 	match message {
 		WM_WINDOWPOSCHANGING => {
-			let position = unsafe { &mut *(lparam.0 as *mut WINDOWPOS) };
-			let topmost = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0;
-			if !topmost
-				&& !position.flags.contains(SWP_NOZORDER)
-				&& let Some(above) = window_above_desktop()
-			{
-				position.hwndInsertAfter = above;
-			}
+			layers::keep_in_place(window, unsafe { &mut *(lparam.0 as *mut WINDOWPOS) });
 			LRESULT(0)
 		}
 		WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
@@ -272,28 +272,4 @@ pub(super) fn windows_above(own: &[HWND]) -> Vec<Rect> {
 	// 找到本程序时提前结束，系统会当成失败返回，不用管。
 	let _ = unsafe { EnumWindows(Some(visit), LPARAM(&raw mut search as isize)) };
 	search.found
-}
-
-/// 紧挨在桌面上方的那个窗口。插在它后面，就正好压在桌面之上、所有应用之下。
-///
-/// 隔离桌面上没有资源管理器，返回 `None`，保持调用方给的位置。
-pub(super) fn window_above_desktop() -> Option<HWND> {
-	unsafe {
-		let mut window = GetShellWindow();
-		if window.is_invalid() {
-			return None;
-		}
-		loop {
-			window = GetWindow(window, GW_HWNDPREV).ok()?;
-			let mut name = [0u16; 32];
-			let length = GetClassNameW(window, &mut name) as usize;
-			let name = String::from_utf16_lossy(&name[..length]);
-			// 桌面的工作窗口也算桌面。本程序自己的窗口和看不见的窗口不能当参照。
-			if IsWindowVisible(window).as_bool() && name != "WorkerW" && !name.starts_with("PartitaRust") {
-				let style = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32;
-				// 上面只剩置顶窗口时插在它后面会跟着变成置顶，改为普通窗口的最上层，同样紧挨桌面。
-				return Some(if style & WS_EX_TOPMOST.0 != 0 { HWND_TOP } else { window });
-			}
-		}
-	}
 }

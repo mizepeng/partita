@@ -10,7 +10,7 @@ use windows::core::Result;
 use crate::content::{LooseLook, Painter};
 use crate::gpu::Gpu;
 use crate::model::{Point, Rect};
-use crate::scene::Item;
+use crate::scene::{Item, last_chosen};
 use crate::text::fold;
 
 /// 图标层整个淡入淡出用多久。
@@ -23,8 +23,10 @@ pub struct Loose {
 	pub item: Item,
 	/// 格子左上角的屏幕位置。
 	pub cell: Point,
-	/// 能点中的屏幕范围。
+	/// 能点中的屏幕范围，展开了完整名称时更高。
 	pub bounds: Rect,
+	/// 没有展开时的范围。
+	pub closed: Rect,
 }
 
 impl Loose {
@@ -35,7 +37,7 @@ impl Loose {
 
 	/// 看上去和 `other` 一模一样。
 	fn same(&self, other: &Self) -> bool {
-		self.bounds == other.bounds && self.item.name == other.item.name && self.item.icon == other.item.icon && self.item.selected == other.item.selected && self.item.away == other.item.away
+		self.bounds == other.bounds && self.item.name == other.item.name && self.item.icon == other.item.icon && self.item.selected == other.item.selected && self.item.away == other.item.away && self.item.editing == other.item.editing && self.item.aimed == other.item.aimed && self.item.dim == other.item.dim && self.item.mark == other.item.mark
 	}
 }
 
@@ -43,6 +45,8 @@ pub struct Layer {
 	icons: Vec<Loose>,
 	look: LooseLook,
 	hover: Option<usize>,
+	/// 第几个图标展开了完整名称，一共几行。
+	open: Option<(usize, u32)>,
 	/// 用户藏起了图标。
 	hidden: bool,
 	area: Rect,
@@ -60,7 +64,7 @@ pub struct Layer {
 impl Layer {
 	pub fn new(gpu: &Gpu, area: Rect) -> Result<Self> {
 		let visual = unsafe { gpu.composition.CreateVisual()? };
-		Ok(Self { icons: Vec::new(), look: LooseLook::default(), hover: None, hidden: false, area, visual, surface: None, dirty: Vec::new(), moved: false, painted: 0 })
+		Ok(Self { icons: Vec::new(), look: LooseLook::default(), hover: None, open: None, hidden: false, area, visual, surface: None, dirty: Vec::new(), moved: false, painted: 0 })
 	}
 
 	pub fn icons(&self) -> &[Loose] {
@@ -85,11 +89,12 @@ impl Layer {
 			.map(|(mut item, cell)| {
 				let before = old.iter().position(|o| o.item.path == item.path).map(|i| old.swap_remove(i));
 				if let Some(before) = &before {
-					item.selected = before.item.selected;
+					(item.selected, item.turn, item.editing, item.aimed) = (before.item.selected, before.item.turn, before.item.editing, before.item.aimed);
+					item.veil = item.veil.max(before.item.veil);
 					item.icon = item.icon.or(before.item.icon.filter(|_| !resized));
 				}
 				let bounds = look.face(painter.lines(&item.name, &look)).offset(cell.x, cell.y);
-				let icon = Loose { item, cell, bounds };
+				let icon = Loose { item, cell, bounds, closed: bounds };
 				match before {
 					Some(before) if !fresh && before.same(&icon) => {}
 					before => {
@@ -103,12 +108,42 @@ impl Layer {
 			.collect();
 		self.moved |= !old.is_empty();
 		self.dirty.extend(old.iter().map(Loose::painted));
-		self.hover = None;
+		(self.hover, self.open) = (None, None);
 	}
 
-	/// 这一点上的图标，后画的在上面。
+	pub const fn open(&self) -> Option<(usize, u32)> {
+		self.open
+	}
+
+	/// 最后选中的图标展开完整名称，盖在下面的图标上。返回有没有变。
+	pub fn unfold(&mut self, painter: &Painter) -> bool {
+		let want = last_chosen(self.icons.iter().map(|i| &i.item));
+		if want == self.open.map(|o| o.0) {
+			return false;
+		}
+		if let Some((index, _)) = self.open.take() {
+			let icon = &mut self.icons[index];
+			self.dirty.push(icon.painted());
+			self.moved |= icon.bounds != icon.closed;
+			icon.bounds = icon.closed;
+		}
+		if let Some(index) = want {
+			let icon = &mut self.icons[index];
+			let lines = painter.fence_lines(&icon.item.name, self.look.scale, self.look.label().width());
+			icon.bounds = self.look.open_face(lines).offset(icon.cell.x, icon.cell.y);
+			self.dirty.push(icon.painted());
+			self.open = Some((index, lines));
+		}
+		true
+	}
+
+	/// 这一点上的图标，后画的在上面，展开了名称的在最上面。
 	pub fn at(&self, point: Point) -> Option<usize> {
-		if self.hidden { None } else { self.icons.iter().rposition(|i| i.bounds.contains(point)) }
+		if self.hidden {
+			return None;
+		}
+		let open = self.open.map(|o| o.0).filter(|&i| self.icons[i].bounds.contains(point));
+		open.or_else(|| self.icons.iter().rposition(|i| i.bounds.contains(point)))
 	}
 
 	/// 图标图像的屏幕范围。
@@ -130,13 +165,33 @@ impl Layer {
 	}
 
 	/// 改选中状态，返回有没有变。
-	pub fn select(&mut self, index: usize, selected: bool) -> bool {
+	pub fn select(&mut self, index: usize, selected: bool, turn: u64) -> bool {
 		let changed = self.icons[index].item.selected != selected;
 		if changed {
-			self.icons[index].item.selected = selected;
+			(self.icons[index].item.selected, self.icons[index].item.turn) = (selected, turn);
 			self.repaint(Some(index));
 		}
 		changed
+	}
+
+	/// 改变一个图标的样子，不影响占的范围。
+	pub fn mark(&mut self, index: usize, change: impl FnOnce(&mut Item)) {
+		change(&mut self.icons[index].item);
+		self.repaint(Some(index));
+	}
+
+	/// 逐个改图标的样子，`change` 返回要不要重画。返回有没有变。
+	pub fn alter(&mut self, change: &mut impl FnMut(&mut Item) -> bool) -> bool {
+		let changed: Vec<usize> = self.icons.iter_mut().enumerate().filter_map(|(i, icon)| change(&mut icon.item).then_some(i)).collect();
+		changed.iter().for_each(|&i| self.repaint(Some(i)));
+		!changed.is_empty()
+	}
+
+	/// 文件改了名，路径换成新的，还是原来那个图标。显示的名称等重新排的时候再换。
+	pub fn rename(&mut self, key: &str, to: &std::path::Path) {
+		for icon in self.icons.iter_mut().filter(|i| i.item.path.as_ref().is_some_and(|p| fold(&p.to_string_lossy()) == key)) {
+			icon.item.path = Some(to.to_owned());
+		}
 	}
 
 	/// 这些图标先不画，或者重新画出来。返回有没有变。
@@ -145,7 +200,7 @@ impl Layer {
 		for index in 0..self.icons.len() {
 			let item = &mut self.icons[index].item;
 			if item.away != away && item.path.as_ref().is_some_and(|p| keys.contains(&fold(&p.to_string_lossy()))) {
-				item.away = away;
+				(item.away, item.veil) = (away, if away { 1.0 } else { item.veil });
 				self.repaint(Some(index));
 				changed = true;
 			}
@@ -161,6 +216,7 @@ impl Layer {
 			self.moved = true;
 			// 序号变了，等鼠标下次动再认。
 			self.hover = None;
+			self.open = self.open.filter(|o| o.0 != index).map(|(i, lines)| (i - usize::from(i > index), lines));
 		}
 	}
 

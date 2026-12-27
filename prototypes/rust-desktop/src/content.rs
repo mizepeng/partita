@@ -67,12 +67,16 @@ pub struct Content<'a> {
 	pub active: usize,
 	pub frame: Frame,
 	pub flow: &'a Flow,
+	/// 第几个图标展开了完整名称，一共几行。
+	pub open: Option<(usize, u32)>,
 	/// 各个标签接收鼠标的范围，只有一个标签时是空的。
 	pub strips: &'a [Rect],
 	/// 进了子文件夹时代替标题的路径。
 	pub crumbs: &'a [Crumb],
 	pub hover: Option<Spot>,
 	pub highlight: Option<Highlight>,
+	/// 被框选中了，四周画一圈蓝色。
+	pub chosen: bool,
 	/// 松手时插到哪里。
 	pub marker: Option<Rect>,
 	pub collapsed: bool,
@@ -148,6 +152,8 @@ struct Formats {
 	name: IDWriteTextFormat,
 	/// 列表和详细信息里的一行字：靠左，放不下时省略。
 	row: IDWriteTextFormat,
+	/// 列表里展开的完整名称：靠左，折成几行。
+	open: IDWriteTextFormat,
 	/// 详细信息里的大小，靠右。
 	size: IDWriteTextFormat,
 	title: IDWriteTextFormat,
@@ -207,15 +213,26 @@ impl LooseLook {
 	}
 
 	/// 名称的位置，最多两行。
-	fn label(&self) -> Rect {
+	pub fn label(&self) -> Rect {
 		let inset = self.px(2.0);
 		Rect::new(inset, self.icon + self.px(3.0), (self.spacing.x - 2 * inset).max(self.px(16.0)), self.px(32.0))
 	}
 
 	/// 名称有 `lines` 行时能点中的范围。
 	pub fn face(&self, lines: u32) -> Rect {
+		self.open_face(lines.min(2))
+	}
+
+	/// 展开以后完整名称的位置。
+	pub fn open_label(&self, lines: u32) -> Rect {
+		let label = self.label();
+		Rect { bottom: label.top + self.px(16.0 * lines.max(2) as f32), ..label }
+	}
+
+	/// 展开完整名称以后能点中的范围。
+	pub fn open_face(&self, lines: u32) -> Rect {
 		let inset = self.px(1.0);
-		Rect::new(inset, 0, self.spacing.x - 2 * inset, self.icon + self.px(6.0 + 16.0 * lines.clamp(1, 2) as f32))
+		Rect::new(inset, 0, self.spacing.x - 2 * inset, self.icon + self.px(6.0 + 16.0 * lines.max(1) as f32))
 	}
 }
 
@@ -290,11 +307,12 @@ impl Formats {
 			let arrow = font(glyph_family(write), 8.0, DWRITE_FONT_WEIGHT_NORMAL)?;
 			arrow.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
 			arrow.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+			let open = format(12.0, DWRITE_FONT_WEIGHT_NORMAL)?;
 			let big = format(22.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
 			let empty = format(12.0, DWRITE_FONT_WEIGHT_NORMAL)?;
 			empty.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
 			empty.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-			Ok(Self { scale, name, row, size, title, tab, upright, glyph, arrow, big, empty })
+			Ok(Self { scale, name, row, open, size, title, tab, upright, glyph, arrow, big, empty })
 		}
 	}
 
@@ -439,8 +457,26 @@ impl Painter {
 			if let Some(hint) = content.hint {
 				self.hint(f, frame, hint)?;
 			}
+			if content.highlight.is_some() || content.chosen {
+				self.border(content, if content.highlight.is_some() { 0.9 } else { 0.8 });
+			}
 			Ok(())
 		})
+	}
+
+	/// 沿着分区的边缘画一圈蓝色。
+	fn border(&self, content: &Content, opacity: f32) {
+		let (frame, m) = (&content.frame, &content.frame.metrics);
+		let area = frame.reveal(if content.collapsed { frame.strip() } else { frame.extent() });
+		let (r, half) = (float(area), m.border as f32 / 2.0);
+		let rect = D2D_RECT_F { left: r.left + half, top: r.top + half, right: r.right - half, bottom: r.bottom - half };
+		let radius = (m.radius - half).max(0.0);
+		unsafe {
+			self.tint.SetColor(&D2D1_COLOR_F { r: 0.376, g: 0.647, b: 0.98, a: 1.0 });
+			self.tint.SetOpacity(opacity);
+			self.context.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: radius, radiusY: radius }, &self.tint, m.border as f32, None);
+			self.tint.SetColor(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 });
+		}
 	}
 
 	/// 标题栏：标题或者标签，和右端的按钮。
@@ -532,9 +568,12 @@ impl Painter {
 		unsafe { self.context.PushAxisAlignedClip(&float(frame.view()), D2D1_ANTIALIAS_MODE_ALIASED) };
 		let shown = frame.view().intersect(clip);
 		let painted = shown.map_or(Ok(()), |shown| {
-			tab.group.items.iter().enumerate().try_for_each(|(i, item)| {
-				let cell = frame.cell(content.flow, tab.scroll, i);
-				if cell.intersect(shown).is_some() { self.item(f, frame, cell, item, content.hover == Some(Spot::Item(i))) } else { Ok(()) }
+			let open = content.open.map(|o| o.0);
+			// 展开了完整名称的盖在别的上面，最后画。
+			(0..tab.group.items.len()).filter(|&i| Some(i) != open).chain(open).try_for_each(|i| {
+				let (cell, lines) = (frame.cell(content.flow, tab.scroll, i), content.open.filter(|o| o.0 == i).map(|o| o.1));
+				let area = lines.map_or(cell, |lines| frame.open_face(cell, lines));
+				if area.intersect(shown).is_some() { self.item(f, frame, cell, &tab.group.items[i], content.hover == Some(Spot::Item(i)), lines) } else { Ok(()) }
 			})
 		});
 		unsafe { self.context.PopAxisAlignedClip() };
@@ -544,7 +583,9 @@ impl Painter {
 		}
 		if list.intersect(clip).is_some() {
 			if let Some(marker) = content.marker {
-				self.block(marker, marker.width().min(marker.height()) as f32 / 2.0, 0.9);
+				// 插入的一条是实的，自由摆放时的一格是淡淡的。
+				let cell = marker.width().min(marker.height()) > 2 * f.px(3.0);
+				self.sign(marker, 1.5 * f.scale, if cell { 0.3 } else { 1.0 });
 			}
 			if let Some(thumb) = frame.thumb(content.flow, tab.scroll).filter(|_| content.bar > 0.0) {
 				// 指着和拖着时变粗，右边不动。
@@ -638,12 +679,64 @@ impl Painter {
 		Ok(())
 	}
 
+	/// 散放图标拖着走的样子，左上角是能点中的范围的左上角。`count` 是一共拖着几个。
+	pub fn paint_loose_dragged(&self, surface: &IDXGISurface, look: &LooseLook, item: &Item, count: usize) -> Result<()> {
+		let face = look.face(self.lines(&item.name, look));
+		let f = self.formats(look.scale);
+		self.draw(surface, (0, 0), face, true, || {
+			if let Some(place) = item.icon {
+				self.picture_at(look.picture(), place, opacity(item));
+			}
+			self.text(&item.name, &f.name, look.label(), 1.0)?;
+			self.badge(f, face, look.picture(), count)
+		})
+	}
+
+	/// 分区里的图标拖着走的样子，左上角是能点中的范围的左上角。
+	pub fn paint_fence_dragged(&self, surface: &IDXGISurface, frame: &Frame, cell: Rect, item: &Item, count: usize) -> Result<()> {
+		let face = frame.face(cell);
+		let f = self.formats(frame.metrics.scale);
+		let plain = Item { selected: false, aimed: false, editing: false, mark: None, ..item.clone() };
+		self.draw(surface, (0, 0), face, true, || {
+			self.item(f, frame, cell, &plain, false, None)?;
+			self.badge(f, face, frame.picture(cell), count)
+		})
+	}
+
+	/// 拖着好几个时，在图标右上角标出数量，不超出 `room`。
+	fn badge(&self, f: &Formats, room: Rect, picture: Rect, count: usize) -> Result<()> {
+		if count < 2 {
+			return Ok(());
+		}
+		let text: Vec<u16> = count.to_string().encode_utf16().collect();
+		unsafe {
+			let format = self.write.CreateTextFormat(w!("Segoe UI"), None, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.0 * f.scale, w!("zh-CN"))?;
+			format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+			format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+			let mut size = DWRITE_TEXT_METRICS::default();
+			self.write.CreateTextLayout(&text, &format, 1000.0, 1000.0)?.GetMetrics(&mut size)?;
+			let height = f.px(18.0);
+			let width = height.max(size.width.ceil() as i32 + f.px(10.0));
+			let left = (picture.right - width / 2).clamp(room.left, (room.right - width).max(room.left));
+			let top = (picture.top - height / 2).clamp(room.top, (room.bottom - height).max(room.top));
+			let area = Rect::new(left, top, width, height);
+			self.shade(&Shade { area, radius: height as f32 / 2.0, fill: ([0.0, 120.0 / 255.0, 212.0 / 255.0], 1.0), edge: None });
+			let layout = self.write.CreateTextLayout(&text, &format, width as f32, height as f32)?;
+			self.white.SetOpacity(1.0);
+			self.context.DrawTextLayout(Vector2 { x: left as f32, y: top as f32 }, &layout, &self.white, D2D1_DRAW_TEXT_OPTIONS_NONE);
+		}
+		Ok(())
+	}
+
 	pub fn paint_loose(&self, surface: &IDXGISurface, at: (i32, i32), clip: Rect, clear: bool, layer: &Layer) -> Result<()> {
 		let look = layer.look();
 		let f = self.formats(look.scale);
 		self.draw(surface, at, clip, clear, || {
-			for (i, icon) in layer.icons().iter().enumerate().filter(|(_, icon)| !icon.item.away && icon.painted().intersect(clip).is_some()) {
-				let shade = match (icon.item.selected, layer.hover() == Some(i)) {
+			let open = layer.open().map(|o| o.0);
+			let order = (0..layer.icons().len()).filter(|&i| Some(i) != open).chain(open);
+			for (i, icon) in order.map(|i| (i, &layer.icons()[i])).filter(|(_, icon)| !icon.item.away && icon.painted().intersect(clip).is_some()) {
+				self.mark(icon.bounds, look.scale, &icon.item);
+				let shade = match (icon.item.selected || icon.item.aimed, layer.hover() == Some(i)) {
 					(true, _) => Some(([156.0 / 255.0, 203.0 / 255.0, 245.0 / 255.0], 0.353, [180.0 / 255.0, 220.0 / 255.0, 1.0], 0.6)),
 					(false, true) => Some((WHITE, 0.18, WHITE, 0.25)),
 					(false, false) => None,
@@ -652,9 +745,12 @@ impl Painter {
 					self.shade(&Shade { area: icon.bounds, radius: 5.0 * look.scale, fill: (fill, opacity), edge: Some((edge, edge_opacity)) });
 				}
 				if let Some(place) = icon.item.icon {
-					self.picture(look.picture().offset(icon.cell.x, icon.cell.y), place);
+					self.picture_at(look.picture().offset(icon.cell.x, icon.cell.y), place, opacity(&icon.item));
 				}
-				self.text(&icon.item.name, &f.name, look.label().offset(icon.cell.x, icon.cell.y), 1.0)?;
+				if !icon.item.editing {
+					let label = layer.open().filter(|o| o.0 == i).map_or_else(|| look.label(), |o| look.open_label(o.1));
+					self.text(&icon.item.name, &f.name, label.offset(icon.cell.x, icon.cell.y), 1.0)?;
+				}
 			}
 			Ok(())
 		})
@@ -669,6 +765,13 @@ impl Painter {
 	/// 分区里图标的名称在 `width` 宽的地方排成几行。
 	pub fn fence_lines(&self, name: &str, scale: f32, width: i32) -> u32 {
 		self.measure(name, &self.formats(scale).name, width, i32::MAX / 2).lineCount.max(1)
+	}
+
+	/// 一个名称在 `width` 宽的地方排出来有多大。没有给宽度就是排成一行。
+	pub fn name_size(&self, name: &str, scale: f32, width: Option<i32>) -> (i32, i32) {
+		let f = self.formats(scale);
+		let size = self.measure(name, if width.is_some() { &f.name } else { &f.row }, width.unwrap_or(i32::MAX / 2), i32::MAX / 2);
+		(size.width.ceil() as i32, size.height.ceil() as i32)
 	}
 
 	/// 没有合并的标题前面，文件夹图标和锁占掉多长。合并以后它们在各自的标签上。
@@ -849,11 +952,14 @@ impl Painter {
 	}
 
 	/// 一个图标：底色、图、名称。
-	fn item(&self, f: &Formats, frame: &Frame, cell: Rect, item: &Item, hover: bool) -> Result<()> {
+	/// `open` 有值时名称完整地排成这么多行。
+	fn item(&self, f: &Formats, frame: &Frame, cell: Rect, item: &Item, hover: bool, open: Option<u32>) -> Result<()> {
 		if item.away {
 			return Ok(());
 		}
-		let shade = match (item.selected, hover) {
+		self.mark(frame.face(cell), f.scale, item);
+		let lit = item.selected || item.aimed;
+		let shade = match (lit, hover) {
 			// 不透明度取自 WPF 版 `FenceWindow.Glass.cs` 的玻璃样式。
 			(true, true) => 0.32,
 			(true, false) => 0.235,
@@ -861,20 +967,22 @@ impl Painter {
 			(false, false) => 0.0,
 		};
 		if shade > 0.0 {
-			let (area, radius) = (frame.face(cell), 4.0 * f.scale);
+			let (area, radius) = (open.map_or_else(|| frame.face(cell), |lines| frame.open_face(cell, lines)), 4.0 * f.scale);
 			self.block(area, radius, shade);
-			if item.selected {
+			if lit {
 				self.outline(area, radius, 0.46);
 			}
 		}
 		if let Some(icon) = item.icon {
-			self.picture(frame.picture(cell), icon);
+			self.picture_at(frame.picture(cell), icon, opacity(item));
 		}
-		let name = frame.name(cell);
+		let name = open.map_or_else(|| frame.name(cell), |lines| frame.open_name(cell, lines));
 		if frame.style.view == FenceView::Icons {
-			return if frame.style.names { self.text(&item.name, &f.name, name, 1.0) } else { Ok(()) };
+			return if frame.style.names && !item.editing { self.text(&item.name, &f.name, name, 1.0) } else { Ok(()) };
 		}
-		self.text(&item.name, &f.row, name, 1.0)?;
+		if !item.editing {
+			self.text(&item.name, if open.is_some_and(|lines| lines > 1) { &f.open } else { &f.row }, name, 1.0)?;
+		}
 		if frame.style.view == FenceView::Details {
 			let inset = f.px(4.0);
 			let [_, columns @ ..] = frame.columns(cell.width());
@@ -886,6 +994,13 @@ impl Painter {
 			}
 		}
 		Ok(())
+	}
+
+	/// 用户标的高亮，铺在悬停和选中的底色下面。
+	fn mark(&self, area: Rect, scale: f32, item: &Item) {
+		if let Some(color) = item.mark.filter(|_| item.veil < 1.0) {
+			self.shade(&Shade { area, radius: 5.0 * scale, fill: (color, 0.45 * (1.0 - item.veil)), edge: None });
+		}
 	}
 
 	/// 装得下几列几行。两个方向都刚好装满时整个变蓝，只有一个方向刚好时那个数字变蓝。
@@ -949,6 +1064,15 @@ impl Painter {
 		}
 	}
 
+	/// 蓝色的圆角块。
+	fn sign(&self, area: Rect, radius: f32, opacity: f32) {
+		unsafe {
+			self.tint.SetColor(&D2D1_COLOR_F { r: 0.376, g: 0.647, b: 0.98, a: 1.0 });
+			self.block(area, radius, opacity);
+			self.tint.SetColor(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 });
+		}
+	}
+
 	/// 纯色的直角块。
 	fn fill(&self, area: Rect, [r, g, b]: [f32; 3], opacity: f32) {
 		unsafe {
@@ -993,6 +1117,11 @@ impl Painter {
 		}
 		Ok(())
 	}
+}
+
+/// 剪切了的图标和资源管理器里一样变淡。
+const fn opacity(item: &Item) -> f32 {
+	if item.dim { 0.4 } else { 1.0 }
 }
 
 /// 竖排的标题每个字单独一行，去掉空格，路径的分隔符换成圆点。

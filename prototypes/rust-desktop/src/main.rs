@@ -4,6 +4,7 @@
 mod app;
 mod ask;
 mod background;
+mod badges;
 mod bc7;
 mod content;
 mod demo;
@@ -13,17 +14,23 @@ mod entries;
 mod files;
 mod film;
 mod flight;
+mod forward;
 mod frame;
 mod gpu;
 mod helper;
+mod hook;
 mod isolate;
 mod jobs;
+mod keys;
+mod launch;
 mod live;
 mod loose;
+mod marquee;
 mod menu;
 mod metrics;
 mod model;
 mod motion;
+mod operate;
 #[allow(dead_code)]
 mod pinyin;
 mod placement;
@@ -80,10 +87,10 @@ fn main() -> ExitCode {
 			Ok(())
 		}));
 	}
-	if let Some(mode @ ("--shell-helper" | "--open")) = arguments.first().map(String::as_str) {
-		return serve(mode);
+	if let Some("--shell-helper") = arguments.first().map(String::as_str) {
+		return serve();
 	}
-	if let Some(mode @ ("--menu" | "--transfer" | "--ask")) = arguments.first().map(String::as_str) {
+	if let Some(mode @ ("--menu" | "--operate" | "--ask" | "--open" | "--forward")) = arguments.first().map(String::as_str) {
 		return serve_job(mode, &arguments[1..]);
 	}
 	if let Some(mode @ ("--desktop" | "--stand-in" | "--hold-desktop")) = arguments.first().map(String::as_str) {
@@ -143,10 +150,12 @@ fn main() -> ExitCode {
 		}
 		let prepared = match suite {
 			Suite::Takeover | Suite::Free => app::prepare(&root, suite == Suite::Free),
-			Suite::Fences | Suite::Commands | Suite::Displays => app::prepare_fences(&root),
+			Suite::Fences | Suite::Commands | Suite::Displays | Suite::Operations | Suite::Drops | Suite::Layers | Suite::Together | Suite::Cells | Suite::Badges => app::prepare_fences(&root),
+			Suite::Marks => app::prepare_marks(&root),
 			Suite::Browse => app::prepare_browse(&root),
 			Suite::Details => app::prepare_details(&root),
 			Suite::Organize => app::prepare_organize(&root),
+			Suite::Keyboard => app::prepare_keyboard(&root),
 		};
 		match prepared {
 			Ok(takeover) => options.takeover = Some(takeover),
@@ -163,6 +172,14 @@ fn main() -> ExitCode {
 			Suite::Displays => app::displays(),
 			Suite::Details => app::details(),
 			Suite::Organize => app::organize(),
+			Suite::Keyboard => app::keyboard(),
+			Suite::Operations => app::operations(),
+			Suite::Drops => app::drops(),
+			Suite::Layers => app::layers(),
+			Suite::Together => app::together(),
+			Suite::Cells => app::free_cells(),
+			Suite::Marks => app::marks(),
+			Suite::Badges => app::badges(),
 		};
 		let result = report(app::run(options));
 		return if app::restored() { result } else { ExitCode::FAILURE };
@@ -189,21 +206,17 @@ fn default_log() -> PathBuf {
 }
 
 /// 辅助进程的入口。结果都从管道或退出码交回去，不写日志。
-fn serve(mode: &str) -> ExitCode {
+fn serve() -> ExitCode {
 	unsafe {
 		let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 		if CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_err() {
 			return ExitCode::FAILURE;
 		}
 	}
-	let done = match mode {
-		"--open" => std::env::args_os().nth(2).is_some_and(|path| helper::open_here(path.as_ref()).is_ok()),
-		_ => helper::serve().is_ok(),
-	};
-	if done { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+	if helper::serve().is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
-/// 右键菜单、对话框和移动复制的子进程的入口，要做什么从标准输入读。
+/// 右键菜单、对话框和文件操作的子进程的入口，要做什么从标准输入读。
 fn serve_job(mode: &str, arguments: &[String]) -> ExitCode {
 	if let [.., flag, path] = arguments
 		&& flag == "--log"
@@ -215,14 +228,17 @@ fn serve_job(mode: &str, arguments: &[String]) -> ExitCode {
 	if mode == "--menu" {
 		return report(menu::serve());
 	}
+	if mode == "--forward" {
+		return report(forward::serve());
+	}
+	if mode == "--open" {
+		return report(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.ok().and_then(|()| launch::serve()));
+	}
 	if mode == "--ask" {
 		return report(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.ok().and_then(|()| ask::serve()));
 	}
-	let Ok(paths) = helper::read_paths() else {
-		return ExitCode::FAILURE;
-	};
-	let started = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.ok();
-	report(started.and_then(|()| transfer::serve(arguments.first().map_or("", String::as_str), &paths)))
+	// 剪贴板要用到 OLE。
+	report(unsafe { windows::Win32::System::Ole::OleInitialize(None) }.and_then(|()| operate::serve()))
 }
 
 /// 标准输出不传给再启动的程序。不然它们开着的时候，主程序会一直以为这个进程还有话说。
@@ -282,6 +298,21 @@ enum Suite {
 	Displays,
 	Details,
 	Organize,
+	/// 键盘、框选和点选。
+	Keyboard,
+	/// 改名、删除、剪贴板和新建文件夹。
+	Operations,
+	/// 拖到图标上、建快捷方式和拖动的预览图。
+	Drops,
+	/// 窗口层级、点击浮起和让位。
+	Layers,
+	/// 框选分区、一起移动。
+	Together,
+	/// 分区里的自由摆放。
+	Cells,
+	/// 高亮、展开完整名称、从图标添加规则。
+	Marks,
+	Badges,
 }
 
 fn parse(arguments: &[String]) -> Result<Parsed, String> {
@@ -298,7 +329,7 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 			"--fences" => options.fences = value()?.parse::<usize>().map_err(|_| argument.clone())?.clamp(1, scene::FENCES.len()),
 			"--folder" => options.folder = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
 			"--make-folder" => made = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
-			"--check-takeover" | "--check-takeover-free" | "--check-fences" | "--check-commands" | "--check-browse" | "--check-displays" | "--check-details" | "--check-organize" => {
+			"--check-takeover" | "--check-takeover-free" | "--check-fences" | "--check-commands" | "--check-browse" | "--check-displays" | "--check-details" | "--check-organize" | "--check-keyboard" | "--check-operations" | "--check-drops" | "--check-layers" | "--check-together" | "--check-cells" | "--check-marks" | "--check-badges" => {
 				let suite = match argument.as_str() {
 					"--check-takeover" => Suite::Takeover,
 					"--check-takeover-free" => Suite::Free,
@@ -307,6 +338,14 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 					"--check-browse" => Suite::Browse,
 					"--check-displays" => Suite::Displays,
 					"--check-details" => Suite::Details,
+					"--check-keyboard" => Suite::Keyboard,
+					"--check-operations" => Suite::Operations,
+					"--check-drops" => Suite::Drops,
+					"--check-layers" => Suite::Layers,
+					"--check-together" => Suite::Together,
+					"--check-cells" => Suite::Cells,
+					"--check-marks" => Suite::Marks,
+					"--check-badges" => Suite::Badges,
 					_ => Suite::Organize,
 				};
 				check_takeover = Some((std::path::absolute(value()?).map_err(|_| argument.clone())?, suite));

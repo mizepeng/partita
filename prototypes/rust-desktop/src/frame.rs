@@ -382,6 +382,19 @@ impl Frame {
 		Rect { left, top, right: right.max(left), bottom: top + self.metrics.line }
 	}
 
+	/// 展开以后完整名称的位置，一共 `lines` 行。
+	pub fn open_name(&self, cell: Rect, lines: u32) -> Rect {
+		let name = self.name(cell);
+		Rect { bottom: name.bottom.max(name.top + lines as i32 * self.metrics.line + self.px(2.0)), ..name }
+	}
+
+	/// 展开完整名称以后有底色的范围，盖在下面的图标上。
+	pub fn open_face(&self, cell: Rect, lines: u32) -> Rect {
+		let (face, text) = (self.face(cell), self.name(cell).top + lines as i32 * self.metrics.line);
+		let below = self.px(if self.style.view == FenceView::Icons { 4.0 } else { 3.0 });
+		Rect { bottom: face.bottom.max(text + below + self.metrics.border), ..face }
+	}
+
 	/// 详细信息视图四列的范围，相对一行的左边：名称、修改日期、类型、大小。名称至少留 120 DIP，放不下的从右往左不显示。
 	pub fn columns(&self, width: i32) -> [Column; 4] {
 		let edge = self.metrics.border + self.px(4.0);

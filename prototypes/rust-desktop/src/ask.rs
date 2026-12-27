@@ -5,11 +5,12 @@
 use std::io::Write;
 
 use serde::{Deserialize, Serialize};
-use windows::Win32::Foundation::{HWND, LPARAM, S_OK, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, S_OK, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::UI::Controls::{
 	TASKDIALOG_BUTTON, TASKDIALOGCONFIG, TDF_ALLOW_DIALOG_CANCELLATION, TDF_SIZE_TO_CONTENT, TDM_CLICK_BUTTON, TDN_CREATED, TaskDialogIndirect,
 };
+use windows::Win32::UI::Controls::Dialogs::{CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW};
 use windows::Win32::UI::Shell::{FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use windows::core::{HRESULT, HSTRING, PCWSTR, Result};
@@ -20,6 +21,8 @@ pub enum Question {
 	Message { title: String, text: String, buttons: Vec<String>, probe: bool },
 	/// 选一个文件夹，`start` 是一开始停在哪里。
 	Folder { title: String, start: Option<String> },
+	/// 选一种颜色，一开始选中 `start`。
+	Color { start: [u8; 3] },
 }
 
 /// 取消、关掉窗口都没有回答。
@@ -28,6 +31,7 @@ pub enum Answer {
 	/// 点了第几个按钮。
 	Button(usize),
 	Folder(String),
+	Color([u8; 3]),
 }
 
 /// 子进程这一侧，本程序的名称和问题从标准输入来。
@@ -40,6 +44,7 @@ pub fn serve() -> Result<()> {
 	let answer = match question {
 		Question::Message { title, text, buttons, probe } => message(&product, &title, &text, &buttons, probe)?.map(Answer::Button),
 		Question::Folder { title, start } => folder(&title, start.as_deref())?.map(Answer::Folder),
+		Question::Color { start } => color(start).map(Answer::Color),
 	};
 	if let Some(answer) = answer {
 		let _ = writeln!(std::io::stdout(), "{}", serde_json::to_string(&answer).expect("只有文字和编号"));
@@ -75,6 +80,21 @@ fn message(product: &str, title: &str, text: &str, buttons: &[String], probe: bo
 	let mut chosen = 0;
 	unsafe { TaskDialogIndirect(&config, Some(&mut chosen), None, None)? };
 	Ok(usize::try_from(chosen - FIRST).ok())
+}
+
+/// 系统的「颜色」对话框。
+fn color([r, g, b]: [u8; 3]) -> Option<[u8; 3]> {
+	let mut custom = [COLORREF(0x00FF_FFFF); 16];
+	let mut choose = CHOOSECOLORW {
+		lStructSize: size_of::<CHOOSECOLORW>() as u32,
+		rgbResult: COLORREF(u32::from_le_bytes([r, g, b, 0])),
+		lpCustColors: custom.as_mut_ptr(),
+		Flags: CC_RGBINIT | CC_FULLOPEN,
+		..Default::default()
+	};
+	let picked = unsafe { ChooseColorW(&mut choose) }.as_bool();
+	let [r, g, b, _] = choose.rgbResult.0.to_le_bytes();
+	picked.then_some([r, g, b])
 }
 
 fn folder(title: &str, start: Option<&str>) -> Result<Option<String>> {

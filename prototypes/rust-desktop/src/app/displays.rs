@@ -212,6 +212,7 @@ impl App {
 			self.screens.push(screen);
 		}
 		self.titled = false;
+		self.watch_clipboard();
 		self.show_loose();
 		self.lay_out();
 		self.dirty = true;
@@ -298,6 +299,9 @@ impl App {
 		// 正拖着它的话，后面看鼠标在哪里时要认得出新的编号。
 		if let Some(d) = self.drag.as_mut().filter(|d| (d.screen, d.fence) == (from, fence)) {
 			(d.screen, d.fence) = (to, new);
+		} else if let Some(d) = self.drag.as_mut().filter(|d| d.screen == from && d.fence > fence) {
+			// 少了一个，后面的编号往前挪。
+			d.fence -= 1;
 		}
 		let fence = new;
 		if rescaled {

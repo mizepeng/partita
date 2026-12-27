@@ -105,7 +105,7 @@ impl App {
 		let moved = Point { x: cursor.x - d.from.x, y: cursor.y - d.from.y };
 		// 自动测试时不吸附，保证每次刷新都有位移。
 		let snaps = d.hand.real() && habits.snap;
-		let around: Vec<Rect> = s.fences.iter().enumerate().filter(|&(i, _)| i != d.fence).map(|(_, f)| f.visible()).collect();
+		let around: Vec<Rect> = s.fences.iter().enumerate().filter(|&(i, f)| i != d.fence && !d.companions.iter().any(|c| c.is(f))).map(|(_, f)| f.visible()).collect();
 		let lines = |rect: Rect| if snaps { Lines::collect(rect, s.work, &around, m.gap, m.snap) } else { Lines::default() };
 		if !d.sides.any() {
 			let rect = d.shown.offset(moved.x, moved.y);
@@ -198,6 +198,9 @@ impl App {
 		if d.origin.is_none() && s.fences[fence].visible() == d.shown {
 			return Ok(());
 		}
+		if !d.companions.is_empty() {
+			return self.settle_together(d);
+		}
 		self.turn_title(screen, fence);
 		if !self.habits().avoid {
 			return Ok(());
@@ -249,7 +252,7 @@ impl App {
 	}
 
 	/// 没有指定方向的分区，标题栏跟着位置换到贴着屏幕的那一侧。
-	fn turn_title(&mut self, screen: usize, fence: usize) {
+	pub(super) fn turn_title(&mut self, screen: usize, fence: usize) {
 		let s = &self.screens[screen];
 		let f = &s.fences[fence];
 		let Some(settings) = self.settings_of(f.tab().number).filter(|s| s.roll_direction.is_none()) else {
@@ -385,6 +388,7 @@ impl App {
 		if before == found {
 			return;
 		}
+		self.raise_moved(found);
 		let (at, habits) = (now(), self.habits());
 		if let Some((screen, fence)) = before {
 			let f = &mut self.screens[screen].fences[fence];
@@ -408,6 +412,10 @@ impl App {
 			let f = &self.screens[screen].fences[fence];
 			if f.rolled_up && f.collapsed && f.peek_at.is_none() && habits.expand && self.drag.is_none() {
 				self.peek(screen, fence);
+			} else if f.rolled_up && !f.collapsed && f.yielded {
+				// 让位以后还没收起又移了回来，重新浮起。
+				self.screens[screen].fences[fence].yielded = false;
+				self.sync_lift(screen, fence);
 			}
 		}
 	}
@@ -432,7 +440,7 @@ impl App {
 		let s = &mut self.screens[screen];
 		let frame = s.frame(fence);
 		let f = &mut s.fences[fence];
-		(f.collapsed, f.collapse_at, f.peek_at) = (false, None, None);
+		(f.collapsed, f.yielded, f.collapse_at, f.peek_at) = (false, false, None, None);
 		let edge = f.style().edge;
 		let whole = crate::frame::reveal(f.bounds, edge, hover_extent(f.bounds, edge, s.work, frame.strip()));
 		s.roll(&self.painter, fence, Some(whole), now());
@@ -471,8 +479,9 @@ impl App {
 		if closing {
 			self.clear_selection(screen, fence);
 		}
+		let raised = self.is_raised(screen, fence);
 		let s = &mut self.screens[screen];
-		if let Err(error) = s.lower(fence).and_then(|()| s.bring_to_front(fence)) {
+		if let Err(error) = (if raised { Ok(()) } else { s.lower(fence) }).and_then(|()| s.bring_to_front(fence)) {
 			log(format_args!("把分区提到最上层失败：{error}"));
 		}
 		self.dirty = true;
@@ -481,7 +490,7 @@ impl App {
 
 	/// 卷起、展开和滑动走一步。
 	pub(super) fn step_fences(&mut self, at: f64) {
-		let mut landed = Vec::new();
+		let (mut landed, mut closed) = (Vec::new(), Vec::new());
 		for (s, screen) in self.screens.iter_mut().enumerate() {
 			for i in 0..screen.fences.len() {
 				let fence = &mut screen.fences[i];
@@ -499,8 +508,8 @@ impl App {
 						if fence.fitted.take().is_some() {
 							screen.reflow(&self.painter, i);
 						}
-						if let Err(error) = screen.lower(i) {
-							log(format_args!("把分区放回桌面失败：{error}"));
+						if screen.fences[i].lifted {
+							closed.push((s, i));
 						}
 					}
 				}
@@ -516,6 +525,9 @@ impl App {
 					screen.place(&self.painter, i, bounds, fitted);
 				}
 			}
+		}
+		for (screen, fence) in closed {
+			self.sync_lift(screen, fence);
 		}
 		if !landed.is_empty() {
 			for (screen, fence) in landed {
@@ -590,7 +602,7 @@ impl App {
 		}
 		for (screen, fence) in collapse {
 			// 正拖着、菜单开着、拖着文件经过时保持展开，过一会儿再看。
-			let busy = self.over == Some((screen, fence))
+			let busy = self.still_over(screen, fence)
 				|| self.drag.as_ref().is_some_and(|d| (d.screen, d.fence) == (screen, fence))
 				|| self.popped.is_some()
 				|| self.field.is_some()

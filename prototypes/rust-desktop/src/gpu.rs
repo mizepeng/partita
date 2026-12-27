@@ -262,7 +262,12 @@ impl Gpu {
 	}
 
 	pub fn clear(&self, layer: &Layer) {
-		unsafe { self.context.ClearRenderTargetView(&layer.target, &[0.0; 4]) };
+		self.fill(layer, [0.0; 4]);
+	}
+
+	/// 涂满一种颜色，预乘透明度。
+	pub fn fill(&self, layer: &Layer, color: [f32; 4]) {
+		unsafe { self.context.ClearRenderTargetView(&layer.target, &color) };
 	}
 
 	/// 画一个分区的玻璃。`bounds` 是分区当前的屏幕范围，画面比它四周各多出 `metrics.margin`。

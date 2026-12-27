@@ -5,17 +5,19 @@ use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::DirectComposition::{IDCompositionSurface, IDCompositionTarget, IDCompositionVisual, IDCompositionVisual2};
 use windows::Win32::Graphics::Dxgi::IDXGISurface;
 use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RGN_OR, SetWindowRgn};
-use windows::Win32::UI::WindowsAndMessaging::{HWND_TOPMOST, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow};
+use windows::Win32::UI::WindowsAndMessaging::{HWND_TOP, HWND_TOPMOST, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow};
 use windows::core::{IUnknown, Interface, Result};
 
+use crate::app::exactly;
 use crate::content::{Content, Crumb, Highlight, Hint, Painter, Region};
 use crate::frame::{Flow, Frame, Shape, Style, reveal};
 use crate::gpu::{self, Gpu, Stack, Wallpaper};
 use crate::loose::Layer;
+use crate::marquee::Marquee;
 use crate::metrics::now;
 use crate::model::{Metrics, Point, Rect, Roll, Spot, active_after, layers_below, raise, repaint_order, without};
 use crate::motion::{self, Look, Motion, Scene, Vec4};
-use crate::scene::{Item, Tab};
+use crate::scene::{Item, Tab, last_chosen};
 use crate::settings::FenceView;
 
 pub struct Fence {
@@ -36,6 +38,8 @@ pub struct Fence {
 	pub extent: i32,
 	/// 当前标签的图标排在哪里。
 	pub flow: Flow,
+	/// 当前标签里第几个图标展开了完整名称，一共几行。
+	pub open: Option<(usize, u32)>,
 	/// 各个标签接收鼠标的范围，只有一个标签时是空的。
 	pub strips: Vec<Rect>,
 	/// 进了子文件夹时代替标题的路径。
@@ -62,6 +66,8 @@ pub struct Fence {
 	/// 调整大小时中间的提示。
 	pub hint: Option<Hint>,
 	pub highlight: Option<Highlight>,
+	/// 被框选中了，拖动其中一个就一起移动。
+	pub chosen: bool,
 	/// 拖着图标时的插入标记，坐标相对分区左上角。
 	pub marker: Option<Rect>,
 	pub motion: Motion,
@@ -71,8 +77,10 @@ pub struct Fence {
 	pub painted: u64,
 	/// 内容或玻璃的样子每变一次加一，叠放画面据此判断要不要重新合成。
 	revision: u64,
-	/// 临时展开着，放在置顶的窗口里，盖住别的程序。
+	/// 临时展开着或者刚点过，放在置顶的窗口里，盖住别的程序。
 	pub lifted: bool,
+	/// 临时展开着，但是已经让位给刚打开的应用。
+	pub yielded: bool,
 	/// 上次画的时候是藏着的。
 	gone: bool,
 	/// 正在拖着调整大小，表面多留一点，不用每帧重建。
@@ -210,6 +218,7 @@ impl Fence {
 		let lines: Vec<u32> = tab.group.items.iter().map(|i| i.lines).collect();
 		let places: Vec<Option<(i32, i32)>> = if frame.style.free { tab.group.items.iter().map(|i| i.place).collect() } else { Vec::new() };
 		self.flow = frame.flow(&lines, &places);
+		self.open = None;
 		let most = frame.max_scroll(&self.flow);
 		self.scrolling.take_if(|s| s.to > most);
 		tab.scroll = tab.scroll.min(most);
@@ -255,10 +264,12 @@ impl Fence {
 			active: self.active,
 			frame: self.frame(metrics),
 			flow: &self.flow,
+			open: self.open,
 			strips: &self.strips,
 			crumbs: &self.crumbs,
 			hover: self.hover,
 			highlight: self.highlight,
+			chosen: self.chosen,
 			marker: self.marker,
 			collapsed: self.collapsed,
 			rolled_up: self.rolled_up,
@@ -325,6 +336,9 @@ pub struct Screen {
 	shown: Vec<Rect>,
 	/// 现在能接鼠标的范围是按哪些位置算的，前面是分区，后面是图标。
 	region: (Vec<Rect>, Vec<Rect>),
+	marquee: Option<Marquee>,
+	/// 用置顶的窗口接住整个显示器上的鼠标，等右键松开。
+	catching: bool,
 	/// 正拖着本程序的东西，整个显示器都要接住，不能落到资源管理器藏着的图标列表上。
 	capture: bool,
 	/// 玻璃或位置变了、还没画的分区。
@@ -399,6 +413,8 @@ impl Screen {
 			touched: Vec::new(),
 			region: Default::default(),
 			capture: false,
+			marquee: None,
+			catching: false,
 			loose,
 			fences,
 			wallpaper,
@@ -484,6 +500,33 @@ impl Screen {
 		self.fences[index].reflow(painter, &metrics);
 		self.mark(index);
 		self.mark_content(index, None);
+	}
+
+	/// 最后选中的图标展开完整名称，分区里和桌面上各有一个。返回有没有变。
+	pub fn unfold(&mut self, painter: &Painter) -> bool {
+		let mut changed = self.loose.unfold(painter);
+		for index in 0..self.fences.len() {
+			let (f, frame) = (&self.fences[index], self.frame(index));
+			let can = match frame.style.view {
+				FenceView::Icons => frame.style.names,
+				FenceView::List => true,
+				FenceView::Details => false,
+			};
+			let want = last_chosen(f.items().iter()).filter(|_| can);
+			if want == f.open.map(|o| o.0) {
+				continue;
+			}
+			let cell = |i: usize| frame.cell(&f.flow, f.tab().scroll, i);
+			let after = want.map(|i| {
+				let item = &f.items()[i];
+				(i, if frame.style.view == FenceView::Icons { item.lines } else { painter.fence_lines(&item.name, frame.metrics.scale, frame.name(cell(i)).width()) })
+			});
+			let areas: Vec<Rect> = f.open.into_iter().chain(after).filter_map(|(i, lines)| frame.open_face(cell(i), lines).intersect(frame.view())).collect();
+			self.fences[index].open = after;
+			self.mark_content(index, Some(&areas));
+			changed = true;
+		}
+		changed
 	}
 
 	/// 标题栏那一条要重画。
@@ -862,6 +905,46 @@ impl Screen {
 		Ok(())
 	}
 
+	/// 选框画在哪里，空的是收起。`fence` 是在哪个分区里框选，它在置顶的窗口里时选框也要在那里。返回有没有变。
+	pub fn show_marquee(&mut self, gpu: &Gpu, fence: Option<usize>, area: Option<Rect>) -> Result<bool> {
+		let Some(area) = area.filter(|a| !a.is_empty()) else {
+			return Ok(self.marquee.take().is_some());
+		};
+		let front = self.front.root.as_ref().filter(|_| fence.is_some_and(|f| self.fences[f].lifted)).map(|r| &r.1);
+		// 置顶的窗口里用窗口自己的坐标。
+		let place = if front.is_some() { area.offset(-self.area.left, -self.area.top) } else { area };
+		if self.marquee.is_none() {
+			self.marquee = Some(match front {
+				Some(root) => Marquee::new(gpu, root)?,
+				None => Marquee::new(gpu, self.sky()?)?,
+			});
+		}
+		self.marquee.as_mut().map_or(Ok(false), |m| m.place(place, self.metrics.border))
+	}
+
+	/// 选框现在画在哪里，没有时为空。
+	pub fn marquee(&self) -> Option<Rect> {
+		self.marquee.as_ref().map(Marquee::placed)
+	}
+
+	/// 临时用置顶的窗口接住整个显示器上的鼠标。
+	pub fn catch(&mut self, on: bool) {
+		if std::mem::replace(&mut self.catching, on) == on {
+			return;
+		}
+		self.update_region();
+		let input = self.front.input;
+		let show = |after| unsafe { SetWindowPos(input, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW) };
+		if on {
+			// 任务栏上松开的也要接住。
+			let _ = exactly(|| show(HWND_TOPMOST));
+		} else if self.front.shown {
+			let _ = show(HWND_TOP);
+		} else {
+			let _ = unsafe { ShowWindow(input, SW_HIDE) };
+		}
+	}
+
 	/// 刚放掉大块纹理，让驱动马上收回。
 	pub fn reclaim(&self, gpu: &Gpu) -> Result<()> {
 		gpu.reclaim(&self.scratch)
@@ -898,10 +981,15 @@ impl Screen {
 		self.move_between(index, true)?;
 		if !std::mem::replace(&mut self.front.shown, true) {
 			for window in [self.front.canvas, self.front.input] {
-				unsafe { SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)? };
+				unsafe { SetWindowPos(window, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)? };
 			}
 		}
 		Ok(())
+	}
+
+	/// 正盖着应用的那一对窗口，先画面后鼠标。没有显示就没有。
+	pub fn front_windows(&self) -> Vec<HWND> {
+		if self.front.shown { vec![self.front.canvas, self.front.input] } else { Vec::new() }
 	}
 
 	/// 收起以后放回原来的窗口。
@@ -921,7 +1009,7 @@ impl Screen {
 
 	/// 置顶的窗口里没有分区了就藏起来。要等分区搬回去的画面真的上了屏幕再藏，不然会闪一下。
 	pub fn rest_front(&mut self) {
-		if self.front.shown && !self.fences.iter().any(|f| f.lifted) {
+		if self.front.shown && !self.catching && !self.fences.iter().any(|f| f.lifted) {
 			self.front.shown = false;
 			for window in [self.front.input, self.front.canvas] {
 				let _ = unsafe { ShowWindow(window, SW_HIDE) };
@@ -1003,10 +1091,10 @@ impl Screen {
 
 	/// 接过别的显示器的分区，放在最上层，展开、收着和玻璃的动效都接着原来的。返回它的编号。
 	pub fn receive(&mut self, gpu: &Gpu, painter: &Painter, from: Fence) -> Result<usize> {
-		let Fence { tabs, active, bounds, rolled_up, collapsed, locked, collapse_at, buttons, fade_at, motion, look, lifted, .. } = from;
+		let Fence { tabs, active, bounds, rolled_up, collapsed, locked, collapse_at, buttons, fade_at, motion, look, lifted, chosen, .. } = from;
 		let index = self.add(gpu, painter, Plan { tabs, active, bounds, rolled_up, locked })?;
 		let f = &mut self.fences[index];
-		(f.collapsed, f.collapse_at, f.buttons, f.fade_at, f.motion, f.look) = (collapsed, collapse_at, buttons, fade_at, motion, look);
+		(f.collapsed, f.collapse_at, f.buttons, f.fade_at, f.motion, f.look, f.chosen) = (collapsed, collapse_at, buttons, fade_at, motion, look, chosen);
 		let frame = f.frame(&self.metrics);
 		f.extent = if collapsed { frame.strip() } else { frame.extent() };
 		if lifted {
@@ -1063,12 +1151,12 @@ impl Screen {
 			(self.reach(false), icons)
 		};
 		if self.region != wanted {
-			self.shape_window(self.input, &wanted);
+			self.shape_window(self.input, &wanted, !self.capture);
 			self.region = wanted;
 		}
-		let wanted = (self.reach(true), Vec::new());
+		let wanted = if self.catching { (vec![self.area], Vec::new()) } else { (self.reach(true), Vec::new()) };
 		if self.front.region != wanted {
-			self.shape_window(self.front.input, &wanted);
+			self.shape_window(self.front.input, &wanted, !self.catching);
 			self.front.region = wanted;
 		}
 	}
@@ -1079,11 +1167,11 @@ impl Screen {
 		self.fences.iter().filter(|f| f.lifted == lifted).map(|f| reveal(f.whole(), f.style().edge, reach(f))).collect()
 	}
 
-	/// 把接鼠标的窗口裁成这些形状，前面的是圆角，后面的是直角。
-	fn shape_window(&self, window: HWND, (fences, icons): &(Vec<Rect>, Vec<Rect>)) {
+	/// 把接鼠标的窗口裁成这些形状，前面的在 `round` 时是圆角，后面的是直角。
+	fn shape_window(&self, window: HWND, (fences, icons): &(Vec<Rect>, Vec<Rect>), round: bool) {
 		unsafe {
 			let all = CreateRectRgn(0, 0, 0, 0);
-			let round = if self.capture { 0 } else { (self.metrics.radius * 2.0) as i32 };
+			let round = if round { (self.metrics.radius * 2.0) as i32 } else { 0 };
 			for (r, corner) in fences.iter().map(|r| (r, round)).chain(icons.iter().map(|r| (r, 0))) {
 				let r = r.offset(-self.area.left, -self.area.top);
 				// 圆角区域的右边和下边不含在内，要多给一像素。
@@ -1158,6 +1246,7 @@ fn create_fence(gpu: &Gpu, painter: &Painter, metrics: &Metrics, plan: Plan) -> 
 		roll: None,
 		extent: 0,
 		flow: Flow::default(),
+		open: None,
 		strips: Vec::new(),
 		crumbs: Vec::new(),
 		scrolling: None,
@@ -1173,11 +1262,13 @@ fn create_fence(gpu: &Gpu, painter: &Painter, metrics: &Metrics, plan: Plan) -> 
 		hint: None,
 		highlight: None,
 		marker: None,
+		chosen: false,
 		motion: Motion::default(),
 		look: Look::default(),
 		painted: 0,
 		revision: 0,
 		lifted: false,
+		yielded: false,
 		gone: false,
 		roomy: false,
 		visual,

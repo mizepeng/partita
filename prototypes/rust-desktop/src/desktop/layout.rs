@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::model::{Point, Rect};
-use crate::text::fold;
+use crate::text::{fold, same};
 
 /// 资源管理器桌面上的一个项目。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -24,6 +24,15 @@ pub struct Entry {
 	pub icon: Option<String>,
 	pub can_rename: bool,
 	pub can_delete: bool,
+}
+
+/// 本程序给桌面上的一个项目改了名：原来和现在的完整路径、显示的名称，和记到什么时候。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Renamed {
+	pub from: String,
+	pub to: String,
+	pub shown: String,
+	pub until: f64,
 }
 
 /// 一次读到的桌面图标视图。
@@ -85,6 +94,19 @@ struct Packed {
 }
 
 impl Snapshot {
+	/// 本程序改过名的项目，列表里可能还是改名以前的样子，先换成新的。换过来的，和早就过了时限的，不用再记着。
+	pub fn catch_up(&mut self, renamed: &mut Vec<Renamed>, at: f64) {
+		renamed.retain(|r| {
+			if self.find(&r.to).is_some() || at > r.until {
+				return false;
+			}
+			if let Some(old) = self.items.iter_mut().find(|e| same(&e.key, &r.from)) {
+				(old.key, old.name) = (r.to.clone(), r.shown.clone());
+			}
+			true
+		});
+	}
+
 	pub fn find(&self, key: &str) -> Option<&Entry> {
 		let key = fold(key);
 		self.items.iter().find(|e| fold(&e.key) == key)
@@ -373,6 +395,28 @@ mod tests {
 
 	fn keys(items: &[i32]) -> HashSet<String> {
 		items.iter().map(|i| fold(&format!("C:\\桌面\\{i}"))).collect()
+	}
+
+	#[test]
+	fn late_lists_keep_the_new_name() {
+		let mut late = snapshot(true, &[(0, 0), (0, 1)]);
+		let renamed = Renamed { from: "C:\\桌面\\1".to_owned(), to: "C:\\桌面\\新".to_owned(), shown: "新".to_owned(), until: 5.0 };
+		let mut waiting = vec![renamed];
+		// 列表还是旧的：换成新名称，继续记着。
+		late.catch_up(&mut waiting, 1.0);
+		assert_eq!((late.items[1].name.as_str(), waiting.len()), ("新", 1));
+		// 列表跟上了：不用再记。
+		late.catch_up(&mut waiting, 1.0);
+		assert!(waiting.is_empty());
+	}
+
+	#[test]
+	fn old_renames_are_forgotten() {
+		let mut list = snapshot(true, &[(0, 0), (0, 1)]);
+		let mut waiting = vec![Renamed { from: "C:\\桌面\\1".to_owned(), to: "C:\\桌面\\新".to_owned(), shown: "新".to_owned(), until: 5.0 }];
+		// 过了时限，用户可能又改回去了，照列表的来。
+		list.catch_up(&mut waiting, 6.0);
+		assert_eq!((list.items[1].name.as_str(), waiting.len()), ("1", 0));
 	}
 
 	#[test]

@@ -13,13 +13,13 @@ use crate::settings::rules::SmartFilter;
 use crate::settings::{FenceSettings, FenceView, RollEdge, SortField};
 
 /// 分区内容区右下角没有图标的地方。
-fn empty(app: &App, title: &str) -> Point {
+pub(super) fn empty(app: &App, title: &str) -> Point {
 	let r = fence(app, title).bounds;
 	Point { x: r.right - 14, y: r.bottom - 14 }
 }
 
 /// 在 `point` 点右键，菜单一出来就当作选了 `choice`。
-fn choose(app: &mut App, point: Point, choice: &'static str) -> Result<()> {
+pub(super) fn choose(app: &mut App, point: Point, choice: &'static str) -> Result<()> {
 	app.probe = choice;
 	send(app, WM_MOUSEMOVE, point)?;
 	send(app, WM_RBUTTONDOWN, point)?;
@@ -55,7 +55,7 @@ fn folder(app: &App, name: &str, files: &[&str]) -> Result<String> {
 	Ok(folder.to_string_lossy().into_owned())
 }
 
-fn yes(app: &mut App) {
+pub(super) fn yes(app: &mut App) {
 	app.answers.push_back(Answer::Button(0));
 }
 

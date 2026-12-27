@@ -17,10 +17,22 @@ pub struct Item {
 	/// 在图标大图里的序号，还没取到时为空。
 	pub icon: Option<usize>,
 	pub selected: bool,
+	/// 第几个选中的，大的在后。最后选中的展开完整名称。
+	pub turn: u64,
+	/// 高亮的颜色。
+	pub mark: Option<[f32; 3]>,
+	/// 高亮藏起了多少，1 是完全不显示。飞过的图标等全部落定才一起淡入。
+	pub veil: f32,
 	/// 名称在分区里排成几行，还没量过是 0。
 	pub lines: u32,
 	/// 正飞过来，落地之前先不画。
 	pub away: bool,
+	/// 正在改名，名称的位置上是输入框。
+	pub editing: bool,
+	/// 剪切了还没粘贴，图标半透明。
+	pub dim: bool,
+	/// 拖着东西停在它上面，松手会交给它处理。
+	pub aimed: bool,
 	/// 自由摆放时记下的列和行。
 	pub place: Option<(i32, i32)>,
 	pub folder: bool,
@@ -39,6 +51,11 @@ impl Item {
 		let size = if self.file && !self.folder { file_size(self.size) } else { String::new() };
 		[modified, self.kind.clone(), size]
 	}
+}
+
+/// 展开完整名称的是第几个：选中的里面最后一个。
+pub fn last_chosen<'a>(items: impl Iterator<Item = &'a Item>) -> Option<usize> {
+	items.enumerate().filter(|(_, i)| i.selected && !i.editing).max_by_key(|(_, i)| i.turn).map(|(index, _)| index)
 }
 
 /// 按本地时间写成「2026/1/2 03:04」。
@@ -100,7 +117,10 @@ impl Tab {
 
 	/// 这些项目先不画，或者重新画出来。返回正显示着的里面变了的是第几个。
 	pub fn set_away(&mut self, keys: &[String], away: bool) -> Vec<usize> {
-		let change = |item: &mut Item| item.away != away && item.path.as_ref().is_some_and(|p| keys.contains(&crate::text::fold(&p.to_string_lossy()))) && std::mem::replace(&mut item.away, away) != away;
+		let change = |item: &mut Item| item.away != away && item.path.as_ref().is_some_and(|p| keys.contains(&crate::text::fold(&p.to_string_lossy()))) && {
+			(item.away, item.veil) = (away, if away { 1.0 } else { item.veil });
+			true
+		};
 		self.rest.iter_mut().for_each(|(_, item)| {
 			change(item);
 		});
@@ -130,6 +150,12 @@ impl Tab {
 
 	pub fn all_mut(&mut self) -> impl Iterator<Item = &mut Item> {
 		self.group.items.iter_mut().chain(self.rest.iter_mut().map(|r| &mut r.1))
+	}
+
+	/// 没有画面的项目：被筛掉的，标签没有显示时还有其余的。
+	pub fn unseen_mut(&mut self, active: bool) -> impl Iterator<Item = &mut Item> {
+		let shown = if active { &mut [][..] } else { &mut self.group.items[..] };
+		shown.iter_mut().chain(self.rest.iter_mut().map(|r| &mut r.1))
 	}
 
 	/// 全部项目按排好的次序，被筛掉的也在原来的位置。

@@ -34,7 +34,7 @@ fn before(title: &str) -> Rect {
 }
 
 /// 假装显示器变成了这样，像系统一样发通知。
-fn pretend(app: &mut App, monitors: Vec<Monitor>) -> Result<()> {
+pub(super) fn pretend(app: &mut App, monitors: Vec<Monitor>) -> Result<()> {
 	note(app);
 	app.pretend = Some(monitors);
 	// 系统会给每个窗口都发，还会连着发好几种。
@@ -54,13 +54,13 @@ fn whole() -> Monitor {
 }
 
 /// 左右两个显示器，各有各的缩放比例。
-fn two(left: f32, right: f32) -> Vec<Monitor> {
+pub(super) fn two(left: f32, right: f32) -> Vec<Monitor> {
 	let [a, b] = window::halves(&whole());
 	vec![Monitor { scale: left, ..a }, Monitor { scale: right, ..b }]
 }
 
 /// 重新摆放完了：显示器对得上，分区都在自己显示器的工作区里、互不重叠，图标都取到了。
-fn arranged(app: &App) -> bool {
+pub(super) fn arranged(app: &App) -> bool {
 	let settled = app.displays_at.is_none() && app.pretend.as_ref().is_some_and(|p| *p == app.monitors());
 	settled && app.drag.is_none() && app.screens.iter().all(|s| {
 		let bounds: Vec<Rect> = s.fences.iter().map(|f| f.settled(&s.metrics)).collect();
@@ -69,7 +69,7 @@ fn arranged(app: &App) -> bool {
 	})
 }
 
-fn screen_of(app: &App, title: &str) -> usize {
+pub(super) fn screen_of(app: &App, title: &str) -> usize {
 	app.locate(tab(app, title).number).0
 }
 
@@ -86,14 +86,14 @@ fn message(app: &App, screen: usize, message: u32, point: Point) -> Result<()> {
 }
 
 /// 按住标题挪到 `to`，不松手。按下以后消息一直由原来那个窗口收。
-fn haul(app: &App, title: &str, to: Point) -> Result<()> {
+pub(super) fn haul(app: &App, title: &str, to: Point) -> Result<()> {
 	let (screen, from) = (screen_of(app, title), handle(app, title));
 	message(app, screen, WM_MOUSEMOVE, from)?;
 	message(app, screen, WM_LBUTTONDOWN, from)?;
 	message(app, screen, WM_MOUSEMOVE, to)
 }
 
-fn drop_here(app: &App) -> Result<()> {
+pub(super) fn drop_here(app: &App) -> Result<()> {
 	message(app, 0, WM_LBUTTONUP, pointer::HELD.get().expect("刚拖过"))
 }
 

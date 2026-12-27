@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use windows::Win32::Foundation::{E_FAIL, POINT, RPC_E_DISCONNECTED};
+use windows::Win32::Foundation::{E_FAIL, HWND, POINT, RPC_E_DISCONNECTED};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
 use windows::Win32::System::Com::Marshal::CoUnmarshalInterface;
 use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, CoCreateInstance, CoTaskMemFree, IServiceProvider, STREAM_SEEK_SET};
@@ -15,8 +15,8 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::Common::{ITEMIDLIST, STRRET};
 use windows::Win32::UI::Shell::{
-	FOLDERID_Desktop, FOLDERID_PublicDesktop, GIL_FORSHELL, IExtractIconW, IFolderView2, IShellBrowser, IShellFolder, IShellView, IShellWindows, KF_FLAG_DEFAULT, SHBindToObject,
-	SHCreateMemStream, SHGDN_FORPARSING, SHGDN_NORMAL, SHGDNF, SHGetDesktopFolder, SHGetKnownFolderPath, SHParseDisplayName, SID_STopLevelBrowser, SVGIO_ALLVIEW, SVSI_DESELECTOTHERS,
+	FOLDERID_Desktop, FOLDERID_PublicDesktop, GIL_FORSHELL, IExtractIconW, IFolderView2, IShellBrowser, IShellFolder, IShellItemArray, IShellView, IShellWindows, KF_FLAG_DEFAULT, SHBindToObject,
+	SHCONTF_FOLDERS, SHCONTF_INCLUDEHIDDEN, SHCONTF_INCLUDESUPERHIDDEN, SHCONTF_NONFOLDERS, SHCreateMemStream, SHCreateShellItemArray, SHGDN_FORPARSING, SHGDN_NORMAL, SHGDNF, SHGetDesktopFolder, SHGetKnownFolderPath, SHParseDisplayName, SID_STopLevelBrowser, SVGIO_ALLVIEW, SVSI_DESELECTOTHERS,
 	SVSI_NOTAKEFOCUS, SVSI_POSITIONITEM, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellWindows, StrRetToStrW,
 };
 use windows::core::{Error, GUID, HSTRING, Interface, PWSTR, Result};
@@ -73,7 +73,55 @@ pub fn desktop_folders() -> Vec<PathBuf> {
 	[&FOLDERID_Desktop, &FOLDERID_PublicDesktop].into_iter().filter_map(known_folder).collect()
 }
 
-fn explorer_view() -> Result<IShellView> {
+fn name_in(folder: &IShellFolder, id: &Id, kind: SHGDNF) -> Option<String> {
+	let (mut name, mut text) = (STRRET::default(), PWSTR::null());
+	unsafe {
+		folder.GetDisplayNameOf(id.get(), kind, &mut name).ok()?;
+		StrRetToStrW(&mut name, Some(id.get()), &mut text).ok()?;
+	}
+	Some(take(text))
+}
+
+/// 不在同一个文件夹里的桌面项目：用户桌面、公用桌面的文件和系统图标一起选中时。
+///
+/// 它们在磁盘上分属不同的文件夹，右键菜单要求在同一个文件夹里，所以都从桌面这个总的文件夹里取。
+/// 在同一个文件夹里，或者有的不在桌面上时为空，照平常的办法取。
+pub fn across_desktops(paths: &[PathBuf]) -> Option<IShellItemArray> {
+	let parent = |path: &PathBuf| path.parent().map(|p| fold(&p.to_string_lossy()));
+	if paths.iter().all(|p| parent(p) == parent(&paths[0])) || !host::on_real_desktop() {
+		return None;
+	}
+	pick(&unsafe { SHGetDesktopFolder() }.ok()?, paths).ok()?
+}
+
+/// 从一个文件夹里挑出这些项目，次序不变。有一个找不到就为空。
+fn pick(folder: &IShellFolder, paths: &[PathBuf]) -> Result<Option<IShellItemArray>> {
+	let wanted: HashMap<String, usize> = paths.iter().enumerate().map(|(i, path)| (fold(&path.to_string_lossy()), i)).collect();
+	let mut found: Vec<Option<Id>> = paths.iter().map(|_| None).collect();
+	unsafe {
+		let mut list = None;
+		let kinds = SHCONTF_FOLDERS.0 | SHCONTF_NONFOLDERS.0 | SHCONTF_INCLUDEHIDDEN.0 | SHCONTF_INCLUDESUPERHIDDEN.0;
+		folder.EnumObjects(HWND::default(), kinds as u32, &mut list).ok()?;
+		let Some(list) = list else {
+			return Ok(None);
+		};
+		let (mut next, mut count) = ([std::ptr::null_mut()], 0);
+		while list.Next(&mut next, Some(&mut count)).is_ok() && count == 1 {
+			let id = Id(next[0]);
+			if let Some(&index) = name_in(folder, &id, SHGDN_FORPARSING).and_then(|key| wanted.get(&fold(&key))) {
+				found[index] = Some(id);
+			}
+			count = 0;
+		}
+		let Some(found) = found.into_iter().collect::<Option<Vec<Id>>>() else {
+			return Ok(None);
+		};
+		let ids: Vec<*const ITEMIDLIST> = found.iter().map(Id::get).collect();
+		SHCreateShellItemArray(None, folder, Some(&ids)).map(Some)
+	}
+}
+
+pub fn explorer_view() -> Result<IShellView> {
 	unsafe {
 		let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
 		// `CSIDL_DESKTOP`
@@ -123,12 +171,7 @@ impl View {
 	}
 
 	fn name(&self, id: &Id, kind: SHGDNF) -> Option<String> {
-		let (mut name, mut text) = (STRRET::default(), PWSTR::null());
-		unsafe {
-			self.folder.GetDisplayNameOf(id.get(), kind, &mut name).ok()?;
-			StrRetToStrW(&mut name, Some(id.get()), &mut text).ok()?;
-		}
-		Some(take(text))
+		name_in(&self.folder, id, kind)
 	}
 
 	fn count(&self) -> Result<i32> {
@@ -243,5 +286,35 @@ impl View {
 	/// 让资源管理器重新列一遍桌面。
 	pub fn refresh(&self) -> Result<()> {
 		unsafe { self.view.cast::<IShellView>()?.Refresh() }
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+	use windows::Win32::UI::Shell::{BHID_SFUIObject, IContextMenu, SIGDN_FILESYSPATH};
+
+	#[test]
+	fn picks_items_from_one_folder() {
+		let root = std::env::temp_dir().join(format!("partita-rust-pick-{}", std::process::id()));
+		std::fs::create_dir_all(root.join("里面")).unwrap();
+		for name in ["甲.txt", "乙.txt"] {
+			std::fs::write(root.join(name), name).unwrap();
+		}
+		let wanted = [root.join("乙.txt"), root.join("里面")];
+		let (names, menu, missing) = unsafe {
+			let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+			let mut id = std::ptr::null_mut();
+			SHParseDisplayName(&HSTRING::from(root.as_path()), None, &mut id, 0, None).unwrap();
+			let folder: IShellFolder = SHBindToObject(None, Id(id).get(), None).unwrap();
+			let found = pick(&folder, &wanted).unwrap().unwrap();
+			let names: Vec<String> = (0..found.GetCount().unwrap()).map(|i| take(found.GetItemAt(i).unwrap().GetDisplayName(SIGDN_FILESYSPATH).unwrap())).collect();
+			(names, found.BindToHandler::<_, IContextMenu>(None, &BHID_SFUIObject).is_ok(), pick(&folder, &[root.join("没有.txt")]).unwrap().is_none())
+		};
+		std::fs::remove_dir_all(&root).unwrap();
+		// 临时文件夹可能写成短名称，只比最后一段。
+		assert_eq!(names.iter().map(|n| n.rsplit('\\').next().unwrap()).collect::<Vec<_>>(), ["乙.txt", "里面"]);
+		assert!(menu && missing);
 	}
 }

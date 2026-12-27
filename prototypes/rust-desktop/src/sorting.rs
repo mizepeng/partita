@@ -1,12 +1,12 @@
 //! 分区里的图标怎么排。规则与 WPF 版 `FenceWindow.Sort` 一致。
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::files::compare_names;
 use crate::scene::Item;
-use crate::settings::{FenceSettings, SortField};
-use crate::text::fold;
+use crate::settings::{FenceSettings, FreeCell, SortField};
+use crate::text::{fold, same};
 
 /// 一个分区的排法。
 #[derive(Clone, Copy)]
@@ -75,6 +75,41 @@ pub fn sort(items: &mut [Item], order: &Order) {
 	items.iter_mut().zip(ranked).for_each(|(to, from)| *to = from.2);
 }
 
+/// 自由摆放时把 `moving` 挪到第几列第几行：按现在的先后依次放进从 `target` 起没有被占的格子。
+///
+/// `recorded` 是记下的格子，`shown` 是显示着的图标现在在哪一格。返回的把所有图标的格子都记下来，没记过的不会因为别的图标挪动而跳位置。
+pub fn move_to_cell(recorded: &[FreeCell], shown: &[(String, (i32, i32))], moving: &[String], target: (i32, i32), columns: i32) -> Vec<FreeCell> {
+	let mut placed: Vec<FreeCell> = Vec::new();
+	let mut known: HashMap<String, usize> = HashMap::new();
+	let shown_cells = shown.iter().map(|(key, (column, row))| FreeCell { key: key.clone(), column: *column, row: *row });
+	// 现在看不到的图标留着原来的记录，显示着的以现在的位置为准。
+	for cell in shown_cells.chain(recorded.iter().cloned()) {
+		known.entry(fold(&cell.key)).or_insert_with(|| {
+			placed.push(cell);
+			placed.len() - 1
+		});
+	}
+	let rank = |key: &String| known.get(&fold(key)).filter(|&&i| i < shown.len()).map_or(i32::MAX, |&i| placed[i].row * columns + placed[i].column);
+	let mut queue: Vec<&String> = Vec::new();
+	for key in moving {
+		if !queue.iter().any(|k| same(k, key)) {
+			queue.push(key);
+		}
+	}
+	// 新放进来的还没有显示，排在后面。
+	queue.sort_by_key(|key| rank(key));
+	placed.retain(|c| !queue.iter().any(|k| same(k, &c.key)));
+	let mut used: HashSet<(i32, i32)> = placed.iter().filter(|c| c.column < columns).map(|c| (c.column, c.row)).collect();
+	let mut next = target.1 * columns + target.0.clamp(0, columns - 1);
+	for key in queue {
+		while !used.insert((next % columns, next / columns)) {
+			next += 1;
+		}
+		placed.push(FreeCell { key: key.clone(), column: next % columns, row: next / columns });
+	}
+	placed
+}
+
 /// 把 `moving` 插到显示着的 `shown` 的第 `index` 个前面。被拖走的在插入点之前时，插入点跟着前移。
 pub fn insert(shown: &[String], moving: &[String], index: usize) -> Vec<String> {
 	let moved: Vec<String> = moving.iter().map(|k| fold(k)).collect();
@@ -89,6 +124,27 @@ mod tests {
 	use std::path::PathBuf;
 
 	use super::*;
+
+	#[test]
+	fn moves_into_free_cells_only() {
+		let cell = |key: &str, column, row| FreeCell { key: key.to_owned(), column, row };
+		let shown: Vec<_> = [("a", (0, 0)), ("b", (1, 0)), ("c", (2, 0)), ("d", (0, 1))].map(|(k, c)| (k.to_owned(), c)).into();
+		let go = |recorded: &[FreeCell], moving: &[&str], target| {
+			let moving: Vec<String> = moving.iter().map(|k| (*k).to_owned()).collect();
+			let mut all: Vec<(String, i32, i32)> = move_to_cell(recorded, &shown, &moving, target, 3).into_iter().map(|c| (c.key, c.column, c.row)).collect();
+			all.sort();
+			all
+		};
+		let at = |k: &str, c, r| (k.to_owned(), c, r);
+		// 挪到空格，别的都记在原处。
+		assert_eq!(go(&[], &["a"], (2, 2)), [at("a", 2, 2), at("b", 1, 0), at("c", 2, 0), at("d", 0, 1)]);
+		// 目标被占着就往后找，几个一起挪时保持现在的先后，自己让出来的格子可以用。
+		assert_eq!(go(&[], &["C", "a"], (0, 0)), [at("C", 2, 0), at("a", 0, 0), at("b", 1, 0), at("d", 0, 1)]);
+		// 新来的排在后面，看不到的图标留着记录，格子不让给别人。
+		assert_eq!(go(&[cell("gone", 1, 1), cell("a", 9, 9)], &["new", "d"], (0, 1)), [at("a", 0, 0), at("b", 1, 0), at("c", 2, 0), at("d", 0, 1), at("gone", 1, 1), at("new", 2, 1)]);
+		// 比现在的列数还靠右的记录放不下，不占格子。
+		assert_eq!(go(&[cell("far", 5, 0)], &["a"], (5, 1)).last(), Some(&at("far", 5, 0)));
+	}
 
 	fn item(name: &str, folder: bool, size: u64) -> Item {
 		Item { name: name.to_owned(), path: Some(PathBuf::from(format!("C:\\桌面\\{name}"))), folder, size, ..Default::default() }

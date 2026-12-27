@@ -1,16 +1,22 @@
 //! 拖着东西停在哪里会怎么放，松手以后怎么做。规则与 WPF 版 `FenceWindow.xaml.cs` 的拖放部分一致。
 
+use windows::core::Interface;
+
 use super::*;
 use crate::content::Highlight;
 use crate::desktop::members;
-use crate::settings::SortField;
+use crate::operate::Task;
+use crate::settings::{FenceView, SortField};
 use crate::sorting;
 use crate::text::{fold, same};
-use crate::transfer::{Action, Keys, accepted, choose, same_volume};
+use crate::transfer::{Action, Allowed, Keys, Preview, accepted, choose, same_volume};
 
 /// 拖到分区上下边缘这么近就自动滚动，每次滚这么多，都是 DIP。
 const EDGE: f32 = 24.0;
 const EDGE_STEP: f32 = 12.0;
+
+/// 拖着东西停在别的标签上这么久，就切到那个标签。
+const TAB_WAIT: f64 = 0.6;
 
 /// 拖着东西停在哪个分区，怎么标出来。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -29,20 +35,29 @@ pub struct Drop {
 	what: What,
 }
 
+/// 松手时放在分区里的哪里。
+#[derive(Clone, Copy, Debug)]
+enum Slot {
+	/// 插到第几个前面。
+	Before(usize),
+	/// 自由摆放时的第几列第几行。
+	Cell((i32, i32)),
+}
+
 enum What {
 	/// 真正移动或复制文件，之后可能还要归入一个分区，或者摆到松手的地方。
 	Files { folder: PathBuf, paths: Vec<PathBuf>, then: Then },
 	/// 桌面上的图标归入分区，文件不动。
-	Assign { number: usize, keys: Vec<String>, index: Option<usize> },
+	Assign { number: usize, keys: Vec<String>, slot: Option<Slot> },
 	/// 在分区里换位置。
-	Reorder { number: usize, keys: Vec<String>, index: usize },
+	Reorder { number: usize, keys: Vec<String>, slot: Slot },
 	/// 桌面上的图标放到桌面空白处。
 	Place,
 }
 
 enum Then {
 	Nothing,
-	Join { number: usize, index: Option<usize> },
+	Join { number: usize, slot: Option<Slot> },
 	Place,
 }
 
@@ -50,8 +65,19 @@ enum Then {
 #[derive(Clone, Copy)]
 pub struct Offer {
 	pub keys: Keys,
-	pub can_move: bool,
-	pub can_copy: bool,
+	pub allowed: Allowed,
+}
+
+impl Drop {
+	/// 只换位置或者归属，不动文件。
+	pub const fn quiet(&self) -> bool {
+		!matches!(self.what, What::Files { .. })
+	}
+
+	/// 要移动或复制的文件。
+	pub fn files(&self) -> &[PathBuf] {
+		if let What::Files { paths, .. } = &self.what { paths } else { &[] }
+	}
 }
 
 impl App {
@@ -62,9 +88,9 @@ impl App {
 		}
 		let (screen, hit) = self.hit(window, point)?;
 		let carried = self.desk.as_ref().and_then(|d| d.carried.as_ref());
-		let own_move = |target, what| offer.can_move.then_some(Drop { target, action: Action::Move, what });
+		let own_move = |target, what| offer.allowed.moves.then_some(Drop { target, action: Action::Move, what });
 		let Some(fence) = hit.fence() else {
-			// 别的程序拖来的只会碰到图标，图标接收拖放在后面的阶段做。空白处由资源管理器接收。
+			// 别的程序拖来的只会碰到图标，由图标自己接收。空白处由资源管理器接收。
 			let desk = self.desk.as_ref().filter(|_| self.dragging_out)?;
 			if carried.is_some() {
 				return own_move(None, What::Place);
@@ -82,7 +108,14 @@ impl App {
 		// 只有停在展开着的内容上才看得出插到哪里。
 		let inside = matches!(hit, Hit::Body(_)) && !f.collapsed;
 		let frame = s.frame(fence);
-		let (index, marker) = frame.insert_at(&f.flow, f.tab().scroll, f.shape(&s.metrics).local(point));
+		let local = f.shape(&s.metrics).local(point);
+		let (slot, marker) = if frame.style.free {
+			let (cell, area) = frame.free_at(frame.free_cell(f.items().iter().map(|i| i.lines)), f.tab().scroll, local);
+			(Slot::Cell(cell), Some(area))
+		} else {
+			let (index, marker) = frame.insert_at(&f.flow, f.tab().scroll, local);
+			(Slot::Before(index), marker)
+		};
 		let marker = marker.and_then(|m| m.intersect(frame.list()));
 		let highlight = Some(label.map_or(Highlight::Fence, Highlight::Tab));
 		let on = |highlight, marker| Some(Target { screen, fence, highlight, marker });
@@ -101,17 +134,17 @@ impl App {
 			}
 		});
 		if reorder {
-			return if inside && ordered { own_move(on(None, marker), What::Reorder { number, keys, index }) } else { None };
+			return if inside && ordered { own_move(on(None, marker), What::Reorder { number, keys, slot }) } else { None };
 		}
 		// 按名称、日期等排列的分区不插入，放进来以后照常排好。
-		let inserts = inside && ordered && settings.is_some_and(|s| s.sort_by == SortField::Custom);
-		let (index, marker) = (inserts.then_some(index), marker.filter(|_| inserts));
+		let inserts = inside && ordered && (frame.style.free || settings.is_some_and(|s| s.sort_by == SortField::Custom));
+		let (slot, marker) = (inserts.then_some(slot), marker.filter(|_| inserts));
 		if group.desktop && on_desktop {
-			return own_move(on(highlight, marker), What::Assign { number, keys, index });
+			return own_move(on(highlight, marker), What::Assign { number, keys, slot });
 		}
 		let folder = if group.desktop { self.desk.as_ref()?.folders.first()?.clone() } else { group.folder.clone()? };
 		let (action, paths) = self.choose_files(&folder, paths, offer)?;
-		let then = if group.desktop || inserts { Then::Join { number, index } } else { Then::Nothing };
+		let then = if group.desktop || inserts { Then::Join { number, slot } } else { Then::Nothing };
 		Some(Drop { target: on(highlight, marker), action, what: What::Files { folder, paths, then } })
 	}
 
@@ -121,9 +154,8 @@ impl App {
 		if paths.is_empty() {
 			return None;
 		}
-		let Offer { keys, can_move, can_copy } = offer;
 		let moves = self.prefers_move(&paths, folder);
-		choose(keys, can_move, can_copy, moves).map(|action| (action, paths))
+		choose(offer.keys, offer.allowed, moves).map(|action| (action, paths))
 	}
 
 	/// 没有按键时该移动：来自桌面、来自映射分区，或者在同一个磁盘上。
@@ -135,7 +167,67 @@ impl App {
 		paths.iter().all(|p| p.parent().is_some_and(|parent| own.contains(&fold(&parent.to_string_lossy()))) || same_volume(folder, std::slice::from_ref(p)))
 	}
 
-	/// 换一处高亮，马上提交：系统拖放期间没有别的机会。
+	/// 拖着 `paths` 停在哪个图标上，要问它自己愿不愿意接收。`own` 是分区或桌面自己能接收。
+	///
+	/// 自己能接收时只有停在图标的图像上才算，落在名称、空隙处仍按插入位置来：分区里多是会接收拖放的快捷方式，
+	/// 整格都算的话很难找到落点，也容易误把文件交给程序打开。自己不接收时整个图标都算。
+	pub fn icon_for_drop(&self, window: HWND, point: Point, own: bool, paths: &[PathBuf]) -> Option<PathBuf> {
+		let at = self.item_under(window, point)?;
+		let path = self.item(at).path.clone()?;
+		let key = fold(&path.to_string_lossy());
+		if paths.iter().any(|p| fold(&p.to_string_lossy()) == key) || (own && !self.on_picture(at, point)) {
+			return None;
+		}
+		Some(path)
+	}
+
+	/// 这一点在图标的图像上。列表和详细信息视图的图像很小，这一行里名称左边整行高度都算。
+	fn on_picture(&self, at: At, point: Point) -> bool {
+		let s = &self.screens[at.screen];
+		let Home::Fence(fence) = at.home else {
+			return s.loose.picture(at.index).contains(point);
+		};
+		let (f, frame) = (&s.fences[fence], s.frame(fence));
+		let cell = frame.cell(&f.flow, f.tab().scroll, at.index);
+		let local = f.shape(&s.metrics).local(point);
+		if f.style().view == FenceView::Icons { frame.picture(cell).contains(local) } else { cell.contains(local) && local.x < frame.name(cell).left }
+	}
+
+	/// 标出拖着的东西会交给哪个图标，马上提交。
+	pub fn aim_at(&mut self, path: Option<PathBuf>) -> Result<()> {
+		if self.aimed == path {
+			return Ok(());
+		}
+		for (changed, on) in [(self.aimed.take(), false), (path.clone(), true)] {
+			if let Some(at) = changed.and_then(|p| self.find_item(&p)) {
+				self.mark(at, |item| item.aimed = on);
+			}
+		}
+		self.aimed = path;
+		self.commit().map(|_| ())
+	}
+
+	/// 拖着东西停在别的标签上，过一会儿就切过去，方便放进去。
+	pub fn linger_on_tab(&mut self, window: HWND, point: Point) {
+		let hit = self.hit(window, point);
+		let found = hit.and_then(|(screen, hit)| if let Hit::Title(fence) = hit { Some((screen, fence, self.tab_under(screen, fence, point)?)) } else { None });
+		let Some((screen, fence, tab)) = found.filter(|&(screen, fence, tab)| self.screens[screen].fences[fence].active != tab) else {
+			self.lingering = None;
+			return;
+		};
+		let number = self.screens[screen].fences[fence].tabs[tab].number;
+		match self.lingering {
+			Some((waiting, due)) if waiting == number => {
+				if now() >= due {
+					self.lingering = None;
+					self.switch_tab(screen, fence, tab);
+				}
+			}
+			_ => self.lingering = Some((number, now() + TAB_WAIT)),
+		}
+	}
+
+	/// 换一处高亮，马上提交。
 	pub fn highlight(&mut self, target: Option<Target>) -> Result<()> {
 		if self.target == target {
 			return Ok(());
@@ -171,48 +263,88 @@ impl App {
 		}
 	}
 
-	/// 松手了。
-	pub fn finish_drop(&mut self, window: HWND, point: Point, drop: Drop) {
-		// 玻璃上荡开一圈波纹。
+	/// 放进来了，玻璃上荡开一圈波纹。
+	pub fn ripple(&mut self, window: HWND, point: Point) {
 		if let Some((screen, Some(fence))) = self.hit(window, point).map(|(screen, hit)| (screen, hit.fence())) {
 			let s = &mut self.screens[screen];
 			let local = s.local(fence, point);
 			s.fences[fence].motion.land(local, now());
 			self.lively = now() + LINGER;
 		}
+	}
+
+	/// 松手了。返回这是第几件文件操作，不动文件就没有。
+	pub fn finish_drop(&mut self, window: HWND, point: Point, drop: Drop) -> Option<u64> {
+		self.ripple(window, point);
 		match drop.what {
 			What::Files { folder, paths, then } => {
 				// 先登记放进来以后的路径，图标一出现就在该在的地方。已经有同名的不登记，免得把它拉进来。
-				let expected: Vec<PathBuf> = paths.iter().filter_map(|p| p.file_name()).map(|name| folder.join(name)).filter(|p| !p.exists()).collect();
+				// 快捷方式叫什么做完才知道。
+				let known: Vec<PathBuf> = if drop.action == Action::Link { Vec::new() } else { paths.iter().filter_map(|p| p.file_name()).map(|name| folder.join(name)).collect() };
+				let expected: Vec<PathBuf> = known.iter().filter(|p| !p.exists()).cloned().collect();
 				match then {
 					Then::Nothing => {}
-					Then::Join { number, index } => self.join(number, &expected, index),
+					Then::Join { number, slot } => self.join(number, &expected, slot),
 					Then::Place => self.place_later(&expected, point),
 				}
-				if let Some(watcher) = &self.watcher {
-					jobs::transfer(drop.action, folder, paths, watcher.reporter.clone());
-				}
+				let task = match drop.action {
+					Action::Move => Task::Move { paths, folder },
+					Action::Copy => Task::Copy { paths, folder },
+					Action::Link => Task::Link { paths, folder },
+				};
+				let begun = self.start_task(task, move |app, outcome| {
+					// 重名时换了名称的，做完才知道叫什么。
+					let renamed: Vec<PathBuf> = outcome.made.iter().map(|m| m.1.clone()).filter(|to| !known.contains(to)).collect();
+					match then {
+						Then::Join { number, slot } if !renamed.is_empty() => app.join(number, &renamed, slot),
+						Then::Place if !renamed.is_empty() => app.place_later(&outcome.made.iter().map(|m| m.1.clone()).collect::<Vec<_>>(), point),
+						_ => {}
+					}
+					Ok(())
+				});
+				return begun.unwrap_or_else(|error| {
+					log(format_args!("放不进去：{error}"));
+					None
+				});
 			}
-			What::Assign { number, keys, index } => self.assign(Some(number), &keys, index),
-			What::Reorder { number, keys, index } => self.reorder(number, &keys, index),
+			What::Assign { number, keys, slot } => self.take_in(number, &keys, slot),
+			What::Reorder { number, keys, slot: Slot::Before(index) } => self.reorder(number, &keys, index),
+			What::Reorder { number, keys, slot: Slot::Cell(cell) } => {
+				let full = self.tabs().any(|t| t.number == number && t.group.desktop);
+				let keys: Vec<String> = if full { keys } else { keys.iter().filter_map(|k| Path::new(k).file_name()).map(|n| n.to_string_lossy().into_owned()).collect() };
+				self.move_to_cell(number, &keys, cell);
+				self.recall_cells(number);
+			}
 			What::Place => self.place_carried(point),
 		}
+		None
 	}
 
-	fn join(&mut self, number: usize, expected: &[PathBuf], index: Option<usize>) {
+	/// 桌面上的图标归入分区。先排好位置，图标出现时就在松手的地方。
+	fn take_in(&mut self, number: usize, keys: &[String], slot: Option<Slot>) {
+		if let Some(Slot::Cell(cell)) = slot {
+			self.move_to_cell(number, keys, cell);
+		}
+		self.assign(Some(number), keys, if let Some(Slot::Before(index)) = slot { Some(index) } else { None });
+	}
+
+	fn join(&mut self, number: usize, expected: &[PathBuf], slot: Option<Slot>) {
 		let Some((screen, fence, tab)) = self.find_tab(number) else {
 			return;
 		};
 		let group = &self.screens[screen].fences[fence].tabs[tab].group;
 		if group.desktop {
 			let keys: Vec<String> = expected.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-			self.assign(Some(number), &keys, index);
+			self.take_in(number, &keys, slot);
 			return;
 		}
 		let shown: Vec<String> = group.items.iter().map(|i| sorting::order_key(i, false)).collect();
 		let names: Vec<String> = expected.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
 		let id = group.id.clone();
-		if let (Some(index), Some(desk)) = (index, &mut self.desk)
+		if let Some(Slot::Cell(cell)) = slot {
+			return self.move_to_cell(number, &names, cell);
+		}
+		if let (Some(Slot::Before(index)), Some(desk)) = (slot, &mut self.desk)
 			&& let Some(settings) = desk.settings.fences.iter_mut().find(|f| f.id == id)
 		{
 			settings.custom_order = sorting::insert(&shown, &names, index);
@@ -260,6 +392,30 @@ impl App {
 			desk.carried = Some(desk::Carried { keys, from, cells });
 		}
 		self.screens.iter_mut().for_each(|s| s.capture(true));
+	}
+
+	/// 从 `at` 拖起 `count` 个图标时拖着走的样子，和原来的图标重合。`point` 是鼠标现在的位置。
+	pub(super) fn preview(&self, at: At, count: usize, point: Point) -> Result<Preview> {
+		let (s, item) = (&self.screens[at.screen], self.item(at));
+		let layer = |area: Rect| self.gpu.create_temporary_layer(area.width(), area.height());
+		let (area, drawn) = match at.home {
+			Home::Desktop => {
+				let bounds = s.loose.icons()[at.index].closed;
+				let layer = layer(bounds)?;
+				self.painter.paint_loose_dragged(&layer.texture.cast()?, s.loose.look(), item, count)?;
+				(bounds, layer)
+			}
+			Home::Fence(fence) => {
+				let (f, frame) = (&s.fences[fence], s.frame(fence));
+				let cell = frame.cell(&f.flow, f.tab().scroll, at.index);
+				let face = frame.face(cell);
+				let layer = layer(face)?;
+				self.painter.paint_fence_dragged(&layer.texture.cast()?, &frame, cell, item, count)?;
+				(face.offset(f.whole().left, f.whole().top), layer)
+			}
+		};
+		let grip = Point { x: (point.x - area.left).clamp(0, area.width()), y: (point.y - area.top).clamp(0, area.height()) };
+		Ok(Preview { pixels: crate::snapshot::read(&self.gpu, &drawn)?, width: area.width(), height: area.height(), grip })
 	}
 
 	/// 正从本程序拖着哪些桌面图标，包括没有文件的系统图标。

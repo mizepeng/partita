@@ -83,6 +83,7 @@ impl App {
 
 	/// 这些图标是不是先不画，由飞行的接替。
 	pub(super) fn set_away(&mut self, keys: &[String], away: bool) {
+		self.veiled |= away;
 		let Some(desk) = &mut self.desk else {
 			return;
 		};

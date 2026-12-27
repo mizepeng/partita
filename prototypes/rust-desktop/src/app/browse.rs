@@ -2,6 +2,7 @@
 
 use super::edit::Purpose;
 use super::*;
+use crate::launch::Opening;
 use crate::settings::SortField;
 use crate::sorting::Order;
 use crate::text::fold;
@@ -39,6 +40,7 @@ impl App {
 		let Some(path) = item.path.clone() else {
 			return Ok(());
 		};
+		let opening = Opening { name: item.name.clone(), path: path.clone(), folder: item.folder && item.file };
 		if let Home::Fence(fence) = at.home
 			&& item.folder
 			&& item.file
@@ -64,14 +66,32 @@ impl App {
 				return Ok(());
 			}
 		}
-		self.opened += 1;
-		// 自动测试不启动任何文件。
-		if !self.isolated
-			&& let Err(error) = helper::open(&path)
-		{
-			log(format_args!("打开文件失败：{error}"));
-		}
+		self.hand_over_to_explorer(vec![opening]);
 		Ok(())
+	}
+
+	/// 打开这些图标。只有一个文件夹时可能就在分区里进去。
+	pub(super) fn open_all(&mut self, all: &[At]) -> Result<()> {
+		if let [only] = all {
+			return self.open(*only);
+		}
+		let item = |&at: &At| {
+			let item = self.item(at);
+			Some(Opening { name: item.name.clone(), path: item.path.clone()?, folder: item.folder && item.file })
+		};
+		self.hand_over_to_explorer(all.iter().filter_map(item).collect());
+		Ok(())
+	}
+
+	/// 交给资源管理器打开。自动测试只数打开了几个，不启动任何东西。
+	pub(super) fn hand_over_to_explorer(&mut self, all: Vec<Opening>) {
+		self.opened += all.len();
+		if !all.is_empty() {
+			self.yield_to_app();
+		}
+		if let Some(watcher) = self.watcher.as_ref().filter(|_| !self.isolated && !all.is_empty()) {
+			launch::open(all, watcher.reporter.clone());
+		}
 	}
 
 	/// 在映射分区里显示另一个文件夹，空的是回到映射的那个。内容读到以前先留着原来的。

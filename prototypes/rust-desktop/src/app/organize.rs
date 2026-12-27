@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use super::flights::Boarding;
 use super::*;
-use crate::files::{Fact, Request};
+use crate::files::{Fact, Purpose, Request};
 use crate::flight::{GROUP_STAGGER, STAGGER};
 use crate::settings::FenceSettings;
 use crate::settings::categories::{Categories, ambiguous};
@@ -116,7 +116,7 @@ impl App {
 		let fenced = crate::desktop::members::fenced(&desk.settings.fences);
 		let paths = snapshot.items.iter().filter(|e| e.file && !fenced.contains(&fold(&e.key))).map(|e| PathBuf::from(&e.key)).collect();
 		if let Some(watcher) = &mut self.watcher {
-			watcher.ask(Request::Survey { paths, automatic: false });
+			watcher.ask(Request::Survey { paths, purpose: Purpose::Tidy });
 		}
 	}
 
@@ -132,8 +132,12 @@ impl App {
 	}
 
 	/// 后台查完了这些项目。
-	pub(super) fn surveyed(&mut self, facts: &[Fact], automatic: bool) -> Result<()> {
-		if automatic { self.sort_new(facts) } else { self.confirm_tidy(facts) }
+	pub(super) fn surveyed(&mut self, facts: &[Fact], purpose: Purpose) -> Result<()> {
+		match purpose {
+			Purpose::Tidy => self.confirm_tidy(facts),
+			Purpose::New => self.sort_new(facts),
+			Purpose::Rule(number) => self.confirm_rule(number, facts),
+		}
 	}
 
 	/// 按规则分好，顺便读一遍快捷方式分类表。
@@ -258,7 +262,7 @@ impl App {
 				self.organizer.check_at = Some(at + CHECK_EVERY);
 			} else if let Some(watcher) = &mut self.watcher {
 				let paths = self.organizer.pending.values().map(|p| PathBuf::from(&p.path)).collect();
-				watcher.ask(Request::Survey { paths, automatic: true });
+				watcher.ask(Request::Survey { paths, purpose: Purpose::New });
 				(self.organizer.check_at, self.organizer.checking) = (None, true);
 			}
 		}

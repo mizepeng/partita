@@ -5,17 +5,20 @@ use super::*;
 use crate::entries::{Entry, What};
 use crate::frame::reveal;
 use crate::jobs::Menu;
+use crate::launch::Opening;
 use crate::menu::{Choice, Request, Subject};
+use crate::operate::{Task, clipboard_has_files};
 use crate::settings::{FenceSettings, FenceView, IconSizeMode, RollEdge, SortField};
 use crate::sorting::order_key;
 use crate::text;
-use crate::transfer::Action;
 
 /// 菜单里的一条命令。分区按标签的编号来指，菜单开着的时候分区的次序可能会变。
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Command {
 	/// 新建分区。放在第几个显示器上，指定了位置就放在那里。
 	New(Fresh, usize, Option<Rect>),
+	Paste(usize),
+	NewFolder(usize),
 	Refresh(usize),
 	Set(usize, Change),
 	/// 单独改过的外观都改回跟随全局设置。
@@ -32,12 +35,22 @@ pub(super) enum Command {
 	/// 从这个分区移到桌面上。桌面分区的只改归属，映射分区的真的移动文件。
 	MoveOut(usize, Vec<PathBuf>),
 	Pin(usize, Vec<String>, bool),
+	/// 换成这种高亮，没有颜色就是取消。
+	Highlight(Vec<PathBuf>, Option<String>),
+	/// 自己挑高亮的颜色，后一项是一开始选中的。
+	PickHighlight(Vec<PathBuf>, String),
+	/// 以后把这类文件都放到第几个分区。
+	AddRule(usize, Vec<PathBuf>),
 }
 
 /// 改分区的哪一项设置。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Change {
 	Sort(SortField, bool),
+	/// 换成自由摆放。
+	Free,
+	/// 自由摆放时去掉空格。
+	Compact,
 	View(FenceView, Option<IconSizeMode>),
 	Names(Option<bool>),
 	/// 空的是自动。
@@ -49,16 +62,16 @@ pub(super) enum Change {
 
 /// 正在排的一个菜单，条目的编号就是命令的次序。
 #[derive(Default)]
-struct Offer(Vec<Command>);
+pub(super) struct Offer(Vec<Command>);
 
 impl Offer {
-	fn item(&mut self, text: impl Into<String>, command: Command) -> Entry {
+	pub(super) fn item(&mut self, text: impl Into<String>, command: Command) -> Entry {
 		self.0.push(command);
 		Entry { text: text.into(), kind: What::Choice(self.0.len() as u32 - 1), ..Default::default() }
 	}
 
 	/// 几项里选一项，`on` 是现在就是它。
-	fn radio(&mut self, text: impl Into<String>, on: bool, command: Command) -> Entry {
+	pub(super) fn radio(&mut self, text: impl Into<String>, on: bool, command: Command) -> Entry {
 		Entry { radio: true, checked: on, ..self.item(text, command) }
 	}
 
@@ -71,12 +84,12 @@ impl Offer {
 	}
 }
 
-fn open(text: impl Into<String>, inner: Vec<Entry>) -> Entry {
+pub(super) fn open(text: impl Into<String>, inner: Vec<Entry>) -> Entry {
 	Entry { text: text.into(), kind: What::Open(inner), ..Default::default() }
 }
 
 /// `enabled` 为假时这一条是灰的。
-fn when(enabled: bool, entry: Entry) -> Entry {
+pub(super) fn when(enabled: bool, entry: Entry) -> Entry {
 	Entry { disabled: !enabled, ..entry }
 }
 
@@ -106,8 +119,8 @@ impl App {
 		self.desk.as_ref()?.settings.fence(&self.screens[screen].fences[fence].tabs[tab].group.id)
 	}
 
-	/// 分区菜单的条目，作用于当前标签。
-	fn fence_entries(&self, screen: usize, fence: usize) -> Option<(Vec<Entry>, Vec<Command>)> {
+	/// 分区菜单的条目，作用于当前标签。`alone` 是没有插在文件夹的系统菜单里，那里已经有粘贴和新建。
+	fn fence_entries(&self, screen: usize, fence: usize, alone: bool) -> Option<(Vec<Entry>, Vec<Command>)> {
 		let f = &self.screens[screen].fences[fence];
 		let number = f.tab().number;
 		let (all, own) = (&self.desk.as_ref()?.settings, self.settings_of(number)?);
@@ -124,14 +137,25 @@ impl App {
 				open(text::menu_new_smart_fence(), smart),
 			],
 		)];
-		entries.extend([line(), o.item(text::menu_refresh(), Command::Refresh(number)), line()]);
+		entries.push(line());
+		if alone {
+			// 自动测试不看剪贴板，当作里面有文件。
+			entries.push(when(there && (self.isolated || clipboard_has_files()), o.item(text::menu_paste(), Command::Paste(number))));
+			entries.push(when(there, o.item(text::menu_new_folder(), Command::NewFolder(number))));
+		}
+		entries.extend([o.item(text::menu_refresh(), Command::Refresh(number)), line()]);
 
 		let (by, down) = (own.sort_by, own.sort_descending);
 		let mut sort: Vec<Entry> = SORTS.into_iter().map(|field| o.radio(text::sort_field_name(field), !own.free_layout && by == field, set(Change::Sort(field, down)))).collect();
+		sort.push(o.radio(text::menu_free_layout(), own.free_layout, set(Change::Free)));
 		let ordered = by != SortField::Custom && !own.free_layout;
 		sort.push(line());
 		sort.push(when(ordered, o.radio(text::menu_ascending(), !down, set(Change::Sort(by, false)))));
 		sort.push(when(ordered, o.radio(text::menu_descending(), down, set(Change::Sort(by, true)))));
+		if own.free_layout {
+			sort.push(line());
+			sort.push(when(!own.free_cells.is_empty(), o.item(text::menu_compact_layout(), set(Change::Compact))));
+		}
 		entries.push(open(text::menu_sort_by(), sort));
 
 		let size = own.icon_size.unwrap_or(all.default_icon_size);
@@ -196,20 +220,25 @@ impl App {
 	/// 图标菜单里加的条目。`at` 是点中的图标，`paths` 是一起带上的全部。
 	fn item_entries(&self, at: At, paths: &[PathBuf]) -> (Vec<Entry>, Vec<Command>) {
 		let mut offer = Offer::default();
+		let mut entries: Vec<Entry> = self.highlight_entry(&mut offer, paths).into_iter().collect();
 		let Home::Fence(fence) = at.home else {
-			return Default::default();
+			return (entries, offer.0);
 		};
 		let tab = self.screens[at.screen].fences[fence].tab();
 		let Some(own) = self.settings_of(tab.number) else {
-			return Default::default();
+			return (entries, offer.0);
 		};
 		let out = if own.is_portal { text::menu_move_to_desktop() } else { text::menu_move_out() };
-		let mut entries = vec![offer.item(out, Command::MoveOut(tab.number, paths.to_vec()))];
+		entries.push(offer.item(out, Command::MoveOut(tab.number, paths.to_vec())));
 		// 自由摆放时位置由格子决定，没有置顶。
 		let keys: Vec<String> = tab.group.items.iter().filter(|i| i.selected).map(|i| order_key(i, !own.is_portal)).collect();
 		if !keys.is_empty() && !own.free_layout && tab.root.is_none() {
 			let pinned = keys.iter().all(|k| own.pinned.iter().any(|p| text::same(p, k)));
 			entries.push(offer.item(if pinned { text::menu_unpin() } else { text::menu_pin() }, Command::Pin(tab.number, keys, !pinned)));
+		}
+		// 映射分区显示的是文件夹本身，整理规则只往桌面分区里归。
+		if !own.is_portal {
+			entries.push(offer.item(text::menu_add_rule(), Command::AddRule(tab.number, paths.to_vec())));
 		}
 		(entries, offer.0)
 	}
@@ -223,12 +252,10 @@ impl App {
 			if !self.item(target).selected {
 				self.select(Some(target), false);
 			}
-			let paths = self.gather(target);
-			if !paths.is_empty() {
-				let offer = self.item_entries(target, &paths);
-				self.show_menu(Subject::Items(paths), offer, point, extended, started);
-			}
-			return;
+			self.focus = self.zone(target);
+			self.lead = self.item(target).path.clone();
+			self.anchor.clone_from(&self.lead);
+			return self.item_menu(target, point, extended, started);
 		}
 		let Some((screen, hit)) = self.hit(window, point) else {
 			return;
@@ -240,10 +267,30 @@ impl App {
 			self.switch_tab(screen, fence, tab);
 			self.keep_layout();
 		}
-		if let Some(offer) = self.fence_entries(screen, fence) {
-			let subject = self.subject_at(window, point);
+		self.focus = Some(self.screens[screen].fences[fence].tab().number);
+		let subject = self.subject_at(window, point);
+		self.fence_menu(screen, fence, subject, point, extended, started);
+	}
+
+	/// 弹出选中图标的菜单，`at` 是从哪个图标发起的。
+	pub(super) fn item_menu(&mut self, at: At, point: Point, extended: bool, started: f64) {
+		let paths = self.gather(at);
+		if !paths.is_empty() {
+			let offer = self.item_entries(at, &paths);
+			self.show_menu(Subject::Items(paths), offer, point, extended, started);
+		}
+	}
+
+	pub(super) fn fence_menu(&mut self, screen: usize, fence: usize, subject: Subject, point: Point, extended: bool, started: f64) {
+		if let Some(offer) = self.fence_entries(screen, fence, subject == Subject::Own) {
 			self.show_menu(subject, offer, point, extended, started);
 		}
+	}
+
+	/// 分区内容的背景菜单是关于什么的。文件夹不在了就没有。
+	pub(super) fn inside(&self, screen: usize, fence: usize) -> Subject {
+		let tab = self.screens[screen].fences[fence].tab();
+		tab.group.folder.clone().filter(|_| !tab.missing).map_or(Subject::Own, Subject::Inside)
 	}
 
 	/// 标题栏上的菜单按钮，菜单弹在它的左下角。
@@ -251,7 +298,7 @@ impl App {
 		let s = &self.screens[screen];
 		let (whole, frame) = (s.fences[fence].whole(), s.frame(fence));
 		let area = frame.buttons().into_iter().find(|b| b.0 == Button::Menu).map_or_else(Rect::default, |b| frame.button_face(b.1)).offset(whole.left, whole.top);
-		if let Some(offer) = self.fence_entries(screen, fence) {
+		if let Some(offer) = self.fence_entries(screen, fence, true) {
 			self.show_menu(Subject::Own, offer, Point { x: area.left, y: area.bottom }, false, now());
 		}
 	}
@@ -262,11 +309,7 @@ impl App {
 			return self.subject_of(target);
 		}
 		match self.hit(window, point) {
-			// 文件夹不在了就没有它的背景菜单。
-			Some((screen, Hit::Body(fence))) => {
-				let tab = self.screens[screen].fences[fence].tab();
-				tab.group.folder.clone().filter(|_| !tab.missing).map_or(Subject::Own, Subject::Inside)
-			}
+			Some((screen, Hit::Body(fence))) => self.inside(screen, fence),
 			_ => Subject::Own,
 		}
 	}
@@ -279,11 +322,12 @@ impl App {
 		if let Some(menu) = self.ready_menu.take() {
 			self.menus += 1;
 			self.popped = Some(menu.number);
-			self.offered.push_back((menu.number, commands));
+			let from = self.lead.clone().filter(|_| matches!(subject, Subject::Items(_)));
+			self.offered.push_back((menu.number, commands, from));
 			if self.offered.len() > KEEP {
 				self.offered.pop_front();
 			}
-			menu.show(Request { point, extended, started, probe, entries, subject });
+			menu.show(Request { point, extended, started, probe, entries, subject, ..Default::default() });
 			self.open_menus.push(menu);
 			// 接着准备下一个，连着点也不用等。
 			(self.prepare_at, self.prepared, self.moved) = (Some(started + AFTER_SHOW), false, started);
@@ -301,8 +345,10 @@ impl App {
 				let command = self.offered.iter().find(|o| o.0 == menu).and_then(|o| o.1.get(index as usize)).cloned();
 				command.map_or(Ok(()), |c| self.run(c))
 			}
-			// 图标改名在后面的阶段接上。
-			Choice::Rename => Ok(()),
+			Choice::Rename => {
+				let from = self.offered.iter().find(|o| o.0 == menu).and_then(|o| o.2.clone());
+				from.and_then(|path| self.find_item(&path)).map_or(Ok(()), |at| self.begin_rename(at))
+			}
 		}
 	}
 
@@ -313,6 +359,8 @@ impl App {
 	pub(super) fn run(&mut self, command: Command) -> Result<()> {
 		match command {
 			Command::New(fresh, screen, at) => return self.new_fence(fresh, screen, at),
+			Command::Paste(number) => return self.paste(Some(number)),
+			Command::NewFolder(number) => return self.new_folder(number),
 			Command::Refresh(number) => self.refresh_fence(number),
 			Command::Set(number, change) => self.set(number, change),
 			Command::FollowGlobal(number) => return self.follow_global(number),
@@ -326,13 +374,7 @@ impl App {
 			}
 			Command::OpenFolder(number) => {
 				let folder = self.find_tab(number).and_then(|(s, f, t)| self.screens[s].fences[f].tabs[t].group.folder.clone());
-				self.opened += usize::from(folder.is_some());
-				// 自动测试不打开任何东西。
-				if let Some(folder) = folder.filter(|_| !self.isolated)
-					&& let Err(error) = helper::open(&folder)
-				{
-					log(format_args!("打开文件夹失败：{error}"));
-				}
+				self.hand_over_to_explorer(folder.map(|path| Opening { name: path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned(), path, folder: true }).into_iter().collect());
 			}
 			Command::CopyPath(number) => {
 				let folder = self.find_tab(number).and_then(|(s, f, t)| self.screens[s].fences[f].tabs[t].group.folder.clone());
@@ -347,14 +389,17 @@ impl App {
 			Command::Delete(number) => return self.delete_fence(number),
 			Command::MoveOut(number, paths) => {
 				if self.settings_of(number).is_some_and(|s| s.is_portal) {
-					if let (Some(desk), Some(watcher)) = (&self.desk, &self.watcher) {
-						jobs::transfer(Action::Move, desk.folders[0].clone(), paths, watcher.reporter.clone());
+					if let Some(folder) = self.desk.as_ref().and_then(|d| d.folders.first()).cloned() {
+						return self.operate(Task::Move { paths, folder }, |_, _| Ok(()));
 					}
 				} else {
 					let keys: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
 					self.assign(None, &keys, None);
 				}
 			}
+			Command::Highlight(paths, color) => self.set_highlight(&paths, color.as_deref()),
+			Command::PickHighlight(paths, start) => self.pick_highlight(paths, &start)?,
+			Command::AddRule(number, paths) => self.add_rule(number, paths),
 			Command::Pin(number, keys, on) => {
 				self.change_settings(number, false, |own| {
 					own.pinned.retain(|p| !keys.iter().any(|k| text::same(k, p)));
@@ -398,6 +443,12 @@ impl App {
 					(own.sort_by, own.sort_descending, own.free_layout) = (field, descending, false);
 				});
 			}
+			// 只在图标视图里起作用，从现在的样子开始。
+			Change::Free => self.change_settings(number, false, |own| {
+				(own.view, own.free_layout) = (FenceView::Icons, true);
+				own.free_cells.clear();
+			}),
+			Change::Compact => self.change_settings(number, false, |own| own.free_cells.clear()),
 			Change::View(view, size) => self.change_settings(number, false, |own| (own.view, own.icon_size) = (view, size)),
 			Change::Names(shown) => self.change_settings(number, false, |own| own.show_icon_names = shown),
 			Change::Roll(direction) => {
@@ -410,6 +461,9 @@ impl App {
 			Change::Lock(on) => self.change_settings(number, true, |own| own.locked = on),
 		}
 		self.restyle();
+		if matches!(change, Change::Free | Change::Compact) {
+			self.recall_cells(number);
+		}
 		if matches!(change, Change::Sort(..)) {
 			self.sort_again(number);
 		}

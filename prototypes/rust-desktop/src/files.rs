@@ -9,24 +9,28 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::SystemTime;
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
-use windows::Win32::Storage::FileSystem::{
-	FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, FILE_FLAGS_AND_ATTRIBUTES, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FindCloseChangeNotification,
-	FindFirstChangeNotificationW, FindNextChangeNotification,
-};
+use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, FILE_FLAGS_AND_ATTRIBUTES};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::System::Threading::{CreateEventW, GetCurrentThread, INFINITE, SetEvent, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL, WaitForMultipleObjects};
 use windows::Win32::UI::Shell::StrCmpLogicalW;
 use windows::core::{HSTRING, Result, w};
 
+use crate::app::Shift;
 use crate::ask::Answer;
+use crate::badges::{Looks, Stale};
 use crate::desktop::agent::Event;
+use crate::desktop::folder::Watch;
 use crate::helper::Helper;
+use crate::hook::Seen;
 use crate::jobs::Kind;
 use crate::menu::Choice;
 use crate::metrics::{log, now};
+use crate::operate::Outcome;
 use crate::motion::main_color;
 use crate::scene::Group;
+use crate::settings::AppSettings;
 use crate::settings::rules::SmartFilter;
+use crate::text::fold;
 
 /// 文件连着变动时，安静这么久才重列一次；一直不安静也最多等 `LONGEST_MS`。
 const QUIET_MS: u32 = 80;
@@ -34,6 +38,10 @@ const LONGEST_MS: f64 = 400.0;
 
 /// 这么久没有新的变动，就让辅助进程退出。
 const HELPER_IDLE_MS: u32 = 5000;
+
+/// 图标没取到时隔这么多秒再试，最多再试这么多次。
+const TRY_AGAIN: f64 = 1.0;
+const MOST_TRIES: u32 = 2;
 
 pub struct Entry {
 	pub name: String,
@@ -55,8 +63,23 @@ pub enum Request {
 	Titles(Vec<i32>),
 	/// 取桌面上这些项目的图标，后一项是不是文件夹。
 	Icons { size: i32, items: Vec<(PathBuf, bool)> },
-	/// 看看这些项目是什么，整理时按规则归类用。`automatic` 时还要看内容变没变。
-	Survey { paths: Vec<PathBuf>, automatic: bool },
+	/// 以后按这一套取图标，映射文件夹里的全部重取。桌面上的由界面线程另外再要。
+	Looks(Looks),
+	/// 映射文件夹里的这些图标重新取。
+	Again(Stale),
+	/// 看看这些项目是什么，整理时按规则归类用。
+	Survey { paths: Vec<PathBuf>, purpose: Purpose },
+}
+
+/// 为什么要看这些项目。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+	/// 一键整理。
+	Tidy,
+	/// 自动整理新文件，还要看内容变没变。
+	New,
+	/// 给第几个分区添加整理规则。
+	Rule(usize),
 }
 
 /// 一个还在的项目，归类要用的信息。
@@ -124,7 +147,13 @@ pub enum Update {
 	/// 一个图标，边长是 `size`、预乘透明度的像素和它的主色。`key` 相同就是同一张图。
 	Icon { owner: Owner, path: PathBuf, size: i32, key: u64, pixels: Vec<u8>, tint: [f32; 3] },
 	/// 查完了这些项目，不在了的没有。
-	Survey { facts: Vec<Fact>, automatic: bool },
+	Survey { facts: Vec<Fact>, purpose: Purpose },
+	/// 映射的文件夹里有文件改了名，原来的和现在的完整路径。
+	Moved(Vec<(PathBuf, PathBuf)>),
+	/// 一件文件操作做完了。
+	Operated { number: u64, outcome: Outcome },
+	/// 剪贴板里剪切的文件，都 [`crate::text::fold`] 过。
+	Cut(HashSet<String>),
 	/// 这一批都处理完了，到现在为止做完了几个要求。
 	Done { answered: usize, loaded: usize, failed: usize, seconds: f64 },
 	/// 右键菜单或移动复制的子进程结束了。
@@ -133,6 +162,12 @@ pub enum Update {
 	Chosen { menu: u64, choice: Choice },
 	/// 用户回答了第几个问题，没有回答是取消了。
 	Answered { number: u64, answer: Option<Answer> },
+	/// 钩子看到的鼠标和按键。
+	Seen(Seen),
+	/// 前台或者窗口的层级变了。
+	Shifted(Shift),
+	/// 打不开这个项目。
+	Unopened { name: String, error: String },
 	/// 桌面助手说的话，空的是它没了。前一项是第几次启动的助手。
 	Desktop(usize, Option<Event>),
 }
@@ -199,7 +234,7 @@ pub fn start() -> Result<Watcher> {
 	std::thread::Builder::new()
 		.name("files".to_owned())
 		.spawn(move || {
-			let worker = Worker { wanted, asked: event, folders: BTreeMap::new(), reporter: own, known: HashMap::new(), helper: None, answered: 0 };
+			let worker = Worker { wanted, asked: event, folders: BTreeMap::new(), reporter: own, known: HashMap::new(), helper: None, looks: Looks::from(&AppSettings::default()), later: Vec::new(), answered: 0 };
 			let _ = worker.run();
 		})
 		.expect("系统无法创建线程");
@@ -215,6 +250,9 @@ struct Worker {
 	/// 映射文件夹里见过的文件和它们的显示名称。
 	known: HashMap<PathBuf, String>,
 	helper: Option<Helper>,
+	looks: Looks,
+	/// 没取到、过一会儿再试的图标，和什么时候试。
+	later: Vec<(f64, Wanted)>,
 	answered: usize,
 }
 
@@ -222,28 +260,24 @@ struct Folder {
 	path: PathBuf,
 	size: i32,
 	listing: Listing,
-	/// 盯着变动的句柄，文件夹没了或者盯不了时为空。
-	watch: Option<HANDLE>,
+	/// 盯着变动，文件夹没了或者盯不了时为空。
+	watch: Option<Watch>,
 	/// 取过图标的文件和取图标时的修改时间，没变就不重取。
 	icons: HashMap<PathBuf, SystemTime>,
 }
 
-impl Folder {
-	fn forget_watch(&mut self) {
-		if let Some(watch) = self.watch.take() {
-			let _ = unsafe { FindCloseChangeNotification(watch) };
-		}
-	}
+/// 要取的一个图标。
+#[derive(Clone)]
+struct Wanted {
+	owner: Owner,
+	path: PathBuf,
+	folder: bool,
+	size: i32,
+	/// 文件的修改时间，桌面上的项目不记。
+	modified: Option<SystemTime>,
+	/// 试过几次都没取到。
+	tried: u32,
 }
-
-impl Drop for Folder {
-	fn drop(&mut self) {
-		self.forget_watch();
-	}
-}
-
-/// 要取的一个图标，最后一项是文件的修改时间，桌面上的项目不记。
-type Wanted = (Owner, PathBuf, bool, i32, Option<SystemTime>);
 
 impl Worker {
 	/// 界面线程已经退出时返回错误。
@@ -251,15 +285,20 @@ impl Worker {
 		// 晚一点显示出来没关系，不能和画面抢处理器。
 		let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
 		loop {
-			let (mut changed, idle) = self.wait(if self.helper.is_some() || !self.folders.is_empty() { HELPER_IDLE_MS } else { INFINITE });
-			let (mut icons, mut kinds, mut surveys, mut asked) = (Vec::new(), Vec::new(), Vec::new(), false);
+			let most = if self.helper.is_some() || !self.folders.is_empty() { HELPER_IDLE_MS } else { INFINITE };
+			let next = self.later.iter().map(|l| ((l.0 - now()).max(0.0) * 1000.0).ceil() as u32).min();
+			let (mut changed, idle) = self.wait(next.map_or(most, |next| next.min(most)));
+			let (mut kinds, mut surveys) = (Vec::new(), Vec::new());
+			let mut icons: Vec<Wanted> = self.later.extract_if(.., |l| l.0 <= now()).map(|l| l.1).collect();
+			let mut asked = !icons.is_empty();
+			let idle = idle && !asked;
 			for request in std::iter::from_fn(|| self.wanted.try_recv().ok()).collect::<Vec<_>>() {
 				asked = true;
 				self.answered += 1;
 				match request {
 					Request::Watch { group, folder, size, listing } => {
 						// 先开始盯着再列，中间的变动才不会漏。
-						let watch = watch(&folder).inspect_err(|error| log(format_args!("第 {} 个分区的文件夹无法监视：{error}", group + 1))).ok();
+						let watch = Watch::open(&folder).inspect_err(|error| log(format_args!("第 {} 个分区的文件夹无法监视：{error}", group + 1))).ok();
 						// 换了边长或者文件夹，图标要全部重取。
 						let icons = self.folders.remove(&group).filter(|f| f.size == size && f.path == folder).map(|mut f| std::mem::take(&mut f.icons)).unwrap_or_default();
 						self.folders.insert(group, Folder { path: folder, size, listing, watch, icons });
@@ -274,22 +313,32 @@ impl Worker {
 						changed.retain(|&g| g != group);
 					}
 					Request::Kinds(keys) => kinds.extend(keys),
-					Request::Titles(sizes) => icons.extend(sizes.into_iter().map(|size| (Owner::Title, PathBuf::from(ANY_FOLDER), true, size, None))),
-					Request::Icons { size, items } => icons.extend(items.into_iter().map(|(path, folder)| (Owner::Desktop, path, folder, size, None))),
-					Request::Survey { paths, automatic } => surveys.push((paths, automatic)),
+					Request::Titles(sizes) => icons.extend(sizes.into_iter().map(|size| Wanted { owner: Owner::Title, path: PathBuf::from(ANY_FOLDER), folder: true, size, modified: None, tried: 0 })),
+					Request::Icons { size, items } => {
+						icons.extend(items.into_iter().map(|(path, folder)| Wanted { owner: Owner::Desktop, path, folder, size, modified: None, tried: 0 }));
+					}
+					Request::Looks(looks) => {
+						// 换一个新的辅助进程，不再用的角标扩展也就卸载了。
+						if self.looks != looks {
+							(self.looks, self.helper) = (looks, None);
+							self.forget_icons(&Stale::All, &mut changed);
+						}
+					}
+					Request::Again(stale) => self.forget_icons(&stale, &mut changed),
+					Request::Survey { paths, purpose } => surveys.push((paths, purpose)),
 				}
 			}
 			if idle {
 				for (&group, folder) in &mut self.folders {
 					if folder.watch.is_none() {
 						// 没了的文件夹可能又回来了，移动硬盘插上、网络恢复都会这样。
-						folder.watch = watch(&folder.path).ok();
+						folder.watch = Watch::open(&folder.path).ok();
 						if folder.watch.is_some() {
 							changed.push(group);
 						}
 					} else if !folder.path.is_dir() {
 						// 文件夹改了名或者被挪走时，盯着它的句柄不会有动静。
-						folder.forget_watch();
+						folder.watch = None;
 						changed.push(group);
 					}
 				}
@@ -305,9 +354,9 @@ impl Worker {
 				let name = self.ask(|helper| helper.kind(&key)).unwrap_or_default();
 				self.reporter.send(Update::Kind { key, name })?;
 			}
-			for (paths, automatic) in surveys {
-				let facts = paths.into_iter().filter_map(|path| self.look_at(path, automatic)).collect();
-				self.reporter.send(Update::Survey { facts, automatic })?;
+			for (paths, purpose) in surveys {
+				let facts = paths.into_iter().filter_map(|path| self.look_at(path, purpose == Purpose::New)).collect();
+				self.reporter.send(Update::Survey { facts, purpose })?;
 			}
 			self.refresh(&changed, icons)?;
 		}
@@ -319,7 +368,7 @@ impl Worker {
 		let mut first = 0.0;
 		loop {
 			// 一次最多等 64 个。
-			let watched: Vec<(usize, HANDLE)> = self.folders.iter().filter_map(|(&group, f)| Some((group, f.watch?))).take(63).collect();
+			let watched: Vec<(usize, HANDLE)> = self.folders.iter().filter_map(|(&group, f)| Some((group, f.watch.as_ref()?.ready))).take(63).collect();
 			let handles: Vec<HANDLE> = [HANDLE(self.asked as *mut _)].into_iter().chain(watched.iter().map(|w| w.1)).collect();
 			let result = unsafe { WaitForMultipleObjects(&handles, false, if changed.is_empty() { idle_ms } else { QUIET_MS }) };
 			let index = result.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
@@ -327,7 +376,7 @@ impl Worker {
 				let idle = changed.is_empty() && result == WAIT_TIMEOUT;
 				return (changed, idle);
 			}
-			let Some(&(group, handle)) = watched.get(index - 1) else {
+			let Some(&(group, _)) = watched.get(index - 1) else {
 				log("等待文件夹变动失败，不再自动刷新");
 				self.folders.values_mut().for_each(|f| f.watch = None);
 				continue;
@@ -338,10 +387,14 @@ impl Worker {
 			if !changed.contains(&group) {
 				changed.push(group);
 			}
-			if unsafe { FindNextChangeNotification(handle) }.is_err() {
+			let folder = self.folders.get_mut(&group).expect("刚列出来的");
+			match folder.watch.as_mut().map(Watch::take) {
+				Some(Ok(changes)) if !changes.renamed.is_empty() => {
+					let _ = self.reporter.send(Update::Moved(changes.renamed));
+				}
 				// 文件夹本身被删掉了。不拿掉的话这个句柄会一直是有信号的状态。
-				let _ = unsafe { FindCloseChangeNotification(handle) };
-				self.folders.entry(group).and_modify(|f| f.watch = None);
+				Some(Err(_)) => folder.watch = None,
+				_ => {}
 			}
 			if (now() - first) * 1000.0 >= LONGEST_MS {
 				return (changed, false);
@@ -372,22 +425,39 @@ impl Worker {
 			let entries = files.iter().map(|f| Entry { name: self.known[&f.path].clone(), path: f.path.clone(), folder: f.folder, size: f.size, modified: f.modified }).collect();
 			self.reporter.send(Update::Listing { group, folder: folder.clone(), entries, missing })?;
 			let icons = &self.folders[&group].icons;
-			wanted.extend(files.into_iter().filter(|f| icons.get(&f.path) != Some(&f.modified)).map(|f| (Owner::Group(group), f.path, f.folder, size, Some(f.modified))));
+			wanted.extend(files.into_iter().filter(|f| icons.get(&f.path) != Some(&f.modified)).map(|f| Wanted {
+				owner: Owner::Group(group),
+				path: f.path,
+				folder: f.folder,
+				size,
+				modified: Some(f.modified),
+				tried: 0,
+			}));
 		}
 		// 只留还显示着的，名称不会越攒越多。
 		if !changed.is_empty() {
 			let folders: HashSet<&PathBuf> = self.folders.values().map(|f| &f.path).collect();
-			let shown: HashSet<&PathBuf> = self.folders.values().flat_map(|f| f.icons.keys()).chain(wanted.iter().map(|w| &w.1)).collect();
+			let shown: HashSet<&PathBuf> = self.folders.values().flat_map(|f| f.icons.keys()).chain(wanted.iter().map(|w| &w.path)).collect();
 			self.known.retain(|path, _| shown.contains(path) && path.parent().is_some_and(|p| folders.contains(&p.to_path_buf())));
 		}
 		let (mut loaded, mut failed) = (0, 0);
-		for (owner, path, folder, size, modified) in wanted.into_iter().chain(extra) {
-			let Some(pixels) = self.ask(|helper| helper.icon(&path, folder, size)) else {
-				// 不记下来，下次变动时再试。文件可能刚好被删掉，不算异常。
+		for one in wanted.into_iter().chain(extra) {
+			// 等着再试的时候，分区可能已经换了大小或者没了。
+			if let Owner::Group(group) = one.owner
+				&& self.folders.get(&group).is_none_or(|f| f.size != one.size)
+			{
+				continue;
+			}
+			let Some(pixels) = self.ask(|helper| helper.icon(&one.path, one.folder, one.size)) else {
+				// 偶尔会取不到，比如回收站刚由空变满的时候，过一会儿再试。文件可能刚好被删掉，不算异常。
 				failed += 1;
+				if one.tried < MOST_TRIES && (one.path.to_string_lossy().starts_with("::") || one.path.exists()) {
+					self.later.push((now() + TRY_AGAIN, Wanted { tried: one.tried + 1, ..one }));
+				}
 				continue;
 			};
 			loaded += 1;
+			let Wanted { owner, path, size, modified, .. } = one;
 			if let (Owner::Group(group), Some(modified)) = (owner, modified)
 				&& let Some(folder) = self.folders.get_mut(&group)
 			{
@@ -398,6 +468,17 @@ impl Worker {
 			self.reporter.send(Update::Icon { owner, path, size, key: hasher.finish(), tint: main_color(&pixels), pixels })?;
 		}
 		self.reporter.send(Update::Done { answered: self.answered, loaded, failed, seconds: now() - start })
+	}
+
+	/// 忘掉取过的图标，用到它们的分区重新列一遍。新的取到以前仍显示旧的。
+	fn forget_icons(&mut self, stale: &Stale, changed: &mut Vec<usize>) {
+		for (&group, folder) in &mut self.folders {
+			let before = folder.icons.len();
+			folder.icons.retain(|path, _| !stale.holds(&fold(&path.to_string_lossy())));
+			if folder.icons.len() < before && !changed.contains(&group) {
+				changed.push(group);
+			}
+		}
 	}
 
 	fn look_at(&mut self, path: PathBuf, prints: bool) -> Option<Fact> {
@@ -417,7 +498,11 @@ impl Worker {
 	fn ask<T>(&mut self, question: impl FnOnce(&mut Helper) -> std::io::Result<Option<T>>) -> Option<T> {
 		if self.helper.is_none() {
 			match Helper::start() {
-				Ok(helper) => self.helper = Some(helper),
+				Ok(mut helper) => {
+					// 写不进去的话，接着问的时候会发现它没了。
+					let _ = helper.look(&self.looks);
+					self.helper = Some(helper);
+				}
 				Err(error) => {
 					log(format_args!("启动辅助进程失败：{error}"));
 					return None;
@@ -433,11 +518,6 @@ impl Worker {
 			}
 		}
 	}
-}
-
-fn watch(folder: &Path) -> Result<HANDLE> {
-	let kinds = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE;
-	unsafe { FindFirstChangeNotificationW(&HSTRING::from(folder), false, kinds) }
 }
 
 struct File {

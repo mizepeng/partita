@@ -1,4 +1,4 @@
-//! 把画面读回来存成 PNG，只用来检查画得对不对。
+//! 把画面读回来：拖动的预览图要用，检查画得对不对时存成 PNG。
 
 use std::path::Path;
 
@@ -71,7 +71,7 @@ pub fn capture(window: HWND, width: i32, height: i32, path: &Path) -> Result<()>
 	encode(&pixels, width as u32, height as u32, path)
 }
 
-fn encode(pixels: &[u8], width: u32, height: u32, path: &Path) -> Result<()> {
+pub fn encode(pixels: &[u8], width: u32, height: u32, path: &Path) -> Result<()> {
 	unsafe {
 		let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
 		let stream = wic.CreateStream()?;

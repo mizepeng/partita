@@ -12,19 +12,20 @@ use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Ole::{OleFlushClipboard, OleInitialize};
-use windows::Win32::System::Threading::GetCurrentProcess;
+use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessIoCounters, IO_COUNTERS};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
 use windows::Win32::UI::Shell::{
 	BHID_SFUIObject, CMF_CANRENAME, CMF_EXTENDEDVERBS, CMF_ITEMMENU, CMF_NORMAL, CMINVOKECOMMANDINFOEX, IContextMenu, IContextMenu2, IContextMenu3, SHCreateThreadRef, SHSetInstanceExplorer,
 	SHSetThreadRef,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, HSTRING, Interface, PCSTR, PCWSTR, Result, s, w};
+use windows::core::{BOOL, HSTRING, IUnknown, Interface, PCSTR, PCWSTR, Result, s, w};
 
 use crate::background;
 use crate::entries::{Entry, OWN, Swatches, insert, verb};
 use crate::helper::{read_request, write_request};
-use crate::metrics::{log, now, private_memory};
+use crate::desktop::view::across_desktops;
+use crate::metrics::{cpu_seconds, log, now, private_memory};
 use crate::model::Point;
 use crate::transfer::items;
 
@@ -38,6 +39,9 @@ const MASK_CONTROL: u32 = 0x4000_0000;
 
 /// 命令做完以后再等这么久才退出，给没有登记引用的扩展留点时间。
 const LINGER: f64 = 1.0;
+
+/// 命令的线程没结束，又这么久什么都没做，就不再等它。
+const STUCK: f64 = 20.0;
 
 /// 提前加载好的菜单放了这么久就重新取一次，文件可能已经变了。
 const FRESH: f64 = 3.0;
@@ -61,6 +65,31 @@ thread_local! {
 	static ACTIVE: RefCell<Option<IContextMenu>> = const { RefCell::new(None) };
 	/// 正要弹出的菜单：松开右键的时刻，和自动测试要做的事。出现以后只留下后一项。
 	static SHOWING: RefCell<Option<(f64, String)>> = const { RefCell::new(None) };
+}
+
+/// 让 Shell 开的线程记着这个进程还在用，它们没做完时 `wait_until_idle` 不会返回。
+pub struct References(Option<IUnknown>);
+
+impl References {
+	pub fn hold() -> Result<Self> {
+		let mut reference = None;
+		unsafe {
+			SHCreateThreadRef(REFERENCES.as_ptr(), &mut reference)?;
+			SHSetThreadRef(reference.as_ref())?;
+			SHSetInstanceExplorer(reference.as_ref());
+		}
+		Ok(Self(reference))
+	}
+}
+
+impl Drop for References {
+	fn drop(&mut self) {
+		unsafe {
+			let _ = SHSetThreadRef(None);
+			SHSetInstanceExplorer(None);
+		}
+		self.0 = None;
+	}
 }
 
 /// 菜单是关于什么的。
@@ -93,9 +122,11 @@ pub struct Request {
 	pub extended: bool,
 	/// 松开右键的时刻。
 	pub started: f64,
-	/// 只给自动测试用，空的就是正常弹出：close 显示一会儿就关，hold 一直开着，properties 打开属性窗口，crash 中途崩溃，
+	/// 只给自动测试用，空的就是正常弹出：close 显示一会儿就关，hold 一直开着，properties 打开属性窗口，rename 当作选了「重命名」，crash 中途崩溃，
 	/// `choose:文字` 当作选了这一条。
 	pub probe: String,
+	/// 不弹出菜单，直接执行系统菜单里的这条命令。
+	pub verb: String,
 	/// 加进去的条目。
 	pub entries: Vec<Entry>,
 	/// 文件名可能不是合法的 Unicode，另外传。
@@ -186,7 +217,10 @@ impl Loaded {
 		unsafe {
 			let (menu, flags) = match &subject {
 				Subject::Own => (None, 0),
-				Subject::Items(paths) => (Some(items(paths)?.BindToHandler(None, &BHID_SFUIObject)?), CMF_ITEMMENU | CMF_CANRENAME),
+				Subject::Items(paths) => {
+					let items = across_desktops(paths).map_or_else(|| items(paths), Ok)?;
+					(Some(items.BindToHandler(None, &BHID_SFUIObject)?), CMF_ITEMMENU | CMF_CANRENAME)
+				}
 				Subject::Inside(folder) => (Some(background::menu(owner, folder)?), 0),
 			};
 			let mut loaded = Self { subject, since: start, took: 0.0, menu, popup: CreatePopupMenu()? };
@@ -240,13 +274,12 @@ pub fn serve() -> Result<()> {
 				let _ = PostMessageW(window, wake, WPARAM(0), LPARAM(0));
 			}
 			drop(sender);
-			let _ = PostMessageW(window, WM_NULL, WPARAM(0), LPARAM(0));
+			// 主程序没了，菜单不能还开着。
+			CLOSED.store(true, Ordering::SeqCst);
+			let _ = PostMessageW(window, CLOSE_MENU, WPARAM(0), LPARAM(0));
 		});
 		follow_theme();
-		let mut reference = None;
-		SHCreateThreadRef(REFERENCES.as_ptr(), &mut reference)?;
-		SHSetThreadRef(reference.as_ref())?;
-		SHSetInstanceExplorer(reference.as_ref());
+		let references = References::hold()?;
 		let (request, loaded, times) = wait_for_request(window, &receiver);
 		let Some(request) = request else {
 			log(format_args!("〔菜单〕提前准备的没有用到，加载过 {times} 次，退出，私有内存 {:.1} MB", private_memory(GetCurrentProcess())));
@@ -262,12 +295,12 @@ pub fn serve() -> Result<()> {
 				loaded
 			}
 		};
-		show(window, &loaded, &request);
+		let invoked = show(window, &loaded, &request);
 		drop(loaded);
-		let _ = SHSetThreadRef(None);
-		SHSetInstanceExplorer(None);
-		drop(reference);
-		wait_until_idle(window, &request.probe);
+		drop(references);
+		if invoked {
+			wait_until_idle(window, &request.probe);
+		}
 		// 剪贴板里的文件由本进程提供，退出前要交给系统保管，不然「复制」之后粘贴不出来。
 		let _ = OleFlushClipboard();
 		log(format_args!("〔菜单〕退出，私有内存 {:.1} MB", private_memory(GetCurrentProcess())));
@@ -308,11 +341,18 @@ fn wait_for_request(owner: HWND, receiver: &Receiver<Message>) -> (Option<Reques
 	}
 }
 
-/// 弹出菜单，执行选中的命令。
-fn show(window: HWND, Loaded { menu, popup, subject, .. }: &Loaded, request: &Request) {
+/// 弹出菜单，执行选中的命令。返回有没有执行 Shell 的命令。
+fn show(window: HWND, Loaded { menu, popup, subject, .. }: &Loaded, request: &Request) -> bool {
+	if let Some(menu) = menu.as_ref().filter(|_| !request.verb.is_empty()) {
+		// 打开的窗口要在最前面。
+		let _ = unsafe { SetForegroundWindow(window) };
+		let (verb, wide) = (std::ffi::CString::new(request.verb.as_str()).unwrap_or_default(), HSTRING::from(&request.verb));
+		invoke(window, menu, subject, (PCSTR(verb.as_ptr().cast()), PCWSTR(wide.as_ptr())), None);
+		return true;
+	}
 	if CLOSED.load(Ordering::SeqCst) {
 		// 还没加载好，用户已经点了别处。
-		return;
+		return false;
 	}
 	let point = POINT { x: request.point.x, y: request.point.y };
 	let mut swatches = Swatches::default();
@@ -331,40 +371,50 @@ fn show(window: HWND, Loaded { menu, popup, subject, .. }: &Loaded, request: &Re
 		ACTIVE.set(None);
 		answer(Choice::Closed);
 		let command = request.probe.strip_prefix("choose:").and_then(|text| Entry::find(&request.entries, text)).map_or(command, |number| OWN + number);
+		let rename = |menu: &IContextMenu| request.probe == "rename" || (FIRST..OWN).contains(&command) && verb(menu, command - FIRST).eq_ignore_ascii_case("rename");
+		let rename = menu.as_ref().is_some_and(rename);
+		if (command >= OWN || rename) && request.probe.is_empty() {
+			// 接下来主程序可能要打开输入框，把「可以切到前台」的资格转给它。
+			let _ = AllowSetForegroundWindow(ASFW_ANY);
+		}
 		if command >= OWN {
-			if request.probe.is_empty() {
-				// 接下来主程序可能要打开输入框，把「可以切到前台」的资格转给它。
-				let _ = AllowSetForegroundWindow(ASFW_ANY);
-			}
-			return answer(Choice::Own(command - OWN));
+			answer(Choice::Own(command - OWN));
+			return false;
+		}
+		if rename {
+			answer(Choice::Rename);
+			return false;
 		}
 		let Some(menu) = menu else {
-			return;
+			return false;
 		};
-		if command >= FIRST && verb(menu, command - FIRST).eq_ignore_ascii_case("rename") {
-			return answer(Choice::Rename);
-		}
 		let by_number = |c: u32| (PCSTR(c as usize as *const u8), PCWSTR(c as usize as *const u16));
 		let chosen = if request.probe == "properties" { Some((s!("properties"), w!("properties"))) } else { command.checked_sub(FIRST).map(by_number) };
-		if let Some((verb, wide)) = chosen {
-			let held = |key: u16, mask| if GetKeyState(i32::from(key)) < 0 { mask } else { 0 };
-			// 注册表里用 %V 取当前文件夹的命令靠它，比如「通过 Code 打开」。
-			let folder = if let Subject::Inside(folder) = subject { Some(HSTRING::from(folder.as_path())) } else { None };
-			let info = CMINVOKECOMMANDINFOEX {
-				cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32,
-				fMask: MASK_UNICODE | MASK_POINT | held(VK_SHIFT.0, MASK_SHIFT) | held(VK_CONTROL.0, MASK_CONTROL),
-				hwnd: window,
-				lpVerb: verb,
-				lpVerbW: wide,
-				lpDirectoryW: folder.as_ref().map_or(PCWSTR::null(), |f| PCWSTR(f.as_ptr())),
-				nShow: SW_SHOWNORMAL.0,
-				ptInvoke: point,
-				..Default::default()
-			};
-			if let Err(error) = menu.InvokeCommand((&raw const info).cast()) {
-				log(format_args!("〔菜单〕执行命令失败：{error}"));
-			}
+		if let Some(verb) = chosen {
+			invoke(window, menu, subject, verb, Some(point));
 		}
+		chosen.is_some()
+	}
+}
+
+/// 执行一条命令。`point` 是在哪里选中的，不是从弹出的菜单里选的就没有，也不看按着什么键。
+fn invoke(window: HWND, menu: &IContextMenu, subject: &Subject, (verb, wide): (PCSTR, PCWSTR), point: Option<POINT>) {
+	let held = |key: u16, mask| if unsafe { GetKeyState(i32::from(key)) } < 0 { mask } else { 0 };
+	// 注册表里用 %V 取当前文件夹的命令靠它，比如「通过 Code 打开」。
+	let folder = if let Subject::Inside(folder) = subject { Some(HSTRING::from(folder.as_path())) } else { None };
+	let info = CMINVOKECOMMANDINFOEX {
+		cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32,
+		fMask: MASK_UNICODE | if point.is_some() { MASK_POINT | held(VK_SHIFT.0, MASK_SHIFT) | held(VK_CONTROL.0, MASK_CONTROL) } else { 0 },
+		hwnd: window,
+		lpVerb: verb,
+		lpVerbW: wide,
+		lpDirectoryW: folder.as_ref().map_or(PCWSTR::null(), |f| PCWSTR(f.as_ptr())),
+		nShow: SW_SHOWNORMAL.0,
+		ptInvoke: point.unwrap_or_default(),
+		..Default::default()
+	};
+	if let Err(error) = unsafe { menu.InvokeCommand((&raw const info).cast()) } {
+		log(format_args!("〔菜单〕执行命令失败：{error}"));
 	}
 }
 
@@ -374,7 +424,7 @@ fn answer(choice: Choice) {
 }
 
 /// 菜单的主人，看不见。菜单消息由它转给扩展。
-fn host() -> Result<HWND> {
+pub fn host() -> Result<HWND> {
 	unsafe {
 		let instance = GetModuleHandleW(None)?.into();
 		let class = WNDCLASSW { lpfnWndProc: Some(procedure), hInstance: instance, lpszClassName: CLASS, ..Default::default() };
@@ -426,7 +476,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
 	unsafe { DefWindowProcW(window, message, wparam, lparam) }
 }
 
-fn pump() {
+pub fn pump() {
 	let mut message = MSG::default();
 	while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
 		unsafe {
@@ -437,15 +487,26 @@ fn pump() {
 }
 
 /// 等命令真正做完：没有 Shell 线程在用，也没有开着的窗口。自动测试时把开着的窗口关掉。
-fn wait_until_idle(host: HWND, probe: &str) {
+///
+/// 有的扩展的线程一直占着引用不放，这时没有窗口、[`STUCK`] 秒里什么都没做，也当作做完了。
+pub fn wait_until_idle(host: HWND, probe: &str) {
 	let start = now();
 	let mut busy = start;
 	let mut seen = false;
+	let (mut worked, mut last) = (activity(), start);
 	loop {
 		pump();
 		let windows = own_windows(host);
+		let work = activity();
+		if work.0 - worked.0 > 0.05 || work.1 != worked.1 || !windows.is_empty() {
+			(worked, last) = (work, now());
+		}
 		if REFERENCES.load(Ordering::SeqCst) > 0 || !windows.is_empty() {
 			busy = now();
+			if now() - last > STUCK {
+				log("〔菜单〕还有 Shell 线程没结束，但很久没做什么了，不再等");
+				break;
+			}
 		} else if now() - busy > LINGER {
 			break;
 		}
@@ -464,6 +525,13 @@ fn wait_until_idle(host: HWND, probe: &str) {
 	if probe == "properties" && !seen {
 		log("〔菜单〕命令没有打开窗口");
 	}
+}
+
+/// 本进程到现在用了多少处理器时间，读写过多少次。
+fn activity() -> (f64, u64) {
+	let mut io = IO_COUNTERS::default();
+	let _ = unsafe { GetProcessIoCounters(GetCurrentProcess(), &mut io) };
+	(cpu_seconds(), io.ReadOperationCount + io.WriteOperationCount + io.OtherOperationCount)
 }
 
 /// 本进程看得见的窗口，不含菜单的主人。
@@ -514,7 +582,7 @@ mod tests {
 	fn a_request_survives_the_pipe() {
 		let subject = Subject::Items(vec!["C:\\甲 乙.txt".into(), "D:\\丙".into()]);
 		let entries = vec![Entry { text: "丁".to_owned(), ..Default::default() }];
-		let request = Request { point: Point { x: -1920, y: 40 }, extended: true, started: 12.5, probe: String::new(), entries, subject };
+		let request = Request { point: Point { x: -1920, y: 40 }, extended: true, started: 12.5, probe: String::new(), verb: "delete".to_owned(), entries, subject };
 		let inside = Subject::Inside("C:\\甲 乙".into());
 		let mut pipe = Vec::new();
 		write_load(&mut pipe, &inside).unwrap();
@@ -527,7 +595,7 @@ mod tests {
 		let Some(Message::Show(got)) = read(&mut from) else {
 			panic!("应当是弹出菜单的请求");
 		};
-		assert_eq!((got.point, got.extended, got.started, got.probe, got.entries, got.subject), (request.point, true, 12.5, request.probe, request.entries, request.subject));
+		assert_eq!((got.point, got.extended, got.started, got.probe, got.verb, got.entries, got.subject), (request.point, true, 12.5, request.probe, request.verb, request.entries, request.subject));
 		assert!(matches!(read(&mut from), Some(Message::Close)));
 		assert!(read(&mut from).is_none());
 		// 没写完就断了，当作没有请求。

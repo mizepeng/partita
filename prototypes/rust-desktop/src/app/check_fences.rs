@@ -179,7 +179,7 @@ pub fn fences() -> VecDeque<Step> {
 			frame.body().top == s.metrics.border && fence(a, "映射").away()
 		}, 1.0),
 		act("按住 Alt 从内容区拖动", |a| {
-			a.alt = true;
+			a.held.alt = true;
 			NOTED.set(fence(a, "工作").bounds.left as u64);
 			let from = middle(fence(a, "工作").bounds);
 			pull(a, from, shift(from, -400, 0))?;
@@ -187,7 +187,7 @@ pub fn fences() -> VecDeque<Step> {
 		}),
 		check("分区跟着走", |a| still(a) && fence(a, "工作").bounds.left < NOTED.get() as i32 - 300, 2.0),
 		act("恢复标题栏，换成大图标", |a| {
-			a.alt = false;
+			a.held.alt = false;
 			change(a, |s| {
 				s.show_title_bars = true;
 				s.fences.iter_mut().find(|f| f.title == "工作").expect("在").icon_size = Some(crate::settings::IconSizeMode::Large);

@@ -7,6 +7,7 @@ use crate::desktop::view;
 use crate::settings::store::Store;
 use crate::settings::{AppSettings, FenceGroup, FenceSettings, SortField};
 use crate::text::{fold, same};
+use crate::transfer::Rehearsal;
 
 thread_local! {
 	static STAND_IN: RefCell<Option<StandIn>> = const { RefCell::new(None) };
@@ -154,7 +155,7 @@ pub(super) fn carry(app: &mut App, items: &[At], to: Point) {
 	let from = center(app, items[0]);
 	let paths = app.gather(items[0]);
 	app.begin_drag_out(items[0], &paths, from);
-	app.next = Some(Next::Simulate { paths, at: to, copy: false, release: true });
+	app.next = Some(Next::Simulate(Rehearsal { paths, at: to, release: true, ..Default::default() }));
 }
 
 pub(super) fn selected(app: &App) -> usize {
@@ -269,8 +270,8 @@ pub fn takeover(free: bool) -> VecDeque<Step> {
 		act("换到第一个图标前面", |a| {
 			let at = inside(a, "工作", "改过名.txt");
 			let to = inside(a, "工作", &names(a, "工作")[0]);
-			let mut point = center(a, to);
-			point.x -= icon_size(&a.screens[0], tab(a, "工作")) / 2;
+			// 图标的图像上归图标自己接收，要放在格子边上。
+			let point = Point { x: a.icon_area(to).left + 4, y: center(a, to).y };
 			carry(a, &[at], point);
 			Ok(())
 		}),

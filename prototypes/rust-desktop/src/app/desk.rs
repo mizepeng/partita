@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use super::displays::seat;
 use super::manage::fit;
 use super::*;
+use crate::badges::{Looks, Stale};
 use crate::desktop::agent::{Command, Event as Told, Link};
 use crate::desktop::layout::{self, Entry, Moves, Snapshot, nearest};
 use crate::desktop::members::{self, Missing};
@@ -71,6 +72,8 @@ pub(super) struct Desk {
 	restart: Option<f64>,
 	/// 连着几次没撑住。
 	stumbles: i32,
+	/// 各个图标的高亮颜色，键已经折叠过大小写。
+	pub(super) marks: HashMap<String, [f32; 3]>,
 	/// 真正的桌面文件夹，第一个是用户自己的。
 	pub(super) folders: Vec<PathBuf>,
 	store: Store,
@@ -98,6 +101,8 @@ pub(super) struct Desk {
 	/// 已经要求过、还没取到的图标。
 	asked: HashSet<(String, i32)>,
 	pub(super) carried: Option<Carried>,
+	/// 本程序刚改过名的，资源管理器的列表可能还没跟上。
+	pub(super) renames: Vec<layout::Renamed>,
 	/// 用户在系统里关掉了「显示桌面图标」。
 	pub(super) icons_off: bool,
 	/// 缩放比例变了，系统的列表露出来重排，排好之前不画散放图标。
@@ -109,7 +114,7 @@ impl Desk {
 		let failed = |error: std::io::Error| Error::new(HRESULT(0x8000_4005_u32 as i32), error.to_string());
 		let store = Store::new(&takeover.data).map_err(failed)?;
 		let (mut settings, first) = store.load();
-		let changed = settings.normalize_groups();
+		let changed = settings.normalize_groups() | super::marks::prune(&mut settings.highlights, Path::exists);
 		text::set_language(match settings.language {
 			LanguagePreference::FollowSystem => text::system_language(),
 			LanguagePreference::Chinese => text::Language::Chinese,
@@ -127,6 +132,7 @@ impl Desk {
 			started: 0.0,
 			restart: Some(0.0),
 			stumbles: 0,
+			marks: super::marks::read(&settings.highlights),
 			folders,
 			store,
 			settings,
@@ -145,6 +151,7 @@ impl Desk {
 			icons: HashMap::new(),
 			asked: HashSet::new(),
 			carried: None,
+			renames: Vec::new(),
 			icons_off: false,
 			relaying: false,
 		})
@@ -268,13 +275,16 @@ impl Desk {
 
 	/// 一个项目在分区或者桌面上的样子，图标的边长是 `size`。
 	fn item(&self, entry: &Entry, size: i32) -> Item {
+		let (key, away) = (fold(&entry.key), self.away.contains(&fold(&entry.key)));
 		Item {
 			name: entry.name.clone(),
 			path: Some(PathBuf::from(&entry.key)),
-			icon: self.icons.get(&(fold(&entry.key), size)).copied(),
+			mark: self.marks.get(&key).copied(),
+			veil: if away { 1.0 } else { 0.0 },
+			icon: self.icons.get(&(key, size)).copied(),
 			folder: entry.folder,
 			file: entry.file,
-			away: self.away.contains(&fold(&entry.key)),
+			away,
 			..Default::default()
 		}
 	}
@@ -362,17 +372,19 @@ impl App {
 				let again: Vec<(String, i32)> = desk.icons.keys().filter(|(key, _)| touched.contains(key)).cloned().collect();
 				self.ask_icons(again);
 			}
+			Some(Told::Stale(stale)) => self.renew_icons(&stale),
 			Some(Told::Relaid) => {
 				desk.relaying = false;
 				self.show_loose();
 			}
-			// 改名框在后面的阶段接上。
-			Some(Told::Renaming(_)) => {}
+			// 资源管理器的桌面藏起来了，它自己的输入框看不见，比如用桌面菜单新建文件夹之后。
+			Some(Told::Renaming(key)) => self.rename_soon(PathBuf::from(key)),
 		}
 	}
 
 	/// 桌面上的文件改了名，在分区里留在原来的位置。
 	pub(super) fn renamed(&mut self, from: &str, to: &str) {
+		self.rename_highlight(from, to);
 		if let Some(desk) = &mut self.desk {
 			if members::rename(&mut desk.settings.fences, from, to) {
 				desk.save_soon();
@@ -382,12 +394,13 @@ impl App {
 		}
 	}
 
-	fn take_snapshot(&mut self, snapshot: Snapshot, monitors: &[layout::Monitor]) {
+	fn take_snapshot(&mut self, mut snapshot: Snapshot, monitors: &[layout::Monitor]) {
 		let blocked = self.fence_bounds();
 		let Some(desk) = &mut self.desk else {
 			return;
 		};
 		let at = now();
+		snapshot.catch_up(&mut desk.renames, at);
 		let (last, fresh) = (desk.snapshot.replace(snapshot), std::mem::take(&mut desk.fresh));
 		let before = last.as_ref().filter(|_| !fresh);
 		let current = desk.snapshot.as_ref().expect("刚放进去");
@@ -483,7 +496,7 @@ impl App {
 			let key = fold(&entry.key);
 			let cell = if snapshot.auto_arrange { cell } else { desk.moving.get(&key).map_or(cell, |m| m.1) };
 			let screen = screen_of(cell);
-			each[screen].push((desk.item(entry, looks[screen].icon), cell));
+			each[screen].push((Item { dim: self.cut.contains(&key), ..desk.item(entry, looks[screen].icon) }, cell));
 			cells.insert(key, cell);
 		}
 		for (entry, &cell) in snapshot.items.iter().filter_map(|e| Some((e, desk.departing.get(&fold(&e.key))?))) {
@@ -518,6 +531,12 @@ impl App {
 	/// 换掉一个标签的内容，原来就在的留着选中状态和图标。没有变化就不重画。
 	pub(super) fn replace_items(&mut self, screen: usize, fence: usize, tab: usize, mut items: Vec<Item>) {
 		self.fill_kinds(self.screens[screen].fences[fence].tabs[tab].style, &mut items);
+		let marks = self.desk.as_ref().map(|d| &d.marks).filter(|m| !m.is_empty());
+		for item in &mut items {
+			item.dim = self.is_cut(item);
+			item.mark = marks.and_then(|m| m.get(&key_of(item))).copied();
+		}
+		self.fill_places(&self.screens[screen].fences[fence].tabs[tab], &mut items);
 		let s = &mut self.screens[screen];
 		let f = &mut s.fences[fence];
 		let active = f.active;
@@ -525,10 +544,10 @@ impl App {
 		let listed = std::mem::replace(&mut t.listed, true);
 		let mut unchanged = false;
 		let mut old = t.take();
-		let same = |a: &Item, b: &Item| a.path == b.path && a.name == b.name && a.icon == b.icon && a.away == b.away;
+		let same = |a: &Item, b: &Item| a.path == b.path && a.name == b.name && a.icon == b.icon && a.away == b.away && a.dim == b.dim && a.place == b.place && a.mark == b.mark;
 		if old.len() == items.len() && old.iter().zip(&items).all(|(a, b)| a.path == b.path) {
 			items.iter_mut().zip(&old).for_each(|(new, old)| {
-				(new.icon, new.selected) = (new.icon.or(old.icon), old.selected);
+				(new.icon, new.selected, new.turn, new.editing, new.aimed, new.veil) = (new.icon.or(old.icon), old.selected, old.turn, old.editing, old.aimed, new.veil.max(old.veil));
 				if new.name == old.name {
 					new.lines = old.lines;
 				}
@@ -537,7 +556,7 @@ impl App {
 		} else {
 			for item in &mut items {
 				if let Some(before) = old.iter().position(|o| o.path == item.path).map(|i| old.swap_remove(i)) {
-					(item.icon, item.selected) = (item.icon.or(before.icon), before.selected);
+					(item.icon, item.selected, item.turn, item.editing, item.aimed, item.veil) = (item.icon.or(before.icon), before.selected, before.turn, before.editing, before.aimed, item.veil.max(before.veil));
 					if item.name == before.name {
 						item.lines = before.lines;
 					}
@@ -555,6 +574,53 @@ impl App {
 		}
 		self.screens[screen].reflow(&self.painter, fence);
 		self.dirty = true;
+	}
+
+	/// 自由摆放时各个图标记在第几列第几行。
+	fn fill_places(&self, tab: &Tab, items: &mut [Item]) {
+		let cells = self.settings_of(tab.number).map_or(&[][..], |own| &own.free_cells);
+		let known: HashMap<String, (i32, i32)> = cells.iter().rev().map(|c| (fold(&c.key), (c.column, c.row))).collect();
+		for item in items {
+			item.place = if known.is_empty() { None } else { known.get(&fold(&sorting::order_key(item, tab.group.desktop))).copied() };
+		}
+	}
+
+	/// 记下的格子变了，重新排一个标签的内容。
+	pub(super) fn recall_cells(&mut self, number: usize) {
+		let Some((screen, fence, tab)) = self.find_tab(number) else {
+			return;
+		};
+		let mut items = self.screens[screen].fences[fence].tabs[tab].group.items.clone();
+		self.fill_places(&self.screens[screen].fences[fence].tabs[tab], &mut items);
+		let f = &mut self.screens[screen].fences[fence];
+		f.tabs[tab].group.items = items;
+		if f.active == tab {
+			self.screens[screen].reflow(&self.painter, fence);
+			self.dirty = true;
+			self.update_hover();
+		}
+	}
+
+	/// 自由摆放时把这些图标挪到 `cell`。桌面分区的键是完整路径，映射分区的是文件名。
+	pub(super) fn move_to_cell(&mut self, number: usize, keys: &[String], cell: (i32, i32)) {
+		let Some((screen, fence, tab)) = self.find_tab(number) else {
+			return;
+		};
+		let s = &self.screens[screen];
+		let (f, frame) = (&s.fences[fence], s.frame(fence));
+		if f.active != tab {
+			return;
+		}
+		let group = &f.tabs[tab].group;
+		let (width, height) = frame.free_cell(group.items.iter().map(|i| i.lines));
+		let shown: Vec<(String, (i32, i32))> = group.items.iter().zip(&f.flow.cells).map(|(i, c)| (sorting::order_key(i, group.desktop), (c.left / width, c.top / height))).collect();
+		let (id, columns) = (group.id.clone(), frame.icon_columns() as i32);
+		if let Some(desk) = &mut self.desk
+			&& let Some(own) = desk.settings.fences.iter_mut().find(|f| f.id == id)
+		{
+			own.free_cells = sorting::move_to_cell(&own.free_cells, &shown, keys, cell, columns);
+			desk.save_soon();
+		}
 	}
 
 	/// 详细信息视图里填上类型的名称，没问过的去问。
@@ -625,6 +691,27 @@ impl App {
 				watcher.ask(Request::Icons { size, items });
 			}
 		}
+	}
+
+	/// 这些图标重新取，取到以前仍显示旧的。
+	pub(super) fn renew_icons(&mut self, stale: &Stale) {
+		if let Some(watcher) = &mut self.watcher {
+			watcher.ask(Request::Again(stale.clone()));
+		}
+		let again = self.desk.as_ref().map_or(Vec::new(), |d| d.icons.keys().filter(|(key, _)| stale.holds(key)).cloned().collect());
+		self.ask_icons(again);
+	}
+
+	/// 图标怎么取的设置变了，全部重取。
+	pub(super) fn renew_looks(&mut self) {
+		let Some(looks) = self.desk.as_ref().map(|d| Looks::from(&d.settings)) else {
+			return;
+		};
+		if let Some(watcher) = &mut self.watcher {
+			watcher.ask(Request::Looks(looks));
+		}
+		let all = self.desk.as_ref().map_or(Vec::new(), |d| d.icons.keys().cloned().collect());
+		self.ask_icons(all);
 	}
 
 	/// 桌面项目的图标取到了，散放的和分区里的都换上。
@@ -858,6 +945,12 @@ impl App {
 		if let Phase::Loading(since) = desk.phase {
 			desk.phase = Phase::Taken;
 			desk.send(&Command::Hide);
+			if let Some(watcher) = &self.watcher {
+				match Hook::start(watcher.reporter.clone()) {
+					Ok(hook) => self.hook = Some(hook),
+					Err(error) => log(format_args!("装不上鼠标和键盘钩子，桌面空白处不能框选，按键也不起作用：{error}")),
+				}
+			}
 			log(format_args!("已接管桌面，从启动起 {:.2} 秒，读到图标以后 {:.2} 秒", process_age(), now() - since));
 		}
 		Ok(())
@@ -865,6 +958,7 @@ impl App {
 
 	/// 退出之前：保存没写的配置，断开助手，由它恢复系统图标。
 	pub(super) fn leave_desk(&mut self) {
+		self.hook = None;
 		if let Some(desk) = &mut self.desk {
 			if desk.save_at.is_some() {
 				desk.save();
@@ -909,6 +1003,16 @@ impl App {
 	}
 
 	/// 重新读桌面，一个桌面分区里的图标也重新取。
+	/// 在桌面上按了 F5：有已经不在的项目就让资源管理器重新列一遍，散放图标的图像也重新取。
+	pub(super) fn refresh_loose(&mut self) {
+		let icons = |s: &Screen| s.loose.icons().iter().map(|i| (key_of(&i.item), s.loose.look().icon)).collect::<Vec<_>>();
+		let wanted = self.screens.iter().flat_map(icons).collect();
+		if let Some(desk) = &mut self.desk {
+			desk.send(&Command::Repair);
+		}
+		self.ask_icons(wanted);
+	}
+
 	pub(super) fn refresh_desktop(&mut self, screen: usize, fence: usize, tab: usize) {
 		let s = &self.screens[screen];
 		let tab = &s.fences[fence].tabs[tab];

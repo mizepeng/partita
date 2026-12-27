@@ -50,6 +50,12 @@ pub enum Step {
 	Quit,
 }
 
+/// 检查多等几倍，由环境变量 `CHECK_SLACK` 给，电脑忙的时候用。只影响等多久才算不符，记下的耗时照旧。
+fn slack() -> f64 {
+	static SLACK: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+	*SLACK.get_or_init(|| std::env::var("CHECK_SLACK").ok().and_then(|v| v.parse().ok()).filter(|v| *v >= 1.0).unwrap_or(1.0))
+}
+
 /// 拖到哪里。
 #[derive(Clone, Copy, Debug)]
 pub enum Place {
@@ -151,6 +157,10 @@ impl App {
 	/// 推进自动测量，返回下一次需要醒来的时刻。
 	pub(super) fn advance(&mut self) -> Result<Option<f64>> {
 		loop {
+			// 模拟的拖放做完才走下一步。
+			if self.rehearsing || matches!(self.next, Some(Next::Simulate(_))) {
+				return Ok(None);
+			}
 			let at = now();
 			match &mut self.task {
 				Task::None => {
@@ -396,9 +406,11 @@ impl App {
 				if let Err(error) = act(self) {
 					log(format_args!("操作检查不符：{what}没有做成，{error}"));
 				}
+				// 刚才算好的醒来时刻里没有这个动作定下的事，马上再看一遍。
+				self.next.get_or_insert(Next::Again);
 				Task::None
 			}
-			Step::Check(what, met, seconds) => Task::Checking { what, met, since: at, until: at + seconds },
+			Step::Check(what, met, seconds) => Task::Checking { what, met, since: at, until: at + seconds * slack() },
 			Step::Expect(what, seconds) => Task::Expecting { what, since: at, until: at + seconds },
 			Step::Idle(seconds) => Task::Idling { until: at + seconds, commits: self.commits, moves: self.moves, cpu: cpu_seconds(), from: at },
 			Step::Play(seconds) => {
@@ -488,7 +500,7 @@ impl App {
 				let first = std::fs::read_dir(&folders[0]).ok().and_then(|f| f.flatten().next()).map(|f| f.path());
 				if let (Some(path), Some(watcher)) = (first, &self.watcher) {
 					self.menus += times;
-					let request = move || Request { point: Point { x: 40, y: 1400 }, extended: false, started: now(), probe: "close".to_owned(), entries: Vec::new(), subject: crate::menu::Subject::Items(vec![path.clone()]) };
+					let request = move || Request { point: Point { x: 40, y: 1400 }, extended: false, started: now(), probe: "close".to_owned(), verb: String::new(), entries: Vec::new(), subject: crate::menu::Subject::Items(vec![path.clone()]) };
 					jobs::repeat_menu(times, request, watcher.reporter.clone());
 				}
 			}
@@ -506,7 +518,8 @@ impl App {
 				let bounds = f.visible();
 				let middle = Point { x: (bounds.left + bounds.right) / 2, y: (bounds.top + bounds.bottom) / 2 };
 				let at = if tab == f.active { middle } else { self.tab_center(to) };
-				self.next = Some(Next::Simulate { paths: vec![folders[from].join(name)], at, copy, release });
+				let keys = transfer::Keys { control: copy, ..Default::default() };
+				self.next = Some(Next::Simulate(transfer::Rehearsal { paths: vec![folders[from].join(name)], at, keys, hold: 0.0, release }));
 			}
 			_ => {}
 		}

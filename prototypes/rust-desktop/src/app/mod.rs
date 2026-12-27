@@ -1,13 +1,22 @@
 //! 程序的主体：启动、消息循环、每一帧的推进、后台结果的处理。鼠标、窗口、自动测试各在自己的文件里。
 
+mod band;
 mod browse;
 mod check;
 mod check_browse;
+mod check_cells;
 mod check_commands;
 mod check_details;
 mod check_displays;
+mod check_drops;
 mod check_fences;
+mod check_keyboard;
+mod check_layers;
+mod check_badges;
+mod check_marks;
+mod check_operations;
 mod check_organize;
+mod check_together;
 mod command;
 mod desk;
 mod displays;
@@ -16,10 +25,15 @@ mod drop;
 mod edit;
 mod fences;
 mod flights;
+mod keyboard;
+mod layers;
 mod manage;
+mod marks;
+mod operations;
 mod organize;
 mod pointer;
 mod script;
+mod together;
 mod window;
 
 use std::cell::RefCell;
@@ -51,7 +65,10 @@ use crate::content::Painter;
 use crate::desktop::layout::Monitor;
 use crate::files::{self, Owner, Update, Watcher};
 use crate::gpu::{DeviceOptions, Gpu, Wallpaper, create_device};
+use crate::hook::Hook;
 use crate::jobs::{self, Kind, Menu};
+use crate::keys::{Mods, Typing};
+use crate::launch;
 use crate::live::{self, Change, Live, Source, State};
 use crate::metrics::{self, FrameLog, Memory, compositor_frame, cpu_seconds, exact_cpu_seconds, largest_allocations, log, now, own_breakdown, process_age};
 use crate::content::Highlight;
@@ -63,19 +80,29 @@ use crate::screen::{Plan, Screen, Setup};
 use crate::transfer;
 use crate::sorting;
 use crate::menu::Request;
-use crate::{demo, film, helper, snapshot, wallpaper};
+use crate::operate::Outcome;
+use crate::{demo, film, snapshot, text, wallpaper};
 
 pub use check::{prepare, restored, settled, takeover};
 pub use check_browse::{browse, prepare_browse};
 pub use check_details::{details, prepare_details};
+pub use check_cells::free_cells;
+pub use check_badges::badges;
+pub use check_marks::{marks, prepare_marks};
+pub use check_drops::drops;
+pub use check_layers::layers;
+pub use check_together::together;
 pub use check_displays::displays;
 pub use check_commands::commands;
 pub use check_fences::{fences, prepare_fences};
+pub use check_keyboard::{keyboard, prepare_keyboard};
+pub use check_operations::operations;
 pub use check_organize::{organize, prepare_organize};
 pub use desk::Takeover;
 pub use drop::{Drop, Offer};
 pub use script::{Act, Expect, Place, Step};
-pub use window::describe_place;
+pub use layers::{Shift, describe_place, exactly};
+use band::Band;
 use browse::Arrival;
 use command::Command;
 use desk::Desk;
@@ -83,6 +110,7 @@ use details::Grip;
 use drop::Target;
 use edit::Field;
 use flights::{Boarding, Flying};
+use operations::{After, NameClick, RenameSoon};
 use organize::Organizer;
 use pointer::*;
 use script::*;
@@ -160,9 +188,9 @@ enum Next {
 	/// 等到有消息、有后台结果，或者过了这么多毫秒。
 	Wait(u32, Vec<HANDLE>),
 	/// 从这个窗口拖出这些文件。
-	DragOut(HWND, Vec<PathBuf>),
-	/// 自动测试：把文件拖到第一个窗口的这个位置。
-	Simulate { paths: Vec<PathBuf>, at: Point, copy: bool, release: bool },
+	DragOut(HWND, Vec<PathBuf>, Option<transfer::Preview>),
+	/// 自动测试：把文件拖到第一个窗口上。
+	Simulate(transfer::Rehearsal),
 }
 
 /// 用户回答以后接着做的事。
@@ -218,11 +246,43 @@ pub struct App {
 	over: Option<(usize, usize)>,
 	/// 隔离桌面上没有真实鼠标，也不真的打开文件。
 	isolated: bool,
-	/// 自动测试时当作按着 Alt。
-	alt: bool,
+	/// 自动测试时当作按着这些修饰键。
+	held: Mods,
+	/// 按键归哪个标签管，空的是桌面。
+	focus: Option<usize>,
+	/// 键盘走到了哪个图标，和按住 Shift 扩大选择时从哪个算起。
+	lead: Option<PathBuf>,
+	anchor: Option<PathBuf>,
+	/// 在空白处按着鼠标，可能要框选。
+	band: Option<Band>,
+	/// 正用置顶的窗口等着接住右键松开，到什么时候为止。
+	catching: Option<f64>,
+	typing: Typing,
+	/// 看着桌面空白处的鼠标和键盘，接管以后才有。
+	hook: Option<Hook>,
 	opened: usize,
 	press: Option<Press>,
 	target: Option<Target>,
+	/// 点击以后浮到应用之上的分区。
+	raised: Option<layers::Raised>,
+	/// 切到了别的程序，临时展开的分区到这个时刻让位。
+	yielding: Option<f64>,
+	/// 到这个时刻再核对一次窗口层级。
+	look_again: Option<f64>,
+	/// 贴着桌面的窗口被挤开后摆回去过几次。
+	restacked: u64,
+	/// 选过几次图标，用来记先后。
+	turns: u64,
+	/// 有飞过的图标，它们的高亮还没有显示。
+	veiled: bool,
+	/// 高亮从什么时候起淡入。
+	unveil: Option<f64>,
+	/// 自动测试正在模拟拖放。
+	rehearsing: bool,
+	/// 拖着的东西会交给哪个图标。
+	aimed: Option<PathBuf>,
+	/// 拖着东西停在哪个标签上，到什么时候切过去。
+	lingering: Option<(usize, f64)>,
 	next: Option<Next>,
 	/// 提前准备好的菜单，松开右键就弹出。
 	ready_menu: Option<Menu>,
@@ -241,15 +301,29 @@ pub struct App {
 	/// 正弹着的菜单是第几个。
 	popped: Option<u64>,
 	/// 最近几个菜单里各条是什么命令。
-	offered: VecDeque<(u64, Vec<Command>)>,
+	/// 最后一项是从哪个图标弹出的。
+	offered: VecDeque<(u64, Vec<Command>, Option<PathBuf>)>,
 	/// 问过用户几次，和还没回答的接下来做什么。
 	asked: u64,
 	waiting: HashMap<u64, Then>,
 	/// 自动测试时不真的弹对话框：记下问了什么，回答从这里取，没有就当取消。
 	questions: Vec<Question>,
 	answers: VecDeque<Answer>,
+	/// 交给子进程做过几件文件操作，和还没做完的接下来做什么。前一项是出错时的标题。
+	operations: u64,
+	operating: HashMap<u64, (&'static str, After)>,
+	/// 自动测试时不真的做的文件操作和系统命令，和假装做完的结果。
+	performed: Vec<crate::operate::Task>,
+	outcomes: VecDeque<Outcome>,
+	invoked: Vec<(String, Vec<PathBuf>)>,
 	/// 正在打字的输入框，改名或者筛选用。
 	field: Option<Field>,
+	/// 单击了名称，可能要改名。
+	name_click: Option<NameClick>,
+	/// 等着出现以后开始改名的项目。
+	rename_soon: Option<RenameSoon>,
+	/// 剪切了还没粘贴的文件，键都 [`text::fold`] 过。
+	cut: HashSet<String>,
 	/// 刚进出子文件夹，等它的内容。
 	arriving: Option<Arrival>,
 	/// 按时间筛选的智能分区下次重新筛的时刻。
@@ -263,7 +337,7 @@ pub struct App {
 	numbers: usize,
 	/// 要过标题前面的文件夹图标。
 	titled: bool,
-	/// 结束了几个菜单进程、几个移动复制进程，其中几个没有正常结束。
+	/// 结束了几个菜单进程、几个文件操作的进程，其中几个没有正常结束。
 	finished: (usize, usize, usize),
 	/// 自动测试时下一次菜单要做的事。
 	probe: &'static str,
@@ -318,15 +392,17 @@ fn run_loop(app: &RefCell<App>) -> Result<()> {
 			Next::Wait(timeout, ready) => {
 				unsafe { MsgWaitForMultipleObjectsEx(Some(&ready), timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
 			}
-			Next::DragOut(window, paths) => {
-				if let Err(error) = transfer::drag_out(window, &paths) {
+			Next::DragOut(window, paths, preview) => {
+				if let Err(error) = transfer::drag_out(window, &paths, preview.as_ref()) {
 					log(format_args!("拖出文件失败：{error}"));
 				}
 				app.borrow_mut().end_drag_out();
 			}
-			Next::Simulate { paths, at, copy, release } => {
+			Next::Simulate(rehearsal) => {
 				let window = app.borrow().screens[0].input;
-				transfer::simulate(window, &paths, at, copy, release)?;
+				app.borrow_mut().rehearsing = true;
+				transfer::simulate(window, &rehearsal)?;
+				app.borrow_mut().rehearsing = false;
 				app.borrow_mut().end_drag_out();
 			}
 		}
@@ -422,10 +498,27 @@ impl App {
 			hover: None,
 			over: None,
 			isolated: options.isolated,
-			alt: false,
+			held: Mods::default(),
+			focus: None,
+			lead: None,
+			anchor: None,
+			band: None,
+			catching: None,
+			typing: Typing::default(),
+			hook: None,
 			opened: 0,
 			press: None,
 			target: None,
+			raised: None,
+			yielding: None,
+			look_again: None,
+			restacked: 0,
+			turns: 0,
+			veiled: false,
+			unveil: None,
+			rehearsing: false,
+			aimed: None,
+			lingering: None,
 			next: None,
 			ready_menu: None,
 			prepare_at: None,
@@ -441,7 +534,15 @@ impl App {
 			waiting: HashMap::new(),
 			questions: Vec::new(),
 			answers: VecDeque::new(),
+			operations: 0,
+			operating: HashMap::new(),
+			performed: Vec::new(),
+			outcomes: VecDeque::new(),
+			invoked: Vec::new(),
 			field: None,
+			name_click: None,
+			rename_soon: None,
+			cut: HashSet::new(),
 			arriving: None,
 			smart_at: None,
 			displays_at: None,
@@ -466,7 +567,11 @@ impl App {
 		};
 		if watcher.is_some() {
 			app.watcher = watcher;
+			app.renew_looks();
 			app.watch_portals();
+			app.watch_clipboard();
+			// 要在显示窗口之前装好：启动的那一阵子桌面可能正好被提到最前，没人纠正就一直盖着。
+			layers::watch(app.watcher.as_ref().expect("刚放进去").reporter.clone());
 		}
 		if !remapped.is_empty() {
 			app.part(&remapped);
@@ -494,6 +599,20 @@ impl App {
 		self.listing || self.watcher.as_ref().is_some_and(|w| w.waiting(self.answered)) || self.desk.as_ref().is_some_and(|d| d.snapshot.is_none())
 	}
 
+	/// 系统占着消息循环的时候照常更新界面。
+	pub fn tick(&mut self) -> Result<()> {
+		self.handle_events()?;
+		// 退出要等回到自己的消息循环。
+		if self.quit {
+			return Ok(());
+		}
+		match self.step()? {
+			Next::Again | Next::Wait(..) | Next::Quit => {}
+			next @ (Next::DragOut(..) | Next::Simulate(_)) => self.next = Some(next),
+		}
+		Ok(())
+	}
+
 	/// 走一步：处理后台结果、测量步骤和一帧动画，返回接着做什么。
 	fn step(&mut self) -> Result<Next> {
 		// 没有动画时先收后台结果，测量步骤才看得到最新的状态。动画期间由每一帧来收。
@@ -501,7 +620,7 @@ impl App {
 			self.receive(usize::MAX)?;
 			self.play()?;
 		}
-		let tended = [self.tend_displays()?, self.tend_desk()?, self.tend_flights()?, self.tend_fences(), self.tend_smart()].into_iter().flatten().reduce(f64::min);
+		let tended = [self.tend_displays()?, self.tend_desk()?, self.tend_flights()?, self.tend_fences(), self.tend_smart(), self.tend_catching(), self.tend_rename()?, self.tend_layers(), self.tend_marks(), transfer::tend()].into_iter().flatten().reduce(f64::min);
 		if !self.animating() {
 			self.commit()?;
 		}
@@ -514,6 +633,7 @@ impl App {
 		if let Some(next) = self.next.take() {
 			return Ok(next);
 		}
+		launch::BUSY.store(self.field.is_some() || self.menus > 0 && self.popped.is_some() || self.drag.is_some() || self.dragging_out || self.banding(), Ordering::Relaxed);
 		self.glance();
 		let look = self.look();
 		// 飞行由合成器自己播，这里不用每次刷新都醒来。
@@ -585,7 +705,7 @@ impl App {
 	}
 
 	fn animating(&self) -> bool {
-		now() < self.lively || self.drag.is_some() || self.tab_drag.is_some() || self.screens.iter().flat_map(|s| &s.fences).any(|f| f.roll.is_some() || f.scrolling.is_some() || f.slide.is_some())
+		now() < self.lively || self.banding() || self.drag.is_some() || self.tab_drag.is_some() || self.screens.iter().flat_map(|s| &s.fences).any(|f| f.roll.is_some() || f.scrolling.is_some() || f.slide.is_some())
 	}
 
 	/// 可变刷新率的屏幕平时会降频，动起来时请合成器跑满。
@@ -627,10 +747,14 @@ impl App {
 			self.cursor = Some(cursor);
 			self.cross(cursor)?;
 			self.pull(cursor);
+			self.pull_along()?;
 			self.aim(cursor);
 		}
 		if let Some(cursor) = self.cursor {
 			self.hold(cursor);
+		}
+		if self.banding() {
+			self.stretch(pointer::Hand::Real.at(input))?;
 		}
 		self.step_fences(input);
 		self.scroll_step(input);
@@ -706,10 +830,19 @@ impl App {
 						self.refresh(screen, fence, Some(&[cell]));
 					}
 				}
-				Update::Survey { facts, automatic } => self.surveyed(&facts, automatic)?,
+				Update::Survey { facts, purpose } => self.surveyed(&facts, purpose)?,
+				Update::Moved(renamed) => renamed.iter().for_each(|(from, to)| self.rename_highlight(&from.to_string_lossy(), &to.to_string_lossy())),
 				Update::Desktop(turn, event) => self.told(turn, event),
+				Update::Seen(seen) => self.seen(seen)?,
+				Update::Shifted(shift) => self.shifted(shift),
+				Update::Unopened { name, error } => {
+					log(format_args!("打开失败：{error}"));
+					self.tell(text::open_failed_title(), text::open_failed(&name, error.trim()))?;
+				}
 				Update::Chosen { menu, choice } => self.chosen(menu, choice)?,
 				Update::Answered { number, answer } => self.answered(number, answer)?,
+				Update::Operated { number, outcome } => self.operated(number, outcome)?,
+				Update::Cut(cut) => self.show_cut(cut),
 				Update::Finished { kind, ok, seconds } => {
 					match kind {
 						Kind::Menu => {
@@ -719,10 +852,10 @@ impl App {
 							}
 							self.finished.0 += 1;
 						}
-						Kind::Transfer => self.finished.1 += 1,
+						Kind::Operation => self.finished.1 += 1,
 					}
 					self.finished.2 += usize::from(!ok);
-					let name = if kind == Kind::Menu { "菜单" } else { "移动复制" };
+					let name = if kind == Kind::Menu { "菜单" } else { "文件操作" };
 					log(format_args!("{name}进程{}，从启动到退出 {seconds:.2} 秒", if ok { "正常结束" } else { "异常结束" }));
 				}
 				Update::Done { answered, loaded, failed, seconds } => {
@@ -778,6 +911,7 @@ impl App {
 		for i in 0..self.screens.len() {
 			let over = self.fence_under_cursor(i);
 			let screen = &mut self.screens[i];
+			self.dirty |= screen.unfold(&self.painter);
 			if screen.update_looks(&self.painter, at, self.cursor, over) {
 				self.lively = at + LINGER;
 			}

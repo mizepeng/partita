@@ -1,6 +1,7 @@
 //! 鼠标：悬停、选中、拖动、滚动、菜单和双击。
 
 use super::*;
+use super::together::Companion;
 use crate::jobs::Menu;
 use crate::menu::Subject;
 use crate::placement::detached;
@@ -36,6 +37,8 @@ pub(super) struct Dragging {
 	/// 拖到过别的显示器：原来在第几个显示器，展开的范围是什么。
 	pub(super) origin: Option<(usize, Rect)>,
 	pub(super) hand: Hand,
+	/// 框选以后跟着一起移动的分区。
+	pub(super) companions: Vec<Companion>,
 }
 
 impl Dragging {
@@ -104,6 +107,8 @@ pub(super) struct Press {
 	pub(super) target: At,
 	/// 按下的是已经选中的图标。可能是要拖走全部选中的，松开时没有拖才只选它一个。
 	pub(super) deferred: bool,
+	/// 没有按着 Ctrl 或 Shift。
+	pub(super) plain: bool,
 }
 
 impl App {
@@ -166,7 +171,7 @@ impl App {
 		let bounds = detached(s.work, (f.bounds.width(), f.bounds.height()), f.style().edge, frame.strip(), cursor);
 		let fence = s.detach(&self.gpu, &self.painter, from, tab, bounds)?;
 		let f = &s.fences[fence];
-		self.drag = Some(Dragging { screen, fence, shown: f.visible(), bounds, fitted: None, sides: Sides::default(), from: cursor, tab: 0, merge: None, origin: None, moved: false, hand });
+		self.drag = Some(Dragging { screen, fence, shown: f.visible(), bounds, fitted: None, sides: Sides::default(), from: cursor, tab: 0, merge: None, origin: None, moved: false, hand, companions: Vec::new() });
 		self.dirty = true;
 		Ok(())
 	}
@@ -176,8 +181,8 @@ impl App {
 		let Some(d) = &mut self.drag else {
 			return;
 		};
-		// 绕圈的自动拖动只看画面，不合并。
-		if matches!(d.hand, Hand::Circle { .. }) || d.sides.any() || self.screens[d.screen].fences[d.fence].locked {
+		// 绕圈的自动拖动只看画面，不合并。几个分区一起移动时也不合并。
+		if !d.companions.is_empty() || matches!(d.hand, Hand::Circle { .. }) || d.sides.any() || self.screens[d.screen].fences[d.fence].locked {
 			return;
 		}
 		let s = &self.screens[d.screen];
@@ -198,7 +203,7 @@ impl App {
 	pub(super) fn hint_merge(&mut self, screen: usize, fence: usize, highlight: Option<Highlight>) {
 		let s = &mut self.screens[screen];
 		s.fences[fence].highlight = highlight;
-		s.mark_bar(fence);
+		s.mark_content(fence, None);
 		self.dirty = true;
 	}
 
@@ -209,6 +214,10 @@ impl App {
 		}
 		// 输入框在换下去的标题上。
 		self.leave_field();
+		let f = &self.screens[screen].fences[fence];
+		if self.focus == Some(f.tab().number) {
+			self.focus = Some(f.tabs[tab].number);
+		}
 		let s = &mut self.screens[screen];
 		s.activate(&self.painter, fence, tab);
 		// 正滑到一半时从当时的位置接着滑。
@@ -232,7 +241,7 @@ impl App {
 			};
 			show_cursor(cursor, self.isolated);
 		}
-		let idle = held.is_none();
+		let idle = held.is_none() && !self.banding();
 		let found = self.pointer.filter(|_| idle).and_then(|(window, point)| self.under(window, point));
 		let before = self.hover;
 		if found == before {
@@ -306,7 +315,9 @@ impl App {
 			Hit::Desktop => s.loose.at(point).map(|index| At { screen, home: Home::Desktop, index }),
 			Hit::Body(fence) => {
 				let f = &s.fences[fence];
-				s.frame(fence).item_at(&f.flow, f.tab().scroll, f.shape(&s.metrics).local(point)).map(|index| At { screen, home: Home::Fence(fence), index })
+				let (frame, local) = (s.frame(fence), f.shape(&s.metrics).local(point));
+				let open = f.open.filter(|&(i, lines)| frame.view().contains(local) && frame.open_face(frame.cell(&f.flow, f.tab().scroll, i), lines).contains(local)).map(|o| o.0);
+				open.or_else(|| frame.item_at(&f.flow, f.tab().scroll, local)).map(|index| At { screen, home: Home::Fence(fence), index })
 			}
 			Hit::Title(_) | Hit::Button(..) | Hit::Edge(..) => None,
 		}
@@ -331,13 +342,14 @@ impl App {
 	}
 
 	pub(super) fn set_selected(&mut self, at: At, selected: bool) {
-		let s = &mut self.screens[at.screen];
+		self.turns += 1;
+		let (s, turn) = (&mut self.screens[at.screen], self.turns);
 		match at.home {
-			Home::Desktop => self.dirty |= s.loose.select(at.index, selected),
+			Home::Desktop => self.dirty |= s.loose.select(at.index, selected, turn),
 			Home::Fence(fence) => {
 				let item = &mut s.fences[fence].tab_mut().group.items[at.index];
 				if item.selected != selected {
-					item.selected = selected;
+					(item.selected, item.turn) = (selected, turn);
 					let cell = self.cell(at.screen, fence, at.index);
 					self.refresh(at.screen, fence, Some(&[cell]));
 				}
@@ -347,6 +359,9 @@ impl App {
 
 	/// 选中一个图标，其余取消。`add` 为真时只切换这一个。`None` 是全部取消。整个桌面共用一组选中。
 	pub(super) fn select(&mut self, target: Option<At>, add: bool) {
+		if !add {
+			self.clear_chosen();
+		}
 		for at in self.places() {
 			let hit = target == Some(at);
 			if add && !hit {
@@ -403,6 +418,10 @@ impl App {
 		let Hit::Body(fence) = hit else {
 			return;
 		};
+		// 改名的输入框不跟着内容滚。
+		if self.field.as_ref().is_some_and(|f| matches!(f.purpose, edit::Purpose::Name(_))) {
+			self.leave_field();
+		}
 		let s = &self.screens[screen];
 		let step = s.frame(fence).wheel_step(&s.fences[fence].flow);
 		self.scroll_by(screen, fence, -delta * step / WHEEL_DELTA as i32);
@@ -417,6 +436,7 @@ impl App {
 		if (point.x - press.from.x).abs() <= dx && (point.y - press.from.y).abs() <= dy {
 			return;
 		}
+		self.name_click = None;
 		let (window, target, from) = (press.window, press.target, press.from);
 		self.press = None;
 		let paths = self.gather(target);
@@ -425,7 +445,8 @@ impl App {
 			// 接下来鼠标归系统的拖放管，收不到移动和离开。
 			self.pointer = None;
 			self.update_hover();
-			self.next = Some(Next::DragOut(window, paths));
+			let preview = self.preview(target, paths.len(), point).inspect_err(|error| log(format_args!("画不出拖动的预览图：{error}"))).ok();
+			self.next = Some(Next::DragOut(window, paths, preview));
 		}
 	}
 
@@ -494,6 +515,8 @@ impl App {
 	}
 
 	pub(super) fn double_click(&mut self, window: HWND, point: Point) -> Result<()> {
+		// 第一下可能正好点在名称上，双击是要打开。
+		self.name_click = None;
 		match self.hit(window, point) {
 			Some((screen, Hit::Title(fence))) if self.crumb_under(screen, fence, point).is_none() => {
 				self.toggle(screen, fence);
@@ -506,7 +529,15 @@ impl App {
 			Some((screen, Hit::Body(fence))) if self.press_part(window, screen, fence, point) => return Ok(()),
 			_ => {}
 		}
-		self.item_under(window, point).map_or(Ok(()), |at| self.open(at))
+		let Some(at) = self.item_under(window, point) else {
+			return self.press(window, point, MODIFIERKEYS_FLAGS(0));
+		};
+		// 单击就打开时，第一下松开时已经打开过。
+		if self.opens_at_once(at) {
+			return Ok(());
+		}
+		let all = if self.item(at).selected { self.chosen_items() } else { vec![at] };
+		self.open_all(&all)
 	}
 
 	pub(super) fn handle_events(&mut self) -> Result<()> {
@@ -528,6 +559,7 @@ impl App {
 					if self.watcher.is_some() && self.ready_menu.is_none() {
 						self.prepare_at.get_or_insert(self.moved + DWELL);
 					}
+					self.try_band(point);
 					self.update_hover();
 					self.start_drag_out(point);
 				}
@@ -555,10 +587,16 @@ impl App {
 						self.moved = now();
 						self.prepare_menu(subject, true);
 					}
+					self.press_right(window, point);
 				}
-				Event::Context(window, point, extended) => self.context_menu(window, point, extended),
+				Event::Context(window, point, extended) => {
+					if !self.caught(point)? && (self.band.is_none() || self.finish_band(Some(point), extended)?) {
+						self.context_menu(window, point, extended);
+					}
+				}
 				Event::DoubleClick(window, point) => self.double_click(window, point)?,
 				Event::Lost => self.release(None)?,
+				Event::Key(code) => self.key_down(code)?,
 				Event::Field(edit, typed) => self.typed(edit, typed)?,
 				Event::Back(window, point) => {
 					if let Some(number) = self.hit(window, point).and_then(|(s, hit)| Some(self.screens[s].fences[hit.fence()?].tab().number)) {
@@ -567,6 +605,7 @@ impl App {
 				}
 				Event::Displays => self.displays_changed(),
 				Event::Wallpaper => self.wallpaper_changed(),
+				Event::Clipboard => self.clipboard_changed(),
 				Event::Quit => self.quit = true,
 			}
 		}
@@ -584,18 +623,21 @@ impl App {
 	}
 
 	pub(super) fn press(&mut self, window: HWND, point: Point, keys: MODIFIERKEYS_FLAGS) -> Result<()> {
-		let add = keys.contains(MK_CONTROL);
 		// 筛选框没写东西时，离开它就会收起，要先看它是不是开着。
 		let filtering = self.hit(window, point).and_then(|(s, hit)| self.screens[s].fences[hit.fence()?].tab().typed.as_ref()).is_some();
+		self.name_click = None;
 		self.leave_field();
 		self.close_menus();
+		self.pressed_outside(point);
 		let Some((screen, hit)) = self.hit(window, point) else {
 			return Ok(());
 		};
 		let Some(fence) = hit.fence() else {
-			self.press_item(window, point, add);
+			self.press_item(window, point, keys);
 			return Ok(());
 		};
+		self.focus = Some(self.screens[screen].fences[fence].tab().number);
+		self.raise_on_click(screen, fence);
 		let s = &mut self.screens[screen];
 		s.bring_to_front(fence)?;
 		let local = s.local(fence, point);
@@ -614,6 +656,7 @@ impl App {
 				}
 				let sides = if let Hit::Edge(_, sides) = hit { sides } else { Sides::default() };
 				let tab = if sides.any() { None } else { self.tab_under(screen, fence, point) };
+				let companions = if sides.any() { Vec::new() } else { self.companions(screen, fence) };
 				let f = &mut self.screens[screen].fences[fence];
 				if let Some(tab) = tab.filter(|_| keys.contains(MK_SHIFT) && !f.locked) {
 					self.tab_drag = Some(TabDrag { screen, fence, tab, hand });
@@ -621,7 +664,7 @@ impl App {
 					// 滑动的途中又按住，就停在这里。
 					f.slide = None;
 					f.roomy = sides.any();
-					self.drag = Some(Dragging { screen, fence, shown: f.visible(), bounds: f.bounds, fitted: f.fitted, sides, from: point, tab: tab.unwrap_or(f.active), merge: None, origin: None, moved: false, hand });
+					self.drag = Some(Dragging { screen, fence, shown: f.visible(), bounds: f.bounds, fitted: f.fitted, sides, from: point, tab: tab.unwrap_or(f.active), merge: None, origin: None, moved: false, hand, companions });
 				}
 				self.update_hover();
 			}
@@ -636,37 +679,91 @@ impl App {
 				self.navigate_up(number);
 			}
 			Hit::Body(fence) if self.press_part(window, screen, fence, point) => {}
-			Hit::Body(_) => self.press_item(window, point, add),
+			Hit::Body(_) => self.press_item(window, point, keys),
 			Hit::Desktop => {}
 		}
 		Ok(())
 	}
 
-	/// 在图标上或者图标之间的空白处按下。
-	fn press_item(&mut self, window: HWND, point: Point, add: bool) {
-		let item = self.item_under(window, point);
-		let selected = item.is_some_and(|at| self.item(at).selected);
-		if let Some(target) = item {
-			// 捕获鼠标，拖出分区以后也收得到移动。
+	/// 在图标上或者图标之间的空白处按下。按住 Ctrl 切换这一个，按住 Shift 选中从当前项到它的一段。
+	fn press_item(&mut self, window: HWND, point: Point, keys: MODIFIERKEYS_FLAGS) {
+		let (control, shift) = (keys.contains(MK_CONTROL), keys.contains(MK_SHIFT));
+		// 捕获鼠标，拖出分区以后也收得到移动。
+		if !self.isolated {
+			unsafe { SetCapture(window) };
+		}
+		let Some(target) = self.item_under(window, point) else {
+			let number = self.hit(window, point).and_then(|(s, hit)| Some(self.screens[s].fences[hit.fence()?].tab().number));
+			return self.start_band(false, number, point, control || shift);
+		};
+		self.focus = self.zone(target);
+		let deferred = self.item(target).selected && !control && !shift;
+		self.press = Some(Press { window, from: point, target, deferred, plain: !control && !shift });
+		if deferred && !self.opens_at_once(target) {
+			self.press_name(window, target, point);
+		}
+		if shift {
+			self.select_range(target);
+		} else if !deferred {
+			self.select(Some(target), control);
+		}
+		self.lead = self.item(target).path.clone();
+		if !shift {
+			self.anchor.clone_from(&self.lead);
+		}
+	}
+
+	/// 按下右键。分区的空白处按着挪开也是框选，图标上的等松开再弹菜单。
+	fn press_right(&mut self, window: HWND, point: Point) {
+		self.name_click = None;
+		self.leave_field();
+		self.close_menus();
+		self.pressed_outside(point);
+		if let Some((screen, fence)) = self.hit(window, point).and_then(|(screen, hit)| Some((screen, hit.fence()?))) {
+			self.raise_on_click(screen, fence);
+		}
+		if let Some((screen, Hit::Body(fence))) = self.hit(window, point)
+			&& self.item_under(window, point).is_none()
+			&& self.part_under(screen, fence, point).is_none()
+		{
 			if !self.isolated {
 				unsafe { SetCapture(window) };
 			}
-			self.press = Some(Press { window, from: point, target, deferred: selected && !add });
+			let number = self.screens[screen].fences[fence].tab().number;
+			self.start_band(true, Some(number), point, false);
 		}
-		// 按住 Ctrl 点空白处不改变选中。
-		if (item.is_some() || !add) && !(selected && !add) {
-			self.select(item, add);
+	}
+
+	/// 这个图标上的按键归哪个标签管，散放的归桌面。
+	pub(super) fn zone(&self, at: At) -> Option<usize> {
+		match at.home {
+			Home::Desktop => None,
+			Home::Fence(fence) => Some(self.screens[at.screen].fences[fence].tab().number),
 		}
+	}
+
+	/// 设置里让单击就打开。
+	fn opens_at_once(&self, at: At) -> bool {
+		self.desk.as_ref().is_some_and(|d| if at.home == Home::Desktop { d.settings.desktop_single_click_open } else { d.settings.fence_single_click_open })
 	}
 
 	/// 结束拖动。松开时按松开的位置落定，而不是当时的鼠标位置。
 	pub(super) fn release(&mut self, point: Option<Point>) -> Result<()> {
+		if self.band.as_ref().is_some_and(Band::left) {
+			self.finish_band(point, false)?;
+		}
+		// 按着的时候被别的窗口打断。松开以后也会来一次，那时已经在算时间了。
+		self.name_click.take_if(|c| point.is_none() && !c.released());
 		if let Some(press) = self.press.take()
-			&& point.is_some()
+			&& let Some(point) = point
 		{
 			let _ = unsafe { ReleaseCapture() };
 			if press.deferred {
 				self.select(Some(press.target), false);
+			}
+			self.release_name(self.item_under(press.window, point));
+			if press.plain && self.opens_at_once(press.target) && self.item_under(press.window, point) == Some(press.target) {
+				self.open(press.target)?;
 			}
 		}
 		self.let_go(point)?;
@@ -677,6 +774,7 @@ impl App {
 		if let Some(point) = point {
 			self.cross(point)?;
 			self.pull(point);
+			self.pull_along()?;
 			self.aim(point);
 		}
 		self.tab_drag = None;
@@ -722,9 +820,9 @@ impl App {
 		Ok(())
 	}
 
-	/// 按住了 Alt。隔离桌面上读不到键盘，由自动测试来定。
+	/// 按住了 Alt。
 	fn alt_down(&self) -> bool {
-		if self.isolated { self.alt } else { unsafe { GetKeyState(i32::from(VK_MENU.0)) < 0 } }
+		self.mods().alt
 	}
 }
 

@@ -142,7 +142,7 @@ pub fn serve(folder: &Path, bridge: &Path, arrange: bool) -> Result<()> {
 		let (width, height) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
 		let mut windows = Vec::new();
 		// 任务栏在前：资源管理器也是先有它，找桌面时靠它核对进程。
-		for (class, style, top) in [(w!("Shell_TrayWnd"), WS_EX_TOOLWINDOW, height - 72), (w!("Progman"), WS_EX_TOOLWINDOW, 0)] {
+		for (class, style, top) in [(w!("Shell_TrayWnd"), WS_EX_TOOLWINDOW | WS_EX_TOPMOST, height - 72), (w!("Progman"), WS_EX_TOOLWINDOW, 0)] {
 			RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(procedure), hInstance: instance, lpszClassName: class, ..Default::default() });
 			windows.push(CreateWindowExW(style, class, w!("替身桌面"), WS_POPUP | WS_CLIPCHILDREN, 0, top, width, height - top, None, None, Some(instance), None)?);
 		}
