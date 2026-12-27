@@ -4,17 +4,20 @@
 
 use std::collections::HashMap;
 
+use super::displays::seat;
+use super::manage::fit;
 use super::*;
 use crate::desktop::agent::{Command, Event as Told, Link};
 use crate::desktop::layout::{self, Entry, Moves, Snapshot, nearest};
 use crate::desktop::members::{self, Missing};
 use crate::desktop::view::{self, desktop_folders};
-use crate::files::{Request, Watcher};
+use crate::files::{Listing, Request};
 use crate::content::LooseLook;
-use crate::settings::store::Store;
-use crate::settings::{AppSettings, FenceGroup, FenceSettings, SortField};
+use crate::settings::categories::Categories;
+use crate::settings::store::{BackupReason, Store};
+use crate::settings::{AppSettings, FenceGroup, FenceSettings, FenceView, LanguagePreference, SortField};
 use crate::sorting::{self, Order};
-use crate::text::fold;
+use crate::text::{self, fold};
 
 /// 连着改几次设置只写一次文件。
 const SAVE_AFTER: f64 = 1.0;
@@ -77,7 +80,7 @@ pub(super) struct Desk {
 	/// 接下来的快照不和以前的比，助手或者资源管理器重启过。
 	fresh: bool,
 	phase: Phase,
-	shown: bool,
+	pub(super) shown: bool,
 	missing: Missing,
 	/// 正在写回的图标：原来的格子、要去的格子、什么时候写的。报告新位置之前先画在要去的格子上。
 	moving: HashMap<String, (Point, Point, f64)>,
@@ -86,6 +89,10 @@ pub(super) struct Desk {
 	placing: Option<(Vec<String>, Point, f64)>,
 	/// 散放图标各在哪一格。
 	pub(super) cells: HashMap<String, Point>,
+	/// 正在飞的图标，落地之前不在原处也不在落点画。
+	pub(super) away: HashSet<String>,
+	/// 归入了分区、还没起飞的图标，和它在桌面上原来的格子，起飞之前仍画在那里。
+	pub(super) departing: HashMap<String, Point>,
 	/// 取到的图标，键是项目和边长。
 	icons: HashMap<(String, i32), usize>,
 	/// 已经要求过、还没取到的图标。
@@ -93,6 +100,8 @@ pub(super) struct Desk {
 	pub(super) carried: Option<Carried>,
 	/// 用户在系统里关掉了「显示桌面图标」。
 	pub(super) icons_off: bool,
+	/// 缩放比例变了，系统的列表露出来重排，排好之前不画散放图标。
+	pub(super) relaying: bool,
 }
 
 impl Desk {
@@ -101,6 +110,11 @@ impl Desk {
 		let store = Store::new(&takeover.data).map_err(failed)?;
 		let (mut settings, first) = store.load();
 		let changed = settings.normalize_groups();
+		text::set_language(match settings.language {
+			LanguagePreference::FollowSystem => text::system_language(),
+			LanguagePreference::Chinese => text::Language::Chinese,
+			LanguagePreference::English => text::Language::English,
+		});
 		log(format_args!("配置在 {}{}，{} 个分区，{} 组标签", store.folder().display(), if first { "，第一次运行" } else { "" }, settings.fences.len(), settings.groups.len()));
 		let folders = match &takeover.source {
 			view::Source::Explorer => desktop_folders(),
@@ -126,10 +140,13 @@ impl Desk {
 			last_move: 0.0,
 			placing: None,
 			cells: HashMap::new(),
+			away: HashSet::new(),
+			departing: HashMap::new(),
 			icons: HashMap::new(),
 			asked: HashSet::new(),
 			carried: None,
 			icons_off: false,
+			relaying: false,
 		})
 	}
 
@@ -155,6 +172,20 @@ impl Desk {
 	/// 助手连着，读过它的图标，系统的图标已经藏起来。
 	pub(super) fn settled(&self) -> bool {
 		self.link.is_some() && !self.fresh && self.phase == Phase::Taken
+	}
+
+	/// 现有几份备份。
+	pub(super) fn backups(&self) -> usize {
+		self.store.backups().len()
+	}
+
+	pub(super) fn back_up(&self, reason: BackupReason) -> std::io::Result<()> {
+		self.store.back_up(&self.settings, reason)
+	}
+
+	/// 快捷方式分类表，和配置放在一起。
+	pub(super) fn categories(&self) -> Categories {
+		Categories::new(&self.store)
 	}
 
 	pub(super) fn save_soon(&mut self) {
@@ -183,7 +214,7 @@ impl Desk {
 	}
 
 	fn stumble(&mut self) {
-		self.link = None;
+		(self.link, self.relaying) = (None, false);
 		self.stumbles = if now() - self.started < STEADY { self.stumbles + 1 } else { 0 };
 		self.restart = Some(now() + (RESTART * f64::from(1 << self.stumbles.min(5))).min(RESTART_MOST));
 	}
@@ -243,6 +274,7 @@ impl Desk {
 			icon: self.icons.get(&(fold(&entry.key), size)).copied(),
 			folder: entry.folder,
 			file: entry.file,
+			away: self.away.contains(&fold(&entry.key)),
 			..Default::default()
 		}
 	}
@@ -269,7 +301,6 @@ impl Desk {
 /// 按配置建分区，每个显示器一组。标签组按当前标签的位置，`number` 从 0 起依次编号。
 pub(super) fn plans(settings: &AppSettings, monitors: &[Monitor]) -> Vec<Vec<Plan>> {
 	let mut plans: Vec<Vec<Plan>> = monitors.iter().map(|_| Vec::new()).collect();
-	let screens: Vec<layout::Monitor> = monitors.iter().map(|m| layout::Monitor { area: m.area, work: m.work, scale: m.scale }).collect();
 	let mut numbers = 0..;
 	let grouped: HashSet<&String> = settings.groups.iter().flat_map(|g| &g.members).collect();
 	let single = settings.fences.iter().filter(|f| !grouped.contains(&f.id)).map(|f| (vec![f], 0));
@@ -280,21 +311,26 @@ pub(super) fn plans(settings: &AppSettings, monitors: &[Monitor]) -> Vec<Vec<Pla
 	});
 	for (fences, active) in single.chain(tabbed) {
 		let shown = fences[active];
-		let bounds = shown.bounds();
-		let middle = Point { x: (bounds.left + bounds.right) / 2, y: bounds.top + (bounds.height() / 2).min(20) };
-		let screen = nearest(&screens, middle).and_then(|found| screens.iter().position(|s| s == found)).unwrap_or(0);
-		let least = Metrics::new(monitors[screen].scale).fence_size(1, 1);
-		let work = monitors[screen].work;
-		let (width, height) = (bounds.width().max(least.0).min(work.width()), bounds.height().max(least.1).min(work.height()));
-		let bounds = Rect::new(bounds.left.min(work.right - width).max(work.left), bounds.top.min(work.bottom - height).max(work.top), width, height);
-		let tab = |f: &&FenceSettings| Tab {
-			number: numbers.next().expect("编号用不完"),
-			group: Group { id: f.id.clone(), title: f.title.clone(), folder: f.is_portal.then(|| PathBuf::from(&f.folder_path)), desktop: !f.is_portal, items: Vec::new() },
-			scroll: 0,
-		};
-		plans[screen].push(Plan { tabs: fences.iter().map(tab).collect(), active, bounds, collapsed: shown.rolled_up });
+		let tab = |f: &&FenceSettings| tab_of(settings, f, numbers.next().expect("编号用不完"));
+		let mut plan = Plan { tabs: fences.iter().map(tab).collect(), active, bounds: shown.bounds(), rolled_up: shown.rolled_up, locked: shown.locked };
+		let near = nearest(monitors, plan.bounds.middle()).map_or(1.0, |m| m.scale);
+		let (screen, bounds) = seat(plan.bounds, plan.settled(&Metrics::new(near)), monitors);
+		plan.bounds = bounds;
+		plans[screen].push(plan);
 	}
 	plans
+}
+
+/// 一个分区的标签，内容还没有读进来。
+pub(super) fn tab_of(settings: &AppSettings, fence: &FenceSettings, number: usize) -> Tab {
+	let mut tab = Tab::new(number, group_of(fence), Style::default());
+	fit(settings, fence, &mut tab);
+	tab
+}
+
+/// 一个分区的内容，图标还没有读进来。
+pub(super) fn group_of(fence: &FenceSettings) -> Group {
+	Group { id: fence.id.clone(), title: fence.title.clone(), folder: fence.is_portal.then(|| PathBuf::from(&fence.folder_path)), desktop: !fence.is_portal, items: Vec::new() }
 }
 
 impl App {
@@ -326,8 +362,12 @@ impl App {
 				let again: Vec<(String, i32)> = desk.icons.keys().filter(|(key, _)| touched.contains(key)).cloned().collect();
 				self.ask_icons(again);
 			}
-			// 改名框和缩放变化在后面的阶段接上。
-			Some(Told::Renaming(_) | Told::Relaid) => {}
+			Some(Told::Relaid) => {
+				desk.relaying = false;
+				self.show_loose();
+			}
+			// 改名框在后面的阶段接上。
+			Some(Told::Renaming(_)) => {}
 		}
 	}
 
@@ -372,6 +412,12 @@ impl App {
 				(!new.is_empty()).then(|| current.move_out(monitors, &new, &blocked))
 			})
 		});
+		let (mut arrived, mut finished) = (Vec::new(), false);
+		if let Some(before) = before {
+			let (old, new) = (before.items.iter().map(|e| fold(&e.key)).collect::<HashSet<_>>(), current.items.iter().map(|e| fold(&e.key)).collect::<HashSet<_>>());
+			arrived.extend(current.items.iter().filter(|e| e.file && !old.contains(&fold(&e.key))).map(|e| e.key.clone()));
+			finished = old.iter().any(|key| !new.contains(key) && super::organize::downloading(Path::new(key)));
+		}
 		if let Some(moves) = moves.filter(|m| !m.is_empty()) {
 			log(format_args!("挪开被分区挡住的 {} 个图标", moves.keys.len()));
 			desk.move_and_settle(monitors, moves);
@@ -383,6 +429,7 @@ impl App {
 			desk.send(&Command::Hide);
 		}
 		self.place_dropped(monitors);
+		self.arrived(arrived, finished);
 		self.lay_out();
 		self.ask_icons(again);
 	}
@@ -409,7 +456,7 @@ impl App {
 
 	/// 分区各占屏幕的哪一块，正在卷起或展开的按做完以后算。
 	pub(super) fn fence_bounds(&self) -> Vec<Rect> {
-		self.screens.iter().flat_map(|s| s.fences.iter().map(|f| if f.collapsed { f.bounds.with_height(s.metrics.title) } else { f.bounds })).collect()
+		self.screens.iter().flat_map(|s| s.fences.iter().map(|f| f.settled(&s.metrics))).collect()
 	}
 
 	/// 按最新的桌面图标、分区成员和分区位置，重新排好散放图标和桌面分区的内容。只重画变了的。
@@ -426,15 +473,22 @@ impl App {
 		let mut each: Vec<Vec<(Item, Point)>> = self.screens.iter().map(|_| Vec::new()).collect();
 		let looks: Vec<LooseLook> = monitors.iter().map(|m| LooseLook { spacing: snapshot.spacing, icon: (snapshot.icon_size as f32 * m.scale).round() as i32, scale: m.scale }).collect();
 		let mut cells = HashMap::new();
+		// 间距比图标大不少，按格子中间偏上的一点看它在哪个显示器上。
+		let screen_of = |cell: Point| {
+			let probe = Point { x: cell.x + snapshot.spacing.x / 2, y: cell.y + snapshot.spacing.y / 4 };
+			nearest(&monitors, probe).and_then(|m| monitors.iter().position(|o| o == m)).unwrap_or(0)
+		};
 		for (index, cell) in snapshot.arrange(&monitors, &loose, &blocked) {
 			let entry = &snapshot.items[index];
 			let key = fold(&entry.key);
 			let cell = if snapshot.auto_arrange { cell } else { desk.moving.get(&key).map_or(cell, |m| m.1) };
-			// 间距比图标大不少，按格子中间偏上的一点看它在哪个显示器上。
-			let probe = Point { x: cell.x + snapshot.spacing.x / 2, y: cell.y + snapshot.spacing.y / 4 };
-			let screen = nearest(&monitors, probe).and_then(|m| monitors.iter().position(|o| o == m)).unwrap_or(0);
+			let screen = screen_of(cell);
 			each[screen].push((desk.item(entry, looks[screen].icon), cell));
 			cells.insert(key, cell);
+		}
+		for (entry, &cell) in snapshot.items.iter().filter_map(|e| Some((e, desk.departing.get(&fold(&e.key))?))) {
+			let screen = screen_of(cell);
+			each[screen].push((Item { away: false, ..desk.item(entry, looks[screen].icon) }, cell));
 		}
 		desk.cells = cells;
 		let mut wanted: Vec<(String, i32)> = Vec::new();
@@ -444,9 +498,9 @@ impl App {
 		}
 		let mut again = Vec::new();
 		for (s, screen) in self.screens.iter_mut().enumerate() {
-			let size = screen.metrics.icon;
-			for (f, fence) in screen.fences.iter_mut().enumerate() {
-				for (t, tab) in fence.tabs.iter().enumerate().filter(|(_, t)| t.group.desktop) {
+			for f in 0..screen.fences.len() {
+				for (t, tab) in screen.fences[f].tabs.iter().enumerate().filter(|(_, t)| t.group.desktop) {
+					let size = icon_size(screen, tab);
 					let items = desk.settings.fence(&tab.group.id).map_or(Vec::new(), |f| desk.contents(f, size));
 					wanted.extend(items.iter().filter(|i| i.icon.is_none()).map(|i| (key_of(i), size)));
 					again.push((s, f, t, items));
@@ -463,37 +517,89 @@ impl App {
 
 	/// 换掉一个标签的内容，原来就在的留着选中状态和图标。没有变化就不重画。
 	pub(super) fn replace_items(&mut self, screen: usize, fence: usize, tab: usize, mut items: Vec<Item>) {
+		self.fill_kinds(self.screens[screen].fences[fence].tabs[tab].style, &mut items);
 		let s = &mut self.screens[screen];
 		let f = &mut s.fences[fence];
-		let (size, active) = (f.size(), f.active);
+		let active = f.active;
 		let t = &mut f.tabs[tab];
-		let mut old = std::mem::take(&mut t.group.items);
-		let same = |a: &Item, b: &Item| a.path == b.path && a.name == b.name && a.icon == b.icon;
+		let listed = std::mem::replace(&mut t.listed, true);
+		let mut unchanged = false;
+		let mut old = t.take();
+		let same = |a: &Item, b: &Item| a.path == b.path && a.name == b.name && a.icon == b.icon && a.away == b.away;
 		if old.len() == items.len() && old.iter().zip(&items).all(|(a, b)| a.path == b.path) {
-			items.iter_mut().zip(&old).for_each(|(new, old)| (new.icon, new.selected) = (new.icon.or(old.icon), old.selected));
+			items.iter_mut().zip(&old).for_each(|(new, old)| {
+				(new.icon, new.selected) = (new.icon.or(old.icon), old.selected);
+				if new.name == old.name {
+					new.lines = old.lines;
+				}
+			});
+			unchanged = listed && old.iter().zip(&items).all(|(a, b)| same(a, b));
 		} else {
 			for item in &mut items {
 				if let Some(before) = old.iter().position(|o| o.path == item.path).map(|i| old.swap_remove(i)) {
 					(item.icon, item.selected) = (item.icon.or(before.icon), before.selected);
+					if item.name == before.name {
+						item.lines = before.lines;
+					}
 				}
 			}
-			// 数目或者次序变了，一定要重画。
-			old.clear();
 		}
-		let unchanged = !items.is_empty() && old.len() == items.len() && old.iter().zip(&items).all(|(a, b)| same(a, b));
-		t.group.items = items;
-		let most = s.metrics.max_scroll(size, t.group.items.len());
-		t.scroll = t.scroll.min(most);
+		t.put(items);
 		// 不显示的标签没有画面，切过去时再画。
 		if unchanged || tab != active {
 			return;
 		}
-		f.scrolling.take_if(|m| m.to > most);
 		f.hover = None;
-		if matches!(self.hover, Some(Under::Tab(s, f, _) | Under::Item(At { screen: s, home: Home::Fence(f), .. })) if (s, f) == (screen, fence)) {
+		if matches!(self.hover, Some(Under::Part(s, f, _) | Under::Item(At { screen: s, home: Home::Fence(f), .. })) if (s, f) == (screen, fence)) {
 			self.hover = None;
 		}
-		self.refresh(screen, fence, None);
+		self.screens[screen].reflow(&self.painter, fence);
+		self.dirty = true;
+	}
+
+	/// 详细信息视图里填上类型的名称，没问过的去问。
+	fn fill_kinds(&mut self, style: Style, items: &mut [Item]) {
+		let Some(watcher) = self.watcher.as_mut().filter(|_| style.view == FenceView::Details) else {
+			return;
+		};
+		let mut unknown = Vec::new();
+		for item in items.iter_mut().filter(|i| i.file) {
+			let key = files::kind_key(item.path.as_deref().unwrap_or(Path::new("")), item.folder);
+			match self.kinds.get(&key) {
+				Some(name) => item.kind.clone_from(name),
+				None => {
+					self.kinds.insert(key.clone(), String::new());
+					unknown.push(key);
+				}
+			}
+		}
+		if !unknown.is_empty() {
+			watcher.ask(Request::Kinds(unknown));
+		}
+	}
+
+	/// 问到了一种类型的名称。
+	pub(super) fn name_kind(&mut self, key: String, name: String) {
+		let mut changed = Vec::new();
+		for (s, screen) in self.screens.iter_mut().enumerate() {
+			for (f, fence) in screen.fences.iter_mut().enumerate() {
+				let active = fence.active;
+				for (t, tab) in fence.tabs.iter_mut().enumerate().filter(|(_, t)| t.style.view == FenceView::Details) {
+					let mut found = false;
+					for item in tab.all_mut().filter(|i| i.file && files::kind_key(i.path.as_deref().unwrap_or(Path::new("")), i.folder) == key) {
+						item.kind.clone_from(&name);
+						found = true;
+					}
+					if found && t == active {
+						changed.push((s, f));
+					}
+				}
+			}
+		}
+		self.kinds.insert(key, name);
+		for (screen, fence) in changed {
+			self.refresh(screen, fence, None);
+		}
 	}
 
 	/// 请后台线程取这些桌面项目的图标，每项是键和边长。
@@ -537,12 +643,14 @@ impl App {
 				screen.loose.set_icon(index, place);
 				self.dirty = true;
 			}
-			if screen.metrics.icon != size {
-				continue;
-			}
-			for (f, fence) in screen.fences.iter_mut().enumerate() {
-				let active = fence.active;
-				for (t, tab) in fence.tabs.iter_mut().enumerate().filter(|(_, t)| t.group.desktop) {
+			for f in 0..screen.fences.len() {
+				let active = screen.fences[f].active;
+				for t in 0..screen.fences[f].tabs.len() {
+					let tab = &screen.fences[f].tabs[t];
+					if !tab.group.desktop || icon_size(screen, tab) != size {
+						continue;
+					}
+					let tab = &mut screen.fences[f].tabs[t];
 					if let Some(index) = tab.group.items.iter().position(|i| key_of(i) == key)
 						&& tab.group.items[index].icon.replace(place) != Some(place)
 						&& t == active
@@ -567,9 +675,11 @@ impl App {
 			// 没取到的下次变动时再试。
 			desk.asked.clear();
 		}
-		if let Some(snapshot) = &desk.snapshot {
+		if let Some(snapshot) = desk.snapshot.as_ref().filter(|_| !waiting) {
 			let shown: HashSet<String> = snapshot.items.iter().map(|e| fold(&e.key)).collect();
-			desk.icons.retain(|(key, _), _| shown.contains(key));
+			// 换过缩放比例或者图标大小以后，旧的大小也不再留。
+			let sizes: HashSet<i32> = self.screens.iter().flat_map(|s| s.fences.iter().flat_map(|f| &f.tabs).filter(|t| t.group.desktop).map(|t| icon_size(s, t)).chain([s.loose.look().icon])).collect();
+			desk.icons.retain(|(key, size), _| shown.contains(key) && sizes.contains(size));
 		}
 		desk.icons.iter().map(|((_, size), place)| (*size, *place)).collect()
 	}
@@ -585,8 +695,9 @@ impl App {
 			for f in &screen.fences {
 				for tab in &f.tabs {
 					if let Some(settings) = desk.settings.fences.iter_mut().find(|s| s.id == tab.group.id) {
-						(settings.x, settings.y, settings.width, settings.height) = (f.bounds.left, f.bounds.top, f.bounds.width(), f.bounds.height());
-						(settings.rolled_up, settings.layout_dpi) = (f.collapsed, (screen.metrics.scale * 96.0).round() as i32);
+						let bounds = f.resting();
+						(settings.x, settings.y, settings.width, settings.height) = (bounds.left, bounds.top, bounds.width(), bounds.height());
+						(settings.rolled_up, settings.locked, settings.layout_dpi) = (f.rolled_up, f.locked, (screen.metrics.scale * 96.0).round() as i32);
 					}
 				}
 				if f.tabs.len() > 1 {
@@ -658,8 +769,8 @@ impl App {
 	}
 
 	/// 按系统的「显示桌面图标」藏起或者露出散放图标。
-	fn show_loose(&mut self) {
-		let hidden = self.desk.as_ref().is_some_and(|d| d.icons_off);
+	pub(super) fn show_loose(&mut self) {
+		let hidden = self.desk.as_ref().is_some_and(|d| d.icons_off || d.relaying);
 		for screen in &mut self.screens {
 			match screen.loose.fade(&self.gpu, hidden) {
 				Ok(changed) => self.dirty |= changed,
@@ -731,6 +842,9 @@ impl App {
 	/// 先把自己的画面显示出来，再藏起系统的图标，中间不会空着。
 	fn take_over(&mut self) -> Result<()> {
 		let shown = self.desk.as_ref().is_some_and(|d| d.shown);
+		if self.desk.as_ref().is_some_and(|d| matches!(d.phase, Phase::Loading(_))) {
+			self.fly_in()?;
+		}
 		self.commit()?;
 		if !shown {
 			self.show_windows()?;
@@ -760,18 +874,50 @@ impl App {
 	}
 
 	/// 映射分区的文件夹交给后台线程盯着。
-	pub(super) fn watch_portals(&mut self, watcher: &mut Watcher) {
-		for screen in &self.screens {
-			for tab in screen.fences.iter().flat_map(|f| &f.tabs) {
-				if let Some(folder) = &tab.group.folder {
-					watcher.ask(Request::Watch { group: tab.number, folder: folder.clone(), size: screen.metrics.icon });
-				}
-			}
+	pub(super) fn watch_portals(&mut self) {
+		let tabs = self.screens.iter().flat_map(|s| s.fences.iter().flat_map(|f| &f.tabs).map(move |t| (s, t)));
+		let requests: Vec<Request> = tabs.filter_map(|(s, t)| self.watch_request(s, t)).collect();
+		requests.into_iter().for_each(|r| self.watch(r));
+	}
+
+	/// 列出并盯着一个文件夹。第一次有映射分区时顺便取标题前面的文件夹图标。
+	pub(super) fn watch(&mut self, request: Request) {
+		let Some(watcher) = &mut self.watcher else {
+			return;
+		};
+		if !self.titled {
+			self.titled = true;
+			watcher.ask(Request::Titles(self.painter.title_icon_sizes()));
+		}
+		watcher.ask(request);
+	}
+
+	/// 列出并盯着一个标签的文件夹，桌面分区没有。
+	pub(super) fn watch_request(&self, screen: &Screen, tab: &Tab) -> Option<Request> {
+		let folder = tab.group.folder.clone()?;
+		let settings = self.desk.as_ref().map(|d| &d.settings);
+		let listing = Listing { hidden: settings.is_some_and(|s| s.show_hidden_files), smart: settings.and_then(|s| s.fence(&tab.group.id)).and_then(|f| f.smart.clone()).filter(|_| tab.smart) };
+		Some(Request::Watch { group: tab.number, folder, size: icon_size(screen, tab), listing })
+	}
+
+	/// 重新列一个标签的文件夹。
+	pub(super) fn watch_again(&mut self, screen: usize, fence: usize, tab: usize) {
+		let s = &self.screens[screen];
+		if let Some(request) = self.watch_request(s, &s.fences[fence].tabs[tab]) {
+			self.watch(request);
 		}
 	}
 
-	pub(super) fn order_of(&self, group: &Group) -> Option<FenceSettings> {
-		self.desk.as_ref().and_then(|d| d.settings.fence(&group.id)).cloned()
+	/// 重新读桌面，一个桌面分区里的图标也重新取。
+	pub(super) fn refresh_desktop(&mut self, screen: usize, fence: usize, tab: usize) {
+		let s = &self.screens[screen];
+		let tab = &s.fences[fence].tabs[tab];
+		let size = icon_size(s, tab);
+		let wanted = tab.group.items.iter().map(|i| (key_of(i), size)).collect();
+		if let Some(desk) = &mut self.desk {
+			desk.send(&Command::Refresh);
+		}
+		self.ask_icons(wanted);
 	}
 }
 

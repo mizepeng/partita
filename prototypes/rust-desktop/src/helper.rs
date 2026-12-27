@@ -13,20 +13,24 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE, SIZE};
 use windows::Win32::Graphics::Gdi::{
 	BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDIBits, GetObjectW, HBITMAP,
 };
-use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IPersistFile, STGM_READ};
 use windows::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_SUSPENDED, CreateProcessW, PROCESS_INFORMATION, ResumeThread, STARTUPINFOW};
 use windows::Win32::UI::Shell::{
-	IShellItem, IShellItemImageFactory, SEE_MASK_NOASYNC, SHCreateItemFromParsingName, SHELLEXECUTEINFOW, SIGDN_NORMALDISPLAY, SIIGBF, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT,
-	ShellExecuteExW,
+	IShellItem, IShellItemImageFactory, IShellLinkW, ShellLink, SEE_MASK_NOASYNC, SHCreateItemFromParsingName, SHELLEXECUTEINFOW, SIGDN_NORMALDISPLAY, SIIGBF, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT,
+	SHDefExtractIconW, SHFILEINFOW, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES, SHGSI_ICONLOCATION, SHGetFileInfoW, SHGetStockIconInfo, SHSTOCKICONINFO, SIID_FOLDER, ShellExecuteExW,
 };
-use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, SW_SHOWNORMAL};
+use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
+use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, DestroyIcon, GetIconInfo, HICON, ICONINFO, SW_SHOWNORMAL};
 use windows::core::{HSTRING, Interface, PCWSTR, PWSTR, Result};
 
+use crate::files::ANY_FOLDER;
 use crate::metrics;
 
 const NAME: u8 = 1;
 const ICON: u8 = 2;
 const FOLDER_ICON: u8 = 3;
+const KIND: u8 = 4;
+const TARGET: u8 = 5;
 
 /// 主进程这一侧。丢弃时关掉管道，辅助进程读到结尾就自己退出。
 pub struct Helper {
@@ -44,7 +48,21 @@ impl Helper {
 
 	/// 和资源管理器一致的显示名称。外层的错误表示辅助进程没了，内层的空值表示这个文件取不到。
 	pub fn name(&mut self, path: &Path) -> std::io::Result<Option<String>> {
-		write_request(&mut self.requests, NAME, path)?;
+		self.text(NAME, path)
+	}
+
+	/// 类型的名称，`key` 见 [`crate::files::kind_key`]。错误的含义同 `name`。
+	pub fn kind(&mut self, key: &str) -> std::io::Result<Option<String>> {
+		self.text(KIND, Path::new(key))
+	}
+
+	/// `.lnk` 指向的文件。指向系统对象的没有路径。错误的含义同 `name`。
+	pub fn target(&mut self, path: &Path) -> std::io::Result<Option<String>> {
+		self.text(TARGET, path)
+	}
+
+	fn text(&mut self, kind: u8, path: &Path) -> std::io::Result<Option<String>> {
+		write_request(&mut self.requests, kind, path)?;
 		if !self.found()? {
 			return Ok(None);
 		}
@@ -105,8 +123,8 @@ pub fn read_request(from: &mut impl Read) -> std::io::Result<Option<(u8, PathBuf
 		other => other?,
 	}
 	let length = u32::from_le_bytes([head[1], head[2], head[3], head[4]]) as usize;
-	// 系统的路径最长 32767 个字符。
-	if length > 1 << 16 {
+	// 系统的路径最长 32767 个字符，带条目的菜单请求再长一些。
+	if length > 1 << 20 {
 		return Err(Error::from(ErrorKind::InvalidData));
 	}
 	let mut wide = vec![0; length];
@@ -136,7 +154,14 @@ pub fn serve() -> std::io::Result<()> {
 	let mut answers = BufWriter::new(std::io::stdout().lock());
 	while let Some((kind, path)) = read_request(&mut requests)? {
 		let answer = match kind {
-			NAME => display_name(&path).map(|name| [&(name.len() as u32).to_le_bytes(), name.as_bytes()].concat()),
+			NAME | KIND | TARGET => {
+				let text = match kind {
+					NAME => display_name(&path),
+					TARGET => link_target(&path),
+					_ => Ok(kind_name(&path)),
+				};
+				text.map(|name| [&(name.len() as u32).to_le_bytes(), name.as_bytes()].concat())
+			}
 			_ => {
 				let mut size = [0; 4];
 				requests.read_exact(&mut size)?;
@@ -200,18 +225,61 @@ fn display_name(path: &Path) -> Result<String> {
 	}
 }
 
+/// 快捷方式指向哪个文件，不去找挪走了的。
+fn link_target(path: &Path) -> Result<String> {
+	unsafe {
+		let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+		link.cast::<IPersistFile>()?.Load(&HSTRING::from(path), STGM_READ)?;
+		let mut target = vec![0u16; 32768];
+		link.GetPath(&mut target, std::ptr::null_mut(), 0)?;
+		let end = target.iter().position(|&c| c == 0).unwrap_or(target.len());
+		Ok(String::from_utf16_lossy(&target[..end]))
+	}
+}
+
+/// 资源管理器里显示的类型名称，不读文件本身。
+fn kind_name(key: &Path) -> String {
+	let folder = key.as_os_str() == ANY_FOLDER;
+	let mut info = SHFILEINFOW::default();
+	let (name, attributes) = if folder { (HSTRING::from("x"), FILE_ATTRIBUTE_DIRECTORY) } else { (HSTRING::from(format!("x{}", key.display())), FILE_ATTRIBUTE_NORMAL) };
+	unsafe { SHGetFileInfoW(&name, attributes, Some(&mut info), size_of::<SHFILEINFOW>() as u32, SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES) };
+	let end = info.szTypeName.iter().position(|&c| c == 0).unwrap_or(info.szTypeName.len());
+	String::from_utf16_lossy(&info.szTypeName[..end])
+}
+
 /// 取一个图标，居中放进 `size` 见方的像素里。
 ///
 /// 文件优先取缩略图。文件夹只取图标，否则拿到的是系统自带的黄色文件夹，见 `docs/dev/constraints.md`。
 fn load_icon(path: &Path, size: i32, folder: bool) -> Result<Vec<u8>> {
-	let factory: IShellItemImageFactory = shell_item(path)?.cast()?;
-	let get = |flags: SIIGBF| unsafe { factory.GetImage(SIZE { cx: size, cy: size }, flags) };
-	let bitmap = if folder { get(SIIGBF_ICONONLY)? } else { get(SIIGBF_RESIZETOFIT).or_else(|_| get(SIIGBF_ICONONLY))? };
+	let bitmap = if path.as_os_str() == ANY_FOLDER {
+		any_folder(size)?
+	} else {
+		let factory: IShellItemImageFactory = shell_item(path)?.cast()?;
+		let get = |flags: SIIGBF| unsafe { factory.GetImage(SIZE { cx: size, cy: size }, flags) };
+		if folder { get(SIIGBF_ICONONLY)? } else { get(SIIGBF_RESIZETOFIT).or_else(|_| get(SIIGBF_ICONONLY))? }
+	};
 	let read = read_bitmap(bitmap);
 	let _ = unsafe { DeleteObject(bitmap.into()) };
 	let (width, height, mut pixels) = read?;
 	premultiply(&mut pixels);
 	Ok(center(&pixels, (width, height), size))
+}
+
+/// 系统通用的文件夹图标。
+fn any_folder(size: i32) -> Result<HBITMAP> {
+	unsafe {
+		let mut info = SHSTOCKICONINFO { cbSize: size_of::<SHSTOCKICONINFO>() as u32, ..Default::default() };
+		SHGetStockIconInfo(SIID_FOLDER, SHGSI_ICONLOCATION, &mut info)?;
+		let path = info.szPath;
+		let mut icon = HICON::default();
+		SHDefExtractIconW(PCWSTR(path.as_ptr()), info.iIcon, 0, Some(&mut icon), None, size as u32).ok()?;
+		let mut parts = ICONINFO::default();
+		let found = GetIconInfo(icon, &mut parts);
+		let _ = DestroyIcon(icon);
+		found?;
+		let _ = DeleteObject(parts.hbmMask.into());
+		Ok(parts.hbmColor)
+	}
 }
 
 /// 按从上到下的行序取出像素。

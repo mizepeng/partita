@@ -2,13 +2,18 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod ask;
+mod background;
 mod bc7;
 mod content;
 mod demo;
 #[allow(dead_code)]
 mod desktop;
+mod entries;
 mod files;
 mod film;
+mod flight;
+mod frame;
 mod gpu;
 mod helper;
 mod isolate;
@@ -19,6 +24,9 @@ mod menu;
 mod metrics;
 mod model;
 mod motion;
+#[allow(dead_code)]
+mod pinyin;
+mod placement;
 mod plans;
 mod scene;
 mod screen;
@@ -75,7 +83,7 @@ fn main() -> ExitCode {
 	if let Some(mode @ ("--shell-helper" | "--open")) = arguments.first().map(String::as_str) {
 		return serve(mode);
 	}
-	if let Some(mode @ ("--menu" | "--transfer")) = arguments.first().map(String::as_str) {
+	if let Some(mode @ ("--menu" | "--transfer" | "--ask")) = arguments.first().map(String::as_str) {
 		return serve_job(mode, &arguments[1..]);
 	}
 	if let Some(mode @ ("--desktop" | "--stand-in" | "--hold-desktop")) = arguments.first().map(String::as_str) {
@@ -92,6 +100,8 @@ fn main() -> ExitCode {
 	if metrics::open_log(&log_path).is_err() {
 		return ExitCode::FAILURE;
 	}
+	// 日志里没有的话，意外退出时什么也查不到。
+	std::panic::set_hook(Box::new(|info| metrics::log(format_args!("意外退出：{info}"))));
 	metrics::log(format_args!("---- 启动，参数：{}", arguments.join(" ")));
 	unsafe {
 		let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -126,18 +136,34 @@ fn main() -> ExitCode {
 			}
 		};
 	}
-	if let Some((root, free)) = check_takeover {
+	if let Some((root, suite)) = check_takeover {
 		if desktop::host::on_real_desktop() {
 			metrics::log("接管桌面的检查只能在隔离桌面上跑，前面要加 --isolated");
 			return ExitCode::FAILURE;
 		}
-		match app::prepare(&root, free) {
+		let prepared = match suite {
+			Suite::Takeover | Suite::Free => app::prepare(&root, suite == Suite::Free),
+			Suite::Fences | Suite::Commands | Suite::Displays => app::prepare_fences(&root),
+			Suite::Browse => app::prepare_browse(&root),
+			Suite::Details => app::prepare_details(&root),
+			Suite::Organize => app::prepare_organize(&root),
+		};
+		match prepared {
 			Ok(takeover) => options.takeover = Some(takeover),
 			Err(error) => return report(Err(error)),
 		}
 		// 给了别的步骤就只在接管以后做那些。
 		let own = std::mem::take(&mut options.steps);
-		options.steps = if own.is_empty() { app::takeover(free) } else { app::settled().into_iter().chain(own).collect() };
+		options.steps = match suite {
+			_ if !own.is_empty() => app::settled().into_iter().chain(own).collect(),
+			Suite::Takeover | Suite::Free => app::takeover(suite == Suite::Free),
+			Suite::Fences => app::fences(),
+			Suite::Commands => app::commands(),
+			Suite::Browse => app::browse(),
+			Suite::Displays => app::displays(),
+			Suite::Details => app::details(),
+			Suite::Organize => app::organize(),
+		};
 		let result = report(app::run(options));
 		return if app::restored() { result } else { ExitCode::FAILURE };
 	}
@@ -177,7 +203,7 @@ fn serve(mode: &str) -> ExitCode {
 	if done { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
-/// 右键菜单和移动复制的子进程的入口，路径从标准输入读。
+/// 右键菜单、对话框和移动复制的子进程的入口，要做什么从标准输入读。
 fn serve_job(mode: &str, arguments: &[String]) -> ExitCode {
 	if let [.., flag, path] = arguments
 		&& flag == "--log"
@@ -185,14 +211,25 @@ fn serve_job(mode: &str, arguments: &[String]) -> ExitCode {
 		let _ = metrics::open_log(path.as_ref());
 	}
 	let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+	keep_output();
 	if mode == "--menu" {
 		return report(menu::serve());
+	}
+	if mode == "--ask" {
+		return report(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.ok().and_then(|()| ask::serve()));
 	}
 	let Ok(paths) = helper::read_paths() else {
 		return ExitCode::FAILURE;
 	};
 	let started = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.ok();
 	report(started.and_then(|()| transfer::serve(arguments.first().map_or("", String::as_str), &paths)))
+}
+
+/// 标准输出不传给再启动的程序。不然它们开着的时候，主程序会一直以为这个进程还有话说。
+fn keep_output() {
+	use std::os::windows::io::AsRawHandle;
+	let output = windows::Win32::Foundation::HANDLE(std::io::stdout().as_raw_handle());
+	let _ = unsafe { windows::Win32::Foundation::SetHandleInformation(output, windows::Win32::Foundation::HANDLE_FLAG_INHERIT.0, windows::Win32::Foundation::HANDLE_FLAGS(0)) };
 }
 
 /// 桌面助手和测试用的替身桌面的入口。后面依次是日志和各自的路径。
@@ -225,8 +262,26 @@ struct Parsed {
 	made: Option<PathBuf>,
 	/// 只检查桌面助手，参数是要新建的测试目录。
 	check_desktop: Option<PathBuf>,
-	/// 检查接管的整个流程，后一项是关着自动排列。
-	check_takeover: Option<(PathBuf, bool)>,
+	/// 在隔离桌面和替身桌面上检查什么，在哪个文件夹里。
+	check_takeover: Option<(PathBuf, Suite)>,
+}
+
+/// 接管桌面以后的几套检查。
+#[derive(Clone, Copy, PartialEq)]
+enum Suite {
+	/// 图标的接管和恢复。
+	Takeover,
+	/// 同上，关着自动排列。
+	Free,
+	/// 分区本身的操作。
+	Fences,
+	/// 菜单里的命令。
+	Commands,
+	/// 子文件夹和筛选。
+	Browse,
+	Displays,
+	Details,
+	Organize,
 }
 
 fn parse(arguments: &[String]) -> Result<Parsed, String> {
@@ -243,11 +298,23 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 			"--fences" => options.fences = value()?.parse::<usize>().map_err(|_| argument.clone())?.clamp(1, scene::FENCES.len()),
 			"--folder" => options.folder = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
 			"--make-folder" => made = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
-			"--check-takeover" => check_takeover = Some((std::path::absolute(value()?).map_err(|_| argument.clone())?, false)),
-			"--check-takeover-free" => check_takeover = Some((std::path::absolute(value()?).map_err(|_| argument.clone())?, true)),
+			"--check-takeover" | "--check-takeover-free" | "--check-fences" | "--check-commands" | "--check-browse" | "--check-displays" | "--check-details" | "--check-organize" => {
+				let suite = match argument.as_str() {
+					"--check-takeover" => Suite::Takeover,
+					"--check-takeover-free" => Suite::Free,
+					"--check-fences" => Suite::Fences,
+					"--check-commands" => Suite::Commands,
+					"--check-browse" => Suite::Browse,
+					"--check-displays" => Suite::Displays,
+					"--check-details" => Suite::Details,
+					_ => Suite::Organize,
+				};
+				check_takeover = Some((std::path::absolute(value()?).map_err(|_| argument.clone())?, suite));
+			}
 			"--data" => options.takeover = Some(Takeover { data: std::path::absolute(value()?).map_err(|_| argument.clone())?, source: desktop::view::Source::Explorer }),
 			"--check-desktop" => check_desktop = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
 			"--log" => log = value()?.into(),
+			"--sketches" => options.sketches = Some(value()?.into()),
 			"--frames" => options.frame_file = Some(value()?.into()),
 			"--drag" => options.steps.extend([Step::Wait(1.0), Step::Drag(0, 8.0, 250.0), Step::Quit]),
 			"--split" => options.split = true,

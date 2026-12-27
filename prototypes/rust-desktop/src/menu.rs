@@ -1,4 +1,6 @@
-//! 右键菜单的子进程：弹出资源管理器的经典菜单，执行选中的命令，然后退出。
+//! 右键菜单的子进程：弹出资源管理器的经典菜单或者分区自己的菜单，执行选中的命令，然后退出。
+//!
+//! 选中的是本程序的条目时不在这里做，编号写到标准输出，由主程序去做。
 
 use std::cell::RefCell;
 use std::io::{BufReader, Read, Write};
@@ -6,18 +8,21 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
+use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Ole::{OleFlushClipboard, OleInitialize};
 use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
 use windows::Win32::UI::Shell::{
-	BHID_SFUIObject, CMF_EXTENDEDVERBS, CMF_ITEMMENU, CMF_NORMAL, CMINVOKECOMMANDINFOEX, IContextMenu, IContextMenu2, IContextMenu3, SHCreateThreadRef, SHSetInstanceExplorer,
+	BHID_SFUIObject, CMF_CANRENAME, CMF_EXTENDEDVERBS, CMF_ITEMMENU, CMF_NORMAL, CMINVOKECOMMANDINFOEX, IContextMenu, IContextMenu2, IContextMenu3, SHCreateThreadRef, SHSetInstanceExplorer,
 	SHSetThreadRef,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, Interface, PCSTR, PCWSTR, Result, s, w};
+use windows::core::{BOOL, HSTRING, Interface, PCSTR, PCWSTR, Result, s, w};
 
+use crate::background;
+use crate::entries::{Entry, OWN, Swatches, insert, verb};
 use crate::helper::{read_request, write_request};
 use crate::metrics::{log, now, private_memory};
 use crate::model::Point;
@@ -58,38 +63,79 @@ thread_local! {
 	static SHOWING: RefCell<Option<(f64, String)>> = const { RefCell::new(None) };
 }
 
+/// 菜单是关于什么的。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Subject {
+	/// 只有本程序的条目。
+	#[default]
+	Own,
+	/// 这些文件或者系统图标。
+	Items(Vec<PathBuf>),
+	/// 这个文件夹的空白处。
+	Inside(PathBuf),
+}
+
+impl Subject {
+	fn paths(&self) -> &[PathBuf] {
+		match self {
+			Self::Own => &[],
+			Self::Items(paths) => paths,
+			Self::Inside(folder) => std::slice::from_ref(folder),
+		}
+	}
+}
+
 /// 界面发给菜单进程的请求。
+#[derive(Default, Serialize, Deserialize)]
 pub struct Request {
 	pub point: Point,
 	/// 按住 Shift 点的右键，要显示扩展的命令。
 	pub extended: bool,
 	/// 松开右键的时刻。
 	pub started: f64,
-	/// 只给自动测试用，空的就是正常弹出：close 显示一会儿就关，hold 一直开着，properties 打开属性窗口，crash 中途崩溃。
+	/// 只给自动测试用，空的就是正常弹出：close 显示一会儿就关，hold 一直开着，properties 打开属性窗口，crash 中途崩溃，
+	/// `choose:文字` 当作选了这一条。
 	pub probe: String,
-	pub paths: Vec<PathBuf>,
+	/// 加进去的条目。
+	pub entries: Vec<Entry>,
+	/// 文件名可能不是合法的 Unicode，另外传。
+	#[serde(skip)]
+	pub subject: Subject,
 }
 
-/// 管道里每条内容的种类。先写全部文件，再写要对它们做什么。
-const PATH: u8 = 1;
-const SHOW: u8 = 2;
-const CLOSE: u8 = 3;
-const LOAD: u8 = 4;
+/// 用户选了什么，菜单进程写到标准输出的一行。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Choice {
+	/// 本程序的第几条。
+	Own(u32),
+	/// 系统菜单里的「重命名」，要由界面来做。
+	Rename,
+	/// 菜单已经关了，选没选都会说。命令打开的窗口可能还开着，进程还在。
+	Closed,
+}
+
+/// 管道里每条内容的种类。先写全部路径，再写要对它们做什么。
+const ITEM: u8 = 1;
+const FOLDER: u8 = 2;
+const SHOW: u8 = 3;
+const CLOSE: u8 = 4;
+const LOAD: u8 = 5;
 
 /// 菜单进程收到的一条要求。
 enum Message {
-	/// 先把这些文件的菜单加载好，不弹出。空的是还不知道哪个文件，随便加载一个。
-	Load(Vec<PathBuf>),
+	/// 先把菜单加载好，不弹出。`Own` 是还不知道哪个文件，随便加载一个。
+	Load(Subject),
 	Show(Request),
 	Close,
 }
 
-fn write_paths(to: &mut impl Write, paths: &[PathBuf]) -> std::io::Result<()> {
-	paths.iter().try_for_each(|path| write_request(to, PATH, path))
+fn write_subject(to: &mut impl Write, subject: &Subject) -> std::io::Result<()> {
+	let kind = if matches!(subject, Subject::Inside(_)) { FOLDER } else { ITEM };
+	subject.paths().iter().try_for_each(|path| write_request(to, kind, path))
 }
 
-pub fn write_load(to: &mut impl Write, paths: &[PathBuf]) -> std::io::Result<()> {
-	write_paths(to, paths)?;
+pub fn write_load(to: &mut impl Write, subject: &Subject) -> std::io::Result<()> {
+	write_subject(to, subject)?;
 	write_request(to, LOAD, Path::new(""))
 }
 
@@ -99,71 +145,76 @@ pub fn write_close(to: &mut impl Write) -> std::io::Result<()> {
 
 impl Request {
 	pub fn write(&self, to: &mut impl Write) -> std::io::Result<()> {
-		write_paths(to, &self.paths)?;
-		let rest = format!("{} {} {} {} {}", self.point.x, self.point.y, u8::from(self.extended), self.started, self.probe);
-		write_request(to, SHOW, Path::new(&rest))
-	}
-
-	fn parse(paths: Vec<PathBuf>, rest: &str) -> Option<Self> {
-		let mut parts = rest.split(' ');
-		let point = Point { x: parts.next()?.parse().ok()?, y: parts.next()?.parse().ok()? };
-		let extended = parts.next()? == "1";
-		let started = parts.next()?.parse().ok()?;
-		Some(Self { point, extended, started, probe: parts.next()?.to_owned(), paths })
+		write_subject(to, &self.subject)?;
+		write_request(to, SHOW, Path::new(&serde_json::to_string(self)?))
 	}
 }
 
 /// 读一条要求。管道关了，或者内容不对，都返回空。
 fn read(from: &mut impl Read) -> Option<Message> {
-	let mut paths = Vec::new();
+	let mut subject = Subject::Own;
 	loop {
 		let (kind, rest) = read_request(from).ok()??;
 		match kind {
-			PATH => paths.push(rest),
-			LOAD => return Some(Message::Load(paths)),
-			SHOW => return Request::parse(paths, rest.to_str()?).map(Message::Show),
+			ITEM => match &mut subject {
+				Subject::Items(paths) => paths.push(rest),
+				_ => subject = Subject::Items(vec![rest]),
+			},
+			FOLDER => subject = Subject::Inside(rest),
+			LOAD => return Some(Message::Load(subject)),
+			SHOW => return Some(Message::Show(Request { subject, ..serde_json::from_str(rest.to_str()?).ok()? })),
 			CLOSE => return Some(Message::Close),
 			_ => return None,
 		}
 	}
 }
 
-/// 加载好的菜单，和它是哪些文件的、什么时候加载的。
+/// 加载好的菜单，和它是关于什么的、什么时候加载的。
 struct Loaded {
-	paths: Vec<PathBuf>,
+	subject: Subject,
 	since: f64,
 	/// 加载用了几毫秒。
 	took: f64,
-	menu: IContextMenu,
+	/// 系统的菜单，只有本程序的条目时为空。
+	menu: Option<IContextMenu>,
 	popup: HMENU,
 }
 
 impl Loaded {
-	fn new(paths: Vec<PathBuf>, extended: bool) -> Result<Self> {
+	fn new(owner: HWND, subject: Subject, extended: bool) -> Result<Self> {
 		let start = now();
 		unsafe {
-			let menu: IContextMenu = items(&paths)?.BindToHandler(None, &BHID_SFUIObject)?;
-			let mut loaded = Self { paths, since: start, took: 0.0, menu, popup: CreatePopupMenu()? };
-			let flags = CMF_NORMAL | CMF_ITEMMENU | if extended { CMF_EXTENDEDVERBS } else { 0 };
-			loaded.menu.QueryContextMenu(loaded.popup, 0, FIRST, LAST, flags).ok()?;
+			let (menu, flags) = match &subject {
+				Subject::Own => (None, 0),
+				Subject::Items(paths) => (Some(items(paths)?.BindToHandler(None, &BHID_SFUIObject)?), CMF_ITEMMENU | CMF_CANRENAME),
+				Subject::Inside(folder) => (Some(background::menu(owner, folder)?), 0),
+			};
+			let mut loaded = Self { subject, since: start, took: 0.0, menu, popup: CreatePopupMenu()? };
+			if let Some(menu) = &loaded.menu {
+				menu.QueryContextMenu(loaded.popup, 0, FIRST, LAST, CMF_NORMAL | flags | if extended { CMF_EXTENDEDVERBS } else { 0 }).ok()?;
+			}
 			loaded.since = now();
 			loaded.took = (loaded.since - start) * 1000.0;
 			if loaded.took > SLOW {
-				let kind = loaded.paths[0].extension().unwrap_or_default().to_string_lossy();
-				log(format_args!("〔菜单〕加载 {} 个 {kind} 文件的菜单用了 {:.0} 毫秒", loaded.paths.len(), loaded.took));
+				let paths = loaded.subject.paths();
+				let kind = paths[0].extension().unwrap_or_default().to_string_lossy();
+				log(format_args!("〔菜单〕加载 {} 个 {kind} 文件的菜单用了 {:.0} 毫秒", paths.len(), loaded.took));
 			}
 			Ok(loaded)
 		}
 	}
 
-	/// 正好是这些文件的，而且刚加载不久。
-	fn fits(&self, paths: &[PathBuf]) -> bool {
-		self.paths == paths && now() - self.since < FRESH
+	/// 正好是关于它的，而且刚加载不久。
+	fn fits(&self, subject: &Subject) -> bool {
+		self.subject == *subject && now() - self.since < FRESH
 	}
 }
 
 impl Drop for Loaded {
 	fn drop(&mut self) {
+		if let (Subject::Inside(_), Some(menu)) = (&self.subject, &self.menu) {
+			background::release(menu);
+		}
 		let _ = unsafe { DestroyMenu(self.popup) };
 	}
 }
@@ -196,16 +247,17 @@ pub fn serve() -> Result<()> {
 		SHCreateThreadRef(REFERENCES.as_ptr(), &mut reference)?;
 		SHSetThreadRef(reference.as_ref())?;
 		SHSetInstanceExplorer(reference.as_ref());
-		let (request, loaded, times) = wait_for_request(&receiver);
+		let (request, loaded, times) = wait_for_request(window, &receiver);
 		let Some(request) = request else {
 			log(format_args!("〔菜单〕提前准备的没有用到，加载过 {times} 次，退出，私有内存 {:.1} MB", private_memory(GetCurrentProcess())));
 			return Ok(());
 		};
 		let ready = loaded.is_some();
-		let loaded = match loaded.filter(|l| !request.extended && l.fits(&request.paths)) {
+		let loaded = match loaded.filter(|l| !request.extended && l.fits(&request.subject)) {
 			Some(loaded) => loaded,
+			None if request.subject == Subject::Own => Loaded::new(window, Subject::Own, false)?,
 			None => {
-				let loaded = Loaded::new(request.paths.clone(), request.extended)?;
+				let loaded = Loaded::new(window, request.subject.clone(), request.extended)?;
 				log(format_args!("〔菜单〕松开右键后才加载这个文件，用了 {:.0} 毫秒，{}", loaded.took, if ready { "扩展已经加载过" } else { "扩展也是现加载" }));
 				loaded
 			}
@@ -224,7 +276,7 @@ pub fn serve() -> Result<()> {
 }
 
 /// 等到要弹出为止，中间按要求提前加载。返回请求、最后加载好的菜单和一共加载了几次。界面不要它了时没有请求。
-fn wait_for_request(receiver: &Receiver<Message>) -> (Option<Request>, Option<Loaded>, usize) {
+fn wait_for_request(owner: HWND, receiver: &Receiver<Message>) -> (Option<Request>, Option<Loaded>, usize) {
 	let mut loaded: Option<Loaded> = None;
 	let mut times = 0;
 	loop {
@@ -233,22 +285,22 @@ fn wait_for_request(receiver: &Receiver<Message>) -> (Option<Request>, Option<Lo
 		let mut wanted = None;
 		loop {
 			match receiver.try_recv() {
-				Ok(Message::Load(paths)) => wanted = Some(paths),
+				Ok(Message::Load(subject)) => wanted = Some(subject),
 				Ok(Message::Show(request)) => return (Some(request), loaded, times),
 				Ok(Message::Close) => {}
 				Err(TryRecvError::Empty) => break,
 				Err(TryRecvError::Disconnected) => return (None, loaded, times),
 			}
 		}
-		if let Some(mut paths) = wanted {
+		if let Some(mut subject) = wanted {
 			times += 1;
-			if paths.is_empty() {
+			if subject == Subject::Own {
 				// 拿本程序自己练一遍：头一次多花的时间大多和具体哪个文件无关。
-				paths.extend(std::env::current_exe());
+				subject = Subject::Items(std::env::current_exe().into_iter().collect());
 			}
-			if !loaded.as_ref().is_some_and(|l| l.fits(&paths)) {
+			if !loaded.as_ref().is_some_and(|l| l.fits(&subject)) {
 				// 文件可能刚被删掉。加载不了就空着，真的要弹出时再试。
-				loaded = Loaded::new(paths, false).ok();
+				loaded = Loaded::new(owner, subject, false).ok();
 			}
 			continue;
 		}
@@ -257,14 +309,18 @@ fn wait_for_request(receiver: &Receiver<Message>) -> (Option<Request>, Option<Lo
 }
 
 /// 弹出菜单，执行选中的命令。
-fn show(window: HWND, Loaded { menu, popup, .. }: &Loaded, request: &Request) {
+fn show(window: HWND, Loaded { menu, popup, subject, .. }: &Loaded, request: &Request) {
 	if CLOSED.load(Ordering::SeqCst) {
 		// 还没加载好，用户已经点了别处。
 		return;
 	}
 	let point = POINT { x: request.point.x, y: request.point.y };
+	let mut swatches = Swatches::default();
+	if let Err(error) = insert(*popup, menu.as_ref(), &request.entries, &mut swatches) {
+		log(format_args!("〔菜单〕加不进本程序的条目：{error}"));
+	}
 	SHOWING.set(Some((request.started, request.probe.clone())));
-	ACTIVE.set(Some(menu.clone()));
+	ACTIVE.set(menu.clone());
 	unsafe {
 		let _ = ShowWindow(window, SW_SHOWNA);
 		// 不在前台的话，点菜单外面它不会消失。自动测试时不抢前台。
@@ -273,16 +329,34 @@ fn show(window: HWND, Loaded { menu, popup, .. }: &Loaded, request: &Request) {
 		}
 		let command = TrackPopupMenuEx(*popup, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, point.x, point.y, window, None).0 as u32;
 		ACTIVE.set(None);
+		answer(Choice::Closed);
+		let command = request.probe.strip_prefix("choose:").and_then(|text| Entry::find(&request.entries, text)).map_or(command, |number| OWN + number);
+		if command >= OWN {
+			if request.probe.is_empty() {
+				// 接下来主程序可能要打开输入框，把「可以切到前台」的资格转给它。
+				let _ = AllowSetForegroundWindow(ASFW_ANY);
+			}
+			return answer(Choice::Own(command - OWN));
+		}
+		let Some(menu) = menu else {
+			return;
+		};
+		if command >= FIRST && verb(menu, command - FIRST).eq_ignore_ascii_case("rename") {
+			return answer(Choice::Rename);
+		}
 		let by_number = |c: u32| (PCSTR(c as usize as *const u8), PCWSTR(c as usize as *const u16));
 		let chosen = if request.probe == "properties" { Some((s!("properties"), w!("properties"))) } else { command.checked_sub(FIRST).map(by_number) };
 		if let Some((verb, wide)) = chosen {
 			let held = |key: u16, mask| if GetKeyState(i32::from(key)) < 0 { mask } else { 0 };
+			// 注册表里用 %V 取当前文件夹的命令靠它，比如「通过 Code 打开」。
+			let folder = if let Subject::Inside(folder) = subject { Some(HSTRING::from(folder.as_path())) } else { None };
 			let info = CMINVOKECOMMANDINFOEX {
 				cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32,
 				fMask: MASK_UNICODE | MASK_POINT | held(VK_SHIFT.0, MASK_SHIFT) | held(VK_CONTROL.0, MASK_CONTROL),
 				hwnd: window,
 				lpVerb: verb,
 				lpVerbW: wide,
+				lpDirectoryW: folder.as_ref().map_or(PCWSTR::null(), |f| PCWSTR(f.as_ptr())),
 				nShow: SW_SHOWNORMAL.0,
 				ptInvoke: point,
 				..Default::default()
@@ -292,6 +366,11 @@ fn show(window: HWND, Loaded { menu, popup, .. }: &Loaded, request: &Request) {
 			}
 		}
 	}
+}
+
+/// 选中的不在这里做，交给主程序。
+fn answer(choice: Choice) {
+	let _ = writeln!(std::io::stdout(), "{}", serde_json::to_string(&choice).expect("只有编号"));
 }
 
 /// 菜单的主人，看不见。菜单消息由它转给扩展。
@@ -433,17 +512,22 @@ mod tests {
 
 	#[test]
 	fn a_request_survives_the_pipe() {
-		let request = Request { point: Point { x: -1920, y: 40 }, extended: true, started: 12.5, probe: String::new(), paths: vec!["C:\\甲 乙.txt".into(), "D:\\丙".into()] };
+		let subject = Subject::Items(vec!["C:\\甲 乙.txt".into(), "D:\\丙".into()]);
+		let entries = vec![Entry { text: "丁".to_owned(), ..Default::default() }];
+		let request = Request { point: Point { x: -1920, y: 40 }, extended: true, started: 12.5, probe: String::new(), entries, subject };
+		let inside = Subject::Inside("C:\\甲 乙".into());
 		let mut pipe = Vec::new();
-		write_load(&mut pipe, &request.paths[..1]).unwrap();
+		write_load(&mut pipe, &inside).unwrap();
+		write_load(&mut pipe, &Subject::Own).unwrap();
 		request.write(&mut pipe).unwrap();
 		write_close(&mut pipe).unwrap();
 		let mut from = pipe.as_slice();
-		assert!(matches!(read(&mut from), Some(Message::Load(paths)) if paths == request.paths[..1]));
+		assert!(matches!(read(&mut from), Some(Message::Load(subject)) if subject == inside));
+		assert!(matches!(read(&mut from), Some(Message::Load(Subject::Own))));
 		let Some(Message::Show(got)) = read(&mut from) else {
 			panic!("应当是弹出菜单的请求");
 		};
-		assert_eq!((got.point, got.extended, got.started, got.probe, got.paths), (request.point, true, 12.5, request.probe, request.paths));
+		assert_eq!((got.point, got.extended, got.started, got.probe, got.entries, got.subject), (request.point, true, 12.5, request.probe, request.entries, request.subject));
 		assert!(matches!(read(&mut from), Some(Message::Close)));
 		assert!(read(&mut from).is_none());
 		// 没写完就断了，当作没有请求。

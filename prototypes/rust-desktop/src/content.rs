@@ -1,16 +1,19 @@
 //! 用 Direct2D 和 DirectWrite 画标题、图标和文字。只在内容变化时画，拖动时不重画。
 
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::mem::ManuallyDrop;
+use std::path::PathBuf;
 
+use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D_RECT_U, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT};
 use windows::Win32::Graphics::Direct2D::{
-	D2D1_ANTIALIAS_MODE_ALIASED, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
-	D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory,
+	D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
+	D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory,
 	ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::DirectComposition::IDCompositionSurface;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGISurface};
 use windows::Win32::Graphics::Imaging::{GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory, WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICRect};
@@ -19,20 +22,26 @@ use windows::Win32::UI::Shell::{
 	SIID_DOCNOASSOC, SIID_DRIVEFIXED, SIID_FOLDER, SIID_IMAGEFILES, SIID_PRINTER, SIID_SERVER, SIID_VIDEOFILES, SIID_WORLD, SIID_ZIPFILE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
-use windows::core::{Interface, PCWSTR, Result, w};
+use windows::core::{BOOL, Interface, PCWSTR, Result, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
+use crate::frame::{Flow, Frame};
 use crate::gpu::Gpu;
 use crate::loose::Layer;
-use crate::model::{Metrics, Point, Rect, Spot, tile};
+use crate::model::{Button, Point, Rect, Spot, tile};
 use crate::motion::main_color;
 use crate::scene::{Item, Tab};
+use crate::settings::FenceView;
+use crate::text;
 
 /// 图标大图每行放几个。
 const ICON_COLUMNS: usize = 8;
 
 /// 图标大图一开始能放几个，不够时加倍。
 const ICON_CAPACITY: usize = 64;
+
+/// 标题栏上的小锁。
+const LOCK: char = '\u{E72E}';
 
 /// 演示用的系统通用图标。
 const STOCK: [SHSTOCKICONID; 12] = [
@@ -56,12 +65,46 @@ pub struct Content<'a> {
 	pub tabs: &'a [Tab],
 	/// 正显示第几个标签。
 	pub active: usize,
+	pub frame: Frame,
+	pub flow: &'a Flow,
+	/// 各个标签接收鼠标的范围，只有一个标签时是空的。
+	pub strips: &'a [Rect],
+	/// 进了子文件夹时代替标题的路径。
+	pub crumbs: &'a [Crumb],
 	pub hover: Option<Spot>,
 	pub highlight: Option<Highlight>,
 	/// 松手时插到哪里。
 	pub marker: Option<Rect>,
-	/// 只影响标题栏右端箭头的方向。
 	pub collapsed: bool,
+	/// 卷起着，包括悬停时临时展开。只影响按钮上箭头的方向。
+	pub rolled_up: bool,
+	pub locked: bool,
+	/// 标题栏右端按钮的不透明度。
+	pub buttons: f32,
+	/// 滚动条有多不透明。
+	pub bar: f32,
+	/// 正按着表头的分隔线或者滚动条。
+	pub grabbed: Option<Spot>,
+	pub hint: Option<Hint>,
+	/// 自动隐藏的分区正藏着，里面一层是细线的颜色，不画线时为空。
+	pub away: Option<Option<[f32; 4]>>,
+}
+
+/// 子文件夹路径里的一段，相对分区左上角。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Crumb {
+	pub text: String,
+	pub area: Rect,
+	/// 点它回到哪一级。分隔符、省略号和当前这一级为空。
+	pub to: Option<PathBuf>,
+}
+
+/// 调整大小时显示装得下几列几行，和是不是刚好装满。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hint {
+	/// 列表只有一列，不显示列数。
+	pub columns: Option<(usize, bool)>,
+	pub rows: (usize, bool),
 }
 
 /// 正拖着东西停在上面，松手会怎样。
@@ -79,8 +122,6 @@ pub enum Highlight {
 pub struct Region {
 	/// `clip` 的左上角落在表面的这个位置。
 	pub at: (i32, i32),
-	/// 分区展开时的大小，布局按它算。
-	pub size: (i32, i32),
 	/// 要画的部分，相对分区左上角。
 	pub clip: Rect,
 }
@@ -88,16 +129,39 @@ pub struct Region {
 pub struct Painter {
 	context: ID2D1DeviceContext,
 	write: IDWriteFactory,
-	name_format: IDWriteTextFormat,
-	title_format: IDWriteTextFormat,
-	tab_format: IDWriteTextFormat,
+	/// 每种缩放比例的显示器各一套字体。
+	formats: Vec<Formats>,
 	white: ID2D1SolidColorBrush,
 	black: ID2D1SolidColorBrush,
 	/// 悬停和选中的底色，用之前再设颜色和透明度。
 	tint: ID2D1SolidColorBrush,
 	/// 每种边长的图标各一张大图。
 	sheets: BTreeMap<i32, Icons>,
+	/// 各种边长的文件夹图标，在映射分区的标题前面。
+	folders: BTreeMap<i32, usize>,
+}
+
+/// 一种缩放比例下的全部字体。
+struct Formats {
 	scale: f32,
+	/// 图标下面的名称：居中，最多两行。
+	name: IDWriteTextFormat,
+	/// 列表和详细信息里的一行字：靠左，放不下时省略。
+	row: IDWriteTextFormat,
+	/// 详细信息里的大小，靠右。
+	size: IDWriteTextFormat,
+	title: IDWriteTextFormat,
+	tab: IDWriteTextFormat,
+	/// 竖排的标题和标签，每个字一行。
+	upright: IDWriteTextFormat,
+	/// 标题栏按钮和角标用的图标字体。
+	glyph: IDWriteTextFormat,
+	/// 表头上标出排序方向的小箭头。
+	arrow: IDWriteTextFormat,
+	/// 调整大小时的提示。
+	big: IDWriteTextFormat,
+	/// 分区空着时的说明，居中，可以有好几行。
+	empty: IDWriteTextFormat,
 }
 
 /// 图标下面垫的一块圆角底色和它的边。
@@ -109,6 +173,18 @@ struct Shade {
 }
 
 const WHITE: [f32; 3] = [1.0; 3];
+/// 输入框的边，`#3B82F6`。
+const BLUE: [f32; 3] = [0.231, 0.51, 0.965];
+/// 输入框里的文字，`#1F1F1F`。
+const INK: [f32; 3] = [0.122; 3];
+/// 路径里每一段文字左右的留白。
+const CRUMB_PAD: f32 = 5.0;
+
+impl Crumb {
+	pub const fn pressable(&self) -> bool {
+		self.to.is_some()
+	}
+}
 
 /// 一个显示器上散放的图标怎么画，尺寸都取自资源管理器和 WPF 版 `DesktopLayerWindow.xaml`。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -180,8 +256,56 @@ fn sheet(context: &ID2D1DeviceContext, size: i32, capacity: usize) -> Result<ID2
 	unsafe { context.CreateBitmap(whole, None, 0, &properties(D2D1_BITMAP_OPTIONS_NONE)) }
 }
 
+impl Formats {
+	fn new(write: &IDWriteFactory, scale: f32) -> Result<Self> {
+		unsafe {
+			let font = |family, size: f32, weight| {
+				write.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * scale, w!("zh-CN"))
+			};
+			let format = |size: f32, weight| font(w!("Microsoft YaHei UI"), size, weight);
+			let name = format(12.0, DWRITE_FONT_WEIGHT_NORMAL)?;
+			name.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+			let trimming = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() };
+			let ellipsis = write.CreateEllipsisTrimmingSign(&name)?;
+			name.SetTrimming(&trimming, &ellipsis)?;
+			// 一行、上下居中，放不下时省略。
+			let line = |size: f32, weight, align| -> Result<IDWriteTextFormat> {
+				let made = format(size, weight)?;
+				made.SetTextAlignment(align)?;
+				made.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+				made.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+				made.SetTrimming(&trimming, &ellipsis)?;
+				Ok(made)
+			};
+			let row = line(12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+			let size = line(12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING)?;
+			let title = line(13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+			let tab = line(13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER)?;
+			let upright = format(13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
+			upright.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+			upright.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+			let glyph = font(glyph_family(write), 11.0, DWRITE_FONT_WEIGHT_NORMAL)?;
+			glyph.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+			glyph.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+			let arrow = font(glyph_family(write), 8.0, DWRITE_FONT_WEIGHT_NORMAL)?;
+			arrow.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+			arrow.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+			let big = format(22.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
+			let empty = format(12.0, DWRITE_FONT_WEIGHT_NORMAL)?;
+			empty.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+			empty.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+			Ok(Self { scale, name, row, size, title, tab, upright, glyph, arrow, big, empty })
+		}
+	}
+
+	fn px(&self, dip: f32) -> i32 {
+		(dip * self.scale).round() as i32
+	}
+}
+
 impl Painter {
-	pub fn new(gpu: &Gpu, scale: f32) -> Result<Self> {
+	/// `scales` 是各个显示器的缩放比例。
+	pub fn new(gpu: &Gpu, scales: &[f32]) -> Result<Self> {
 		unsafe {
 			let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
 			let dxgi: IDXGIDevice = gpu.device.cast()?;
@@ -191,25 +315,31 @@ impl Painter {
 			context.SetDpi(96.0, 96.0);
 			context.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
 			let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-			let format = |size: f32, weight| {
-				write.CreateTextFormat(w!("Microsoft YaHei UI"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * scale, w!("zh-CN"))
-			};
-			let name_format = format(12.0, DWRITE_FONT_WEIGHT_NORMAL)?;
-			name_format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-			let trimming = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() };
-			let ellipsis = write.CreateEllipsisTrimmingSign(&name_format)?;
-			name_format.SetTrimming(&trimming, &ellipsis)?;
-			let title_format = format(13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
-			title_format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-			title_format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-			let tab_format = format(13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
-			tab_format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-			tab_format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-			tab_format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-			tab_format.SetTrimming(&trimming, &ellipsis)?;
 			let brush = |r, a| context.CreateSolidColorBrush(&D2D1_COLOR_F { r, g: r, b: r, a }, None);
-			Ok(Self { white: brush(1.0, 1.0)?, black: brush(0.0, 0.55)?, tint: brush(1.0, 1.0)?, sheets: BTreeMap::new(), context, write, name_format, title_format, tab_format, scale })
+			let formats = scales.iter().map(|&scale| Formats::new(&write, scale)).collect::<Result<_>>()?;
+			Ok(Self { white: brush(1.0, 1.0)?, black: brush(0.0, 0.55)?, tint: brush(1.0, 1.0)?, sheets: BTreeMap::new(), folders: BTreeMap::new(), context, write, formats })
 		}
+	}
+
+	/// 换成这几种缩放比例，已有的留着用。
+	pub fn set_scales(&mut self, scales: &[f32]) -> Result<()> {
+		let mut formats: Vec<Formats> = Vec::new();
+		for &scale in scales {
+			if formats.iter().any(|f| f.scale == scale) {
+				continue;
+			}
+			formats.push(match self.formats.iter().position(|f| f.scale == scale) {
+				Some(index) => self.formats.swap_remove(index),
+				None => Formats::new(&self.write, scale)?,
+			});
+		}
+		self.formats = formats;
+		Ok(())
+	}
+
+	/// 这种缩放比例的字体，没有时用第一个显示器的。
+	fn formats(&self, scale: f32) -> &Formats {
+		self.formats.iter().find(|f| f.scale == scale).unwrap_or(&self.formats[0])
 	}
 
 	/// 存了多少种图标。
@@ -222,9 +352,10 @@ impl Painter {
 		self.sheets.get(&size).map_or([0.0; 3], |s| s.tints[place])
 	}
 
-	/// 只留下这些图标，每项是边长和序号。
-	pub fn retain_icons(&mut self, used: &HashSet<(i32, usize)>) {
-		self.sheets.values_mut().for_each(|s| s.retain(used));
+	/// 只留下这些图标，每项是边长和序号。文件夹图标总留着。
+	pub fn retain_icons(&mut self, mut used: HashSet<(i32, usize)>) {
+		used.extend(self.folders.iter().map(|(&size, &place)| (size, place)));
+		self.sheets.values_mut().for_each(|s| s.retain(&used));
 		self.sheets.retain(|_, s| !s.places.is_empty());
 	}
 
@@ -255,9 +386,19 @@ impl Painter {
 		Ok(place)
 	}
 
+	/// 映射分区标题前面的文件夹图标要哪几种边长，每种缩放比例一个。
+	pub fn title_icon_sizes(&self) -> Vec<i32> {
+		self.formats.iter().map(|f| f.px(16.0)).collect::<BTreeSet<_>>().into_iter().collect()
+	}
+
+	/// 边长是 `size` 的文件夹图标存在大图里的第几格。
+	pub fn set_folder(&mut self, size: i32, place: usize) {
+		self.folders.insert(size, place);
+	}
+
 	/// 给演示内容取系统通用图标。每个都单独占一格，占用和真实桌面上互不相同的图标一致。
 	pub fn add_stock_icon(&mut self, wic: &IWICImagingFactory, index: usize) -> Result<usize> {
-		let size = Metrics::new(self.scale).icon;
+		let size = self.formats[0].px(48.0);
 		let mut pixels = vec![0u8; (size * size * 4) as usize];
 		load_icon(wic, STOCK[index % STOCK.len()], size, &mut pixels, size as usize * 4)?;
 		self.add_icon(size, index as u64, &pixels, main_color(&pixels))
@@ -266,61 +407,242 @@ impl Painter {
 	/// 把分区内容的一块画到 `surface` 上。
 	///
 	/// `clear` 为真时先清空这一块，用于合成表面；为假时叠在已有的画面上，用于给上层玻璃合成下层。
-	pub fn paint(&self, surface: &IDXGISurface, region: &Region, clear: bool, metrics: &Metrics, content: &Content) -> Result<()> {
-		let &Region { at, size, clip } = region;
-		self.draw(surface, at, clip, clear, || unsafe {
-			let c = &self.context;
+	pub fn paint(&self, surface: &IDXGISurface, region: &Region, clear: bool, content: &Content) -> Result<()> {
+		let &Region { at, clip } = region;
+		self.draw(surface, at, clip, clear, || {
+			let (frame, f) = (&content.frame, self.formats(content.frame.metrics.scale));
+			if let Some(line) = content.away {
+				if let Some([r, g, b, a]) = line {
+					self.fill(frame.line(), [r, g, b], a);
+				}
+				return Ok(());
+			}
+			let titled = content.collapsed || !frame.style.bare || content.tabs[content.active].typed.is_some();
 			// 卷起时只剩标题栏，高亮就画在标题栏上。
-			let title = Rect { left: 0, top: 0, right: size.0, bottom: metrics.title };
 			let highlight = match content.highlight {
-				Some(Highlight::Fence) if !content.collapsed => Some(metrics.body(size)),
-				Some(Highlight::Fence | Highlight::Merge) => Some(title),
+				Some(Highlight::Fence) if !content.collapsed => Some(frame.body()),
+				Some(Highlight::Fence | Highlight::Merge) => Some(frame.bar()),
 				Some(Highlight::Tab(_)) | None => None,
 			};
 			if let Some(area) = highlight {
-				let (area, radius) = (area.inflate(-(3.0 * self.scale) as i32), 6.0 * self.scale);
+				let (area, radius) = (area.inflate(-f.px(3.0)), 6.0 * f.scale);
 				self.block(area, radius, 0.08);
 				self.outline(area, radius, 0.46);
 			}
-			let tab = &content.tabs[content.active];
-			if clip.top < metrics.title {
-				let room = Rect { left: metrics.padding + metrics.padding / 2, right: size.0 - metrics.title, ..title };
-				if content.highlight == Some(Highlight::Merge) {
-					self.text("松手合并为标签页", &self.tab_format, room, 1.0)?;
-				} else if content.tabs.len() == 1 {
-					self.text(&tab.group.title, &self.title_format, room, 1.0)?;
-				} else {
-					self.tabs(metrics, size.0, content)?;
-				}
-				self.chevron(metrics, size.0, content.collapsed);
+			// 隐藏标题栏的分区，别的分区拖过来时要看得出松手会合并进来。
+			if (titled || content.highlight == Some(Highlight::Merge)) && frame.bar().intersect(clip).is_some() {
+				self.title(f, content)?;
 			}
-			// 滚上去的图标不能盖住标题栏。
-			let body = metrics.body(size);
-			c.PushAxisAlignedClip(&float(body), D2D1_ANTIALIAS_MODE_ALIASED);
-			if let Some(shown) = body.intersect(clip) {
-				for (i, item) in tab.group.items.iter().enumerate() {
-					let cell = metrics.cell(size.0, i).offset(0, -tab.scroll);
-					if cell.intersect(shown).is_some() {
-						self.item(metrics, cell, item, content.hover == Some(Spot::Item(i)))?;
-					}
-				}
-				if let Some(marker) = content.marker {
-					self.block(marker, marker.width() as f32 / 2.0, 0.9);
-				}
-				if let Some(thumb) = metrics.thumb(size, tab.group.items.len(), tab.scroll) {
-					self.block(thumb, thumb.width() as f32 / 2.0, 0.46);
-				}
+			if !content.collapsed || frame.extent() > frame.strip() {
+				self.body(f, clip, content)?;
 			}
-			c.PopAxisAlignedClip();
+			if let Some(hint) = content.hint {
+				self.hint(f, frame, hint)?;
+			}
 			Ok(())
 		})
 	}
 
+	/// 标题栏：标题或者标签，和右端的按钮。
+	fn title(&self, f: &Formats, content: &Content) -> Result<()> {
+		let frame = &content.frame;
+		let tab = &content.tabs[content.active];
+		if content.highlight == Some(Highlight::Merge) {
+			// 竖放的标题栏放不下这句话，只有高亮。
+			return if frame.vertical() { Ok(()) } else { self.text(text::drop_to_merge(), &f.tab, frame.bar_inner(), 1.0) };
+		}
+		if let Some(typed) = &tab.typed {
+			let area = frame.field(self.lead(frame, tab, content.locked, content.tabs.len()));
+			self.fill(area, BLUE, 1.0);
+			self.fill(area.inflate(-1), WHITE, 1.0);
+			let inner = area.inflate(-f.px(4.0));
+			self.ink(&if frame.vertical() { upright(typed) } else { typed.clone() }, if frame.vertical() { &f.upright } else { &f.row }, inner)?;
+		}
+		if tab.typed.is_some() && content.tabs.len() > 1 {
+			// 筛选框占着标签的位置。
+		} else if content.tabs.len() > 1 {
+			self.tabs(f, content)?;
+		} else {
+			let mut before = 0;
+			let room = |before| frame.title_room(before, content.buttons > 0.0);
+			// 图标沿着标题栏排在标题前面，竖放时也是正的。
+			let mut slot = |size: f32, gap: f32| {
+				let (size, gap) = (f.px(size), f.px(gap));
+				let r = room(before);
+				before += size + gap;
+				if frame.vertical() { Rect::new((r.left + r.right - size) / 2, r.top, size, size) } else { Rect::new(r.left, (r.top + r.bottom - size) / 2, size, size) }
+			};
+			if tab.group.folder.is_some() {
+				let area = slot(16.0, 6.0);
+				self.folder(area, 1.0);
+			}
+			if content.locked {
+				let area = slot(12.0, 6.0);
+				self.glyph(f, LOCK, area, 0.8)?;
+			}
+			if tab.typed.is_some() {
+				// 标题让给筛选框。
+			} else if frame.vertical() {
+				let path: Vec<String> = tab.levels().into_iter().map(|l| l.0).collect();
+				self.upright(f, &if path.is_empty() { tab.group.title.clone() } else { path.join("›") }, room(before), 1.0)?;
+			} else if content.crumbs.is_empty() {
+				self.text(&tab.group.title, &f.title, room(before), 1.0)?;
+			} else {
+				for (index, crumb) in content.crumbs.iter().enumerate() {
+					if content.hover == Some(Spot::Crumb(index)) {
+						self.block(crumb.area, 4.0 * f.scale, 0.2);
+					}
+					let pad = if crumb.pressable() || index + 1 == content.crumbs.len() { f.px(CRUMB_PAD) } else { 0 };
+					self.text(&crumb.text, &f.title, Rect { left: crumb.area.left + pad, right: crumb.area.right - pad, ..crumb.area }, 1.0)?;
+				}
+			}
+		}
+		for (button, area) in frame.buttons() {
+			// 返回一直显示着。
+			let opacity = if button == Button::Back { 1.0 } else { content.buttons };
+			if opacity > 0.0 {
+				let face = frame.button_face(area);
+				if content.hover == Some(Spot::Button(button)) {
+					self.block(face, 10.0 * f.scale, 0.46 * opacity);
+				}
+				let glyph = match button {
+					Button::Back => '\u{E72B}',
+					Button::Filter => '\u{E721}',
+					Button::Roll if content.rolled_up => '\u{E70D}',
+					Button::Roll => '\u{E70E}',
+					Button::Menu => '\u{E712}',
+				};
+				self.glyph(f, glyph, face, opacity)?;
+			}
+		}
+		Ok(())
+	}
+
+	/// 标题栏以外的内容。
+	fn body(&self, f: &Formats, clip: Rect, content: &Content) -> Result<()> {
+		let frame = &content.frame;
+		let tab = &content.tabs[content.active];
+		let list = frame.list();
+		if let Some(header) = frame.header()
+			&& header.intersect(clip).is_some()
+		{
+			self.header(f, header, content)?;
+		}
+		// 滚上去的图标不能盖住标题栏。
+		unsafe { self.context.PushAxisAlignedClip(&float(frame.view()), D2D1_ANTIALIAS_MODE_ALIASED) };
+		let shown = frame.view().intersect(clip);
+		let painted = shown.map_or(Ok(()), |shown| {
+			tab.group.items.iter().enumerate().try_for_each(|(i, item)| {
+				let cell = frame.cell(content.flow, tab.scroll, i);
+				if cell.intersect(shown).is_some() { self.item(f, frame, cell, item, content.hover == Some(Spot::Item(i))) } else { Ok(()) }
+			})
+		});
+		unsafe { self.context.PopAxisAlignedClip() };
+		painted?;
+		if let Some(empty) = tab.empty_text() {
+			self.text(&empty, &f.empty, list.inflate(-f.px(12.0)), 0.55)?;
+		}
+		if list.intersect(clip).is_some() {
+			if let Some(marker) = content.marker {
+				self.block(marker, marker.width().min(marker.height()) as f32 / 2.0, 0.9);
+			}
+			if let Some(thumb) = frame.thumb(content.flow, tab.scroll).filter(|_| content.bar > 0.0) {
+				// 指着和拖着时变粗，右边不动。
+				let wide = if content.grabbed == Some(Spot::Thumb) { 1.8 } else if content.hover == Some(Spot::Thumb) { 1.45 } else { 1.0 };
+				let thumb = Rect { left: thumb.right - (thumb.width() as f32 * wide).round() as i32, ..thumb };
+				self.block(thumb, f.px(5.0) as f32 / 2.0, 0.46 * content.bar);
+			}
+		}
+		Ok(())
+	}
+
+	/// 详细信息视图的表头。
+	fn header(&self, f: &Formats, area: Rect, content: &Content) -> Result<()> {
+		let frame = &content.frame;
+		let inset = f.px(4.0);
+		let columns = frame.columns(frame.row_width(content.flow.height));
+		let names = [text::column_name(), text::column_modified(), text::column_type(), text::column_size()];
+		for (i, ((from, to), name)) in columns.into_iter().zip(names).enumerate() {
+			let start = from + if i == 0 { inset / 2 } else { 3 * inset };
+			let mut room = Rect { left: area.left + start, right: area.left + to - inset, ..area };
+			if to <= from {
+				continue;
+			}
+			if content.hover == Some(Spot::Column(i)) {
+				self.block(Rect { left: area.left + from, right: area.left + to, bottom: area.bottom - frame.metrics.border, ..area }, 4.0 * f.scale, 0.2);
+			}
+			if let Some((_, down)) = frame.style.sorted.filter(|s| s.0 == i) {
+				// 箭头跟在名称后面，右对齐的大小放在前面。
+				let (wide, text) = (f.px(8.0), self.measure(name, &f.row, i32::MAX / 2, room.height()).width.ceil() as i32);
+				let text = text.min(room.width() - wide - inset).max(0);
+				let left = if i == 3 { room.right - text - inset - wide } else { room.left + text + inset };
+				self.text(if down { "\u{E70D}" } else { "\u{E70E}" }, &f.arrow, Rect { left, right: left + wide, ..room }, 0.7)?;
+				if i != 3 {
+					room.right = room.left + text;
+				}
+			}
+			if room.width() > 0 {
+				self.text(name, if i == 3 { &f.size } else { &f.row }, room, 0.7)?;
+			}
+			if let Some(opacity) = Some(Spot::Divider(i)).and_then(|line| if content.grabbed == Some(line) { Some(0.5) } else { (content.hover == Some(line)).then_some(0.3) }) {
+				let x = area.left + from;
+				self.block(Rect { left: x, right: x + frame.metrics.border.min(2), top: area.top + f.px(3.0), bottom: area.bottom - inset }, 0.0, opacity);
+			}
+		}
+		let line = Rect { top: area.bottom - frame.metrics.border, ..area };
+		self.block(line, 0.0, 0.145);
+		Ok(())
+	}
+
 	/// 画散放图标里落在 `clip` 中的那些，坐标是屏幕像素，`clip` 的左上角落在表面的 `at`。
+	/// 画飞行的图标：边长是 `size` 的图标和它下面的阴影，四周各留 `pad`。
+	pub fn paint_flying(&self, surface: &IDCompositionSurface, place: usize, size: i32, pad: i32, scale: f32) -> Result<()> {
+		let mut origin = POINT::default();
+		unsafe {
+			let target: IDXGISurface = surface.BeginDraw(None, &mut origin)?;
+			let painted = self.paint_flying_on(&target, (origin.x, origin.y), place, size, pad, scale);
+			surface.EndDraw()?;
+			painted
+		}
+	}
+
+	pub fn paint_flying_on(&self, surface: &IDXGISurface, at: (i32, i32), place: usize, size: i32, pad: i32, scale: f32) -> Result<()> {
+		let whole = Rect::new(0, 0, size + 2 * pad, size + 2 * pad);
+		self.draw(surface, at, whole, true, || self.flying(Rect::new(pad, pad, size, size), place, scale))
+	}
+
+	/// 阴影和 WPF 版的一样大：模糊 12、往下 4、不透明度 0.45。图标飞得快，用错开几像素的剪影叠出来就够了，不为它加载模糊特效。
+	fn flying(&self, area: Rect, place: usize, scale: f32) -> Result<()> {
+		const RINGS: i32 = 3;
+		/// 全部叠在一起的地方有多黑。
+		const DARKNESS: f32 = 0.45;
+		let Some(icons) = self.sheets.get(&area.width()) else {
+			return Ok(());
+		};
+		let (step, spread) = ((8.0 * scale / RINGS as f32).round().max(1.0) as i32, 4.0 * scale);
+		let weight = |x: i32, y: i32| (-((x * x + y * y) as f32) / (2.0 * spread * spread)).exp();
+		let spots: Vec<(i32, i32, f32)> = (-RINGS..=RINGS).flat_map(|y| (-RINGS..=RINGS).map(move |x| (x * step, y * step))).map(|(x, y)| (x, y, weight(x, y))).collect();
+		let total: f32 = spots.iter().map(|s| s.2).sum();
+		let (down, from) = ((4.0 * scale).round() as i32, float(tile(place, ICON_COLUMNS, area.width())));
+		unsafe {
+			self.tint.SetOpacity(1.0);
+			self.context.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+			for (x, y, weight) in spots {
+				// 一层盖一层，全部叠完正好是这么黑。
+				self.tint.SetColor(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 - (1.0 - DARKNESS).powf(weight / total) });
+				self.context.FillOpacityMask(&icons.bitmap, &self.tint, Some(&float(area.offset(x, y + down))), Some(&from));
+			}
+			self.context.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+		}
+		self.picture(area, place);
+		Ok(())
+	}
+
 	pub fn paint_loose(&self, surface: &IDXGISurface, at: (i32, i32), clip: Rect, clear: bool, layer: &Layer) -> Result<()> {
 		let look = layer.look();
+		let f = self.formats(look.scale);
 		self.draw(surface, at, clip, clear, || {
-			for (i, icon) in layer.icons().iter().enumerate().filter(|(_, icon)| icon.painted().intersect(clip).is_some()) {
+			for (i, icon) in layer.icons().iter().enumerate().filter(|(_, icon)| !icon.item.away && icon.painted().intersect(clip).is_some()) {
 				let shade = match (icon.item.selected, layer.hover() == Some(i)) {
 					(true, _) => Some(([156.0 / 255.0, 203.0 / 255.0, 245.0 / 255.0], 0.353, [180.0 / 255.0, 220.0 / 255.0, 1.0], 0.6)),
 					(false, true) => Some((WHITE, 0.18, WHITE, 0.25)),
@@ -332,7 +654,7 @@ impl Painter {
 				if let Some(place) = icon.item.icon {
 					self.picture(look.picture().offset(icon.cell.x, icon.cell.y), place);
 				}
-				unsafe { self.text(&icon.item.name, &self.name_format, look.label().offset(icon.cell.x, icon.cell.y), 1.0)? };
+				self.text(&icon.item.name, &f.name, look.label().offset(icon.cell.x, icon.cell.y), 1.0)?;
 			}
 			Ok(())
 		})
@@ -340,10 +662,77 @@ impl Painter {
 
 	/// 散放图标的名称排成几行。
 	pub fn lines(&self, name: &str, look: &LooseLook) -> u32 {
-		let text: Vec<u16> = name.encode_utf16().collect();
-		let room = look.label();
+		let (room, f) = (look.label(), self.formats(look.scale));
+		self.measure(name, &f.name, room.width(), room.height()).lineCount.max(1)
+	}
+
+	/// 分区里图标的名称在 `width` 宽的地方排成几行。
+	pub fn fence_lines(&self, name: &str, scale: f32, width: i32) -> u32 {
+		self.measure(name, &self.formats(scale).name, width, i32::MAX / 2).lineCount.max(1)
+	}
+
+	/// 没有合并的标题前面，文件夹图标和锁占掉多长。合并以后它们在各自的标签上。
+	pub fn lead(&self, frame: &Frame, tab: &Tab, locked: bool, tabs: usize) -> i32 {
+		let f = self.formats(frame.metrics.scale);
+		let slot = |shown: bool, size: f32| if shown && tabs == 1 { f.px(size) + f.px(6.0) } else { 0 };
+		slot(tab.group.folder.is_some(), 16.0) + slot(locked, 12.0)
+	}
+
+	/// 把子文件夹的路径排在标题的位置。放不下时从左边起收起前面几级，换成省略号，再放不下就截断当前这一级。
+	pub fn crumbs(&self, frame: &Frame, tab: &Tab, before: i32) -> Vec<Crumb> {
+		let f = self.formats(frame.metrics.scale);
+		let (levels, room) = (tab.levels(), frame.title_room(before, true));
+		if levels.is_empty() || frame.vertical() {
+			return Vec::new();
+		}
+		// 第一段的文字和标题对齐，留白往左边伸。
+		let (left, height) = (room.left - f.px(CRUMB_PAD), f.px(22.0));
+		let long = |text: &str| self.measure(text, &f.title, i32::MAX / 2, height).widthIncludingTrailingWhitespace.ceil() as i32;
+		let (separator, ellipsis) = (long("›"), long("… › "));
+		let widths: Vec<i32> = levels.iter().map(|l| long(&l.0) + 2 * f.px(CRUMB_PAD)).collect();
+		let total = |first: usize| widths[first..].iter().sum::<i32>() + separator * (widths.len() - 1 - first) as i32 + if first > 0 { ellipsis } else { 0 };
+		let last = levels.len() - 1;
+		let first = (0..last).find(|&n| total(n) <= room.right - left).unwrap_or(last);
+		let mut crumbs = Vec::new();
+		let mut at = left;
+		let mut place = |text: String, width: i32, to: Option<PathBuf>| {
+			let end = (at + width).min(room.right);
+			crumbs.push(Crumb { text, area: Rect { left: at.min(end), top: (room.top + room.bottom - height) / 2, right: end, bottom: (room.top + room.bottom + height) / 2 }, to });
+			at = end;
+		};
+		if first > 0 {
+			place("… › ".to_owned(), ellipsis, None);
+		}
+		for (index, (name, path)) in levels.into_iter().enumerate().skip(first) {
+			if index > first {
+				place("›".to_owned(), separator, None);
+			}
+			place(name, widths[index], (index < last).then_some(path));
+		}
+		crumbs
+	}
+
+	/// 一个标签要多长，含标签后面的空隙。
+	pub fn tab_length(&self, frame: &Frame, tab: &Tab) -> i32 {
+		let f = self.formats(frame.metrics.scale);
+		let px = |dip: f32| f.px(dip);
+		let icon = if tab.group.folder.is_some() { px(16.0) + px(5.0) } else { 0 };
+		let title = if frame.vertical() {
+			let size = self.measure(&upright(&tab.group.title), &f.upright, px(30.0), i32::MAX / 2);
+			px(12.0) + size.height.ceil() as i32
+		} else {
+			let size = self.measure(&tab.group.title, &f.tab, i32::MAX / 2, px(30.0));
+			px(16.0) + size.width.ceil() as i32
+		};
+		icon + title + px(4.0)
+	}
+
+	fn measure(&self, text: &str, format: &IDWriteTextFormat, width: i32, height: i32) -> DWRITE_TEXT_METRICS {
+		let text: Vec<u16> = text.encode_utf16().collect();
 		let mut metrics = DWRITE_TEXT_METRICS::default();
-		unsafe { self.write.CreateTextLayout(&text, &self.name_format, room.width() as f32, room.height() as f32).and_then(|layout| layout.GetMetrics(&mut metrics)) }.map_or(1, |()| metrics.lineCount)
+		// 量不出来就当没有字。
+		let _ = unsafe { self.write.CreateTextLayout(&text, format, width as f32, height as f32).and_then(|layout| layout.GetMetrics(&mut metrics)) };
+		metrics
 	}
 
 	/// 在表面上画 `clip` 这一块，它的左上角落在 `at`。
@@ -368,11 +757,22 @@ impl Painter {
 
 	/// 从对应边长的大图里取一个图标，画到 `area`。
 	fn picture(&self, area: Rect, place: usize) {
+		self.picture_at(area, place, 1.0);
+	}
+
+	/// 系统的文件夹图标，还没取到时空着。
+	fn folder(&self, area: Rect, opacity: f32) {
+		if let Some(&place) = self.folders.get(&area.width()) {
+			self.picture_at(area, place, opacity);
+		}
+	}
+
+	fn picture_at(&self, area: Rect, place: usize, opacity: f32) {
 		let size = area.width();
 		if let Some(icons) = self.sheets.get(&size) {
 			// 位置都是整像素，不缩放，不会发虚。
 			let (to, from) = (float(area), float(tile(place, ICON_COLUMNS, size)));
-			unsafe { self.context.DrawBitmap(&icons.bitmap, Some(&to), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, Some(&from), None) };
+			unsafe { self.context.DrawBitmap(&icons.bitmap, Some(&to), opacity, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, Some(&from), None) };
 		}
 	}
 
@@ -394,30 +794,65 @@ impl Painter {
 	}
 
 	/// 标签条。当前标签有底色，鼠标停着的标签有浅一些的底色和边。
-	unsafe fn tabs(&self, metrics: &Metrics, width: i32, content: &Content) -> Result<()> {
-		for (i, tab) in content.tabs.iter().enumerate() {
-			let face = metrics.tab_face(metrics.tab(width, content.tabs.len(), i));
+	fn tabs(&self, f: &Formats, content: &Content) -> Result<()> {
+		let frame = &content.frame;
+		let px = |dip: f32| f.px(dip);
+		for (i, (tab, &area)) in content.tabs.iter().zip(content.strips).enumerate() {
+			let face = frame.tab_face(area);
 			// 圆角、不透明度和文字的深浅取自 WPF 版标签模板的玻璃样式。
-			let radius = face.height() as f32 / 2.0;
+			let radius = (12.0 * f.scale).min(face.width().min(face.height()) as f32 / 2.0);
 			let (active, hover, target) = (i == content.active, content.hover == Some(Spot::Tab(i)), content.highlight == Some(Highlight::Tab(i)));
 			if active {
 				self.block(face, radius, 0.235);
 			} else if hover {
-				self.block(face, radius, 0.145);
+				self.block(face, radius, 0.063);
 				self.outline(face, radius, 0.148);
 			}
 			if target {
 				self.outline(face, radius, 0.46);
 			}
-			let inset = metrics.padding.min(face.width() / 4);
-			let room = Rect { left: face.left + inset, right: face.right - inset, ..face };
-			unsafe { self.text(&tab.group.title, &self.tab_format, room, if active { 1.0 } else { 0.6 })? };
+			let opacity = if active { 1.0 } else { 0.6 };
+			let folder = tab.group.folder.is_some();
+			let (icon, gap) = if folder { (px(16.0), px(5.0)) } else { (0, 0) };
+			if frame.vertical() {
+				let inset = px(6.0).min(face.height() / 4);
+				let mut room = Rect { top: face.top + inset, bottom: face.bottom - inset, ..face };
+				let title = self.measure(&upright(&tab.group.title), &f.upright, room.width(), i32::MAX / 2).height.ceil() as i32;
+				if frame.style.fill {
+					room.top += ((room.height() - icon - gap - title) / 2).max(0);
+				}
+				if folder && room.height() >= icon {
+					self.folder(Rect::new((room.left + room.right - icon) / 2, room.top, icon, icon), opacity);
+				}
+				room.top += icon + gap;
+				self.upright(f, &tab.group.title, room, opacity)?;
+				continue;
+			}
+			let inset = px(8.0).min(face.width() / 4);
+			let mut room = Rect { left: face.left + inset, right: face.right - inset, ..face };
+			if folder {
+				let title = self.measure(&tab.group.title, &f.tab, i32::MAX / 2, room.height()).width.ceil() as i32;
+				let wanted = (icon + gap + title).min(room.width());
+				if frame.style.fill {
+					room = Rect { left: (room.left + room.right - wanted) / 2, right: (room.left + room.right - wanted) / 2 + wanted, ..room };
+				}
+				if room.width() >= icon {
+					self.folder(Rect::new(room.left, (room.top + room.bottom - icon) / 2, icon, icon), opacity);
+				}
+				room.left = (room.left + icon + gap).min(room.right);
+				self.text(&tab.group.title, &f.title, room, opacity)?;
+				continue;
+			}
+			self.text(&tab.group.title, if frame.style.fill { &f.tab } else { &f.title }, room, opacity)?;
 		}
 		Ok(())
 	}
 
 	/// 一个图标：底色、图、名称。
-	unsafe fn item(&self, metrics: &Metrics, cell: Rect, item: &Item, hover: bool) -> Result<()> {
+	fn item(&self, f: &Formats, frame: &Frame, cell: Rect, item: &Item, hover: bool) -> Result<()> {
+		if item.away {
+			return Ok(());
+		}
 		let shade = match (item.selected, hover) {
 			// 不透明度取自 WPF 版 `FenceWindow.Glass.cs` 的玻璃样式。
 			(true, true) => 0.32,
@@ -426,18 +861,82 @@ impl Painter {
 			(false, false) => 0.0,
 		};
 		if shade > 0.0 {
-			let (area, radius) = (cell.inflate(-(self.scale.ceil() as i32)), 4.0 * self.scale);
+			let (area, radius) = (frame.face(cell), 4.0 * f.scale);
 			self.block(area, radius, shade);
 			if item.selected {
 				self.outline(area, radius, 0.46);
 			}
 		}
 		if let Some(icon) = item.icon {
-			self.picture(metrics.picture(cell), icon);
+			self.picture(frame.picture(cell), icon);
 		}
-		let inset = (2.0 * self.scale) as i32;
-		let room = Rect { left: cell.left + inset, top: cell.top + metrics.icon + (6.0 * self.scale) as i32, right: cell.right - inset, ..cell };
-		unsafe { self.text(&item.name, &self.name_format, room, 1.0) }
+		let name = frame.name(cell);
+		if frame.style.view == FenceView::Icons {
+			return if frame.style.names { self.text(&item.name, &f.name, name, 1.0) } else { Ok(()) };
+		}
+		self.text(&item.name, &f.row, name, 1.0)?;
+		if frame.style.view == FenceView::Details {
+			let inset = f.px(4.0);
+			let [_, columns @ ..] = frame.columns(cell.width());
+			for (i, ((from, to), value)) in columns.into_iter().zip(item.details()).enumerate() {
+				let room = Rect { left: cell.left + from + 3 * inset, right: cell.left + to - inset, ..name };
+				if to > from && room.width() > 0 {
+					self.text(&value, if i == 2 { &f.size } else { &f.row }, room, 0.75)?;
+				}
+			}
+		}
+		Ok(())
+	}
+
+	/// 装得下几列几行。两个方向都刚好装满时整个变蓝，只有一个方向刚好时那个数字变蓝。
+	fn hint(&self, f: &Formats, frame: &Frame, hint: Hint) -> Result<()> {
+		const BLUE: D2D1_COLOR_F = D2D1_COLOR_F { r: 0.231, g: 0.51, b: 0.965, a: 0.9 };
+		const PALE: D2D1_COLOR_F = D2D1_COLOR_F { r: 0.376, g: 0.647, b: 0.98, a: 1.0 };
+		const DARK: D2D1_COLOR_F = D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.7 };
+		let full = hint.rows.1 && hint.columns.is_none_or(|c| c.1);
+		let blue = |on: bool| if on && !full { PALE } else { D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } };
+		let parts = match hint.columns {
+			Some((columns, fits)) => vec![(columns.to_string(), blue(fits)), (" × ".to_owned(), blue(false)), (hint.rows.0.to_string(), blue(hint.rows.1))],
+			None => vec![(text::rows(hint.rows.0), blue(hint.rows.1))],
+		};
+		// 量字宽时末尾的空格不算，整句一起量。
+		let whole: String = parts.iter().map(|p| p.0.as_str()).collect();
+		let size = self.measure(&whole, &f.big, i32::MAX / 2, i32::MAX / 2);
+		let (width, height) = (size.width.ceil() as i32, size.height.ceil() as i32);
+		let at = Point { x: (frame.size.0 - width) / 2, y: (frame.size.1 - height) / 2 };
+		let back = Rect::new(at.x - f.px(14.0), at.y - f.px(4.0), width + 2 * f.px(14.0), height + 2 * f.px(4.0));
+		let text: Vec<u16> = whole.encode_utf16().collect();
+		unsafe {
+			let brush = self.context.CreateSolidColorBrush(if full { &BLUE } else { &DARK }, None)?;
+			let radius = 6.0 * f.scale;
+			self.context.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: float(back), radiusX: radius, radiusY: radius }, &brush);
+			let layout = self.write.CreateTextLayout(&text, &f.big, i32::MAX as f32 / 2.0, height as f32)?;
+			let mut start = 0;
+			for (part, color) in &parts {
+				let length = part.encode_utf16().count() as u32;
+				let ink = self.context.CreateSolidColorBrush(color, None)?;
+				layout.SetDrawingEffect(&ink, DWRITE_TEXT_RANGE { startPosition: start, length })?;
+				start += length;
+			}
+			self.context.DrawTextLayout(Vector2 { x: at.x as f32, y: at.y as f32 }, &layout, &self.white, D2D1_DRAW_TEXT_OPTIONS_NONE);
+		}
+		Ok(())
+	}
+
+	/// 图标字体里的一个字。
+	fn glyph(&self, f: &Formats, glyph: char, area: Rect, opacity: f32) -> Result<()> {
+		self.text(glyph.encode_utf8(&mut [0; 4]), &f.glyph, area, opacity)
+	}
+
+	/// 竖排的字，超出 `room` 的不画。
+	fn upright(&self, f: &Formats, title: &str, room: Rect, opacity: f32) -> Result<()> {
+		if room.is_empty() {
+			return Ok(());
+		}
+		unsafe { self.context.PushAxisAlignedClip(&float(room), D2D1_ANTIALIAS_MODE_ALIASED) };
+		let painted = self.text(&upright(title), &f.upright, room, opacity);
+		unsafe { self.context.PopAxisAlignedClip() };
+		painted
 	}
 
 	fn outline(&self, area: Rect, radius: f32, opacity: f32) {
@@ -450,6 +949,16 @@ impl Painter {
 		}
 	}
 
+	/// 纯色的直角块。
+	fn fill(&self, area: Rect, [r, g, b]: [f32; 3], opacity: f32) {
+		unsafe {
+			self.tint.SetColor(&D2D1_COLOR_F { r, g, b, a: 1.0 });
+			self.tint.SetOpacity(opacity);
+			self.context.FillRectangle(&float(area), &self.tint);
+			self.tint.SetColor(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 });
+		}
+	}
+
 	/// 半透明的白色圆角块。
 	fn block(&self, area: Rect, radius: f32, opacity: f32) {
 		unsafe {
@@ -458,8 +967,21 @@ impl Painter {
 		}
 	}
 
+	/// 白底上的黑字。
+	fn ink(&self, text: &str, format: &IDWriteTextFormat, room: Rect) -> Result<()> {
+		let text: Vec<u16> = text.encode_utf16().collect();
+		unsafe {
+			let layout = self.write.CreateTextLayout(&text, format, room.width().max(0) as f32, room.height().max(0) as f32)?;
+			self.tint.SetOpacity(1.0);
+			self.tint.SetColor(&D2D1_COLOR_F { r: INK[0], g: INK[1], b: INK[2], a: 1.0 });
+			self.context.DrawTextLayout(Vector2 { x: room.left as f32, y: room.top as f32 }, &layout, &self.tint, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+			self.tint.SetColor(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 });
+		}
+		Ok(())
+	}
+
 	/// 白字加一层向下偏一像素的黑影，浅色壁纸上也看得清。
-	unsafe fn text(&self, text: &str, format: &IDWriteTextFormat, room: Rect, opacity: f32) -> Result<()> {
+	fn text(&self, text: &str, format: &IDWriteTextFormat, room: Rect, opacity: f32) -> Result<()> {
 		let text: Vec<u16> = text.encode_utf16().collect();
 		unsafe {
 			let layout = self.write.CreateTextLayout(&text, format, room.width() as f32, room.height() as f32)?;
@@ -471,19 +993,29 @@ impl Painter {
 		}
 		Ok(())
 	}
+}
 
-	unsafe fn chevron(&self, metrics: &Metrics, width: i32, collapsed: bool) {
-		let area = metrics.chevron(width);
-		let (x, y) = ((area.left + area.width() / 2) as f32, (area.top + area.height() / 2) as f32);
-		let (wing, rise) = (4.5 * self.scale, if collapsed { 2.0 } else { -2.0 } * self.scale);
-		let tip = Vector2 { x, y: y + rise };
-		unsafe {
-			self.white.SetOpacity(1.0);
-			for side in [-wing, wing] {
-				self.context.DrawLine(Vector2 { x: x + side, y: y - rise }, tip, &self.white, 1.4 * self.scale, None);
-			}
+/// 竖排的标题每个字单独一行，去掉空格，路径的分隔符换成圆点。
+fn upright(title: &str) -> String {
+	let mut rows = String::new();
+	for c in title.chars().map(|c| if c == '›' { '·' } else { c }).filter(|c| !c.is_whitespace()) {
+		// 组合记号和前一个字在一起。
+		let joined = matches!(c, '\u{300}'..='\u{36F}' | '\u{200D}' | '\u{FE00}'..='\u{FE0F}' | '\u{1F3FB}'..='\u{1F3FF}') || rows.ends_with('\u{200D}');
+		if !rows.is_empty() && !joined {
+			rows.push('\n');
 		}
+		rows.push(c);
 	}
+	rows
+}
+
+/// Windows 10 没有新的图标字体。
+fn glyph_family(write: &IDWriteFactory) -> PCWSTR {
+	let (new, old) = (w!("Segoe Fluent Icons"), w!("Segoe MDL2 Assets"));
+	let mut fonts = None;
+	let (mut index, mut exists) = (0, BOOL::default());
+	let found = unsafe { write.GetSystemFontCollection(&mut fonts, false).is_ok() && fonts.is_some_and(|f| f.FindFamilyName(new, &mut index, &mut exists).is_ok()) };
+	if found && exists.as_bool() { new } else { old }
 }
 
 fn float(r: Rect) -> D2D_RECT_F {

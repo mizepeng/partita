@@ -2,22 +2,25 @@
 //!
 //! 第三方扩展加载在子进程里，占的内存跟着它一起释放，崩溃也不影响界面。
 
-use std::io::Result;
+use std::io::{BufRead, BufReader, Read, Result};
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, SetPriorityClass, TerminateProcess, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 
+use crate::ask::Question;
 use crate::files::{Reporter, Update};
 use crate::helper::write_paths;
-use crate::menu::{self, Request};
+use crate::menu::{self, Choice, Request, Subject};
 use crate::metrics::{log, log_path, now};
+use crate::text;
 use crate::transfer::Action;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,11 +32,15 @@ pub enum Kind {
 /// 一个菜单进程，可能还在加载扩展，也可能已经弹出。弹出之前丢掉它，那个进程就自己退出。
 ///
 /// 创建进程要好几毫秒，所以和它打交道的都在另外的线程里，不占界面线程。
-pub struct Menu(Sender<Order>);
+pub struct Menu {
+	orders: Sender<Order>,
+	/// 第几个菜单，和 [`Update::Chosen`] 里的对照。
+	pub number: u64,
+}
 
 enum Order {
-	/// 先加载这些文件的菜单。后一项是用户已经按下右键，不是只把鼠标停在上面。
-	Load(Vec<PathBuf>, bool),
+	/// 先加载好菜单。后一项是用户已经按下右键，不是只把鼠标停在上面。
+	Load(Subject, bool),
 	Show(Request),
 	Close,
 	Kill,
@@ -42,29 +49,31 @@ enum Order {
 impl Menu {
 	/// 启动菜单进程，先把扩展加载好。
 	pub fn start(reporter: Reporter) -> Self {
-		let (sender, mut receiver) = channel();
-		std::thread::spawn(move || attend(false, &mut receiver, &reporter));
-		Self(sender)
+		static STARTED: AtomicU64 = AtomicU64::new(1);
+		let number = STARTED.fetch_add(1, Ordering::Relaxed);
+		let (orders, mut receiver) = channel();
+		std::thread::spawn(move || attend(false, number, &mut receiver, &reporter));
+		Self { orders, number }
 	}
 
-	/// 提前加载这些文件的菜单，后一次的要求代替前一次的。
-	pub fn load(&self, paths: Vec<PathBuf>, urgent: bool) {
-		let _ = self.0.send(Order::Load(paths, urgent));
+	/// 提前加载好菜单，后一次的要求代替前一次的。
+	pub fn load(&self, subject: Subject, urgent: bool) {
+		let _ = self.orders.send(Order::Load(subject, urgent));
 	}
 
 	/// 弹出菜单。菜单进程结束后会收到 `Update::Finished`。
 	pub fn show(&self, request: Request) {
-		let _ = self.0.send(Order::Show(request));
+		let _ = self.orders.send(Order::Show(request));
 	}
 
 	/// 自动测试用：结束这个菜单进程，看之后点右键还行不行。
 	pub fn kill(&self) {
-		let _ = self.0.send(Order::Kill);
+		let _ = self.orders.send(Order::Kill);
 	}
 
 	/// 关掉已经弹出、或者正要弹出的菜单。分区窗口点了不会抢前台，菜单自己发现不了。
 	pub fn close(&self) {
-		let _ = self.0.send(Order::Close);
+		let _ = self.orders.send(Order::Close);
 	}
 }
 
@@ -75,19 +84,19 @@ pub fn repeat_menu(times: usize, request: impl Fn() -> Request + Send + 'static,
 			let (sender, mut receiver) = channel();
 			let _ = sender.send(Order::Show(request()));
 			drop(sender);
-			attend(true, &mut receiver, &reporter);
+			attend(true, 0, &mut receiver, &reporter);
 		}
 	});
 }
 
 /// 照看一个菜单进程，从启动到结束。
-fn attend(urgent: bool, receiver: &mut Receiver<Order>, reporter: &Reporter) {
+fn attend(urgent: bool, number: u64, receiver: &mut Receiver<Order>, reporter: &Reporter) {
 	let mut request = None;
-	run_menu(urgent, receiver, &mut request, reporter);
+	run_menu(urgent, number, receiver, &mut request, reporter);
 	if request.is_some() {
 		// 准备好的进程没等到用就没了，可能是扩展在加载时崩溃。换一个新的，用户点的这次照样弹出。
 		log("提前准备的菜单进程已经不在，重新启动一个");
-		run_menu(true, receiver, &mut request, reporter);
+		run_menu(true, number, receiver, &mut request, reporter);
 	}
 	if request.is_some() {
 		report(Kind::Menu, Ok(false), Some(now()), reporter);
@@ -95,8 +104,8 @@ fn attend(urgent: bool, receiver: &mut Receiver<Order>, reporter: &Reporter) {
 }
 
 /// 启动一个菜单进程，等它结束。`request` 有内容时马上弹出，返回时还有内容就是没有送到。
-fn run_menu(urgent: bool, receiver: &mut Receiver<Order>, request: &mut Option<Request>, reporter: &Reporter) {
-	let mut child = match spawn(&["--menu"], urgent) {
+fn run_menu(urgent: bool, number: u64, receiver: &mut Receiver<Order>, request: &mut Option<Request>, reporter: &Reporter) {
+	let mut child = match spawn(&["--menu"], urgent, true) {
 		Ok(child) => child,
 		Err(error) => {
 			// 等到用户真的点了右键，再算一次失败。
@@ -111,10 +120,17 @@ fn run_menu(urgent: bool, receiver: &mut Receiver<Order>, request: &mut Option<R
 		}
 	};
 	let pipe = child.stdin.take().expect("已要求建管道");
+	let chosen = BufReader::new(child.stdout.take().expect("已要求建管道"));
 	let process = (child.as_raw_handle() as isize, child.id());
 	let shown = OnceLock::new();
 	std::thread::scope(|scope| {
 		let talk = scope.spawn(|| talk(pipe, process, receiver, request, &shown));
+		// 选中以后马上就做，不等菜单进程退出。扩展往标准输出写的别的东西不管。
+		for choice in chosen.lines().map_while(Result::ok).filter_map(|line| serde_json::from_str(&line).ok()) {
+			let _ = reporter.send(Update::Chosen { menu: number, choice });
+		}
+		// 中途崩溃的不会说菜单关了。
+		let _ = reporter.send(Update::Chosen { menu: number, choice: Choice::Closed });
 		let result = child.wait().map(|status| status.success());
 		// 还没弹出就结束了，可能是界面不要它了，也可能是加载时出错，等界面那边有了结果才知道。
 		if shown.get().is_none() {
@@ -134,12 +150,12 @@ fn talk(mut pipe: ChildStdin, (process, id): (isize, u32), receiver: &mut Receiv
 	};
 	while let Some(order) = request.take().map(Order::Show).or_else(|| receiver.recv().ok()) {
 		match order {
-			Order::Load(paths, urgent) => {
+			Order::Load(subject, urgent) => {
 				if urgent {
 					hurry();
 				}
 				// 送不到先不管，等用户真的点了右键再说。
-				let _ = menu::write_load(&mut pipe, &paths);
+				let _ = menu::write_load(&mut pipe, &subject);
 			}
 			Order::Show(wanted) => {
 				hurry();
@@ -166,12 +182,31 @@ fn talk(mut pipe: ChildStdin, (process, id): (isize, u32), receiver: &mut Receiv
 	}
 }
 
+/// 问用户一件事。回答和没有回答都会收到 [`Update::Answered`]，编号就是 `number`。
+pub fn ask(number: u64, question: Question, reporter: Reporter) {
+	std::thread::spawn(move || {
+		let answer = (|| {
+			let mut child = spawn(&["--ask"], true, true)?;
+			let _ = unsafe { AllowSetForegroundWindow(child.id()) };
+			serde_json::to_writer(child.stdin.take().expect("已要求建管道"), &(text::product(), &question))?;
+			let mut text = String::new();
+			child.stdout.take().expect("已要求建管道").read_to_string(&mut text)?;
+			child.wait()?;
+			Ok::<_, std::io::Error>(serde_json::from_str(&text).ok())
+		})();
+		if let Err(error) = &answer {
+			log(format_args!("打开对话框失败：{error}"));
+		}
+		let _ = reporter.send(Update::Answered { number, answer: answer.unwrap_or(None) });
+	});
+}
+
 /// 把文件移动或复制到 `folder`。
 pub fn transfer(action: Action, folder: PathBuf, paths: Vec<PathBuf>, reporter: Reporter) {
 	std::thread::spawn(move || {
 		let start = now();
 		let result = (|| {
-			let mut child = spawn(&["--transfer", if action == Action::Move { "move" } else { "copy" }], true)?;
+			let mut child = spawn(&["--transfer", if action == Action::Move { "move" } else { "copy" }], true, false)?;
 			let _ = unsafe { AllowSetForegroundWindow(child.id()) };
 			write_paths(&mut child.stdin.take().expect("已要求建管道"), &[vec![folder], paths].concat())?;
 			Ok(child.wait()?.success())
@@ -180,9 +215,10 @@ pub fn transfer(action: Action, folder: PathBuf, paths: Vec<PathBuf>, reporter: 
 	});
 }
 
-fn spawn(arguments: &[&str], urgent: bool) -> Result<Child> {
+/// `answers` 是要不要读它的标准输出。
+fn spawn(arguments: &[&str], urgent: bool, answers: bool) -> Result<Child> {
 	let mut command = Command::new(std::env::current_exe()?);
-	command.args(arguments).arg("--log").arg(log_path()).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+	command.args(arguments).arg("--log").arg(log_path()).stdin(Stdio::piped()).stdout(if answers { Stdio::piped() } else { Stdio::null() }).stderr(Stdio::null());
 	command.creation_flags(if urgent { NORMAL_PRIORITY_CLASS } else { BELOW_NORMAL_PRIORITY_CLASS }.0).spawn()
 }
 

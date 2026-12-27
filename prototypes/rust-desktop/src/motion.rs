@@ -36,6 +36,8 @@ pub struct Look {
 	pub landing: Vec4,
 	/// 正拖着文件或别的分区停在上面。
 	pub target: bool,
+	/// 标题栏的范围，隐藏时全是 0。
+	pub title: Vec4,
 	pub scroll: Vec4,
 	/// 鼠标停着的图标：中心、大小、亮度。
 	pub icon: Vec4,
@@ -62,6 +64,7 @@ pub struct Scene {
 	/// 鼠标在外面时有多近，0 到 1。
 	pub approach: f32,
 	pub target: bool,
+	pub title: Vec4,
 	pub scroll: Vec4,
 	pub icon: Vec4,
 	pub tint: [f32; 3],
@@ -232,6 +235,7 @@ impl Motion {
 			travel: [self.pull[0] * 0.35, self.pull[1] * 0.35, 0.0, 0.0],
 			landing,
 			target: scene.target,
+			title: scene.title,
 			scroll: scene.scroll,
 			icon: scene.icon,
 			tint: scene.tint,
@@ -403,9 +407,9 @@ pub fn poses(metrics: &Metrics) -> Vec<(&'static str, Pose)> {
 	] {
 		let made = after(begin, scene, seconds);
 		// 滚动边缘、相邻分区这些跟着布局走的保持原样。
-		poses.push((name, Box::new(move |look| Look { scroll: look.scroll, capsule: look.capsule, near: look.near, ..made })));
+		poses.push((name, Box::new(move |look| Look { title: look.title, scroll: look.scroll, capsule: look.capsule, near: look.near, ..made })));
 	}
-	poses.push(("dragging", Box::new(move |look| Look { scroll: look.scroll, capsule: look.capsule, near: look.near, ..dragged })));
+	poses.push(("dragging", Box::new(move |look| Look { title: look.title, scroll: look.scroll, capsule: look.capsule, near: look.near, ..dragged })));
 	let sliding = slid(capsule(4.0), capsule(90.0), 0.4, scale);
 	poses.push(("capsule", Box::new(move |look| Look { capsule: sliding, ..look })));
 	poses.push(("edges", Box::new(move |look| Look { scroll: [margin + title, margin + 260.0 * scale, 0.5, 0.5], near: [0.6, 0.8, 0.9, 0.0], ..look })));

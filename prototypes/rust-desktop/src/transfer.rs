@@ -85,23 +85,25 @@ pub struct Target {
 	window: isize,
 }
 
-/// 让这些窗口接受拖进来的文件。
-pub fn attach(app: &Rc<RefCell<App>>, windows: &[HWND]) -> Result<Vec<IDropTarget>> {
+/// 拖进来的文件都交给它处理。
+pub fn attach(app: &Rc<RefCell<App>>) {
 	APP.set(Some(app.clone()));
-	let register = |&window: &HWND| {
-		let target: IDropTarget = Target { window: window.0 as isize }.into();
-		unsafe { RegisterDragDrop(window, &target)? };
-		Ok(target)
-	};
-	windows.iter().map(register).collect()
 }
 
-pub fn detach(windows: &[HWND]) {
-	for &window in windows {
-		let _ = unsafe { RevokeDragDrop(window) };
-	}
+pub fn detach() {
 	HELPER.take();
 	APP.take();
+}
+
+/// 让这个窗口接受拖进来的文件。
+pub fn accept(window: HWND) -> Result<()> {
+	let target: IDropTarget = Target { window: window.0 as isize }.into();
+	unsafe { RegisterDragDrop(window, &target) }
+}
+
+/// 窗口关掉之前不再接受。没有接受过的不受影响。
+pub fn refuse(window: HWND) {
+	let _ = unsafe { RevokeDragDrop(window) };
 }
 
 fn helper() -> Option<IDropTargetHelper> {
@@ -259,7 +261,8 @@ pub fn drag_out(window: HWND, paths: &[PathBuf]) -> Result<()> {
 }
 
 /// 自动测试用：不经过鼠标，直接按系统的顺序调用放置目标。`release` 为假时停在上面不松手。
-pub fn simulate(target: &IDropTarget, paths: &[PathBuf], at: Point, copy: bool, release: bool) -> Result<()> {
+pub fn simulate(window: HWND, paths: &[PathBuf], at: Point, copy: bool, release: bool) -> Result<()> {
+	let target: IDropTarget = Target { window: window.0 as isize }.into();
 	let data = data_object(paths)?;
 	let keys = if copy { MK_CONTROL } else { MODIFIERKEYS_FLAGS(0) };
 	let at = POINTL { x: at.x, y: at.y };

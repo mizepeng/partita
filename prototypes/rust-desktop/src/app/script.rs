@@ -210,11 +210,9 @@ impl App {
 					*next = at + 0.4;
 					let turn = *left;
 					let screen = &self.screens[0];
-					let fence = &screen.fences[turn % screen.fences.len()];
-					let button = screen.metrics.chevron(fence.bounds.width());
-					let point = Point { x: fence.bounds.left + (button.left + button.right) / 2, y: fence.bounds.top + button.bottom / 2 };
 					let index = turn % screen.fences.len();
-					if hit_test(&screen.order, &screen.visible(), &screen.metrics, point) == Hit::Chevron(index) {
+					let point = button_center(screen, index, Button::Roll);
+					if hit_test(&screen.order, &screen.shapes(), screen.area, point) == Hit::Button(index, Button::Roll) {
 						post(screen, WM_LBUTTONDOWN, point)?;
 					} else {
 						// 箭头被别的分区压住时点不到，直接切换。
@@ -278,6 +276,11 @@ impl App {
 					let (from, until, start) = (*from, *until, *start);
 					let now = (self.commits, self.count_contents());
 					let Some(start) = start else {
+						// 按钮要在鼠标离开一会儿以后才淡出，不算动效没停。
+						if let Some(fade) = self.fading() {
+							self.task = Task::Quieting { from: fade, until: fade + until - from, start: None };
+							return Ok(Some(fade));
+						}
 						self.task = Task::Quieting { from, until, start: Some(now) };
 						return Ok(Some(until));
 					};
@@ -337,10 +340,9 @@ impl App {
 			Step::Memory(label) => Task::Sampling { label, left: 5, next: at, max: Memory::default() },
 			Step::Drag(target, seconds, radius) => {
 				let target = target % self.screens[0].fences.len();
-				let bounds = self.screens[0].fences[target].bounds;
-				let point = Point { x: bounds.left + bounds.width() / 3, y: bounds.top + self.screens[0].metrics.title / 2 };
 				let screen = &self.screens[0];
-				if hit_test(&screen.order, &screen.visible(), &screen.metrics, point) != Hit::Title(target) {
+				let point = title_point(screen, target);
+				if hit_test(&screen.order, &screen.shapes(), screen.area, point) != Hit::Title(target) {
 					// 标题栏被别的分区压住时点不到，先提到最上层。
 					self.screens[0].bring_to_front(target)?;
 					self.commit()?;
@@ -413,8 +415,9 @@ impl App {
 				let s = &self.screens[0];
 				// 分区里靠边的地方留出来，不会碰到别的分区。整个屏幕时四边也留一点。
 				let area = number.map_or(s.work.inflate(-20), |n| {
-					let f = &s.fences[self.locate(n).1];
-					let body = s.metrics.body(f.size()).offset(f.bounds.left, f.bounds.top);
+					let fence = self.locate(n).1;
+					let whole = s.fences[fence].whole();
+					let body = s.frame(fence).body().offset(whole.left, whole.top);
 					body.inflate(-body.width().min(body.height()) / 8)
 				});
 				log(format_args!("鼠标{}移动 {seconds} 秒，每秒点 {clicks} 下", number.map_or("划过整个屏幕".to_owned(), |n| format!("在分区 {n} 里"))));
@@ -485,7 +488,7 @@ impl App {
 				let first = std::fs::read_dir(&folders[0]).ok().and_then(|f| f.flatten().next()).map(|f| f.path());
 				if let (Some(path), Some(watcher)) = (first, &self.watcher) {
 					self.menus += times;
-					let request = move || Request { point: Point { x: 40, y: 1400 }, extended: false, started: now(), probe: "close".to_owned(), paths: vec![path.clone()] };
+					let request = move || Request { point: Point { x: 40, y: 1400 }, extended: false, started: now(), probe: "close".to_owned(), entries: Vec::new(), subject: crate::menu::Subject::Items(vec![path.clone()]) };
 					jobs::repeat_menu(times, request, watcher.reporter.clone());
 				}
 			}
@@ -515,8 +518,8 @@ impl App {
 		let (screen, fence, tab) = self.locate(number);
 		let s = &self.screens[screen];
 		let f = &s.fences[fence];
-		let r = s.metrics.tab(f.bounds.width(), f.tabs.len(), tab);
-		Point { x: f.bounds.left + (r.left + r.right) / 2, y: f.bounds.top + r.bottom / 2 }
+		let r = f.strips.get(tab).copied().unwrap_or_else(|| s.frame(fence).title_room(0, true));
+		r.offset(f.whole().left, f.whole().top).middle()
 	}
 
 	/// 执行一次模拟的操作。
@@ -534,7 +537,7 @@ impl App {
 		let place = |number: usize| self.locate(number).1;
 		let on = |number: usize, item: usize| {
 			let fence = place(number);
-			let (cell, bounds) = (middle(self.cell(0, fence, item)), screen.fences[fence].bounds);
+			let (cell, bounds) = (middle(self.cell(0, fence, item)), screen.fences[fence].whole());
 			Point { x: bounds.left + cell.x, y: bounds.top + cell.y }
 		};
 		match *act {
@@ -543,13 +546,10 @@ impl App {
 				post(screen, WM_LBUTTONUP, self.tab_center(number))
 			}
 			Act::Toggle(number) => {
-				let bounds = screen.fences[place(number)].bounds;
-				let button = screen.metrics.chevron(bounds.width());
-				post(screen, WM_LBUTTONDOWN, middle(button.offset(bounds.left, bounds.top)))
+				post(screen, WM_LBUTTONDOWN, button_center(screen, place(number), Button::Roll))
 			}
 			Act::DragBy(fence, x, y) => {
-				let bounds = screen.fences[place(fence)].bounds;
-				let from = Point { x: bounds.left + bounds.width() / 3, y: bounds.top + screen.metrics.title / 2 };
+				let from = title_point(screen, place(fence));
 				post(screen, WM_LBUTTONDOWN, from)?;
 				post(screen, WM_LBUTTONUP, Point { x: from.x + x, y: from.y + y })
 			}
@@ -586,9 +586,10 @@ impl App {
 				post(screen, WM_LBUTTONUP, on(fence, item))
 			}
 			Act::ClickBlank(fence) => {
-				// 左下角的内边距里没有图标。
+				// 左边的内边距里没有图标，又在调整大小的边以内。
 				let r = screen.fences[place(fence)].visible();
-				post(screen, WM_LBUTTONDOWN, Point { x: r.left + 3, y: r.bottom - 20 })
+				let inset = (6.5 * screen.metrics.scale) as i32;
+				post(screen, WM_LBUTTONDOWN, Point { x: r.left + inset, y: r.bottom - 4 * inset })
 			}
 			Act::Menu(fence, item, _) => {
 				post(screen, WM_RBUTTONDOWN, on(fence, item))?;
@@ -646,13 +647,13 @@ impl App {
 			}
 			Expect::Collapsed(number, collapsed) => {
 				let f = fence(*number);
-				let height = if *collapsed { self.screens[0].metrics.title } else { f.bounds.height() };
-				f.collapsed == *collapsed && f.roll.is_none() && f.height == height
+				let frame = f.frame(&self.screens[0].metrics);
+				f.collapsed == *collapsed && f.roll.is_none() && f.extent == if *collapsed { frame.strip() } else { frame.extent() }
 			}
 			Expect::Top(number) => fence(*number).scrolling.is_none() && tab(*number).scroll == 0,
 			Expect::Bottom(number) => {
 				let (f, t) = (fence(*number), tab(*number));
-				f.scrolling.is_none() && t.scroll > 0 && t.scroll == self.screens[0].metrics.max_scroll(f.size(), t.group.items.len())
+				f.scrolling.is_none() && t.scroll > 0 && t.scroll == f.frame(&self.screens[0].metrics).max_scroll(&f.flow)
 			}
 			Expect::Has(fence, name) => has(*fence, name),
 			Expect::Lacks(fence, name) => !has(*fence, name),
@@ -815,11 +816,26 @@ impl App {
 	}
 }
 
+/// 标题栏上能按住拖动的一点，屏幕坐标。
+fn title_point(screen: &Screen, fence: usize) -> Point {
+	let whole = screen.fences[fence].whole();
+	let bar = screen.frame(fence).bar_inner().offset(whole.left, whole.top);
+	Point { x: bar.left + bar.width() / 3, y: (bar.top + bar.bottom) / 2 }
+}
+
+/// 标题栏按钮正中，屏幕坐标。
+pub(super) fn button_center(screen: &Screen, fence: usize, button: Button) -> Point {
+	let whole = screen.fences[fence].whole();
+	let area = screen.frame(fence).buttons().into_iter().find(|b| b.0 == button).map_or(Rect::default(), |b| b.1);
+	area.offset(whole.left, whole.top).middle()
+}
+
 pub(super) fn post(screen: &Screen, message: u32, point: Point) -> Result<()> {
 	post_with(screen, message, 0, point)
 }
 
 pub(super) fn post_with(screen: &Screen, message: u32, keys: usize, point: Point) -> Result<()> {
+	HELD.set(Some(point));
 	let (x, y) = (point.x - screen.area.left, point.y - screen.area.top);
 	let position = (x as u16 as u32 | (y as u16 as u32) << 16) as isize;
 	unsafe { PostMessageW(Some(screen.input), message, WPARAM(keys), LPARAM(position)) }

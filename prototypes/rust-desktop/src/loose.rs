@@ -11,6 +11,7 @@ use crate::content::{LooseLook, Painter};
 use crate::gpu::Gpu;
 use crate::model::{Point, Rect};
 use crate::scene::Item;
+use crate::text::fold;
 
 /// 图标层整个淡入淡出用多久。
 pub const FADE: f64 = 0.18;
@@ -34,7 +35,7 @@ impl Loose {
 
 	/// 看上去和 `other` 一模一样。
 	fn same(&self, other: &Self) -> bool {
-		self.bounds == other.bounds && self.item.name == other.item.name && self.item.icon == other.item.icon && self.item.selected == other.item.selected
+		self.bounds == other.bounds && self.item.name == other.item.name && self.item.icon == other.item.icon && self.item.selected == other.item.selected && self.item.away == other.item.away
 	}
 }
 
@@ -138,6 +139,31 @@ impl Layer {
 		changed
 	}
 
+	/// 这些图标先不画，或者重新画出来。返回有没有变。
+	pub fn set_away(&mut self, keys: &[String], away: bool) -> bool {
+		let mut changed = false;
+		for index in 0..self.icons.len() {
+			let item = &mut self.icons[index].item;
+			if item.away != away && item.path.as_ref().is_some_and(|p| keys.contains(&fold(&p.to_string_lossy()))) {
+				item.away = away;
+				self.repaint(Some(index));
+				changed = true;
+			}
+		}
+		changed
+	}
+
+	/// 拿走一个图标，别的不动。
+	pub fn remove(&mut self, key: &str) {
+		if let Some(index) = self.icons.iter().position(|i| i.item.path.as_ref().is_some_and(|p| fold(&p.to_string_lossy()) == key)) {
+			let gone = self.icons.remove(index);
+			self.dirty.push(gone.painted());
+			self.moved = true;
+			// 序号变了，等鼠标下次动再认。
+			self.hover = None;
+		}
+	}
+
 	pub fn set_icon(&mut self, index: usize, place: usize) {
 		if self.icons[index].item.icon.replace(place) != Some(place) {
 			self.repaint(Some(index));
@@ -195,7 +221,9 @@ impl Layer {
 			return Ok(false);
 		}
 		self.hidden = hidden;
-		let (from, to) = if hidden { (1.0, 0.0) } else { (0.0, 1.0) };
+		let to = if hidden { 0.0 } else { 1.0 };
+		// 还没画过就不用淡出，免得刚建好的画面闪一下。
+		let from = if self.surface.is_some() { 1.0 - to } else { to };
 		unsafe {
 			let group: IDCompositionEffectGroup = gpu.composition.CreateEffectGroup()?;
 			let animation = gpu.composition.CreateAnimation()?;

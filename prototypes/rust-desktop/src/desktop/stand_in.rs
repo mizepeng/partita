@@ -132,6 +132,11 @@ pub fn serve(folder: &Path, bridge: &Path, arrange: bool) -> Result<()> {
 	if !folder.parent().is_some_and(demo::is_demo) {
 		return refused("只显示生成的测试文件夹");
 	}
+	std::thread::spawn(|| {
+		// 什么也不会收到，读完就是检查的进程没了。
+		let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+		std::process::exit(0);
+	});
 	unsafe {
 		let instance = GetModuleHandleW(None)?.into();
 		let (width, height) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));

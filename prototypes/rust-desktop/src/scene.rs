@@ -3,6 +3,12 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
+use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+
+use crate::frame::Style;
+use crate::text::{self, file_size};
+
 #[derive(Clone, Default)]
 pub struct Item {
 	pub name: String,
@@ -11,11 +17,39 @@ pub struct Item {
 	/// 在图标大图里的序号，还没取到时为空。
 	pub icon: Option<usize>,
 	pub selected: bool,
+	/// 名称在分区里排成几行，还没量过是 0。
+	pub lines: u32,
+	/// 正飞过来，落地之前先不画。
+	pub away: bool,
+	/// 自由摆放时记下的列和行。
+	pub place: Option<(i32, i32)>,
 	pub folder: bool,
 	/// 真正的文件或文件夹，可以移动和复制。系统图标不是。
 	pub file: bool,
 	pub size: u64,
 	pub modified: Option<SystemTime>,
+	/// 详细信息视图里的类型。
+	pub kind: String,
+}
+
+impl Item {
+	/// 详细信息视图里的修改日期、类型和大小。系统图标没有日期和大小，文件夹没有大小。
+	pub fn details(&self) -> [String; 3] {
+		let modified = self.modified.filter(|_| self.file).map_or_else(String::new, local_time);
+		let size = if self.file && !self.folder { file_size(self.size) } else { String::new() };
+		[modified, self.kind.clone(), size]
+	}
+}
+
+/// 按本地时间写成「2026/1/2 03:04」。
+fn local_time(time: SystemTime) -> String {
+	// 1601 年起的 100 纳秒数，和文件系统的时间一样。
+	const EPOCH: u64 = 116_444_736_000_000_000;
+	let ticks = time.duration_since(SystemTime::UNIX_EPOCH).map_or(EPOCH, |d| EPOCH + (d.as_nanos() / 100) as u64);
+	let file = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+	let (mut universal, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+	let read = unsafe { FileTimeToSystemTime(&file, &mut universal).and_then(|()| SystemTimeToTzSpecificLocalTime(None, &universal, &mut local)) };
+	read.map_or_else(|_| String::new(), |()| format!("{}/{}/{} {:02}:{:02}", local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute))
 }
 
 /// 一个分区的内容。
@@ -35,9 +69,149 @@ pub struct Group {
 pub struct Tab {
 	/// 是全部分区里的第几个，后台线程用这个编号。
 	pub number: usize,
+	/// 正显示的内容，进了子文件夹时 `folder` 是那个子文件夹。
 	pub group: Group,
+	/// 进了子文件夹时，分区映射的是哪个文件夹。
+	pub root: Option<PathBuf>,
+	/// 筛选框里写着什么，没有打开时为空。
+	pub typed: Option<String>,
+	/// 整理过的筛选文字，空的是全部显示。
+	filter: String,
+	/// 被筛掉的项目，和它们原来排在第几个。
+	rest: Vec<(usize, Item)>,
+	/// 只显示符合条件的文件。
+	pub smart: bool,
+	/// 内容读到过了。没读到之前不能说它是空的。
+	pub listed: bool,
 	/// 内容向下滚了多少。
 	pub scroll: i32,
+	pub style: Style,
+	/// 名称的行数是按多宽量的。
+	pub measured: i32,
+	/// 映射的文件夹不在了。
+	pub missing: bool,
+}
+
+impl Tab {
+	pub fn new(number: usize, group: Group, style: Style) -> Self {
+		let (root, typed, filter, rest) = (None, None, String::new(), Vec::new());
+		Self { number, group, root, typed, filter, rest, smart: false, listed: false, scroll: 0, style, measured: 0, missing: false }
+	}
+
+	/// 这些项目先不画，或者重新画出来。返回正显示着的里面变了的是第几个。
+	pub fn set_away(&mut self, keys: &[String], away: bool) -> Vec<usize> {
+		let change = |item: &mut Item| item.away != away && item.path.as_ref().is_some_and(|p| keys.contains(&crate::text::fold(&p.to_string_lossy()))) && std::mem::replace(&mut item.away, away) != away;
+		self.rest.iter_mut().for_each(|(_, item)| {
+			change(item);
+		});
+		self.group.items.iter_mut().enumerate().filter_map(|(i, item)| change(item).then_some(i)).collect()
+	}
+
+	/// 换了显示器的缩放比例，图标要按新的大小重取，名称的行数重新量。
+	pub fn forget_icons(&mut self) {
+		self.all_mut().for_each(|item| (item.icon, item.lines) = (None, 0));
+		self.measured = 0;
+	}
+
+	/// 分区映射的文件夹，不管有没有进子文件夹。
+	pub const fn mapped(&self) -> Option<&PathBuf> {
+		if self.root.is_some() { self.root.as_ref() } else { self.group.folder.as_ref() }
+	}
+
+	/// 正按文字筛选。
+	pub const fn filtered(&self) -> bool {
+		!self.filter.is_empty()
+	}
+
+	/// 全部项目，包括被筛掉的，不管次序。
+	pub fn all(&self) -> impl Iterator<Item = &Item> {
+		self.group.items.iter().chain(self.rest.iter().map(|r| &r.1))
+	}
+
+	pub fn all_mut(&mut self) -> impl Iterator<Item = &mut Item> {
+		self.group.items.iter_mut().chain(self.rest.iter_mut().map(|r| &mut r.1))
+	}
+
+	/// 全部项目按排好的次序，被筛掉的也在原来的位置。
+	pub fn ordered(&self) -> Vec<&Item> {
+		let mut all: Vec<&Item> = self.group.items.iter().collect();
+		self.rest.iter().for_each(|(index, item)| all.insert(*index, item));
+		all
+	}
+
+	/// 取走全部项目，被筛掉的回到原来的位置。
+	pub fn take(&mut self) -> Vec<Item> {
+		let mut shown = std::mem::take(&mut self.group.items);
+		if self.rest.is_empty() {
+			return shown;
+		}
+		let mut shown = shown.drain(..);
+		let mut all = Vec::with_capacity(shown.len() + self.rest.len());
+		for (index, item) in self.rest.drain(..) {
+			all.extend(shown.by_ref().take(index - all.len()));
+			all.push(item);
+		}
+		all.extend(shown);
+		all
+	}
+
+	/// 换上全部项目，按筛选藏起一些。藏起来的不留选中。
+	pub fn put(&mut self, all: Vec<Item>) {
+		if self.filter.is_empty() {
+			self.group.items = all;
+			return;
+		}
+		for (index, mut item) in all.into_iter().enumerate() {
+			if crate::pinyin::rank(&item.name, &self.filter).is_some() {
+				self.group.items.push(item);
+			} else {
+				item.selected = false;
+				self.rest.push((index, item));
+			}
+		}
+	}
+
+	/// 换一段筛选文字，返回显示的内容有没有变。
+	pub fn sift(&mut self, typed: Option<String>) -> bool {
+		let filter = crate::pinyin::query(typed.as_deref().unwrap_or(""));
+		self.typed = typed;
+		if filter == self.filter {
+			return false;
+		}
+		let all = self.take();
+		self.filter = filter;
+		self.put(all);
+		true
+	}
+
+	/// 空着的时候写什么。还没读到内容，或者有内容时没有。
+	pub fn empty_text(&self) -> Option<String> {
+		if !self.listed || !self.group.items.is_empty() {
+			return None;
+		}
+		Some(match &self.group.folder {
+			_ if !self.rest.is_empty() => text::empty_no_match(self.typed.as_deref().unwrap_or("").trim()),
+			None if self.group.desktop => text::empty_desktop_fence().to_owned(),
+			None => return None,
+			Some(folder) if self.missing => text::empty_folder_missing(&folder.to_string_lossy()),
+			Some(_) if self.smart => text::empty_smart_fence().to_owned(),
+			Some(_) => text::empty_folder_fence().to_owned(),
+		})
+	}
+
+	/// 进了子文件夹时，从映射的文件夹到现在这个，每一级的名称和路径。
+	pub fn levels(&self) -> Vec<(String, PathBuf)> {
+		let (Some(root), Some(folder)) = (&self.root, &self.group.folder) else {
+			return Vec::new();
+		};
+		let mut path = root.clone();
+		let mut levels = vec![(self.group.title.clone(), path.clone())];
+		for part in folder.strip_prefix(root).into_iter().flat_map(|p| p.components()) {
+			path.push(part);
+			levels.push((part.as_os_str().to_string_lossy().into_owned(), path.clone()));
+		}
+		levels
+	}
 }
 
 /// 前几个演示分区。图标由调用方按顺序填。
@@ -71,6 +245,32 @@ pub const FENCES: [Sample; 6] = [
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn filtered_items_come_back_where_they_were() {
+		let mut tab = Tab::new(0, Group::default(), Style::default());
+		let named = |name: &str| Item { name: name.to_owned(), selected: true, ..Default::default() };
+		let names = |items: &[Item]| items.iter().map(|i| i.name.clone()).collect::<Vec<_>>();
+		tab.put(["报价", "合同", "报告", "清单", "报表"].map(named).to_vec());
+		assert!(tab.sift(Some("bao".to_owned())) && !tab.sift(Some(" BAO ".to_owned())));
+		assert_eq!(names(&tab.group.items), ["报价", "报告", "报表"]);
+		assert!(tab.sift(Some("报告".to_owned())));
+		assert_eq!((names(&tab.group.items), tab.all().count()), (vec!["报告".to_owned()], 5));
+		assert!(tab.sift(None));
+		assert_eq!(names(&tab.group.items), ["报价", "合同", "报告", "清单", "报表"]);
+		assert_eq!(tab.group.items.iter().map(|i| i.selected).collect::<Vec<_>>(), [false, false, true, false, false]);
+	}
+
+	#[test]
+	fn a_subfolder_is_split_into_levels() {
+		let group = Group { title: "下载".to_owned(), folder: Some("D:\\甲\\乙\\丙".into()), ..Default::default() };
+		let mut tab = Tab::new(0, group, Style::default());
+		assert!(tab.levels().is_empty());
+		tab.root = Some("D:\\甲".into());
+		let levels = tab.levels();
+		assert_eq!(levels.iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), ["下载", "乙", "丙"]);
+		assert_eq!(levels[1].1, PathBuf::from("D:\\甲\\乙"));
+	}
 
 	#[test]
 	fn sixty_icons_fit_twelve_per_fence() {

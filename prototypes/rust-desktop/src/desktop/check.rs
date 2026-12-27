@@ -1,7 +1,7 @@
 //! 在隔离桌面里用替身桌面检查助手进程。扮演主程序的角色，不建界面。
 
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command as Program};
+use std::process::{Child, Command as Program, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
@@ -34,7 +34,8 @@ impl StandIn {
 		if free {
 			program.arg("--free");
 		}
-		let child = program.spawn()?;
+		// 管道断开它就退出，本程序意外退出时也不会留下它。
+		let child = program.stdin(Stdio::piped()).spawn()?;
 		let result = Self { child, bridge };
 		if wait(10.0, || result.bridge.exists()) { Ok(result) } else { Err(std::io::Error::other("替身桌面没有准备好")) }
 	}

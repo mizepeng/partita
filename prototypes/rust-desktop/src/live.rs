@@ -250,20 +250,21 @@ impl Worker {
 			}
 		}
 		let mut film = None;
-		let mut open: Option<(Target, Session)> = None;
+		let mut open: Option<(Target, (i32, i32), Session)> = None;
 		let mut told = State::Gone;
 		let mut hold = 0.0;
 		loop {
 			let target = self.find().filter(|_| now() >= hold);
 			let wanted = self.shared.wanted.load(Ordering::Relaxed);
-			if open.as_ref().is_some_and(|o| !wanted || target != Some(o.0)) {
+			// 换了分辨率以后壁纸的窗口也变大变小，要重新取景。
+			if open.as_ref().is_some_and(|o| !wanted || target != Some(o.0) || extent(o.0).is_some_and(|size| size != o.1)) {
 				open = None;
 			}
 			if let Some(target) = target.filter(|_| wanted && open.is_none()) {
 				match self.start(target, &mut film) {
 					Ok((session, stream)) => {
 						log(format_args!("开始取景，画面 {}×{}", stream.place.width(), stream.place.height()));
-						open = Some((target, session));
+						open = Some((target, extent(target).unwrap_or_default(), session));
 						told = State::Playing;
 						self.tell(News::Started(stream));
 					}
@@ -354,6 +355,16 @@ impl Worker {
 		let stream = Stream { pool: session.pool.clone(), place: Rect::new(origin.0, origin.1, size.Width, size.Height) };
 		Ok((session, stream))
 	}
+}
+
+/// 动态壁纸的窗口有多大，测试画面不会变。
+fn extent(target: Target) -> Option<(i32, i32)> {
+	let Target::Window(window) = target else {
+		return None;
+	};
+	let mut bounds = RECT::default();
+	unsafe { GetWindowRect(window, &mut bounds).ok()? };
+	Some((bounds.right - bounds.left, bounds.bottom - bounds.top))
 }
 
 /// 正在进行的取景，丢掉就停止。

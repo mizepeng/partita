@@ -344,7 +344,6 @@ fn glass_constants(bounds: Rect, metrics: &Metrics, wallpaper: &Wallpaper, stack
 	let margin = metrics.margin as f32;
 	let (width, height) = (outer.width() as f32, outer.height() as f32);
 	let (screen_width, screen_height) = (wallpaper.width as f32, wallpaper.height as f32);
-	let title_right = margin + (bounds.width() - metrics.title) as f32;
 	let layer = stack.map_or([0.0; 4], |area| {
 		let (w, h) = (area.width() as f32, area.height() as f32);
 		[screen_width / w, screen_height / h, (wallpaper.left - area.left) as f32 / w, (wallpaper.top - area.top) as f32 / h]
@@ -366,8 +365,7 @@ fn glass_constants(bounds: Rect, metrics: &Metrics, wallpaper: &Wallpaper, stack
 		look.landing,
 		// mState：拖放目标、标签胶囊、全屏、可读性
 		[if look.target { 1.0 } else { 0.0 }, 0.8, 0.0, 0.38],
-		// mTitle
-		[margin, margin, title_right, margin + metrics.title as f32],
+		look.title,
 		look.scroll,
 		look.icon,
 		// mGlow，最后一项是浅色文字

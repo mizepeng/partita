@@ -351,7 +351,7 @@ impl Default for FenceSettings {
 
 impl FenceSettings {
 	/// 合并成标签页的几个分区位置、大小和窗口方面的设置都要一样。
-	fn copy_frame(&mut self, from: &Self) {
+	pub fn copy_frame(&mut self, from: &Self) {
 		(self.x, self.y, self.width, self.height, self.layout_dpi) = (from.x, from.y, from.width, from.height, from.layout_dpi);
 		self.bounds_by_dpi.clone_from(&from.bounds_by_dpi);
 		self.layout_by_display = from.layout_by_display.clone();
@@ -361,6 +361,10 @@ impl FenceSettings {
 
 	pub fn bounds(&self) -> Rect {
 		Rect::new(self.x, self.y, self.width, self.height)
+	}
+
+	pub const fn set_bounds(&mut self, bounds: Rect) {
+		(self.x, self.y, self.width, self.height) = (bounds.left, bounds.top, bounds.width(), bounds.height());
 	}
 
 	pub fn effect(&self) -> Option<BackgroundEffect> {
@@ -768,9 +772,29 @@ pub fn new_id() -> String {
 	format!("{:08x}-{:04x}-{:04x}-{a:02x}{b:02x}-{c:02x}{d:02x}{e:02x}{f:02x}{g:02x}{h:02x}", id.data1, id.data2, id.data3)
 }
 
+/// `#AARRGGBB` 或者 `#RRGGBB`，返回红绿蓝和不透明度。认不出来时为空。
+pub fn parse_color(text: &str) -> Option<[f32; 4]> {
+	let digits = text.trim().strip_prefix('#')?;
+	let value = u32::from_str_radix(digits, 16).ok()?;
+	let argb = match digits.len() {
+		8 => value,
+		6 => value | 0xFF00_0000,
+		_ => return None,
+	};
+	let part = |shift: u32| (argb >> shift & 0xFF) as f32 / 255.0;
+	Some([part(16), part(8), part(0), part(24)])
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn colors_are_argb() {
+		assert_eq!(parse_color("#FFFFFF"), Some([1.0; 4]));
+		assert_eq!(parse_color("#00FF0000"), Some([1.0, 0.0, 0.0, 0.0]));
+		assert_eq!(parse_color("白色"), None);
+	}
 
 	#[test]
 	fn groups_are_tidied() {

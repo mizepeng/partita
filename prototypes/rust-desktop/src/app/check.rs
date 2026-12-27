@@ -11,18 +11,23 @@ use crate::text::{fold, same};
 thread_local! {
 	static STAND_IN: RefCell<Option<StandIn>> = const { RefCell::new(None) };
 	/// 换过的替身桌面还留着的检查用数字。
-	static NOTED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+	pub(super) static NOTED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// 映射分区里的测试文件。
 const PORTAL: [&str; 4] = ["映射甲.txt", "映射乙.bmp", "映射丙.txt", "映射丁.log"];
 
-fn failed(error: std::io::Error) -> Error {
+pub(super) fn failed(error: std::io::Error) -> Error {
 	Error::new(HRESULT(0x8000_4005_u32 as i32), error.to_string())
 }
 
 /// 在 `root` 下生成假桌面、映射文件夹和配置，启动替身桌面。`free` 是关着自动排列。
 pub fn prepare(root: &Path, free: bool) -> Result<Takeover> {
+	prepare_with(root, free, |_| {})
+}
+
+/// 同上，`edit` 在保存之前改配置。
+pub(super) fn prepare_with(root: &Path, free: bool, edit: impl FnOnce(&mut AppSettings)) -> Result<Takeover> {
 	let folder = demo::create_desktop(root).map_err(failed)?;
 	let portal = root.join("映射");
 	std::fs::create_dir(&portal).map_err(failed)?;
@@ -44,6 +49,8 @@ pub fn prepare(root: &Path, free: bool) -> Result<Takeover> {
 	let groups = vec![FenceGroup { members: vec![fences[2].id.clone(), fences[3].id.clone()], active: fences[2].id.clone() }];
 	let mut settings = AppSettings::default();
 	(settings.fences, settings.groups) = (fences, groups);
+	settings.language = crate::settings::LanguagePreference::Chinese;
+	edit(&mut settings);
 	let data = root.join("数据");
 	Store::new(&data).and_then(|store| store.save(&settings)).map_err(failed)?;
 	let stand_in = StandIn::start(&folder, free).map_err(failed)?;
@@ -69,70 +76,79 @@ pub fn restored() -> bool {
 	true
 }
 
-fn desk(app: &App) -> &Desk {
+pub(super) fn desk(app: &App) -> &Desk {
 	app.desk.as_ref().expect("检查接管时一定有")
 }
 
-fn path(app: &App, name: &str) -> PathBuf {
+pub(super) fn path(app: &App, name: &str) -> PathBuf {
 	desk(app).folders[0].join(name)
 }
 
 /// 散放着的名称是 `name` 的图标。
-fn loose(app: &App, name: &str) -> Option<At> {
+pub(super) fn loose(app: &App, name: &str) -> Option<At> {
 	let name = fold(name);
 	let find = |s: &Screen| s.loose.icons().iter().position(|i| i.item.path.as_ref().is_some_and(|p| p.file_name().is_some_and(|n| fold(&n.to_string_lossy()) == name)));
 	app.screens.iter().enumerate().find_map(|(screen, s)| find(s).map(|index| At { screen, home: Home::Desktop, index }))
 }
 
-fn tab<'a>(app: &'a App, title: &str) -> &'a Tab {
+pub(super) fn tab<'a>(app: &'a App, title: &str) -> &'a Tab {
 	app.tabs().find(|t| t.group.title == title).expect("检查用的分区都在")
 }
 
 /// 分区里各项的文件名。
-fn names(app: &App, title: &str) -> Vec<String> {
+pub(super) fn names(app: &App, title: &str) -> Vec<String> {
 	tab(app, title).group.items.iter().filter_map(|i| i.path.as_ref()?.file_name()).map(|n| n.to_string_lossy().into_owned()).collect()
 }
 
-fn has(app: &App, title: &str, name: &str) -> bool {
+pub(super) fn has(app: &App, title: &str, name: &str) -> bool {
 	names(app, title).iter().any(|n| same(n, name))
 }
 
-fn fence<'a>(app: &'a App, title: &str) -> &'a crate::screen::Fence {
+pub(super) fn fence<'a>(app: &'a App, title: &str) -> &'a crate::screen::Fence {
 	let (screen, fence, _) = app.locate(tab(app, title).number);
 	&app.screens[screen].fences[fence]
 }
 
-fn saved(app: &App) -> AppSettings {
+/// 要求过的话，把一个分区现在的样子存成图片。
+pub(super) fn sketch(app: &App, title: &str, name: &str) -> Result<()> {
+	let Some(folder) = &app.sketches else {
+		return Ok(());
+	};
+	let (screen, fence, _) = app.locate(tab(app, title).number);
+	crate::snapshot::save(&app.gpu, &app.screens[screen].sketch(&app.gpu, &app.painter, fence)?, &folder.join(name).with_extension("png"))
+}
+
+pub(super) fn saved(app: &App) -> AppSettings {
 	Store::new(desk(app).store_folder()).map(|s| s.load().0).unwrap_or_default()
 }
 
-fn middle(r: Rect) -> Point {
+pub(super) fn middle(r: Rect) -> Point {
 	Point { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 }
 }
 
 /// 图标图像正中的屏幕位置。
-fn center(app: &App, at: At) -> Point {
+pub(super) fn center(app: &App, at: At) -> Point {
 	let s = &app.screens[at.screen];
 	match at.home {
 		Home::Desktop => middle(s.loose.picture(at.index)),
-		Home::Fence(fence) => middle(app.cell(at.screen, fence, at.index).offset(s.fences[fence].bounds.left, s.fences[fence].bounds.top)),
+		Home::Fence(fence) => middle(app.cell(at.screen, fence, at.index).offset(s.fences[fence].whole().left, s.fences[fence].whole().top)),
 	}
 }
 
 /// 分区里名称是 `name` 的图标。
-fn inside(app: &App, title: &str, name: &str) -> At {
+pub(super) fn inside(app: &App, title: &str, name: &str) -> At {
 	let (screen, fence, _) = app.locate(tab(app, title).number);
 	At { screen, home: Home::Fence(fence), index: names(app, title).iter().position(|n| same(n, name)).expect("检查用的图标在分区里") }
 }
 
-fn click(app: &App, at: At, add: bool) -> Result<()> {
+pub(super) fn click(app: &App, at: At, add: bool) -> Result<()> {
 	let point = center(app, at);
 	post_with(&app.screens[at.screen], WM_LBUTTONDOWN, if add { MK_CONTROL.0 as usize } else { 0 }, point)?;
 	post(&app.screens[at.screen], WM_LBUTTONUP, point)
 }
 
 /// 从第一个图标开始拖，带上全部选中的，放到 `to`。
-fn carry(app: &mut App, items: &[At], to: Point) {
+pub(super) fn carry(app: &mut App, items: &[At], to: Point) {
 	app.select(None, false);
 	items.iter().for_each(|&at| app.set_selected(at, true));
 	let from = center(app, items[0]);
@@ -141,12 +157,12 @@ fn carry(app: &mut App, items: &[At], to: Point) {
 	app.next = Some(Next::Simulate { paths, at: to, copy: false, release: true });
 }
 
-fn selected(app: &App) -> usize {
+pub(super) fn selected(app: &App) -> usize {
 	app.places().into_iter().filter(|&at| app.item(at).selected).count()
 }
 
 /// 散放图标全在屏幕里，没有被分区挡住，也没有两个叠在一起。
-fn clear(app: &App) -> bool {
+pub(super) fn clear(app: &App) -> bool {
 	let blocked = app.fence_bounds();
 	app.screens.iter().all(|s| {
 		let icons: Vec<Rect> = (0..s.loose.icons().len()).map(|i| s.loose.picture(i)).collect();
@@ -159,22 +175,22 @@ fn all_icons(app: &App) -> bool {
 }
 
 /// 这一点落在本程序的鼠标窗口上。
-fn ours(app: &App, point: Point) -> bool {
+pub(super) fn ours(app: &App, point: Point) -> bool {
 	let found = unsafe { WindowFromPoint(POINT { x: point.x, y: point.y }) };
-	app.screens.iter().any(|s| s.input == found)
+	app.screens.iter().any(|s| s.owns(found))
 }
 
 /// 桌面空白处：最下面一行，离分区和图标都远。
-fn blank(app: &App) -> Point {
+pub(super) fn blank(app: &App) -> Point {
 	let work = app.screens[0].work;
 	Point { x: work.right - 400, y: work.bottom - 300 }
 }
 
-fn count_loose(app: &App) -> usize {
+pub(super) fn count_loose(app: &App) -> usize {
 	app.screens.iter().map(|s| s.loose.icons().len()).sum()
 }
 
-fn list_visible() -> bool {
+pub(super) fn list_visible() -> bool {
 	host::find().is_some_and(|d| d.is_visible())
 }
 
@@ -185,7 +201,7 @@ fn first(app: &App, kind: &str) -> String {
 	found.first().cloned().unwrap_or_default()
 }
 
-fn write(app: &App, name: &str) -> Result<()> {
+pub(super) fn write(app: &App, name: &str) -> Result<()> {
 	std::fs::write(path(app, name), "").map_err(failed)
 }
 
@@ -254,11 +270,11 @@ pub fn takeover(free: bool) -> VecDeque<Step> {
 			let at = inside(a, "工作", "改过名.txt");
 			let to = inside(a, "工作", &names(a, "工作")[0]);
 			let mut point = center(a, to);
-			point.x -= a.screens[0].metrics.icon / 2;
+			point.x -= icon_size(&a.screens[0], tab(a, "工作")) / 2;
 			carry(a, &[at], point);
 			Ok(())
 		}),
-		check("排到第一个，改成自定义排序", |a| names(a, "工作")[0] == "改过名.txt" && a.order_of(&tab(a, "工作").group).is_some_and(|s| s.sort_by == SortField::Custom), 1.0),
+		check("排到第一个，改成自定义排序", |a| names(a, "工作")[0] == "改过名.txt" && a.settings_of(tab(a, "工作").number).is_some_and(|s| s.sort_by == SortField::Custom), 1.0),
 		act("拖到桌面空白处", |a| {
 			let (at, to) = (inside(a, "工作", "改过名.txt"), blank(a));
 			carry(a, &[at], to);
@@ -320,7 +336,7 @@ pub fn takeover(free: bool) -> VecDeque<Step> {
 		check("文件移动进映射文件夹", |a| has(a, "映射", PORTAL[0]) && loose(a, PORTAL[0]).is_none() && !path(a, PORTAL[0]).exists(), 10.0),
 		act("拖动分区", |a| {
 			let r = fence(a, "工作").bounds;
-			let from = Point { x: r.left + r.width() / 3, y: r.top + 10 };
+			let from = Point { x: r.left + r.width() / 3, y: r.top + 20 };
 			post(&a.screens[0], WM_LBUTTONDOWN, from)?;
 			post(&a.screens[0], WM_LBUTTONUP, Point { x: from.x + 900, y: from.y + 300 })
 		}),

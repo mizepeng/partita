@@ -1,14 +1,29 @@
 //! 程序的主体：启动、消息循环、每一帧的推进、后台结果的处理。鼠标、窗口、自动测试各在自己的文件里。
 
+mod browse;
 mod check;
+mod check_browse;
+mod check_commands;
+mod check_details;
+mod check_displays;
+mod check_fences;
+mod check_organize;
+mod command;
 mod desk;
+mod displays;
+mod details;
 mod drop;
+mod edit;
+mod fences;
+mod flights;
+mod manage;
+mod organize;
 mod pointer;
 mod script;
 mod window;
 
 use std::cell::RefCell;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,23 +37,26 @@ use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, IWICImagingFact
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::System::Ole::{IDropTarget, OleInitialize};
+use windows::Win32::System::Ole::OleInitialize;
 use windows::Win32::System::SystemServices::{MK_CONTROL, MK_SHIFT, MODIFIERKEYS_FLAGS};
 use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_NORMAL};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-	MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_Q,
+	GetKeyState, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_MENU, VK_Q,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, Error, HRESULT, Result, w};
+use windows::core::{BOOL, Error, HRESULT, PCWSTR, Result, w};
 
+use crate::ask::{Answer, Question};
 use crate::content::Painter;
+use crate::desktop::layout::Monitor;
 use crate::files::{self, Owner, Update, Watcher};
 use crate::gpu::{DeviceOptions, Gpu, Wallpaper, create_device};
 use crate::jobs::{self, Kind, Menu};
 use crate::live::{self, Change, Live, Source, State};
-use crate::metrics::{Frame, FrameLog, Memory, compositor_frame, cpu_seconds, exact_cpu_seconds, largest_allocations, log, now, own_breakdown, process_age};
+use crate::metrics::{self, FrameLog, Memory, compositor_frame, cpu_seconds, exact_cpu_seconds, largest_allocations, log, now, own_breakdown, process_age};
 use crate::content::Highlight;
-use crate::model::{Hit, Metrics, Point, Rect, Roll, Spot, arrange, circle, covered, detached, drag, hit_test, merge_target};
+use crate::frame::{Frame, Hit, Sides, Style, arrange, hit_test, merge_target};
+use crate::model::{Button, Metrics, Point, Rect, Roll, Spot, circle, covered};
 use crate::motion::{self, Look, approach};
 use crate::scene::{self, Group, Item, Tab};
 use crate::screen::{Plan, Screen, Setup};
@@ -48,12 +66,24 @@ use crate::menu::Request;
 use crate::{demo, film, helper, snapshot, wallpaper};
 
 pub use check::{prepare, restored, settled, takeover};
+pub use check_browse::{browse, prepare_browse};
+pub use check_details::{details, prepare_details};
+pub use check_displays::displays;
+pub use check_commands::commands;
+pub use check_fences::{fences, prepare_fences};
+pub use check_organize::{organize, prepare_organize};
 pub use desk::Takeover;
 pub use drop::{Drop, Offer};
 pub use script::{Act, Expect, Place, Step};
 pub use window::describe_place;
+use browse::Arrival;
+use command::Command;
 use desk::Desk;
+use details::Grip;
 use drop::Target;
+use edit::Field;
+use flights::{Boarding, Flying};
+use organize::Organizer;
 use pointer::*;
 use script::*;
 use window::*;
@@ -93,6 +123,8 @@ pub struct Options {
 	pub live_interval: Option<Duration>,
 	/// 逐帧数据写到这个文件。
 	pub frame_file: Option<PathBuf>,
+	/// 检查时把分区的内容画成图片存在这个文件夹里，不带壁纸。
+	pub sketches: Option<PathBuf>,
 	pub steps: VecDeque<Step>,
 	/// 接管桌面。不给时显示演示内容或者测试文件夹。
 	pub takeover: Option<Takeover>,
@@ -116,8 +148,8 @@ pub struct At {
 /// 鼠标停在什么上面。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Under {
-	/// 显示器、分区、第几个标签。
-	Tab(usize, usize, usize),
+	/// 显示器、分区、除了图标以外的哪一处。
+	Part(usize, usize, Spot),
 	Item(At),
 }
 
@@ -133,12 +165,24 @@ enum Next {
 	Simulate { paths: Vec<PathBuf>, at: Point, copy: bool, release: bool },
 }
 
+/// 用户回答以后接着做的事。
+type Then = Box<dyn FnOnce(&mut App, Answer) -> Result<()>>;
+
 pub struct App {
 	gpu: Gpu,
 	painter: Painter,
 	screens: Vec<Screen>,
 	drag: Option<Dragging>,
 	tab_drag: Option<TabDrag>,
+	/// 正按着表头或滚动条。
+	grip: Option<Grip>,
+	/// 正请合成器跑满。
+	boosted: bool,
+	/// 已经起飞、还没落地的图标。
+	flying: Vec<Flying>,
+	/// 等着起飞的图标，按起飞的先后。
+	boarding: VecDeque<Boarding>,
+	organizer: Organizer,
 	/// 自动测试时下一次按下标题栏以后怎么移动。
 	script: Option<Hand>,
 	watcher: Option<Watcher>,
@@ -155,6 +199,8 @@ pub struct App {
 	/// 映射文件夹刚列出来，图标还没取完。
 	listing: bool,
 	desk: Option<Desk>,
+	/// 问到的类型名称，键见 [`files::kind_key`]。问了还没答的是空的。
+	kinds: HashMap<String, String>,
 	/// 图标层淡入完的时刻，到时去掉淡入的效果。
 	settle_loose: Option<f64>,
 	/// 正从本程序往外拖东西。
@@ -168,8 +214,12 @@ pub struct App {
 	/// 下次看鼠标有没有靠近分区的时刻。
 	glance_at: f64,
 	hover: Option<Under>,
+	/// 鼠标在第几个显示器的第几个分区上，拖着分区时就是它。
+	over: Option<(usize, usize)>,
 	/// 隔离桌面上没有真实鼠标，也不真的打开文件。
 	isolated: bool,
+	/// 自动测试时当作按着 Alt。
+	alt: bool,
 	opened: usize,
 	press: Option<Press>,
 	target: Option<Target>,
@@ -188,6 +238,31 @@ pub struct App {
 	/// 还开着几个菜单，和用来关掉它们的把手。
 	menus: usize,
 	open_menus: Vec<Menu>,
+	/// 正弹着的菜单是第几个。
+	popped: Option<u64>,
+	/// 最近几个菜单里各条是什么命令。
+	offered: VecDeque<(u64, Vec<Command>)>,
+	/// 问过用户几次，和还没回答的接下来做什么。
+	asked: u64,
+	waiting: HashMap<u64, Then>,
+	/// 自动测试时不真的弹对话框：记下问了什么，回答从这里取，没有就当取消。
+	questions: Vec<Question>,
+	answers: VecDeque<Answer>,
+	/// 正在打字的输入框，改名或者筛选用。
+	field: Option<Field>,
+	/// 刚进出子文件夹，等它的内容。
+	arriving: Option<Arrival>,
+	/// 按时间筛选的智能分区下次重新筛的时刻。
+	smart_at: Option<f64>,
+	/// 显示器或者壁纸变了，到这个时刻再处理。
+	displays_at: Option<f64>,
+	wallpaper_at: Option<f64>,
+	/// 自动测试时假装有这些显示器。
+	pretend: Option<Vec<Monitor>>,
+	/// 下一个标签的编号。
+	numbers: usize,
+	/// 要过标题前面的文件夹图标。
+	titled: bool,
 	/// 结束了几个菜单进程、几个移动复制进程，其中几个没有正常结束。
 	finished: (usize, usize, usize),
 	/// 自动测试时下一次菜单要做的事。
@@ -199,6 +274,7 @@ pub struct App {
 	received: usize,
 	frames: FrameLog,
 	frame_file: Option<PathBuf>,
+	sketches: Option<PathBuf>,
 	running: bool,
 	commits: u64,
 	/// 开始数的时候每个分区的玻璃画过几次，按分区的编号排。
@@ -211,15 +287,18 @@ pub struct App {
 pub fn run(options: Options) -> Result<()> {
 	unsafe { OleInitialize(None)? };
 	let app = Rc::new(RefCell::new(App::new(options)?));
-	let windows: Vec<HWND> = app.borrow().screens.iter().map(|s| s.input).collect();
-	let targets = transfer::attach(&app, &windows)?;
-	let result = run_loop(&app, &targets);
-	transfer::detach(&windows);
+	let windows: Vec<HWND> = app.borrow().screens.iter().flat_map(|s| s.windows()).skip(1).step_by(2).collect();
+	transfer::attach(&app);
+	windows.iter().try_for_each(|&w| transfer::accept(w))?;
+	let result = run_loop(&app);
+	// 途中换过显示器的话，窗口也换过了。
+	app.borrow().screens.iter().flat_map(|s| s.windows()).for_each(transfer::refuse);
+	transfer::detach();
 	result
 }
 
 /// 消息循环。分派消息和等待的时候都不占着 `App`，放置目标可能在这些地方被系统调用。
-fn run_loop(app: &RefCell<App>, targets: &[IDropTarget]) -> Result<()> {
+fn run_loop(app: &RefCell<App>) -> Result<()> {
 	loop {
 		let mut message = MSG::default();
 		while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
@@ -246,7 +325,8 @@ fn run_loop(app: &RefCell<App>, targets: &[IDropTarget]) -> Result<()> {
 				app.borrow_mut().end_drag_out();
 			}
 			Next::Simulate { paths, at, copy, release } => {
-				transfer::simulate(&targets[0], &paths, at, copy, release)?;
+				let window = app.borrow().screens[0].input;
+				transfer::simulate(window, &paths, at, copy, release)?;
 				app.borrow_mut().end_drag_out();
 			}
 		}
@@ -271,9 +351,12 @@ impl App {
 		if options.split {
 			monitors = monitors.into_iter().flat_map(|m| halves(&m)).collect();
 		}
+		let pretend = options.split.then(|| monitors.clone());
 		register_classes()?;
-		let mut painter = Painter::new(&gpu, monitors[0].scale)?;
-		let desk = options.takeover.as_ref().map(Desk::new).transpose()?;
+		let mut painter = Painter::new(&gpu, &monitors.iter().map(|m| m.scale).collect::<Vec<_>>())?;
+		let mut desk = options.takeover.as_ref().map(Desk::new).transpose()?;
+		// 没运行时换过显示器或者缩放比例的，先按现在的换算好。
+		let remapped = desk.as_mut().map_or_else(HashSet::new, |d| d.adapt(&monitors));
 		let mut plans = match &desk {
 			Some(desk) => desk::plans(&desk.settings, &monitors),
 			None => demo_plans(&options, &monitors, &mut painter, &wic)?,
@@ -281,13 +364,10 @@ impl App {
 		stage("Direct2D、DirectWrite 和图标");
 		let mut screens: Vec<Screen> = Vec::new();
 		for (i, monitor) in monitors.iter().enumerate() {
-			let metrics = Metrics::new(monitor.scale);
-			let paper = wallpaper::load(&gpu, &wic, monitor.area)?;
-			stage("壁纸");
-			let (canvas, input) = create_windows(monitor.area)?;
-			let setup = Setup { canvas, input, area: monitor.area, work: monitor.work, metrics };
-			screens.push(Screen::new(&gpu, &painter, setup, paper, std::mem::take(&mut plans[i]))?);
-			stage("分区");
+			let gap = desk.as_ref().map_or(0.0, |d| d.settings.snap_gap);
+			let line = desk.as_ref().and_then(|d| manage::hidden_line(&d.settings));
+			screens.push(displays::create_screen(&gpu, &painter, &wic, monitor, gap, line, std::mem::take(&mut plans[i]))?);
+			stage("壁纸和分区");
 		}
 		unsafe { gpu.composition.Commit()? };
 		if !options.isolated {
@@ -310,12 +390,18 @@ impl App {
 			if watcher.is_some() { "内容在后台读取".to_owned() } else { format!("{} 个图标", painter.icon_count()) },
 			options.device,
 		));
+		let numbers = screens.iter().flat_map(|s| &s.fences).map(|f| f.tabs.len()).sum();
 		let mut app = Self {
 			gpu,
 			painter,
 			screens,
 			drag: None,
 			tab_drag: None,
+			grip: None,
+			boosted: false,
+			flying: Vec::new(),
+			boarding: VecDeque::new(),
+			organizer: Organizer::default(),
 			script: None,
 			live,
 			source,
@@ -326,6 +412,7 @@ impl App {
 			listing: false,
 			watcher: None,
 			desk,
+			kinds: HashMap::new(),
 			settle_loose: None,
 			dragging_out: false,
 			pointer: None,
@@ -333,7 +420,9 @@ impl App {
 			lively: 0.0,
 			glance_at: 0.0,
 			hover: None,
+			over: None,
 			isolated: options.isolated,
+			alt: false,
 			opened: 0,
 			press: None,
 			target: None,
@@ -346,6 +435,20 @@ impl App {
 			moves: 0,
 			menus: 0,
 			open_menus: Vec::new(),
+			popped: None,
+			offered: VecDeque::new(),
+			asked: 0,
+			waiting: HashMap::new(),
+			questions: Vec::new(),
+			answers: VecDeque::new(),
+			field: None,
+			arriving: None,
+			smart_at: None,
+			displays_at: None,
+			wallpaper_at: None,
+			pretend,
+			numbers,
+			titled: false,
 			finished: (0, 0, 0),
 			probe: "",
 			dirty: false,
@@ -353,6 +456,7 @@ impl App {
 			received: 0,
 			frames: FrameLog::default(),
 			frame_file: options.frame_file,
+			sketches: options.sketches,
 			running: false,
 			commits: 1,
 			painted: Vec::new(),
@@ -360,9 +464,13 @@ impl App {
 			steps: options.steps,
 			quit: false,
 		};
-		if let Some(mut watcher) = watcher {
-			app.watch_portals(&mut watcher);
-			app.watcher = Some(watcher);
+		if watcher.is_some() {
+			app.watcher = watcher;
+			app.watch_portals();
+		}
+		if !remapped.is_empty() {
+			app.part(&remapped);
+			app.keep_layout();
 		}
 		// 接管时要等图标取好才显示，由 `tend_desk` 来做。
 		if app.desk.is_none() {
@@ -393,7 +501,7 @@ impl App {
 			self.receive(usize::MAX)?;
 			self.play()?;
 		}
-		let tended = self.tend_desk()?;
+		let tended = [self.tend_displays()?, self.tend_desk()?, self.tend_flights()?, self.tend_fences(), self.tend_smart()].into_iter().flatten().reduce(f64::min);
 		if !self.animating() {
 			self.commit()?;
 		}
@@ -408,6 +516,8 @@ impl App {
 		}
 		self.glance();
 		let look = self.look();
+		// 飞行由合成器自己播，这里不用每次刷新都醒来。
+		self.boost(self.animating() || self.flying());
 		if self.animating() {
 			self.set_running(true);
 			let waited = now();
@@ -416,6 +526,7 @@ impl App {
 			return Ok(Next::Again);
 		}
 		self.set_running(false);
+		self.screens.iter_mut().for_each(Screen::rest_front);
 		if self.live_state() != State::Playing {
 			for screen in &mut self.screens {
 				screen.release_below(&self.gpu)?;
@@ -463,9 +574,10 @@ impl App {
 		let at = now();
 		if at >= self.look_at {
 			self.look_at = at + LOOK;
+			// 置顶的那一对平时藏着，也排在别的窗口上面，不能拿来当终点。
 			let own: Vec<HWND> = self.screens.iter().flat_map(|s| [s.canvas, s.input]).collect();
 			let covers = windows_above(&own);
-			let hidden = live::locked() || self.screens.iter().all(|s| s.visible().iter().all(|&r| covered(r, &covers)));
+			let hidden = live::locked() || self.screens.iter().flat_map(|s| s.fences.iter()).all(|f| !f.lifted && covered(f.visible(), &covers));
 			self.hidden_since = hidden.then(|| self.hidden_since.unwrap_or(at));
 			live.want(self.hidden_since.is_none_or(|since| at - since < HIDDEN));
 		}
@@ -473,7 +585,14 @@ impl App {
 	}
 
 	fn animating(&self) -> bool {
-		now() < self.lively || self.drag.is_some() || self.tab_drag.is_some() || self.screens.iter().flat_map(|s| &s.fences).any(|f| f.roll.is_some() || f.scrolling.is_some())
+		now() < self.lively || self.drag.is_some() || self.tab_drag.is_some() || self.screens.iter().flat_map(|s| &s.fences).any(|f| f.roll.is_some() || f.scrolling.is_some() || f.slide.is_some())
+	}
+
+	/// 可变刷新率的屏幕平时会降频，动起来时请合成器跑满。
+	fn boost(&mut self, on: bool) {
+		if std::mem::replace(&mut self.boosted, on) != on {
+			let _ = unsafe { DCompositionBoostCompositorClock(on) };
+		}
 	}
 
 	fn set_running(&mut self, running: bool) {
@@ -481,8 +600,6 @@ impl App {
 			return;
 		}
 		self.running = running;
-		// 可变刷新率的屏幕平时会降频，动起来时请合成器跑满。
-		let _ = unsafe { DCompositionBoostCompositorClock(running) };
 		if !self.plain_priority {
 			// 每次刷新只忙不到一毫秒，但要准时醒来。电脑忙的时候按普通优先级会排在别的程序后面。
 			let _ = unsafe { SetThreadPriority(GetCurrentThread(), if running { THREAD_PRIORITY_HIGHEST } else { THREAD_PRIORITY_NORMAL }) };
@@ -506,37 +623,21 @@ impl App {
 		self.follow(input);
 		self.drag_tab(input)?;
 		if let Some(d) = &self.drag {
-			let screen = &mut self.screens[d.screen];
 			let cursor = d.hand.at(input);
-			let bounds = drag_bounds(screen, d, cursor);
 			self.cursor = Some(cursor);
-			if screen.fences[d.fence].bounds != bounds {
-				screen.fences[d.fence].bounds = bounds;
-				screen.mark(d.fence);
-			}
+			self.cross(cursor)?;
+			self.pull(cursor);
 			self.aim(cursor);
 		}
-		for screen in &mut self.screens {
-			for i in 0..screen.fences.len() {
-				let fence = &mut screen.fences[i];
-				let Some(roll) = fence.roll else {
-					continue;
-				};
-				let (height, finished) = roll.height(input);
-				if finished {
-					fence.roll = None;
-				}
-				if height != fence.height {
-					fence.height = height;
-					screen.mark(i);
-				}
-			}
+		if let Some(cursor) = self.cursor {
+			self.hold(cursor);
 		}
+		self.step_fences(input);
 		self.scroll_step(input);
 		self.receive(UPDATES_PER_FRAME)?;
 		self.play()?;
 		let committed = self.commit()?;
-		self.frames.push(Frame { waited, woke, input, done: now(), id, target, committed });
+		self.frames.push(metrics::Frame { waited, woke, input, done: now(), id, target, committed });
 		Ok(())
 	}
 
@@ -549,15 +650,14 @@ impl App {
 				let Some(motion) = f.scrolling else {
 					continue;
 				};
-				let (scroll, finished) = motion.height(at);
+				let (scroll, finished) = motion.length(at);
 				if finished {
 					f.scrolling = None;
 				}
 				if scroll != f.tab().scroll {
 					f.tab_mut().scroll = scroll;
-					let size = f.size();
-					let body = self.screens[screen].metrics.body(size);
-					self.refresh(screen, fence, Some(&[body]));
+					let list = self.screens[screen].frame(fence).list();
+					self.refresh(screen, fence, Some(&[list]));
 					moved = true;
 				}
 			}
@@ -576,41 +676,40 @@ impl App {
 			};
 			self.received += 1;
 			match update {
-				Update::Listing { group, entries } => {
-					self.listing = true;
-					let Some((screen, fence, tab)) = self.find_tab(group) else {
-						continue;
-					};
-					let entry = |e: files::Entry| Item { name: e.name, path: Some(e.path), folder: e.folder, file: true, size: e.size, modified: Some(e.modified), ..Default::default() };
-					let mut items: Vec<Item> = entries.into_iter().map(entry).collect();
-					let settings = self.order_of(&self.screens[screen].fences[fence].tabs[tab].group);
-					sorting::sort(&mut items, &settings.as_ref().map_or_else(Default::default, Into::into));
-					// 原来就在的文件留着图标和选中状态，图标真变了会另外送来。
-					self.replace_items(screen, fence, tab, items);
-					self.update_hover();
-				}
+				Update::Kind { key, name } => self.name_kind(key, name),
+				Update::Listing { group, folder, entries, missing } => self.listed(group, &folder, entries, missing),
 				Update::Icon { owner, path, size, key, pixels, tint } => {
 					let place = self.painter.add_icon(size, key, &pixels, tint)?;
-					let Owner::Group(group) = owner else {
-						self.desk_icon(&path, size, place);
-						continue;
+					let group = match owner {
+						Owner::Group(group) => group,
+						Owner::Desktop => {
+							self.desk_icon(&path, size, place);
+							continue;
+						}
+						Owner::Title => {
+							self.painter.set_folder(size, place);
+							self.screens.iter_mut().for_each(|screen| (0..screen.fences.len()).for_each(|fence| screen.mark_bar(fence)));
+							self.dirty = true;
+							continue;
+						}
 					};
 					let Some((screen, fence, tab)) = self.find_tab(group) else {
 						continue;
 					};
 					let f = &mut self.screens[screen].fences[fence];
-					let shown = tab == f.active;
-					let items = &mut f.tabs[tab].group.items;
-					// 取图标的时候文件可能已经没了。
-					if let Some(index) = items.iter().position(|i| i.path.as_deref() == Some(&path))
-						&& items[index].icon.replace(place) != Some(place)
-						&& shown
-					{
+					let is_it = |i: &Item| i.path.as_deref() == Some(&path);
+					let index = f.tabs[tab].group.items.iter().position(is_it).filter(|_| tab == f.active);
+					// 取图标的时候文件可能已经没了，也可能被筛掉了。
+					let changed = f.tabs[tab].all_mut().find(|i| is_it(i)).is_some_and(|item| item.icon.replace(place) != Some(place));
+					if let Some(index) = index.filter(|_| changed) {
 						let cell = self.cell(screen, fence, index);
 						self.refresh(screen, fence, Some(&[cell]));
 					}
 				}
+				Update::Survey { facts, automatic } => self.surveyed(&facts, automatic)?,
 				Update::Desktop(turn, event) => self.told(turn, event),
+				Update::Chosen { menu, choice } => self.chosen(menu, choice)?,
+				Update::Answered { number, answer } => self.answered(number, answer)?,
 				Update::Finished { kind, ok, seconds } => {
 					match kind {
 						Kind::Menu => {
@@ -630,13 +729,14 @@ impl App {
 					(self.answered, self.listing) = (answered, false);
 					let waiting = self.loading();
 					let mut used: HashSet<(i32, usize)> = self.desk_icons(waiting).into_iter().collect();
-					let portals = self.screens.iter().flat_map(|s| s.fences.iter().flat_map(|f| &f.tabs).map(|t| (s.metrics.icon, t)));
-					used.extend(portals.flat_map(|(size, t)| t.group.items.iter().filter_map(move |i| Some((size, i.icon?)))));
-					self.painter.retain_icons(&used);
+					let portals = self.screens.iter().flat_map(|s| s.fences.iter().flat_map(|f| &f.tabs).map(|t| (icon_size(s, t), t)));
+					used.extend(portals.flat_map(|(size, t)| t.all().filter_map(move |i| Some((size, i.icon?)))));
+					let kinds = used.len();
+					self.painter.retain_icons(used);
 					// 测刷新时一秒好几次，只记第一次和出错的。
 					if self.commits < 200 || failed > 0 {
 						let files = self.tabs().map(|t| t.group.items.len()).sum::<usize>();
-						log(format_args!("内容已更新：分区里共 {files} 个，{} 种图标，这次取了 {loaded} 个，失败 {failed} 个，用了 {seconds:.2} 秒", used.len()));
+						log(format_args!("内容已更新：分区里共 {files} 个，{} 种图标，这次取了 {loaded} 个，失败 {failed} 个，用了 {seconds:.2} 秒", kinds));
 					}
 				}
 			}
@@ -662,9 +762,8 @@ impl App {
 
 	/// 一个图标当前的格子，坐标相对分区左上角，只算内容区以内。
 	fn cell(&self, screen: usize, fence: usize, index: usize) -> Rect {
-		let s = &self.screens[screen];
-		let f = &s.fences[fence];
-		s.metrics.cell(f.size().0, index).offset(0, -f.tab().scroll).intersect(s.metrics.body(f.size())).unwrap_or_default()
+		let (frame, f) = (self.screens[screen].frame(fence), &self.screens[screen].fences[fence]);
+		frame.cell(&f.flow, f.tab().scroll, index).intersect(frame.view()).unwrap_or_default()
 	}
 
 	/// 一个分区的内容要重画，`None` 是整个。提交之前一起画。
@@ -684,7 +783,7 @@ impl App {
 			}
 			self.dirty |= screen.flush(&self.gpu, &self.painter)?;
 			// 分区一停下就要能点，不等玻璃的动效做完。拖动中途不用更新：鼠标已被捕获。
-			if self.drag.is_none() && self.tab_drag.is_none() && screen.fences.iter().all(|f| f.roll.is_none()) {
+			if self.drag.is_none() && self.tab_drag.is_none() && screen.fences.iter().all(|f| f.slide.is_none()) {
 				screen.update_region();
 			}
 		}
@@ -706,11 +805,8 @@ impl App {
 		if let Some((on, fence)) = held {
 			return (on == screen).then_some(fence);
 		}
-		let window = self.pointer.map(|p| p.0).filter(|&w| w == self.screens[screen].input)?;
-		match self.hit(window, self.cursor?)?.1 {
-			Hit::Title(fence) | Hit::Chevron(fence) | Hit::Body(fence) => Some(fence),
-			Hit::Desktop => None,
-		}
+		let window = self.pointer.map(|p| p.0).filter(|&w| self.screens[screen].owns(w))?;
+		self.hit(window, self.cursor?)?.1.fence()
 	}
 
 }
@@ -727,12 +823,21 @@ fn demo_plans(options: &Options, monitors: &[Monitor], painter: &mut Painter, wi
 	for (i, item) in groups.iter_mut().flat_map(|g| &mut g.items).enumerate() {
 		item.icon = Some(painter.add_stock_icon(wic, i)?);
 	}
+	let plan = |number: usize, group: Group, bounds: Rect| {
+		let style = Style { filter: group.folder.is_some(), ..Style::default() };
+		Plan { tabs: vec![Tab::new(number, group, style)], active: 0, bounds, rolled_up: false, locked: false }
+	};
 	let own = |(i, monitor): (usize, &Monitor)| {
 		let numbers = (i..groups.len()).step_by(monitors.len());
 		let places = arrange(monitor.work, &Metrics::new(monitor.scale), numbers.len(), 4, 3);
-		numbers.zip(places).map(|(number, bounds)| Plan { tabs: vec![Tab { number, group: std::mem::take(&mut groups[number]), scroll: 0 }], active: 0, bounds, collapsed: false }).collect()
+		numbers.zip(places).map(|(number, bounds)| plan(number, std::mem::take(&mut groups[number]), bounds)).collect()
 	};
 	Ok(monitors.iter().enumerate().map(own).collect())
+}
+
+/// 这个标签在这个显示器上用多大的图标。
+fn icon_size(screen: &Screen, tab: &Tab) -> i32 {
+	Frame { size: (0, 0), style: tab.style, metrics: screen.metrics }.icon()
 }
 
 fn wait_for_compositor() {

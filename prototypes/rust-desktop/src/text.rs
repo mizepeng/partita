@@ -4,6 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 
+use crate::settings::{IconSizeMode, RollEdge, SortField};
+
 /// 启动时定一次，之后不变，改语言要重启。
 static ENGLISH: AtomicBool = AtomicBool::new(false);
 
@@ -58,6 +60,95 @@ texts! {
 	// 分区
 	new_fence_title: "新建分区", "New zone";
 	fallback_folder_name: "分区", "Zone";
+	drop_to_merge: "松手合并为标签页", "Release to combine as tabs";
+	filter_placeholder: "筛选（支持拼音、首字母）", "Filter";
+	empty_desktop_fence: "把桌面图标拖到这里", "Drag desktop icons here";
+	empty_smart_fence: "没有符合条件的文件", "No files match the conditions";
+	empty_folder_fence: "拖放文件到这里", "Drop files here";
+	list_separator: "、", ", ";
+	column_name: "名称", "Name";
+	column_modified: "修改日期", "Date modified";
+	column_type: "类型", "Type";
+	column_size: "大小", "Size";
+
+	// 对话框
+	ok: "确定", "OK";
+	cancel: "取消", "Cancel";
+	delete: "删除", "Delete";
+	pick_portal_folder: "选择要映射到分区的文件夹", "Choose a folder to show in a zone";
+	pick_new_portal_folder: "选择要映射的文件夹", "Choose a folder";
+	new_portal_fence_title: "新建映射分区", "New folder zone";
+	change_portal_folder_title: "更换映射文件夹", "Change folder";
+	folder_already_mapped: "这个文件夹已经有对应的分区了。", "This folder already has a zone.";
+	no_desktop_portal: "桌面上的图标请直接拖进普通分区收纳，不需要映射桌面文件夹。", "Drag desktop icons straight into a regular zone. There's no need to show the Desktop folder in a zone.";
+	tidy_up_title: "一键整理桌面", "Tidy up desktop";
+	tidy_up_nothing: "桌面上没有需要整理的图标。", "There are no icons on the desktop to tidy up.";
+	tidy_up_anyway: "仍然整理", "Tidy up anyway";
+	tidy_up_start: "开始整理", "Tidy up";
+	continue_without_backup: "不备份，继续", "Continue without backup";
+	new_smart_fence_title: "新建智能分区", "New smart zone";
+	map_to_zone: "映射到桌面分区", "Map to a desktop zone";
+	delete_fence_title: "删除分区", "Delete zone";
+	follow_global_title: "全部跟随全局设置", "Use global settings";
+	follow_global_button: "跟随全局", "Use global";
+
+	// 智能分区的模板
+	template_recent_downloads: "最近 7 天的下载", "Downloads from the last 7 days";
+	template_large_downloads: "下载里大于 1 GB 的文件", "Downloads larger than 1 GB";
+	template_installers: "下载的安装包", "Downloaded installers";
+	template_archives: "下载的压缩包", "Downloaded archives";
+	template_recent_documents: "最近 30 天的文档", "Documents from the last 30 days";
+
+	// 分区菜单
+	menu_new: "新建", "New";
+	menu_new_fence: "分区", "Zone";
+	menu_new_portal_fence: "文件夹映射分区…", "Folder zone…";
+	menu_new_smart_fence: "智能分区", "Smart zone";
+	menu_refresh: "刷新\tF5", "Refresh\tF5";
+	menu_sort_by: "排序方式", "Sort by";
+	menu_ascending: "递增", "Ascending";
+	menu_descending: "递减", "Descending";
+	menu_view: "查看", "View";
+	menu_list: "列表", "List";
+	menu_details: "详细信息", "Details";
+	menu_icon_size_global: "图标大小跟随全局", "Use global icon size";
+	menu_appearance: "外观", "Appearance";
+	menu_background_color: "背景颜色", "Background color";
+	menu_opacity: "不透明度", "Opacity";
+	menu_background_effect: "背景效果", "Background effect";
+	menu_border: "边框", "Border";
+	menu_icon_names: "图标名称", "Icon names";
+	menu_icon_size: "图标大小", "Icon size";
+	menu_show: "显示", "Show";
+	menu_hide: "不显示", "Hide";
+	menu_follow_global: "跟随全局", "Use global setting";
+	menu_rename_fence: "重命名分区", "Rename zone";
+	menu_tabs: "标签页", "Tabs";
+	menu_detach_tab: "拆分为独立分区", "Make separate zone";
+	menu_roll_up: "卷起分区", "Roll up zone";
+	menu_roll_down: "展开分区", "Expand zone";
+	menu_roll_and_title: "卷起与标题栏", "Roll-up and title bar";
+	menu_roll_direction: "卷起方向", "Roll-up direction";
+	menu_roll_auto: "自动（按贴着的屏幕边）", "Automatic (nearest screen edge)";
+	menu_auto_hide: "卷起后自动隐藏标题栏", "Hide title bar when rolled up";
+	menu_auto_hide_unavailable: "卷起后自动隐藏标题栏（不显示标题栏时不可用）", "Hide title bar when rolled up (needs the title bar shown)";
+	menu_on: "开启", "On";
+	menu_off: "关闭", "Off";
+	menu_title_bar: "标题栏", "Title bar";
+	menu_title_bar_hidden: "隐藏（按住 Alt 拖动分区）", "Hide (hold Alt to drag the zone)";
+	menu_lock: "锁定", "Lock";
+	menu_lock_position: "锁定位置和大小", "Lock position and size";
+	menu_folder: "文件夹", "Folder";
+	menu_open_folder: "在资源管理器中打开", "Open in File Explorer";
+	menu_copy_path: "复制文件夹路径", "Copy folder path";
+	menu_change_folder: "更换映射文件夹…", "Change folder…";
+	menu_delete_fence: "删除分区…", "Delete zone…";
+
+	// 图标菜单
+	menu_move_out: "移出分区", "Move out of zone";
+	menu_move_to_desktop: "移回桌面", "Move back to desktop";
+	menu_pin: "在分区里置顶", "Pin to top of zone";
+	menu_unpin: "取消置顶", "Unpin";
 
 	// 整理规则
 	rule_shortcuts: "快捷方式", "Shortcuts";
@@ -73,6 +164,158 @@ texts! {
 	// 智能分区的条件
 	smart_subfolders_too: "子文件夹里也筛选", "Subfolders filtered too";
 	smart_all_items: "全部项目", "All items";
+}
+
+pub fn empty_no_match(filter: &str) -> String {
+	pick!("没有名称匹配「{filter}」的项目", "No items match \"{filter}\"")
+}
+
+pub fn empty_folder_missing(folder: &str) -> String {
+	pick!("文件夹不存在\n{folder}", "Folder not found\n{folder}")
+}
+
+pub fn delete_fence_confirm(title: &str, portal: bool) -> String {
+	if portal {
+		pick!("确定删除映射分区「{title}」吗？\n\n只删除分区本身，被映射的文件夹及其中的文件不受影响。", "Delete the folder zone \"{title}\"?\n\nOnly the zone is removed. The folder and the files in it aren't affected.")
+	} else {
+		pick!("确定删除分区「{title}」吗？\n\n分区中的图标会回到桌面上，文件不受影响。", "Delete the zone \"{title}\"?\n\nIts icons go back to the desktop. Files aren't affected.")
+	}
+}
+
+/// 备份没写成，要做的事已经停下。
+pub fn backup_failed_stopped(error: &str, folder: &str) -> String {
+	pick!(
+		"自动备份当前配置失败，为了安全这次没有继续：{error}\n\n可以检查数据目录 {folder} 是否可写，或先在设置 →「备份」里用「导出当前配置」另存一份。",
+		"Couldn't back up your settings automatically, so nothing was changed, to be safe: {error}\n\nCheck that the data folder {folder} can be written to, or first save a copy with \"Export settings\" on the Backup page in settings."
+	)
+}
+
+pub fn follow_global_confirm(title: &str, names: &[&str]) -> String {
+	let list = names.iter().map(|name| format!("• {name}")).collect::<Vec<_>>().join("\n");
+	pick!("「{title}」单独改过这些设置：\n\n{list}\n\n都改回跟随全局设置吗？", "\"{title}\" has its own values for these settings:\n\n{list}\n\nSwitch them all back to the global settings?")
+}
+
+pub fn menu_follow_global_all(customized: usize) -> String {
+	match (language(), customized) {
+		(Language::Chinese, 0) => "全部跟随全局设置".to_owned(),
+		(Language::Chinese, _) => format!("全部跟随全局设置…（单独改过 {customized} 项）"),
+		(Language::English, 0) => "Use global settings for all".to_owned(),
+		(Language::English, _) => format!("Use global settings for all… ({customized} changed)"),
+	}
+}
+
+pub fn menu_follow_global_state(on: bool) -> &'static str {
+	if on { choose("跟随全局（开启）", "Use global setting (on)") } else { choose("跟随全局（关闭）", "Use global setting (off)") }
+}
+
+pub fn menu_follow_global_shown(shown: bool) -> &'static str {
+	if shown { choose("跟随全局（显示）", "Use global setting (shown)") } else { choose("跟随全局（隐藏）", "Use global setting (hidden)") }
+}
+
+pub fn menu_move_tab(forward: bool, vertical: bool) -> &'static str {
+	match (forward, vertical) {
+		(false, true) => choose("上移", "Move up"),
+		(false, false) => choose("左移", "Move left"),
+		(true, true) => choose("下移", "Move down"),
+		(true, false) => choose("右移", "Move right"),
+	}
+}
+
+pub fn icon_size_name(size: IconSizeMode) -> &'static str {
+	match size {
+		IconSizeMode::Small => choose("小图标", "Small icons"),
+		IconSizeMode::Medium => choose("中等图标", "Medium icons"),
+		IconSizeMode::Large => choose("大图标", "Large icons"),
+		IconSizeMode::ExtraLarge => choose("超大图标", "Extra large icons"),
+	}
+}
+
+pub fn sort_field_name(field: SortField) -> &'static str {
+	match field {
+		SortField::Name => column_name(),
+		SortField::Type => column_type(),
+		SortField::Size => column_size(),
+		SortField::Modified => column_modified(),
+		SortField::Custom => choose("自定义（拖动调整）", "Custom (drag to arrange)"),
+	}
+}
+
+pub fn roll_edge_name(edge: RollEdge) -> &'static str {
+	match edge {
+		RollEdge::Top => choose("向上", "Up"),
+		RollEdge::Bottom => choose("向下", "Down"),
+		RollEdge::Left => choose("向左", "Left"),
+		RollEdge::Right => choose("向右", "Right"),
+	}
+}
+
+pub fn smart_source_unavailable(error: &str) -> String {
+	pick!("取不到来源文件夹：{error}", "Couldn't get the source folder: {error}")
+}
+
+pub fn tidy_up_table_unreadable(file: &str, error: &str) -> String {
+	pick!(
+		"快捷方式分类表 {file} 读不出来，按快捷方式类别的规则这次不会生效：\n\n{error}",
+		"The shortcut category list {file} can't be read, so rules that use shortcut categories won't work this time:\n\n{error}"
+	)
+}
+
+/// 整理规则用到的类别分类表里没有。`ambiguous` 是中英文两种写法都用了的内置类别，写成「游戏 / Games」。
+pub fn tidy_up_categories_missing(file: &str, missing: &[String], ambiguous: &[String]) -> String {
+	let list = missing.iter().map(|c| pick!("「{c}」", "\"{c}\"")).collect::<Vec<_>>().join(list_separator());
+	let mut text = pick!(
+		"整理规则用到的这些快捷方式类别在分类表 {file} 里没有，按这些类别的规则这次不会生效：\n\n{list}",
+		"These shortcut categories used by your rules aren't in the category list {file}, so those rules won't work this time:\n\n{list}"
+	);
+	if !ambiguous.is_empty() {
+		let both = ambiguous.join(list_separator());
+		text += &pick!(
+			"\n\n{both} 是同一个内置类别的中英文两种写法，规则两种都用了，生成分类表时没法确定用哪个，就都没有写进去。",
+			"\n\n{both} are the Chinese and English names of the same built-in category. Your rules use both, so neither was added when the list was created."
+		);
+	}
+	text += choose(
+		"\n\n可以在设置「整理规则」页点「编辑分类表」加上这些类别，或者修改规则里的类别名。",
+		"\n\nTo fix this, click \"Edit category list\" on the Rules page in settings and add these categories, or change the category in the rules.",
+	);
+	text
+}
+
+/// 每一项是分区名称和图标个数。
+pub fn tidy_up_confirm(groups: &[(&str, usize)]) -> String {
+	let (total, zones): (usize, usize) = (groups.iter().map(|g| g.1).sum(), groups.len());
+	let list = groups.iter().map(|(name, count)| pick!("    · {name}：{count} 个", "    · {name}: {count}")).collect::<Vec<_>>().join("\n");
+	let icons = if total == 1 { "1 desktop icon".to_owned() } else { format!("{total} desktop icons") };
+	let into = if zones == 1 { "1 zone".to_owned() } else { format!("{zones} zones") };
+	match language() {
+		Language::Chinese => format!("将把桌面上的 {total} 个图标归入 {zones} 个分区：\n\n{list}\n\n只是归类显示，文件仍留在桌面文件夹里，不会被移动；随时可以把图标拖回桌面。"),
+		Language::English => format!(
+			"{icons} will be sorted into {into}:\n\n{list}\n\nThis only changes how they're shown. The files stay in your Desktop folder and aren't moved, and you can drag icons back to the desktop at any time."
+		),
+	}
+}
+
+pub fn tidy_up_failed(error: &str) -> String {
+	pick!("整理时出错：{error}", "Something went wrong while tidying up: {error}")
+}
+
+pub fn backup_failed_continue(error: &str) -> String {
+	pick!(
+		"自动备份当前配置失败：{error}\n\n继续的话，这次操作之前没有备份可以恢复。",
+		"Couldn't back up your settings automatically: {error}\n\nIf you continue, there won't be a backup from before this change to restore."
+	)
+}
+
+pub fn already_mapped(folder: &str, title: &str) -> String {
+	pick!("「{folder}」已经映射成分区「{title}」了。", "\"{folder}\" is already shown in the zone \"{title}\".")
+}
+
+pub fn map_not_folders(list: &str) -> String {
+	pick!("只能把文件夹映射成分区，下面这些不是文件夹：\n\n{list}", "Only folders can be shown in zones. These aren't folders:\n\n{list}")
+}
+
+pub fn smart_source_missing(folder: &str) -> String {
+	pick!("来源文件夹不存在：{folder}", "The source folder doesn't exist: {folder}")
 }
 
 pub fn smart_modified_within(days: i32) -> String {
@@ -115,6 +358,39 @@ pub fn category_file_header() -> String {
 	)
 }
 
+/// 列表视图调整大小时的提示。
+pub fn rows(rows: usize) -> String {
+	match language() {
+		Language::Chinese => format!("{rows} 行"),
+		Language::English if rows == 1 => "1 row".to_owned(),
+		Language::English => format!("{rows} rows"),
+	}
+}
+
+pub fn bytes(bytes: u64) -> String {
+	match language() {
+		Language::Chinese => format!("{bytes} 字节"),
+		Language::English if bytes == 1 => "1 byte".to_owned(),
+		Language::English => format!("{bytes} bytes"),
+	}
+}
+
+/// 文件大小，和 WPF 版 `FenceItem.FormatSize` 一样最多留一两位小数，去掉末尾的零。
+pub fn file_size(size: u64) -> String {
+	const UNIT: f64 = 1024.0;
+	let value = size as f64;
+	let trimmed = |value: f64, digits: usize| {
+		let text = format!("{value:.digits$}");
+		text.trim_end_matches('0').trim_end_matches('.').to_owned()
+	};
+	match size {
+		0..1024 => bytes(size),
+		1024..1_048_576 => format!("{} KB", trimmed(value / UNIT, 1)),
+		1_048_576..1_073_741_824 => format!("{} MB", trimmed(value / UNIT.powi(2), 1)),
+		_ => format!("{} GB", trimmed(value / UNIT.powi(3), 2)),
+	}
+}
+
 /// 忽略大小写比较，用于路径、扩展名和用户起的名称。
 pub fn same(a: &str, b: &str) -> bool {
 	a.eq_ignore_ascii_case(b) || (!(a.is_ascii() && b.is_ascii()) && a.chars().flat_map(char::to_uppercase).eq(b.chars().flat_map(char::to_uppercase)))
@@ -135,5 +411,12 @@ mod tests {
 		assert!(same("Ärger.txt", "äRGER.TXT"));
 		assert!(same("报告.Docx", "报告.docx"));
 		assert!(!same("报告", "报告1"));
+	}
+
+	#[test]
+	fn sizes_drop_trailing_zeros() {
+		assert_eq!(file_size(1000), "1000 字节");
+		assert_eq!((file_size(1024), file_size(1536)), ("1 KB".to_owned(), "1.5 KB".to_owned()));
+		assert_eq!((file_size(10 << 20), file_size(5 << 28)), ("10 MB".to_owned(), "1.25 GB".to_owned()));
 	}
 }

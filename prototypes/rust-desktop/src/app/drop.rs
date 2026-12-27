@@ -63,7 +63,7 @@ impl App {
 		let (screen, hit) = self.hit(window, point)?;
 		let carried = self.desk.as_ref().and_then(|d| d.carried.as_ref());
 		let own_move = |target, what| offer.can_move.then_some(Drop { target, action: Action::Move, what });
-		let (Hit::Title(fence) | Hit::Chevron(fence) | Hit::Body(fence)) = hit else {
+		let Some(fence) = hit.fence() else {
 			// 别的程序拖来的只会碰到图标，图标接收拖放在后面的阶段做。空白处由资源管理器接收。
 			let desk = self.desk.as_ref().filter(|_| self.dragging_out)?;
 			if carried.is_some() {
@@ -81,15 +81,17 @@ impl App {
 		let settings = self.desk.as_ref().and_then(|d| d.settings.fence(&group.id));
 		// 只有停在展开着的内容上才看得出插到哪里。
 		let inside = matches!(hit, Hit::Body(_)) && !f.collapsed;
-		let local = Point { x: point.x - f.bounds.left, y: point.y - f.bounds.top };
-		let (index, marker) = s.metrics.insert_at(f.size(), f.items().len(), f.tab().scroll, local);
-		let marker = marker.and_then(|m| m.intersect(s.metrics.body(f.size())));
+		let frame = s.frame(fence);
+		let (index, marker) = frame.insert_at(&f.flow, f.tab().scroll, f.shape(&s.metrics).local(point));
+		let marker = marker.and_then(|m| m.intersect(frame.list()));
 		let highlight = Some(label.map_or(Highlight::Fence, Highlight::Tab));
 		let on = |highlight, marker| Some(Target { screen, fence, highlight, marker });
 
 		let keys: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
 		let snapshot = self.desk.as_ref().and_then(|d| d.snapshot.as_ref());
 		let on_desktop = carried.is_some() || snapshot.is_some_and(|s| keys.iter().all(|k| s.find(k).is_some()));
+		// 子文件夹没有自己的次序，筛选时看不到全部，都不能插到中间。
+		let ordered = tab.root.is_none() && !tab.filtered();
 		let reorder = settings.is_some_and(|settings| {
 			if group.desktop {
 				on_desktop && keys.iter().all(|k| settings.members.iter().any(|m| same(m, k)))
@@ -99,10 +101,10 @@ impl App {
 			}
 		});
 		if reorder {
-			return if inside { own_move(on(None, marker), What::Reorder { number, keys, index }) } else { None };
+			return if inside && ordered { own_move(on(None, marker), What::Reorder { number, keys, index }) } else { None };
 		}
 		// 按名称、日期等排列的分区不插入，放进来以后照常排好。
-		let inserts = inside && settings.is_some_and(|s| s.sort_by == SortField::Custom);
+		let inserts = inside && ordered && settings.is_some_and(|s| s.sort_by == SortField::Custom);
 		let (index, marker) = (inserts.then_some(index), marker.filter(|_| inserts));
 		if group.desktop && on_desktop {
 			return own_move(on(highlight, marker), What::Assign { number, keys, index });
@@ -155,23 +157,24 @@ impl App {
 			return;
 		};
 		let s = &mut self.screens[screen];
-		let (scale, body) = (s.metrics.scale, s.metrics.body(s.fences[fence].size()));
+		let (scale, frame) = (s.metrics.scale, s.frame(fence));
+		let list = frame.list();
 		let f = &mut s.fences[fence];
-		let y = point.y - f.bounds.top;
+		let y = point.y - f.whole().top;
 		let edge = (EDGE * scale) as i32;
-		let step = if y < body.top + edge { -1.0 } else if y > body.bottom - edge { 1.0 } else { return };
-		let most = s.metrics.max_scroll(f.size(), f.items().len());
+		let step = if y < list.top + edge { -1.0 } else if y > list.bottom - edge { 1.0 } else { return };
+		let most = frame.max_scroll(&f.flow);
 		let scroll = (f.tab().scroll + (step * EDGE_STEP * scale) as i32).clamp(0, most);
 		if scroll != f.tab().scroll {
 			f.tab_mut().scroll = scroll;
-			self.refresh(screen, fence, Some(&[body]));
+			self.refresh(screen, fence, Some(&[list]));
 		}
 	}
 
 	/// 松手了。
 	pub fn finish_drop(&mut self, window: HWND, point: Point, drop: Drop) {
 		// 玻璃上荡开一圈波纹。
-		if let Some((screen, Hit::Title(fence) | Hit::Chevron(fence) | Hit::Body(fence))) = self.hit(window, point) {
+		if let Some((screen, Some(fence))) = self.hit(window, point).map(|(screen, hit)| (screen, hit.fence())) {
 			let s = &mut self.screens[screen];
 			let local = s.local(fence, point);
 			s.fences[fence].motion.land(local, now());
@@ -239,19 +242,7 @@ impl App {
 		settings.sort_by = SortField::Custom;
 		settings.custom_order = order;
 		desk.save_soon();
-		if full {
-			self.lay_out();
-		} else {
-			self.sort_again(screen, fence, tab);
-		}
-	}
-
-	/// 映射分区的排序变了，把现有的内容重新排一遍。
-	pub(super) fn sort_again(&mut self, screen: usize, fence: usize, tab: usize) {
-		let group = &self.screens[screen].fences[fence].tabs[tab].group;
-		let (mut items, settings) = (group.items.clone(), self.order_of(group));
-		sorting::sort(&mut items, &settings.as_ref().map_or_else(Default::default, Into::into));
-		self.replace_items(screen, fence, tab, items);
+		self.sort_again(number);
 	}
 
 	/// 开始从本程序拖出这些项目，`from` 是按下鼠标的位置。
