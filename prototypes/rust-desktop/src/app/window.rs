@@ -1,0 +1,241 @@
+//! 显示器和窗口：创建、保持在桌面正上方、把窗口消息排进队列。
+
+use super::*;
+
+/// 鼠标离开窗口。常量在 `Win32_UI_Controls` 里，为它一个不值得多开一项。
+pub(super) const WM_MOUSELEAVE: u32 = 0x02A3;
+
+#[derive(Clone, Copy)]
+pub(super) enum Event {
+	Move(HWND, Point),
+	Leave,
+	Down(HWND, Point, MODIFIERKEYS_FLAGS),
+	Wheel(HWND, Point, i32),
+	Up(Point),
+	ContextDown(HWND, Point),
+	/// 右键松开，最后一项是有没有按住 Shift。
+	Context(HWND, Point, bool),
+	DoubleClick(HWND, Point),
+	Lost,
+	Quit,
+}
+
+thread_local! {
+	/// 窗口过程可能在本程序调用系统接口的半途被重入，所以只排队，回到消息循环再处理。
+	pub(super) static EVENTS: RefCell<VecDeque<Event>> = const { RefCell::new(VecDeque::new()) };
+}
+
+/// 桌面上方第一个窗口是谁，只查不显示任何窗口。用来在真实桌面上预先核对层级。
+pub fn describe_place() -> String {
+	let Some(window) = window_above_desktop() else {
+		return "没有找到桌面窗口".to_owned();
+	};
+	if window == HWND_TOP {
+		return "桌面上方只有置顶窗口，会放在普通窗口的最上层".to_owned();
+	}
+	let mut name = [0u16; 128];
+	let length = unsafe { GetClassNameW(window, &mut name) } as usize;
+	format!("会插在 {window:?}（类名 {}）下面", String::from_utf16_lossy(&name[..length]))
+}
+
+/// 自动测试发出的鼠标移动还没处理。
+pub(super) static MOVE_PENDING: AtomicBool = AtomicBool::new(false);
+
+pub(super) struct Monitor {
+	pub(super) area: Rect,
+	pub(super) work: Rect,
+	pub(super) scale: f32,
+}
+
+pub(super) fn monitors() -> Result<Vec<Monitor>> {
+	unsafe extern "system" fn collect(monitor: HMONITOR, _: HDC, _: *mut RECT, state: LPARAM) -> BOOL {
+		let list = unsafe { &mut *(state.0 as *mut Vec<Monitor>) };
+		let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+		let (mut dpi, mut dpi_y) = (96, 96);
+		unsafe {
+			if GetMonitorInfoW(monitor, &mut info).as_bool() {
+				let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
+				let entry = Monitor { area: rect(info.rcMonitor), work: rect(info.rcWork), scale: dpi as f32 / 96.0 };
+				// 主显示器排在最前面。
+				if info.dwFlags & MONITORINFOF_PRIMARY != 0 {
+					list.insert(0, entry);
+				} else {
+					list.push(entry);
+				}
+			}
+		}
+		true.into()
+	}
+	let mut list: Vec<Monitor> = Vec::new();
+	unsafe { EnumDisplayMonitors(None, None, Some(collect), LPARAM(&raw mut list as isize)).ok()? };
+	if list.is_empty() {
+		return Err(Error::from_thread());
+	}
+	for m in &list {
+		log(format_args!("显示器 {}×{}，工作区高 {}，缩放 {:.0}%", m.area.width(), m.area.height(), m.work.height(), m.scale * 100.0));
+	}
+	Ok(list)
+}
+
+pub(super) const fn rect(r: RECT) -> Rect {
+	Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+}
+
+pub(super) fn halves(monitor: &Monitor) -> [Monitor; 2] {
+	let middle = monitor.area.left + monitor.area.width() / 2;
+	[(monitor.area.left, middle), (middle, monitor.area.right)].map(|(left, right)| Monitor {
+		area: Rect { left, right, ..monitor.area },
+		work: Rect { left, right, ..monitor.work },
+		scale: monitor.scale,
+	})
+}
+
+pub(super) fn register_classes() -> Result<()> {
+	unsafe {
+		let instance = GetModuleHandleW(None)?.into();
+		let cursor = LoadCursorW(None, IDC_ARROW)?;
+		for (name, procedure, style) in [
+			(w!("PartitaRustCanvas"), canvas_procedure as WindowProcedure, WNDCLASS_STYLES(0)),
+			(w!("PartitaRustInput"), input_procedure as WindowProcedure, CS_DBLCLKS),
+		] {
+			let class = WNDCLASSW { style, lpfnWndProc: Some(procedure), hInstance: instance, hCursor: cursor, lpszClassName: name, ..Default::default() };
+			if RegisterClassW(&class) == 0 {
+				return Err(Error::from_thread());
+			}
+		}
+	}
+	Ok(())
+}
+
+pub(super) type WindowProcedure = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
+
+/// 画面和鼠标分在两个窗口里：窗口区域会连同画面一起裁掉，合在一起时外投影要么显示不出来，要么挡住桌面的点击。
+pub(super) fn create_windows(area: Rect) -> Result<(HWND, HWND)> {
+	let base = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+	unsafe {
+		let instance = GetModuleHandleW(None)?.into();
+		let create = |style, class| CreateWindowExW(style, class, w!("格律 Rust 原型"), WS_POPUP, area.left, area.top, area.width(), area.height(), None, None, Some(instance), None);
+		let canvas = create(base | WS_EX_LAYERED | WS_EX_TRANSPARENT, w!("PartitaRustCanvas"))?;
+		SetLayeredWindowAttributes(canvas, COLORREF(0), 255, LWA_ALPHA)?;
+		Ok((canvas, create(base, w!("PartitaRustInput"))?))
+	}
+}
+
+unsafe extern "system" fn canvas_procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+	unsafe { common(window, message, wparam, lparam) }
+}
+
+unsafe extern "system" fn input_procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+	let push = |event| EVENTS.with_borrow_mut(|events| events.push_back(event));
+	let raw = POINT { x: i32::from(lparam.0 as i16), y: i32::from((lparam.0 >> 16) as i16) };
+	let point = || {
+		let mut p = raw;
+		let _ = unsafe { windows::Win32::Graphics::Gdi::ClientToScreen(window, &mut p) };
+		Point { x: p.x, y: p.y }
+	};
+	match message {
+		WM_MOUSEMOVE => EVENTS.with_borrow_mut(|events| {
+			// 只留最新的位置，免得积压。
+			events.pop_back_if(|last| matches!(last, Event::Move(..)));
+			events.push_back(Event::Move(window, point()));
+		}),
+		WM_MOUSELEAVE => push(Event::Leave),
+		// 滚轮带的是屏幕坐标，不用换算。
+		WM_MOUSEWHEEL => push(Event::Wheel(window, Point { x: raw.x, y: raw.y }, i32::from((wparam.0 >> 16) as i16))),
+		WM_LBUTTONDOWN => push(Event::Down(window, point(), MODIFIERKEYS_FLAGS(wparam.0 as u32))),
+		WM_LBUTTONDBLCLK => push(Event::DoubleClick(window, point())),
+		WM_LBUTTONUP => push(Event::Up(point())),
+		WM_RBUTTONDOWN => push(Event::ContextDown(window, point())),
+		WM_RBUTTONUP => push(Event::Context(window, point(), wparam.0 & MK_SHIFT.0 as usize != 0)),
+		WM_CAPTURECHANGED => push(Event::Lost),
+		// 点击不抢前台，也不改变层级。
+		WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+		_ => return unsafe { common(window, message, wparam, lparam) },
+	}
+	LRESULT(0)
+}
+
+unsafe fn common(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+	match message {
+		WM_WINDOWPOSCHANGING => {
+			let position = unsafe { &mut *(lparam.0 as *mut WINDOWPOS) };
+			if !position.flags.contains(SWP_NOZORDER)
+				&& let Some(above) = window_above_desktop()
+			{
+				position.hwndInsertAfter = above;
+			}
+			LRESULT(0)
+		}
+		WM_CLOSE => {
+			EVENTS.with_borrow_mut(|events| events.push_back(Event::Quit));
+			LRESULT(0)
+		}
+		_ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
+	}
+}
+
+/// 这个位置露着的是不是桌面。只查窗口，不发消息。
+pub(super) fn over_desktop(point: Point) -> bool {
+	let mut name = [0u16; 32];
+	let length = unsafe { GetClassNameW(GetAncestor(WindowFromPoint(POINT { x: point.x, y: point.y }), GA_ROOT), &mut name) } as usize;
+	matches!(String::from_utf16_lossy(&name[..length]).as_str(), "Progman" | "WorkerW")
+}
+
+/// 盖在本程序上面的不透明窗口的范围。拿不准能不能透出下面的都不算，宁可多画。
+pub(super) fn windows_above(own: &[HWND]) -> Vec<Rect> {
+	struct Search<'a> {
+		own: &'a [HWND],
+		found: Vec<Rect>,
+	}
+	unsafe extern "system" fn visit(window: HWND, state: LPARAM) -> BOOL {
+		let search = unsafe { &mut *(state.0 as *mut Search) };
+		// 从上往下找，到本程序为止。
+		if search.own.contains(&window) {
+			return false.into();
+		}
+		unsafe {
+			let read = |what: DWMWINDOWATTRIBUTE, value: *mut core::ffi::c_void, size: usize| DwmGetWindowAttribute(window, what, value, size as u32).is_ok();
+			let see_through = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP;
+			if !IsWindowVisible(window).as_bool() || IsIconic(window).as_bool() || GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & see_through.0 != 0 {
+				return true.into();
+			}
+			let (mut cloaked, mut bounds) = (0u32, RECT::default());
+			read(DWMWA_CLOAKED, (&raw mut cloaked).cast(), size_of_val(&cloaked));
+			if cloaked != 0 || GetWindowRgnBox(window, &mut bounds) != RGN_ERROR {
+				return true.into();
+			}
+			if read(DWMWA_EXTENDED_FRAME_BOUNDS, (&raw mut bounds).cast(), size_of_val(&bounds)) || GetWindowRect(window, &mut bounds).is_ok() {
+				search.found.push(rect(bounds));
+			}
+		}
+		true.into()
+	}
+	let mut search = Search { own, found: Vec::new() };
+	// 找到本程序时提前结束，系统会当成失败返回，不用管。
+	let _ = unsafe { EnumWindows(Some(visit), LPARAM(&raw mut search as isize)) };
+	search.found
+}
+
+/// 紧挨在桌面上方的那个窗口。插在它后面，就正好压在桌面之上、所有应用之下。
+///
+/// 隔离桌面上没有资源管理器，返回 `None`，保持调用方给的位置。
+pub(super) fn window_above_desktop() -> Option<HWND> {
+	unsafe {
+		let mut window = GetShellWindow();
+		if window.is_invalid() {
+			return None;
+		}
+		loop {
+			window = GetWindow(window, GW_HWNDPREV).ok()?;
+			let mut name = [0u16; 32];
+			let length = GetClassNameW(window, &mut name) as usize;
+			let name = String::from_utf16_lossy(&name[..length]);
+			// 桌面的工作窗口也算桌面。本程序自己的窗口和看不见的窗口不能当参照。
+			if IsWindowVisible(window).as_bool() && name != "WorkerW" && !name.starts_with("PartitaRust") {
+				let style = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32;
+				// 上面只剩置顶窗口时插在它后面会跟着变成置顶，改为普通窗口的最上层，同样紧挨桌面。
+				return Some(if style & WS_EX_TOPMOST.0 != 0 { HWND_TOP } else { window });
+			}
+		}
+	}
+}

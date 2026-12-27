@@ -8,7 +8,8 @@ use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRg
 use windows::core::{Interface, Result};
 
 use crate::content::{Content, Highlight, Painter, Region};
-use crate::gpu::{Gpu, Layer, Stack, Wallpaper};
+use crate::gpu::{self, Gpu, Stack, Wallpaper};
+use crate::loose::Layer;
 use crate::metrics::now;
 use crate::model::{Metrics, Point, Rect, Roll, Spot, active_after, layers_below, raise, repaint_order, without};
 use crate::motion::{self, Look, Motion, Scene, Vec4};
@@ -28,6 +29,8 @@ pub struct Fence {
 	pub scrolling: Option<Roll>,
 	pub hover: Option<Spot>,
 	pub highlight: Option<Highlight>,
+	/// 拖着图标时的插入标记，坐标相对分区左上角。
+	pub marker: Option<Rect>,
 	pub motion: Motion,
 	/// 玻璃现在的样子。
 	pub look: Look,
@@ -42,7 +45,7 @@ pub struct Fence {
 	/// 合成表面里上次写到的高度，变矮时要把多出来的部分清掉。
 	uploaded: i32,
 	/// 图标和文字的画面，只在播放动态壁纸、并且压在别的分区下面时才有。
-	kept: Option<Layer>,
+	kept: Option<gpu::Layer>,
 }
 
 impl Fence {
@@ -92,7 +95,7 @@ impl Fence {
 	}
 
 	fn content(&self) -> Content<'_> {
-		Content { tabs: &self.tabs, active: self.active, hover: self.hover, highlight: self.highlight, collapsed: self.collapsed }
+		Content { tabs: &self.tabs, active: self.active, hover: self.hover, highlight: self.highlight, marker: self.marker, collapsed: self.collapsed }
 	}
 }
 
@@ -100,7 +103,7 @@ impl Fence {
 ///
 /// 只要下层没变就一直能用，上层怎么移动都不用重叠。各分区不留自己的纹理，省下的正是这部分内存。
 struct Below {
-	layer: Layer,
+	layer: gpu::Layer,
 	/// 整张纹理对应的屏幕范围。
 	area: Rect,
 	/// 由哪些分区、在什么状态下叠出来的。
@@ -115,6 +118,8 @@ pub struct Screen {
 	pub area: Rect,
 	pub work: Rect,
 	pub metrics: Metrics,
+	/// 散放在桌面上的图标，在所有分区下面。
+	pub loose: Layer,
 	pub fences: Vec<Fence>,
 	/// 从下到上的叠放顺序。
 	pub order: Vec<usize>,
@@ -125,14 +130,16 @@ pub struct Screen {
 	/// 内容画过几次，检查播放动态壁纸时有没有多画用。
 	pub contents: u64,
 	/// 画玻璃的草稿，所有分区共用一张，画完复制进各自的合成表面。
-	scratch: Layer,
+	scratch: gpu::Layer,
 	below: Option<Below>,
 	root: IDCompositionVisual,
 	_target: IDCompositionTarget,
 	/// 上次画出来的范围，用来判断上层玻璃要不要跟着重画。
 	shown: Vec<Rect>,
-	/// 现在能接鼠标的范围是按哪些位置算的。
-	region: Vec<Rect>,
+	/// 现在能接鼠标的范围是按哪些位置算的，前面是分区，后面是图标。
+	region: (Vec<Rect>, Vec<Rect>),
+	/// 正拖着本程序的东西，整个显示器都要接住，不能落到资源管理器藏着的图标列表上。
+	capture: bool,
 	/// 玻璃或位置变了、还没画的分区。
 	changed: Vec<usize>,
 	/// 内容里还没画的几块，空的是整个分区。能透出它们的上层玻璃也要重画。
@@ -148,8 +155,16 @@ pub struct Setup {
 	pub metrics: Metrics,
 }
 
+/// 要建的一个分区。
+pub struct Plan {
+	pub tabs: Vec<Tab>,
+	pub active: usize,
+	pub bounds: Rect,
+	pub collapsed: bool,
+}
+
 impl Screen {
-	pub fn new(gpu: &Gpu, painter: &Painter, setup: Setup, wallpaper: Wallpaper, tabs: Vec<(Tab, Rect)>) -> Result<Self> {
+	pub fn new(gpu: &Gpu, painter: &Painter, setup: Setup, wallpaper: Wallpaper, plans: Vec<Plan>) -> Result<Self> {
 		let Setup { canvas, input, area, work, metrics } = setup;
 		let (target, root) = unsafe {
 			let target = gpu.composition.CreateTargetForHwnd(canvas, true)?;
@@ -157,7 +172,9 @@ impl Screen {
 			target.SetRoot(&root)?;
 			(target, root)
 		};
-		let fences = tabs.into_iter().map(|(tab, bounds)| create_fence(gpu, &metrics, tab, bounds)).collect::<Result<Vec<_>>>()?;
+		let fences = plans.into_iter().map(|plan| create_fence(gpu, &metrics, plan)).collect::<Result<Vec<_>>>()?;
+		let loose = Layer::new(gpu, area)?;
+		unsafe { root.AddVisual(&loose.visual, true, None)? };
 		let mut screen = Self {
 			canvas,
 			input,
@@ -173,7 +190,9 @@ impl Screen {
 			below: None,
 			changed: (0..fences.len()).collect(),
 			touched: Vec::new(),
-			region: Vec::new(),
+			region: Default::default(),
+			capture: false,
+			loose,
 			fences,
 			wallpaper,
 			live: None,
@@ -286,7 +305,7 @@ impl Screen {
 			if area.intersect(m.body(size)).is_some() {
 				let (width, margin) = (m.icon as f32, m.margin as f32);
 				icon = [margin + area.left as f32 + width / 2.0, margin + area.top as f32 + width / 2.0, width.max(24.0 * scale), 0.55];
-				tint = painter.icons.tint(place);
+				tint = painter.icon_tint(m.icon, place);
 			}
 		}
 		Scene {
@@ -319,8 +338,9 @@ impl Screen {
 
 	/// 画完所有变化：变了的分区的玻璃和位置，以及能透出它们的上层玻璃，每块只画一次。没有变化时返回假。
 	pub fn flush(&mut self, gpu: &Gpu, painter: &Painter) -> Result<bool> {
+		let loose = self.loose.flush(gpu, painter)?;
 		if self.changed.is_empty() && self.touched.is_empty() {
-			return Ok(false);
+			return Ok(loose);
 		}
 		let (changed, touched) = (std::mem::take(&mut self.changed), std::mem::take(&mut self.touched));
 		for index in 0..self.fences.len() {
@@ -424,7 +444,7 @@ impl Screen {
 	/// 把几个分区从下到上叠到纹理已有的画面上，每层玻璃都能透出它下面的。
 	///
 	/// `use_kept` 为真时，图标和文字有留着的就直接用。
-	fn stack(&self, gpu: &Gpu, painter: &Painter, visible: &[Rect], order: &[usize], (layer, area): (&Layer, Rect), use_kept: bool) -> Result<()> {
+	fn stack(&self, gpu: &Gpu, painter: &Painter, visible: &[Rect], order: &[usize], (layer, area): (&gpu::Layer, Rect), use_kept: bool) -> Result<()> {
 		let surface: IDXGISurface = layer.texture.cast()?;
 		for &i in order {
 			let inner = visible[i].offset(-area.left, -area.top);
@@ -477,16 +497,7 @@ impl Screen {
 	/// `from` 必须在最上层，这样没有别的分区透出它，不用另外重画。
 	pub fn merge(&mut self, gpu: &Gpu, painter: &Painter, from: usize, to: usize) -> Result<usize> {
 		debug_assert_eq!(self.order.last(), Some(&from), "拖着的分区总在最上层");
-		// 合并以后编号会变，按旧编号记下的先画完。
-		self.flush(gpu, painter)?;
-		let dragged = self.fences.remove(from);
-		self.shown.remove(from);
-		self.order = without(&self.order, from);
-		if let Some(below) = &mut self.below {
-			// 编号变了，叠好的画面不能再按编号对。
-			below.parts.clear();
-		}
-		unsafe { self.root.RemoveVisual(&dragged.visual)? };
+		let dragged = self.take_out(gpu, painter, from)?;
 		let to = if to > from { to - 1 } else { to };
 		self.bring_to_front(to)?;
 		self.mark(to);
@@ -502,6 +513,49 @@ impl Screen {
 		Ok(to)
 	}
 
+	/// 拿走一个分区，后面的编号都往前挪一个。不重画原来透出它的分区，由调用方决定要不要。
+	fn take_out(&mut self, gpu: &Gpu, painter: &Painter, index: usize) -> Result<Fence> {
+		// 编号会变，按旧编号记下的先画完。
+		self.flush(gpu, painter)?;
+		let fence = self.fences.remove(index);
+		self.shown.remove(index);
+		self.order = without(&self.order, index);
+		if let Some(below) = &mut self.below {
+			// 编号变了，叠好的画面不能再按编号对。
+			below.parts.clear();
+		}
+		unsafe { self.root.RemoveVisual(&fence.visual)? };
+		Ok(fence)
+	}
+
+	/// 新建一个分区，放在最上层。返回它的编号。
+	pub fn add(&mut self, gpu: &Gpu, plan: Plan) -> Result<usize> {
+		let fence = create_fence(gpu, &self.metrics, plan)?;
+		let (width, height) = (fence.bounds.width() + 2 * self.metrics.margin, fence.bounds.height() + 2 * self.metrics.margin);
+		if width > self.scratch.width || height > self.scratch.height {
+			self.scratch = gpu.create_layer(width.max(self.scratch.width), height.max(self.scratch.height))?;
+		}
+		let new = self.fences.len();
+		self.shown.push(fence.visible());
+		self.fences.push(fence);
+		self.put_on_top(new, self.order.last().copied())?;
+		self.order.push(new);
+		self.mark_content(new, None);
+		self.changed.push(new);
+		Ok(new)
+	}
+
+	/// 去掉一个分区，返回它的标签。
+	#[expect(dead_code, reason = "删除分区时用，下一步接上")]
+	pub fn remove(&mut self, gpu: &Gpu, painter: &Painter, index: usize) -> Result<Vec<Tab>> {
+		let bounds = self.visible();
+		// 压在它上面的分区不再透出它。
+		let above: Vec<usize> = repaint_order(&self.order, &bounds, &bounds, &[index]).into_iter().filter(|&i| i != index).map(|i| if i > index { i - 1 } else { i }).collect();
+		let fence = self.take_out(gpu, painter, index)?;
+		self.changed.extend(above);
+		Ok(fence.tabs)
+	}
+
 	/// 把第 `tab` 个标签拆成独立的分区，放在最上层的 `bounds` 处。返回它的编号。
 	pub fn detach(&mut self, gpu: &Gpu, index: usize, tab: usize, bounds: Rect) -> Result<usize> {
 		let f = &mut self.fences[index];
@@ -509,43 +563,44 @@ impl Screen {
 		let taken = f.tabs.remove(tab);
 		f.active = active_after(f.active, tab, f.tabs.len());
 		let collapsed = f.collapsed;
-		let mut fence = create_fence(gpu, &self.metrics, taken, bounds)?;
-		if collapsed {
-			(fence.collapsed, fence.height) = (true, self.metrics.title);
-		}
-		let new = self.fences.len();
-		self.shown.push(fence.visible());
-		self.fences.push(fence);
-		self.put_on_top(new, self.order.last().copied())?;
-		self.order.push(new);
 		self.mark_content(index, None);
-		self.mark_content(new, None);
-		self.changed.extend([index, new]);
-		Ok(new)
+		self.changed.push(index);
+		self.add(gpu, Plan { tabs: vec![taken], active: 0, bounds, collapsed })
 	}
 
-	/// 把视觉对象加在 `below` 的正上方。总是给出参照，不依赖参照为空时的先后约定。
+	/// 把视觉对象加在 `below` 的正上方，最下面的分区也压在散放图标上面。总是给出参照，不依赖参照为空时的先后约定。
 	fn put_on_top(&self, index: usize, below: Option<usize>) -> Result<()> {
 		let visual = &self.fences[index].visual;
 		match below {
 			Some(below) => unsafe { self.root.AddVisual(visual, true, &self.fences[below].visual) },
-			None => unsafe { self.root.AddVisual(visual, true, None) },
+			None => unsafe { self.root.AddVisual(visual, true, &self.loose.visual) },
 		}
 	}
 
-	/// 按分区当前的位置更新可以接鼠标的范围，其余地方直接落到桌面。位置没变就不动。
+	/// 拖着本程序的东西时整个显示器都接鼠标，结束以后还原。
+	pub fn capture(&mut self, on: bool) {
+		self.capture = on;
+		self.update_region();
+	}
+
+	/// 按分区和图标当前的位置更新可以接鼠标的范围，其余地方直接落到桌面。位置没变就不动。
 	pub fn update_region(&mut self) {
-		let visible = self.visible();
-		if self.region == visible {
+		let wanted = if self.capture {
+			(vec![self.area], Vec::new())
+		} else {
+			let icons = if self.loose.hidden() { Vec::new() } else { self.loose.icons().iter().map(|i| i.bounds).collect() };
+			(self.visible(), icons)
+		};
+		if self.region == wanted {
 			return;
 		}
 		unsafe {
 			let all = CreateRectRgn(0, 0, 0, 0);
-			let corner = (self.metrics.radius * 2.0) as i32;
-			for r in &visible {
+			let round = if self.capture { 0 } else { (self.metrics.radius * 2.0) as i32 };
+			for (r, corner) in wanted.0.iter().map(|r| (r, round)).chain(wanted.1.iter().map(|r| (r, 0))) {
 				let r = r.offset(-self.area.left, -self.area.top);
 				// 圆角区域的右边和下边不含在内，要多给一像素。
-				let one = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, corner, corner);
+				let one = if corner > 0 { CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, corner, corner) } else { CreateRectRgn(r.left, r.top, r.right, r.bottom) };
 				CombineRgn(Some(all), Some(all), Some(one), RGN_OR);
 				let _ = DeleteObject(one.into());
 			}
@@ -554,11 +609,11 @@ impl Screen {
 				let _ = DeleteObject(all.into());
 			}
 		}
-		self.region = visible;
+		self.region = wanted;
 	}
 
 	/// 把壁纸和全部分区叠成一张图，只用来检查画面。
-	pub fn compose(&self, gpu: &Gpu, painter: &Painter) -> Result<Layer> {
+	pub fn compose(&self, gpu: &Gpu, painter: &Painter) -> Result<gpu::Layer> {
 		let size = (self.area.width(), self.area.height());
 		let whole = Rect::new(0, 0, size.0, size.1);
 		let fences = gpu.create_layer(size.0, size.1)?;
@@ -567,13 +622,14 @@ impl Screen {
 		let picture = gpu.create_layer(size.0, size.1)?;
 		let paper = self.paper();
 		gpu.draw_layer(&picture, &paper.view, (paper.width, paper.height), (paper.left - self.area.left, paper.top - self.area.top), whole);
+		self.loose.compose(painter, &picture.texture.cast()?)?;
 		gpu.draw_layer(&picture, &fences.view, size, (0, 0), whole);
 		Ok(picture)
 	}
 }
 
 /// 取一张至少这么大的纹理。尺寸按 64 取整，拖动时不必每帧重建。
-fn reserve(gpu: &Gpu, old: Option<Layer>, width: i32, height: i32) -> Result<Layer> {
+fn reserve(gpu: &Gpu, old: Option<gpu::Layer>, width: i32, height: i32) -> Result<gpu::Layer> {
 	let round = |v: i32| (v + 63) / 64 * 64;
 	match old {
 		Some(layer) if layer.width >= width && layer.height >= height && layer.width * layer.height <= 4 * round(width) * round(height) => Ok(layer),
@@ -581,7 +637,8 @@ fn reserve(gpu: &Gpu, old: Option<Layer>, width: i32, height: i32) -> Result<Lay
 	}
 }
 
-fn create_fence(gpu: &Gpu, metrics: &Metrics, tab: Tab, bounds: Rect) -> Result<Fence> {
+fn create_fence(gpu: &Gpu, metrics: &Metrics, plan: Plan) -> Result<Fence> {
+	let Plan { tabs, active, bounds, collapsed } = plan;
 	let outer = bounds.inflate(metrics.margin);
 	let glass_surface = gpu.create_surface(outer.width(), outer.height())?;
 	let content_surface = gpu.create_surface(bounds.width(), bounds.height())?;
@@ -598,15 +655,16 @@ fn create_fence(gpu: &Gpu, metrics: &Metrics, tab: Tab, bounds: Rect) -> Result<
 		(visual, content_visual)
 	};
 	Ok(Fence {
-		tabs: vec![tab],
-		active: 0,
+		tabs,
+		active,
 		bounds,
-		collapsed: false,
+		collapsed,
 		roll: None,
-		height: bounds.height(),
+		height: if collapsed { metrics.title } else { bounds.height() },
 		scrolling: None,
 		hover: None,
 		highlight: None,
+		marker: None,
 		motion: Motion::default(),
 		look: Look::default(),
 		painted: 0,

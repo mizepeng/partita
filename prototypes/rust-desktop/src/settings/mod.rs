@@ -350,6 +350,15 @@ impl Default for FenceSettings {
 }
 
 impl FenceSettings {
+	/// 合并成标签页的几个分区位置、大小和窗口方面的设置都要一样。
+	fn copy_frame(&mut self, from: &Self) {
+		(self.x, self.y, self.width, self.height, self.layout_dpi) = (from.x, from.y, from.width, from.height, from.layout_dpi);
+		self.bounds_by_dpi.clone_from(&from.bounds_by_dpi);
+		self.layout_by_display = from.layout_by_display.clone();
+		(self.rolled_up, self.roll_direction, self.roll_edge) = (from.rolled_up, from.roll_direction, from.roll_edge);
+		(self.auto_hide, self.show_title_bar, self.locked) = (from.auto_hide, from.show_title_bar, from.locked);
+	}
+
 	pub fn bounds(&self) -> Rect {
 		Rect::new(self.x, self.y, self.width, self.height)
 	}
@@ -673,6 +682,37 @@ impl AppSettings {
 		self.stored_preview_tool = if self.use_built_in_preview || self.use_pulse_preview { PreviewProvider::None } else { tool };
 	}
 
+	/// 去掉标签组里已经不存在的和重复的分区，不足两个的组解散，同组的位置和大小以当前标签为准。返回有没有变。
+	pub fn normalize_groups(&mut self) -> bool {
+		let mut changed = false;
+		let mut taken: Vec<String> = Vec::new();
+		let fences = &mut self.fences;
+		self.groups.retain_mut(|group| {
+			let before = group.members.len();
+			group.members.retain(|id| {
+				let keep = fences.iter().any(|f| same(&f.id, id)) && !taken.iter().any(|t| same(t, id));
+				if keep {
+					taken.push(id.clone());
+				}
+				keep
+			});
+			changed |= group.members.len() != before;
+			if group.members.len() < 2 {
+				changed = true;
+				return false;
+			}
+			if !group.members.iter().any(|id| same(id, &group.active)) {
+				group.active.clone_from(&group.members[0]);
+				changed = true;
+			}
+			if let Some(shown) = fences.iter().find(|f| same(&f.id, &group.active)).cloned() {
+				fences.iter_mut().filter(|f| f.id != shown.id && group.members.iter().any(|id| same(id, &f.id))).for_each(|f| f.copy_frame(&shown));
+			}
+			true
+		});
+		changed
+	}
+
 	pub fn fence(&self, id: &str) -> Option<&FenceSettings> {
 		self.fences.iter().find(|f| same(&f.id, id))
 	}
@@ -731,6 +771,22 @@ pub fn new_id() -> String {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn groups_are_tidied() {
+		let fence = |id: &str, x: i32| FenceSettings { id: id.to_owned(), x, ..Default::default() };
+		let group = |members: &[&str], active: &str| FenceGroup { members: members.iter().map(|m| (*m).to_owned()).collect(), active: active.to_owned() };
+		let mut settings = AppSettings {
+			fences: vec![fence("a", 1), fence("b", 2), fence("c", 3), fence("d", 4), fence("e", 5)],
+			groups: vec![group(&["a", "没有", "b"], "b"), group(&["b", "c"], "c"), group(&["c", "d", "e"], "没有")],
+			..Default::default()
+		};
+		assert!(settings.normalize_groups());
+		// 归进过前面的组就不再归进后面的，和 WPF 版一样，哪怕前面的组解散了。
+		assert_eq!(settings.groups, [group(&["a", "b"], "b"), group(&["d", "e"], "d")]);
+		assert_eq!(settings.fences.iter().map(|f| f.x).collect::<Vec<_>>(), [2, 2, 3, 4, 4]);
+		assert!(!settings.normalize_groups());
+	}
 
 	#[test]
 	fn defaults_survive_saving() {

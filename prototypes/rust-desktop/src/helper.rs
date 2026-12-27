@@ -33,19 +33,19 @@ pub struct Helper {
 	child: Child,
 	requests: BufWriter<ChildStdin>,
 	answers: BufReader<ChildStdout>,
-	size: i32,
 }
 
 impl Helper {
-	pub fn start(size: i32) -> std::io::Result<Self> {
-		let mut child = Command::new(std::env::current_exe()?).args(["--shell-helper", &size.to_string()]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(BELOW_NORMAL_PRIORITY_CLASS.0).spawn()?;
+	pub fn start() -> std::io::Result<Self> {
+		let mut child = Command::new(std::env::current_exe()?).arg("--shell-helper").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(BELOW_NORMAL_PRIORITY_CLASS.0).spawn()?;
 		let (requests, answers) = (child.stdin.take().expect("已要求建管道"), child.stdout.take().expect("已要求建管道"));
-		Ok(Self { child, requests: BufWriter::new(requests), answers: BufReader::new(answers), size })
+		Ok(Self { child, requests: BufWriter::new(requests), answers: BufReader::new(answers) })
 	}
 
 	/// 和资源管理器一致的显示名称。外层的错误表示辅助进程没了，内层的空值表示这个文件取不到。
 	pub fn name(&mut self, path: &Path) -> std::io::Result<Option<String>> {
-		if !self.ask(NAME, path)? {
+		write_request(&mut self.requests, NAME, path)?;
+		if !self.found()? {
 			return Ok(None);
 		}
 		let mut length = [0; 4];
@@ -55,18 +55,20 @@ impl Helper {
 		Ok(Some(String::from_utf8_lossy(&text).into_owned()))
 	}
 
-	/// 边长固定、预乘透明度的像素。错误的含义同 `name`。
-	pub fn icon(&mut self, path: &Path, folder: bool) -> std::io::Result<Option<Vec<u8>>> {
-		if !self.ask(if folder { FOLDER_ICON } else { ICON }, path)? {
+	/// 边长是 `size`、预乘透明度的像素。错误的含义同 `name`。
+	pub fn icon(&mut self, path: &Path, folder: bool, size: i32) -> std::io::Result<Option<Vec<u8>>> {
+		write_request(&mut self.requests, if folder { FOLDER_ICON } else { ICON }, path)?;
+		self.requests.write_all(&size.to_le_bytes())?;
+		self.requests.flush()?;
+		if !self.found()? {
 			return Ok(None);
 		}
-		let mut pixels = vec![0; (self.size * self.size * 4) as usize];
+		let mut pixels = vec![0; (size * size * 4) as usize];
 		self.answers.read_exact(&mut pixels)?;
 		Ok(Some(pixels))
 	}
 
-	fn ask(&mut self, kind: u8, path: &Path) -> std::io::Result<bool> {
-		write_request(&mut self.requests, kind, path)?;
+	fn found(&mut self) -> std::io::Result<bool> {
 		let mut found = [0];
 		self.answers.read_exact(&mut found)?;
 		Ok(found[0] != 0)
@@ -129,13 +131,17 @@ pub fn read_paths() -> std::io::Result<Vec<PathBuf>> {
 }
 
 /// 辅助进程这一侧：逐条应答，直到管道关闭。
-pub fn serve(size: i32) -> std::io::Result<()> {
+pub fn serve() -> std::io::Result<()> {
 	let mut requests = BufReader::new(std::io::stdin().lock());
 	let mut answers = BufWriter::new(std::io::stdout().lock());
 	while let Some((kind, path)) = read_request(&mut requests)? {
 		let answer = match kind {
 			NAME => display_name(&path).map(|name| [&(name.len() as u32).to_le_bytes(), name.as_bytes()].concat()),
-			_ => load_icon(&path, size, kind == FOLDER_ICON),
+			_ => {
+				let mut size = [0; 4];
+				requests.read_exact(&mut size)?;
+				load_icon(&path, i32::from_le_bytes(size).clamp(1, 1024), kind == FOLDER_ICON)
+			}
 		};
 		match answer {
 			Ok(data) => {

@@ -5,5 +5,6 @@ pub mod check;
 mod folder;
 pub mod host;
 pub mod layout;
+pub mod members;
 pub mod stand_in;
 pub mod view;

@@ -1,20 +1,33 @@
 //! 分区里的内容，以及演示用的分区。演示的名称都是虚构的，不读取真实桌面。
 
 use std::path::PathBuf;
+use std::time::SystemTime;
 
+#[derive(Clone, Default)]
 pub struct Item {
 	pub name: String,
-	/// 演示内容没有对应的文件。
+	/// 文件是完整路径，此电脑等系统图标是 `::{CLSID}`。演示内容没有。
 	pub path: Option<PathBuf>,
 	/// 在图标大图里的序号，还没取到时为空。
 	pub icon: Option<usize>,
 	pub selected: bool,
+	pub folder: bool,
+	/// 真正的文件或文件夹，可以移动和复制。系统图标不是。
+	pub file: bool,
+	pub size: u64,
+	pub modified: Option<SystemTime>,
 }
 
 /// 一个分区的内容。
+#[derive(Default)]
 pub struct Group {
+	/// 在配置里的编号，演示和测试文件夹没有。
+	pub id: String,
 	pub title: String,
+	/// 映射分区的文件夹。
 	pub folder: Option<PathBuf>,
+	/// 桌面分区，内容是桌面上的图标。
+	pub desktop: bool,
 	pub items: Vec<Item>,
 }
 
@@ -29,8 +42,8 @@ pub struct Tab {
 
 /// 前几个演示分区。图标由调用方按顺序填。
 pub fn demo(count: usize) -> Vec<Group> {
-	let item = |name: &&str| Item { name: (*name).to_owned(), path: None, icon: None, selected: false };
-	FENCES[..count].iter().map(|f| Group { title: f.title.to_owned(), folder: None, items: f.items.iter().map(item).collect() }).collect()
+	let item = |name: &&str| Item { name: (*name).to_owned(), ..Default::default() };
+	FENCES[..count].iter().map(|f| Group { title: f.title.to_owned(), items: f.items.iter().map(item).collect(), ..Default::default() }).collect()
 }
 
 /// 一个分区的标题和图标名称。

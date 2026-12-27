@@ -184,6 +184,26 @@ impl Metrics {
 		(0..count).find(|&i| x < self.tab(fence_width, count, i).right).unwrap_or(count - 1)
 	}
 
+	/// 拖着图标停在这个位置时，松手插到第几个前面，以及插入标记画在哪里。坐标都相对分区左上角。
+	pub fn insert_at(&self, size: (i32, i32), count: usize, scroll: i32, point: Point) -> (usize, Option<Rect>) {
+		let width = ((3.0 * self.scale).round() as i32).max(1);
+		let line = |x: i32, cell: Rect| Rect::new(x - width / 2, cell.top, width, cell.height());
+		let mut previous: Option<Rect> = None;
+		for index in 0..count {
+			let cell = self.cell(size.0, index).offset(0, -scroll);
+			if point.y < cell.top {
+				// 在上一行后面的空白处，标记画在上一行末尾。
+				let marker = previous.filter(|p| point.y >= p.top).map_or_else(|| line(cell.left, cell), |p| line(p.right, p));
+				return (index, Some(marker));
+			}
+			if point.y < cell.bottom && point.x < (cell.left + cell.right) / 2 {
+				return (index, Some(line(cell.left, cell)));
+			}
+			previous = Some(cell);
+		}
+		(count, previous.map(|p| line(p.right, p)))
+	}
+
 	/// 标题栏右端的卷起按钮，坐标相对分区左上角。
 	pub const fn chevron(&self, fence_width: i32) -> Rect {
 		Rect::new(fence_width - self.title, 0, self.title, self.title)
@@ -427,6 +447,27 @@ mod tests {
 
 	fn at(x: i32, y: i32) -> Point {
 		Point { x, y }
+	}
+
+	#[test]
+	fn inserting_between_icons() {
+		let m = Metrics::new(1.0);
+		let size = m.fence_size(3, 2);
+		let at = |index: usize, part: i32| {
+			let cell = m.cell(size.0, index);
+			Point { x: cell.left + cell.width() * part / 100, y: cell.top + 10 }
+		};
+		let index = |point| m.insert_at(size, 5, 0, point).0;
+		assert_eq!((index(at(1, 20)), index(at(1, 80)), index(at(0, 20))), (1, 2, 0));
+		// 每行末尾的右半边插到下一行的第一个前面，标记画在这一行末尾。
+		let (next, marker) = m.insert_at(size, 5, 0, at(2, 80));
+		assert_eq!(next, 3);
+		assert!(marker.is_some_and(|r| r.top == m.cell(size.0, 2).top && r.contains(Point { x: m.cell(size.0, 2).right, y: r.top })));
+		// 最后一个后面，和滚动以后。
+		assert_eq!(index(at(4, 80)), 5);
+		let scroll = m.cell(size.0, 3).top - m.cell(size.0, 0).top;
+		assert_eq!(m.insert_at(size, 5, scroll, at(0, 20)).0, 3);
+		assert_eq!(m.insert_at(size, 0, 0, at(0, 20)), (0, None));
 	}
 
 	#[test]

@@ -18,14 +18,14 @@ use crate::model::{Point, Rect};
 use crate::text::same;
 
 /// 替身桌面的进程，丢弃时结束它。
-struct StandIn {
+pub struct StandIn {
 	child: Child,
-	bridge: PathBuf,
+	pub bridge: PathBuf,
 }
 
 impl StandIn {
 	/// `free` 是关着自动排列。
-	fn start(folder: &Path, free: bool) -> std::io::Result<Self> {
+	pub fn start(folder: &Path, free: bool) -> std::io::Result<Self> {
 		let bridge = bridge_for(folder);
 		// 上一次留下的已经不能用了，等新的出现才算准备好。
 		let _ = std::fs::remove_file(&bridge);

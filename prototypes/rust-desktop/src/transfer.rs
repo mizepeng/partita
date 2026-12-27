@@ -14,7 +14,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::{HSTRING, Ref, Result, implement};
 
-use crate::app::App;
+use crate::app::{App, Drop, Offer};
 use crate::metrics::log;
 use crate::model::Point;
 
@@ -59,12 +59,12 @@ pub fn accepted(folder: &Path, sources: &[PathBuf]) -> Vec<PathBuf> {
 	let target = plain(folder);
 	let fits = |s: &&PathBuf| {
 		let source = plain(s);
-		source.parent().is_some_and(|parent| parent != target) && !target.starts_with(&source)
+		s.is_absolute() && source.parent().is_some_and(|parent| parent != target) && !target.starts_with(&source)
 	};
 	sources.iter().filter(fits).cloned().collect()
 }
 
-fn same_volume(folder: &Path, sources: &[PathBuf]) -> bool {
+pub fn same_volume(folder: &Path, sources: &[PathBuf]) -> bool {
 	let volume = |p: &Path| p.components().next().map(|c| c.as_os_str().to_ascii_lowercase());
 	sources.iter().all(|s| volume(s) == volume(folder))
 }
@@ -113,36 +113,28 @@ fn helper() -> Option<IDropTargetHelper> {
 	})
 }
 
-struct Plan {
-	action: Action,
-	folder: PathBuf,
-	paths: Vec<PathBuf>,
-}
-
 impl Target {
 	fn window(&self) -> HWND {
 		HWND(self.window as *mut _)
 	}
 
-	/// 放在这个位置会做什么，并更新高亮。
-	fn plan(&self, keys: MODIFIERKEYS_FLAGS, at: &POINTL, allowed: DROPEFFECT) -> Option<Plan> {
+	/// 放在这个位置会做什么，并更新高亮。`moving` 是还在拖着，不是正要放下。
+	fn plan(&self, keys: MODIFIERKEYS_FLAGS, at: &POINTL, allowed: DROPEFFECT, moving: bool) -> Option<Drop> {
 		// 界面正忙时这一次不处理，鼠标一动又会再问。
 		let shared = APP.with_borrow(Clone::clone)?;
 		let mut app = shared.try_borrow_mut().ok()?;
-		let found = app.folder_at(self.window(), Point { x: at.x, y: at.y });
-		let plan = found.as_ref().and_then(|(_, folder)| {
-			let paths = PATHS.with_borrow(|paths| accepted(folder, paths));
-			let held = |key: MODIFIERKEYS_FLAGS| keys.contains(key);
-			let keys = Keys { control: held(MK_CONTROL), shift: held(MK_SHIFT), alt: held(MK_ALT) };
-			let allows = |effect: DROPEFFECT| allowed.contains(effect);
-			let action = choose(keys, allows(DROPEFFECT_MOVE), allows(DROPEFFECT_COPY), same_volume(folder, &paths))?;
-			(!paths.is_empty()).then(|| Plan { action, folder: folder.clone(), paths })
-		});
-		let target = found.map(|f| f.0).filter(|_| plan.is_some());
-		if let Err(error) = app.highlight(target) {
+		let point = Point { x: at.x, y: at.y };
+		if moving {
+			app.scroll_at_edge(self.window(), point);
+		}
+		let held = |key: MODIFIERKEYS_FLAGS| keys.contains(key);
+		let keys = Keys { control: held(MK_CONTROL), shift: held(MK_SHIFT), alt: held(MK_ALT) };
+		let offer = Offer { keys, can_move: allowed.contains(DROPEFFECT_MOVE), can_copy: allowed.contains(DROPEFFECT_COPY) };
+		let drop = PATHS.with_borrow(|paths| app.plan_drop(self.window(), point, offer, paths));
+		if let Err(error) = app.highlight(drop.as_ref().and_then(|d| d.target)) {
 			log(format_args!("更新放置高亮失败：{error}"));
 		}
-		plan
+		drop
 	}
 
 	fn finish(&self) {
@@ -155,7 +147,7 @@ impl Target {
 	}
 }
 
-fn effect(plan: Option<&Plan>) -> DROPEFFECT {
+fn effect(plan: Option<&Drop>) -> DROPEFFECT {
 	match plan.map(|p| p.action) {
 		Some(Action::Move) => DROPEFFECT_MOVE,
 		Some(Action::Copy) => DROPEFFECT_COPY,
@@ -165,8 +157,8 @@ fn effect(plan: Option<&Plan>) -> DROPEFFECT {
 
 impl IDropTarget_Impl for Target_Impl {
 	fn DragEnter(&self, data: Ref<IDataObject>, keys: MODIFIERKEYS_FLAGS, at: &POINTL, result: *mut DROPEFFECT) -> Result<()> {
-		PATHS.set(data.as_ref().map(dropped_files).unwrap_or_default());
-		let shown = effect(self.plan(keys, at, unsafe { *result }).as_ref());
+		PATHS.set(data.as_ref().map(dropped_items).unwrap_or_default());
+		let shown = effect(self.plan(keys, at, unsafe { *result }, false).as_ref());
 		unsafe { *result = shown };
 		if let Some(helper) = helper() {
 			let _ = unsafe { helper.DragEnter(self.window(), data.as_ref(), &POINT { x: at.x, y: at.y }, shown) };
@@ -175,7 +167,7 @@ impl IDropTarget_Impl for Target_Impl {
 	}
 
 	fn DragOver(&self, keys: MODIFIERKEYS_FLAGS, at: &POINTL, result: *mut DROPEFFECT) -> Result<()> {
-		let shown = effect(self.plan(keys, at, unsafe { *result }).as_ref());
+		let shown = effect(self.plan(keys, at, unsafe { *result }, true).as_ref());
 		unsafe { *result = shown };
 		if let Some(helper) = helper() {
 			let _ = unsafe { helper.DragOver(&POINT { x: at.x, y: at.y }, shown) };
@@ -192,7 +184,7 @@ impl IDropTarget_Impl for Target_Impl {
 	}
 
 	fn Drop(&self, data: Ref<IDataObject>, keys: MODIFIERKEYS_FLAGS, at: &POINTL, result: *mut DROPEFFECT) -> Result<()> {
-		let plan = self.plan(keys, at, unsafe { *result });
+		let plan = self.plan(keys, at, unsafe { *result }, false);
 		let done = effect(plan.as_ref());
 		if let Some(helper) = helper() {
 			let _ = unsafe { helper.Drop(data.as_ref(), &POINT { x: at.x, y: at.y }, done) };
@@ -200,15 +192,20 @@ impl IDropTarget_Impl for Target_Impl {
 		self.finish();
 		// 文件由本程序移动。告诉来源「移动」的话，它可能会再删一次原文件，所以返回「没有放」。
 		unsafe { *result = if done == DROPEFFECT_COPY { done } else { DROPEFFECT_NONE } };
-		if let Some(Plan { action, folder, paths }) = plan
+		if let Some(drop) = plan
 			&& let Some(app) = APP.with_borrow(Clone::clone)
 			&& let Ok(mut app) = app.try_borrow_mut()
 		{
-			app.land(self.window(), Point { x: at.x, y: at.y });
-			app.transfer(action, folder, paths);
+			app.finish_drop(self.window(), Point { x: at.x, y: at.y }, drop);
 		}
 		Ok(())
 	}
+}
+
+/// 正在拖的东西。从本程序的桌面图标拖出来的可能有系统图标，它们没有文件路径，用自己记着的。
+fn dropped_items(data: &IDataObject) -> Vec<PathBuf> {
+	let own = APP.with_borrow(Clone::clone).and_then(|app| app.try_borrow().ok().and_then(|app| app.carried()));
+	own.unwrap_or_else(|| dropped_files(data))
 }
 
 /// 数据里的文件路径。邮件附件、压缩包里的内容没有路径，读出来是空的。
