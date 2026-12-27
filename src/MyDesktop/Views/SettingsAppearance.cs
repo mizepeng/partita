@@ -299,6 +299,9 @@ internal sealed partial class SettingsAppearance
 				Window.Background = Brushes.Transparent;
 				var resources = Window.Resources;
 				resources["SettingsInk"] = palette.HighContrast ? SystemColors.WindowTextBrush : palette.Light ? Brushes.Black : Brushes.White;
+				// 和 Windows 11 标题栏关闭按钮的悬停颜色一致，深浅主题相同
+				resources["SettingsCloseFill"] = palette.HighContrast ? SystemColors.HighlightBrush : new SolidColorBrush(Color.FromRgb(196, 43, 28));
+				resources["SettingsCloseInk"] = palette.HighContrast ? SystemColors.HighlightTextBrush : Brushes.White;
 				resources["SettingsTint"] = new SolidColorBrush(Appearance.Surface(palette.Tint, palette.Opacity));
 				// 底色越接近对应的深浅主题，就越少遮盖原始颜色。纯色降级也保留全局色调。
 				double brightness = Appearance.Luminance(palette.Tint);

@@ -28,6 +28,27 @@
 			</Setter.Value>
 		</Setter>
 	</Style>
+	<!-- 照系统标题栏，悬停时底变红、图标变白。画刷由 SettingsAppearance 设置，高对比度主题下改用系统强调色 -->
+	<Style x:Key="CaptionClose" TargetType="Button" BasedOn="{StaticResource CaptionAction}">
+		<Setter Property="Template">
+			<Setter.Value>
+				<ControlTemplate TargetType="Button">
+					<Border x:Name="Face" Background="Transparent">
+						<ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center" />
+					</Border>
+					<ControlTemplate.Triggers>
+						<Trigger Property="IsMouseOver" Value="True">
+							<Setter TargetName="Face" Property="Background" Value="{DynamicResource SettingsCloseFill}" />
+							<Setter Property="Foreground" Value="{DynamicResource SettingsCloseInk}" />
+						</Trigger>
+						<Trigger Property="IsPressed" Value="True">
+							<Setter TargetName="Face" Property="Opacity" Value="0.8" />
+						</Trigger>
+					</ControlTemplate.Triggers>
+				</ControlTemplate>
+			</Setter.Value>
+		</Setter>
+	</Style>
 	<ControlTemplate x:Key="SettingsFrame" TargetType="Window">
 		<Grid>
 			<Border x:Name="Wallpaper" CornerRadius="{DynamicResource SettingsRadius}" />
@@ -42,7 +63,7 @@
 								Content="&#xE922;" Command="{x:Static SystemCommands.MaximizeWindowCommand}" />
 						<Button x:Name="Restore" Style="{StaticResource CaptionAction}" Visibility="Collapsed" ToolTip="{x:Static core:L.RestoreWindow}"
 								Content="&#xE923;" Command="{x:Static SystemCommands.RestoreWindowCommand}" />
-						<Button x:Name="Close" Style="{StaticResource CaptionAction}" ToolTip="{x:Static core:L.Close}"
+						<Button x:Name="Close" Style="{StaticResource CaptionClose}" ToolTip="{x:Static core:L.Close}"
 								Content="&#xE8BB;" Command="{x:Static SystemCommands.CloseWindowCommand}" />
 					</StackPanel>
 					<Image Width="16" Height="16" Margin="14,0,8,0" Source="{TemplateBinding Icon}" RenderOptions.BitmapScalingMode="HighQuality" />
