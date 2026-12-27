@@ -1454,8 +1454,10 @@ public sealed class OrganizeRule
 		bool wildcard = HasWildcard(pattern);
 		if (pattern.IndexOfAny(['\\', '/', ':']) >= 0)
 		{
+			// MatchesSimpleExpression 把 \ 当转义符，先把 \ 都转义，D:\Games\* 才按字面的路径匹配；
+			// 不中再按原样匹配一次：以前要写成 D:\\Games\\* 才有效，*\a.exe 这种只有开头一个 * 的也只能按原样匹配
 			return wildcard
-					? FileSystemName.MatchesSimpleExpression(pattern, target)
+					? FileSystemName.MatchesSimpleExpression(pattern.Replace(@"\", @"\\"), target) || FileSystemName.MatchesSimpleExpression(pattern, target)
 					: target.Contains(pattern, StringComparison.OrdinalIgnoreCase);
 		}
 		var fileName = Path.GetFileName(target.TrimEnd('\\', '/'));
