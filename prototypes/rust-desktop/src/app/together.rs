@@ -147,6 +147,7 @@ impl App {
 		if d.hand.real() {
 			let _ = unsafe { ReleaseCapture() };
 		}
+		self.screens[d.screen].unlink(now());
 		if let Some(to) = d.merge {
 			self.hint_merge(d.screen, to, None);
 		}

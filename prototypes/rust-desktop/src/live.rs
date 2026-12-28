@@ -29,7 +29,9 @@ use crate::metrics::{log, now};
 use crate::model::Rect;
 
 /// 两帧最少隔多久，每秒约 60 帧。系统只在刷新时送帧，比 1/60 秒略短才不会错过。
-pub const INTERVAL: Duration = Duration::from_millis(16);
+const INTERVAL: Duration = Duration::from_millis(16);
+/// 不限制帧率时的间隔。
+const SHORTEST: u64 = 4;
 
 /// 隔多久看一次动态壁纸还在不在，单位毫秒。
 const POLL: u32 = 3000;
@@ -95,6 +97,8 @@ struct Shared {
 	arrived: AtomicU64,
 	/// 系统一共送来几次。
 	sent: AtomicU64,
+	/// 两帧最少隔多久，微秒。
+	interval: AtomicU64,
 	/// 开关变了，叫醒取景线程。句柄只是一个编号，进程结束前一直有效。
 	wake: isize,
 }
@@ -106,6 +110,10 @@ pub struct Live {
 	pub ready: HANDLE,
 	pub state: State,
 	stream: Option<Stream>,
+	/// 间隔由命令行定死了。
+	fixed: bool,
+	/// 停在现在这一帧，新的先不取。
+	held: bool,
 	/// 正在用的一帧。着色器直接读它，换下来以后才能还给系统。
 	frame: Option<Direct3D11CaptureFrame>,
 	/// 换下来的一帧，等新画面提交以后再还。
@@ -119,15 +127,15 @@ pub struct Live {
 }
 
 /// 开始盯着动态壁纸。
-pub fn watch(source: Source, interval: Duration, device: &ID3D11Device, screens: Rect) -> Result<Option<Live>> {
+pub fn watch(source: Source, interval: Option<Duration>, device: &ID3D11Device, screens: Rect) -> Result<Option<Live>> {
 	if source == Source::Off {
 		return Ok(None);
 	}
 	let (sender, news) = channel();
 	let event = || unsafe { CreateEventW(None, false, false, None) };
 	let (ready, wake) = (event()?, event()?);
-	let shared = Arc::new(Shared { wanted: true.into(), present: true.into(), arrived: 0.into(), sent: 0.into(), wake: wake.0 as isize });
-	let worker = Worker { source, interval, screens, device: device.clone(), shared: shared.clone(), sender, ready: ready.0 as isize };
+	let shared = Arc::new(Shared { wanted: true.into(), present: true.into(), arrived: 0.into(), sent: 0.into(), interval: (interval.unwrap_or(INTERVAL).as_micros() as u64).into(), wake: wake.0 as isize });
+	let worker = Worker { source, screens, device: device.clone(), shared: shared.clone(), sender, ready: ready.0 as isize };
 	std::thread::Builder::new()
 		.name("live".to_owned())
 		.spawn(move || {
@@ -136,13 +144,27 @@ pub fn watch(source: Source, interval: Duration, device: &ID3D11Device, screens:
 			}
 		})
 		.expect("系统无法创建线程");
-	Ok(Some(Live { shared, news, ready, state: State::Gone, stream: None, frame: None, spent: None, views: Vec::new(), pending: None, shown: None }))
+	Ok(Some(Live { shared, news, ready, state: State::Gone, stream: None, fixed: interval.is_some(), held: false, frame: None, spent: None, views: Vec::new(), pending: None, shown: None }))
 }
 
 impl Live {
 	/// 要不要取景。分区都看不见时不用。
 	pub fn want(&self, wanted: bool) {
 		self.set(&self.shared.wanted, wanted);
+	}
+
+	/// 多久换一帧，单位秒，0 是不限制，空的是停在现在这一帧。
+	pub fn pace(&mut self, interval: Option<f64>) {
+		if std::mem::replace(&mut self.held, interval.is_none()) && !self.held {
+			// 停着的时候系统已经写好了下一帧，不会再通知。
+			let _ = unsafe { SetEvent(self.ready) };
+		}
+		if let Some(interval) = interval.filter(|_| !self.fixed) {
+			let micros = ((interval * 1000.0) as u64).max(SHORTEST) * 1000;
+			if self.shared.interval.swap(micros, Ordering::Relaxed) != micros {
+				let _ = unsafe { SetEvent(HANDLE(self.shared.wake as *mut _)) };
+			}
+		}
 	}
 
 	/// 系统一共送来几帧，包括没来得及换上的。
@@ -175,7 +197,7 @@ impl Live {
 				}
 			}
 		}
-		let Some(stream) = &self.stream else {
+		let Some(stream) = self.stream.as_ref().filter(|_| !self.held) else {
 			return Ok(None);
 		};
 		let Ok(frame) = stream.pool.TryGetNextFrame() else {
@@ -232,7 +254,6 @@ enum Target {
 
 struct Worker {
 	source: Source,
-	interval: Duration,
 	/// 全部显示器合起来的范围，测试画面铺满它。
 	screens: Rect,
 	device: ID3D11Device,
@@ -253,7 +274,13 @@ impl Worker {
 		let mut open: Option<(Target, (i32, i32), Session)> = None;
 		let mut told = State::Gone;
 		let mut hold = 0.0;
+		let mut interval = 0;
 		loop {
+			let wanted_interval = self.shared.interval.load(Ordering::Relaxed);
+			if let Some((_, _, session)) = open.as_ref().filter(|_| wanted_interval != interval) {
+				session.limit(wanted_interval);
+			}
+			interval = wanted_interval;
 			let target = self.find().filter(|_| now() >= hold);
 			let wanted = self.shared.wanted.load(Ordering::Relaxed);
 			// 换了分辨率以后壁纸的窗口也变大变小，要重新取景。
@@ -349,8 +376,7 @@ impl Worker {
 		if session.session.IsBorderRequired()? {
 			return Err(Error::new(E_ACCESSDENIED, "系统不允许无边框取景"));
 		}
-		// 旧系统不能限制帧率，照样能用。
-		let _ = session.session.SetMinUpdateInterval(TimeSpan { duration: (self.interval.as_nanos() / 100) as i64 });
+		session.limit(self.shared.interval.load(Ordering::Relaxed));
 		session.session.StartCapture()?;
 		let stream = Stream { pool: session.pool.clone(), place: Rect::new(origin.0, origin.1, size.Width, size.Height) };
 		Ok((session, stream))
@@ -371,6 +397,13 @@ fn extent(target: Target) -> Option<(i32, i32)> {
 struct Session {
 	session: GraphicsCaptureSession,
 	pool: Direct3D11CaptureFramePool,
+}
+
+impl Session {
+	/// 两帧最少隔 `micros` 微秒。旧系统不能限制帧率，照样能用。
+	fn limit(&self, micros: u64) {
+		let _ = self.session.SetMinUpdateInterval(TimeSpan { duration: micros as i64 * 10 });
+	}
 }
 
 impl Drop for Session {

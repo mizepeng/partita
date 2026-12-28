@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::app::{Act, Expect, Place, Step};
+use crate::app::{Act, Expect, Place, Step, film_pace};
 use crate::live::State;
 use crate::motion::Look;
 
@@ -449,11 +449,14 @@ pub fn memory() -> Vec<Step> {
 /// 动态壁纸的开始、停止和换回，约 20 秒。画面用测试画面。
 pub fn check_live() -> Vec<Step> {
 	let state = |state, seconds| Step::Expect(Expect::Live(state), seconds);
-	vec![
+	let mut steps = vec![
 		// 图标没取完时内容会接着变，后面的「不再提交」就不准了。
 		Step::Loaded(60.0),
 		state(State::Playing, 3.0),
 		Step::Play(2.0),
+	];
+	steps.extend(film_pace());
+	steps.extend([
 		// 露出一部分时照常播放。
 		Step::Act(Act::Cover(50)),
 		Step::Wait(1.8),
@@ -484,7 +487,8 @@ pub fn check_live() -> Vec<Step> {
 		Step::Act(Act::Cover(0)),
 		Step::Quiet(0.5, 1.0),
 		Step::Quit,
-	]
+	]);
+	steps
 }
 
 /// 播放动态壁纸时的帧率、CPU、拖动和内存，再停止取景看有没有归还，约 70 秒。

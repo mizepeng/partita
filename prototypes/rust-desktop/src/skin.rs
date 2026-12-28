@@ -2,6 +2,7 @@
 //!
 //! 换算与 WPF 版 `Models/Appearance.cs`、`FenceWindow.ApplyAppearance` 和 `FenceWindow.Glass.cs` 一致。都是纯函数。
 
+use crate::motion::glow_color;
 use crate::settings::glass::GlassStyle;
 use crate::settings::{AppSettings, BackgroundEffect, FenceSettings, parse_color};
 use crate::text;
@@ -229,6 +230,27 @@ impl Skin {
 	}
 }
 
+/// 选中的图标背后的光晕：强弱，和图标主色透过玻璃以后的颜色。不是玻璃的没有。
+pub fn halo(skin: &Skin, tint: [f32; 3]) -> Option<([f32; 3], f32)> {
+	let (m, strength) = (&skin.material, f32::from(skin.material.glow) * 0.01);
+	(skin.glass() && strength > 0.0).then(|| (stain(glow_color(tint), m.tint, m.tint_hue), strength.min(1.0) * skin.fade))
+}
+
+/// 光两次穿过带颜色的玻璃，留一部分没有染色的表面反光。在线性空间里算。
+fn stain(color: [f32; 3], tint: i16, hue: i16) -> [f32; 3] {
+	if tint == 0 {
+		return color;
+	}
+	let linear = |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+	let back = |c: f32| if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+	let channel = |light: f32, offset: f32| {
+		let hue = (f32::from(hue) / 360.0 + offset).fract();
+		let filter = 1.0 - (1.0 - ((hue * 6.0 - 3.0).abs() - 1.0).clamp(0.0, 1.0)) * f32::from(tint) * 0.01;
+		back(linear(light) * (0.12 + 0.88 * filter * filter))
+	};
+	[channel(color[0], 0.0), channel(color[1], 2.0 / 3.0), channel(color[2], 1.0 / 3.0)]
+}
+
 /// 系统的设置不许用玻璃。
 fn suppressed(all: &AppSettings, around: &Surroundings) -> bool {
 	around.contrast || all.glass_quality.follow_transparency && !around.transparency
@@ -306,6 +328,20 @@ mod tests {
 	fn skin(around: Surroundings, edit: impl Fn(&mut AppSettings, &mut FenceSettings)) -> Skin {
 		let (all, own) = with(edit);
 		Skin::new(&all, &own, &around)
+	}
+
+	#[test]
+	fn halo_takes_the_colour_of_the_glass() {
+		let red = [0.5, 0.0, 0.0];
+		assert_eq!(halo(&Skin::DEMO, red), Some(([1.0, 0.0, 0.0], 0.55)));
+		// 太暗的图标用浅灰蓝。
+		assert!(halo(&Skin::DEMO, [0.02; 3]).is_some_and(|(c, _)| c[2] > c[0] && c[0] > 0.7));
+		let stained = |hue| halo(&Skin { material: GlassStyle { tint: 90, tint_hue: hue, ..GlassStyle::STANDARD }, ..Skin::DEMO }, [1.0; 3]).unwrap().0;
+		let [r, g, b] = stained(0);
+		assert!(r > 0.99 && g < 0.45 && (g - b).abs() < 1e-4, "{r} {g} {b}");
+		assert!(stained(240)[2] > 0.99 && stained(240)[0] < 0.45);
+		assert_eq!(halo(&Skin { backdrop: Backdrop::Blur, ..Skin::DEMO }, red), None);
+		assert_eq!(halo(&Skin { material: GlassStyle { glow: 0, ..GlassStyle::STANDARD }, ..Skin::DEMO }, red), None);
 	}
 
 	#[test]

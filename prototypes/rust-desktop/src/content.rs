@@ -28,13 +28,14 @@ use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::frame::{Flow, Frame};
-use crate::gpu::Gpu;
+use crate::gpu::{Gpu, Halo};
 use crate::loose::Layer;
 use crate::model::{Button, Point, Rect, Spot, tile};
 use crate::motion::main_color;
 use crate::scene::{Item, Tab};
+use crate::score::{self, Score, Tones};
 use crate::settings::FenceView;
-use crate::skin::{Faces, Skin, sheen};
+use crate::skin::{Faces, Skin, halo, sheen};
 use crate::text;
 
 /// 图标大图每行放几个。
@@ -42,6 +43,9 @@ const ICON_COLUMNS: usize = 8;
 
 /// 图标大图一开始能放几个，不够时加倍。
 const ICON_CAPACITY: usize = 64;
+
+/// 音符的圆角是边长的几分之几，和标志一样。
+const NOTE_CORNER: f32 = 10.0 / 36.0;
 
 /// 标题栏上的小锁。
 const LOCK: char = '\u{E72E}';
@@ -537,8 +541,17 @@ impl Painter {
 	/// 把分区内容的一块画到 `surface` 上。
 	///
 	/// `clear` 为真时先清空这一块，用于合成表面；为假时叠在已有的画面上，用于给上层玻璃合成下层。
-	pub fn paint(&self, surface: &IDXGISurface, region: &Region, clear: bool, content: &Content) -> Result<()> {
+	pub fn paint(&self, gpu: &Gpu, surface: &IDXGISurface, region: &Region, mut clear: bool, content: &Content) -> Result<()> {
 		let &Region { at, clip } = region;
+		let halos = self.halos(content, clip);
+		if !halos.is_empty() {
+			if std::mem::take(&mut clear) {
+				self.draw(surface, at, clip, true, || Ok(()))?;
+			}
+			let (width, height) = content.frame.size;
+			let view = content.frame.view().intersect(clip).unwrap_or_default();
+			gpu.draw_halos(surface, (at.0 - clip.left, at.1 - clip.top), [width as f32 / 2.0, height as f32 / 2.0], view, &halos)?;
+		}
 		let skin = &content.tabs[content.active].skin;
 		self.dip(Pen { ink: skin.ink, tone: skin.tone(), shadow: skin.shadow, sheen: skin.wash.sheen, spread: content.frame.metrics.scale });
 		self.draw(surface, at, clip, clear, || {
@@ -589,6 +602,99 @@ impl Painter {
 		}
 		if !content.collapsed || frame.extent() > frame.strip() {
 			self.body(f, clip, content)?;
+		}
+		Ok(())
+	}
+
+	/// 选中的图标背后的光，只算落在 `clip` 里的。
+	fn halos(&self, content: &Content, clip: Rect) -> Vec<Halo> {
+		let (frame, tab) = (&content.frame, &content.tabs[content.active]);
+		let (scale, material) = (frame.metrics.scale, &tab.skin.material);
+		if content.away.is_some() || content.collapsed && frame.extent() <= frame.strip() || !tab.skin.glass() {
+			return Vec::new();
+		}
+		let mut halos = Vec::new();
+		for (i, item) in tab.group.items.iter().enumerate().filter(|(_, item)| item.selected && !item.away) {
+			let cell = frame.cell(content.flow, tab.scroll, i);
+			let (area, picture) = (frame.face(cell), frame.picture(cell));
+			if area.intersect(clip).is_none() {
+				continue;
+			}
+			let Some(color) = item.icon.and_then(|place| halo(&tab.skin, self.icon_tint(picture.width(), place))) else {
+				continue;
+			};
+			let size = (picture.width() as f32).max(24.0 * scale);
+			halos.push(Halo {
+				area,
+				corner: 10.0 * scale,
+				center: [(picture.left + picture.right) as f32 / 2.0, (picture.top + picture.bottom) as f32 / 2.0],
+				radius: size * 1.15,
+				color,
+				ice: (f32::from(material.ice) * 0.01, f32::from(material.ice_scale) * scale, size),
+			});
+		}
+		halos
+	}
+
+	/// 五线谱装饰。`fade` 有值时谱线从那里起渐显，后一项是渐显多长，`upright` 时是从上到下的。
+	fn score(&self, score: &Score, tones: Tones, corner: f32, fade: Option<(i32, f32, bool)>) -> Result<()> {
+		let [r, g, b] = self.pen.get().ink;
+		let color = |a: f32| D2D1_COLOR_F { r, g, b, a };
+		unsafe {
+			self.tint.SetColor(&color(1.0));
+			let mut lines: ID2D1Brush = self.tint.cast()?;
+			if let Some((from, length, upright)) = fade {
+				let end = |at: f32| if upright { Vector2 { x: 0.0, y: at } } else { Vector2 { x: at, y: 0.0 } };
+				let line = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: end(from as f32), endPoint: end(from as f32 + length) };
+				let stops = [(0.0, color(0.0)), (1.0, color(1.0))].map(|(position, color)| D2D1_GRADIENT_STOP { position, color });
+				lines = self.gradient(&stops, &line)?.cast()?;
+			}
+			lines.SetOpacity(tones.line);
+			score.lines.iter().for_each(|&l| self.context.FillRectangle(&float(l), &lines));
+			self.tint.SetOpacity(tones.bar);
+			score.bars.iter().for_each(|&b| self.context.FillRectangle(&float(b), &self.tint));
+			self.tint.SetOpacity(tones.note);
+			for &note in &score.notes {
+				self.context.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: float(note), radiusX: corner * note.width() as f32, radiusY: corner * note.width() as f32 }, &self.tint);
+			}
+		}
+		self.wipe();
+		Ok(())
+	}
+
+	/// 标题栏里的谱线，从 `from` 到 `to`，沿着标题栏的方向。
+	fn title_score(&self, content: &Content, from: i32, to: i32) -> Result<()> {
+		let (frame, inner) = (&content.frame, content.frame.bar_inner());
+		let (scale, light) = (frame.metrics.scale, self.pale());
+		let double = if frame.vertical() { inner.left + inner.right } else { inner.top + inner.bottom };
+		let Some(score) = Score::title(from as f32, to as f32, double as f32 / 2.0, scale) else {
+			return Ok(());
+		};
+		let score = if frame.vertical() { score.upright(double) } else { score };
+		self.score(&score, score::title_tones(light), NOTE_CORNER, Some((from, score::TITLE_FADE * scale, frame.vertical())))
+	}
+
+	/// 这个分区的文字是深色的，装饰要浓一点。
+	fn pale(&self) -> bool {
+		self.pen.get().ink.iter().sum::<f32>() < 384.0 / 255.0
+	}
+
+	/// 每一行图标后面的谱线。同一行的格子顶边一样高。
+	fn rows(&self, content: &Content, scroll: i32, shown: Rect) -> Result<()> {
+		let (frame, view, scale) = (&content.frame, content.frame.view(), content.frame.metrics.scale);
+		let mut rows: BTreeMap<i32, (Rect, i32)> = BTreeMap::new();
+		for i in 0..content.flow.cells.len() {
+			let cell = frame.cell(content.flow, scroll, i);
+			if cell.top < shown.bottom && cell.bottom > shown.top {
+				let row = rows.entry(cell.top).or_insert((frame.picture(cell), cell.right));
+				row.1 = row.1.max(cell.right);
+			}
+		}
+		for (picture, last) in rows.into_values() {
+			let center = (picture.top + picture.bottom) as f32 / 2.0;
+			if let Some(score) = Score::behind_icons((view.left as f32, view.right as f32), center, picture.height() as f32, last as f32, scale) {
+				self.score(&score, score::icon_tones(self.pale()), NOTE_CORNER, None)?;
+			}
 		}
 		Ok(())
 	}
@@ -664,9 +770,19 @@ impl Painter {
 				// 标题让给筛选框。
 			} else if frame.vertical() {
 				let path: Vec<String> = tab.levels().into_iter().map(|l| l.0).collect();
-				self.upright(f, &if path.is_empty() { tab.group.title.clone() } else { path.join("›") }, room(before), 1.0)?;
+				let (title, room) = (if path.is_empty() { tab.group.title.clone() } else { path.join("›") }, room(before));
+				self.upright(f, &title, room, 1.0)?;
+				if tab.skin.staff.title {
+					let height = self.measure(&upright(&title), &f.upright, room.width(), i32::MAX / 2).height.ceil() as i32;
+					self.title_score(content, (room.top + height).min(room.bottom) + f.px(12.0), room.bottom - f.px(score::TITLE_END))?;
+				}
 			} else if content.crumbs.is_empty() {
-				self.text(&tab.group.title, &f.title, room(before), 1.0)?;
+				let room = room(before);
+				self.text(&tab.group.title, &f.title, room, 1.0)?;
+				if tab.skin.staff.title {
+					let width = self.measure(&tab.group.title, &f.title, room.width(), room.height()).width.ceil() as i32;
+					self.title_score(content, room.left + width + f.px(12.0), room.right - f.px(score::TITLE_END))?;
+				}
 			} else {
 				for (index, crumb) in content.crumbs.iter().enumerate() {
 					if content.hover == Some(Spot::Crumb(index)) {
@@ -674,6 +790,9 @@ impl Painter {
 					}
 					let pad = if crumb.pressable() || index + 1 == content.crumbs.len() { f.px(CRUMB_PAD) } else { 0 };
 					self.text(&crumb.text, &f.title, Rect { left: crumb.area.left + pad, right: crumb.area.right - pad, ..crumb.area }, 1.0)?;
+				}
+				if let Some(last) = content.crumbs.last().filter(|_| tab.skin.staff.title) {
+					self.title_score(content, last.area.right + f.px(12.0), room(before).right - f.px(score::TITLE_END))?;
 				}
 			}
 		}
@@ -714,6 +833,9 @@ impl Painter {
 		unsafe { self.context.PushAxisAlignedClip(&float(frame.view()), D2D1_ANTIALIAS_MODE_ALIASED) };
 		let shown = frame.view().intersect(clip);
 		let painted = shown.map_or(Ok(()), |shown| {
+			if tab.skin.staff.icons && frame.style.view == FenceView::Icons {
+				self.rows(content, tab.scroll, shown)?;
+			}
 			let open = content.open.map(|o| o.0);
 			// 展开了完整名称的盖在别的上面，最后画。
 			(0..tab.group.items.len()).filter(|&i| Some(i) != open).chain(open).try_for_each(|i| {
@@ -1112,7 +1234,29 @@ impl Painter {
 			}
 			self.text(&tab.group.title, if frame.style.fill { &f.tab } else { &f.title }, room, opacity)?;
 		}
-		Ok(())
+		self.tab_scores(content)
+	}
+
+	/// 标签之间的小节线，和标签条空出来的地方的谱线。标签占满整条时没有空地方。
+	fn tab_scores(&self, content: &Content) -> Result<()> {
+		let (frame, strips, staff) = (&content.frame, content.strips, content.tabs[content.active].skin.staff);
+		let (inner, scale, vertical) = (frame.bar_inner(), frame.metrics.scale, frame.vertical());
+		let double = if vertical { inner.left + inner.right } else { inner.top + inner.bottom };
+		let ends = |r: &Rect| if vertical { (r.top, r.bottom) } else { (r.left, r.right) };
+		if staff.tabs {
+			for strip in &strips[..strips.len().saturating_sub(1)] {
+				let bar = Score::between_tabs(ends(strip).1 as f32, double as f32 / 2.0, scale);
+				self.score(&if vertical { bar.upright(double) } else { bar }, score::title_tones(self.pale()), NOTE_CORNER, None)?;
+			}
+		}
+		let Some((first, last)) = strips.first().zip(strips.last()).filter(|_| staff.title && !frame.tabs_shared(strips)) else {
+			return Ok(());
+		};
+		let px = |dip: f32| (dip * scale).round() as i32;
+		let room = ends(&frame.title_room(0, content.buttons > 0.0));
+		// 标题从 10 起，标签条从 4 起，谱线再往里 4。
+		let (from, to) = if frame.style.right { (room.0 - px(2.0), ends(first).0 - px(8.0)) } else { (ends(last).1 + px(4.0), room.1 - px(score::TITLE_END)) };
+		self.title_score(content, from, to)
 	}
 
 	/// 一个图标：底色、图、名称。
@@ -1274,11 +1418,14 @@ impl Painter {
 		let most = stops.iter().map(|s| s.1).fold(0.0, f32::max);
 		let stops = stops.map(|(position, factor)| D2D1_GRADIENT_STOP { position, color: D2D1_COLOR_F { r: tone[0], g: tone[1], b: tone[2], a: factor / most } });
 		let line = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { x: 0.2, y: 0.0 }, endPoint: Vector2 { x: 0.65, y: 1.0 } };
-		let brush = unsafe {
-			let stops = self.context.CreateGradientStopCollection(&stops, D2D1_COLOR_SPACE_SRGB, D2D1_COLOR_SPACE_SRGB, D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_EXTEND_MODE_CLAMP, D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED)?;
-			self.context.CreateLinearGradientBrush(&line, Some(&D2D1_BRUSH_PROPERTIES { opacity: 1.0, transform: Matrix3x2::identity() }), &stops)?
-		};
-		Ok(Sheen { strength, tone, most, brush })
+		Ok(Sheen { strength, tone, most, brush: self.gradient(&stops, &line)? })
+	}
+
+	fn gradient(&self, stops: &[D2D1_GRADIENT_STOP], line: &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES) -> Result<ID2D1LinearGradientBrush> {
+		unsafe {
+			let stops = self.context.CreateGradientStopCollection(stops, D2D1_COLOR_SPACE_SRGB, D2D1_COLOR_SPACE_SRGB, D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_EXTEND_MODE_CLAMP, D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED)?;
+			self.context.CreateLinearGradientBrush(line, Some(&D2D1_BRUSH_PROPERTIES { opacity: 1.0, transform: Matrix3x2::identity() }), &stops)
+		}
 	}
 
 	/// 白底上的黑字。

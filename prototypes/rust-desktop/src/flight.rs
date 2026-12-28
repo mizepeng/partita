@@ -55,6 +55,25 @@ impl Flight {
 		Self { from, to, fade_in: false, fade_out: false, delay }
 	}
 
+	/// 飞到 `u` 时图像的中心和宽度，屏幕坐标。
+	pub fn center_at(&self, u: f32) -> ([f32; 2], f32) {
+		let pose = self.along(f64::from(u));
+		([pose.x as f32, pose.y as f32], pose.width as f32)
+	}
+
+	/// 飞到 `progress` 时的力度，平常是 1。`response` 是快慢对它的影响，百分比。
+	///
+	/// 看前面一段弧线的平均速度：终点的瞬时速度是零，不能代表落地有多重。
+	pub fn energy(&self, progress: f32, scale: f32, response: i16) -> f32 {
+		if response == 0 {
+			return 1.0;
+		}
+		let before = (progress - 0.22).max(0.0);
+		let ([x, y], [px, py]) = (self.center_at(progress).0, self.center_at(before).0);
+		let speed = (x - px).hypot(y - py) / (scale * (progress - before) * DURATION as f32 * 1000.0).max(1.0);
+		1.0 + (speed.sqrt().clamp(0.45, 1.65) - 1.0) * f32::from(response) * 0.01
+	}
+
 	/// 飞到 `u` 时的样子，`u` 从 0 到 1。
 	fn along(&self, u: f64) -> Pose {
 		let eased = if u < 0.5 { 4.0 * u.powi(3) } else { 1.0 - (2.0 - 2.0 * u).powi(3) / 2.0 };

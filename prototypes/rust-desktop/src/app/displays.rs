@@ -322,6 +322,7 @@ impl App {
 		if to == from {
 			return Ok(());
 		}
+		self.screens[from].unlink(now());
 		if let Some(merge) = self.drag.as_mut().and_then(|d| d.merge.take()) {
 			self.hint_merge(from, merge, None);
 		}

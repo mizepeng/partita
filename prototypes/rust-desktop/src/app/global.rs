@@ -34,10 +34,17 @@ impl App {
 			o.item(text::menu_tidy_up(), Command::Organize),
 			Entry::default(),
 		];
+		// 正在取动态壁纸的画面时说一声，可以停掉。
+		let capture = match self.live_state() {
+			State::Playing => Some(text::glass_running()),
+			State::Paused if settings.glass_auto_capture => Some(text::glass_paused()),
+			State::Paused | State::Gone => None,
+		};
 		let targets = [(HideTarget::All, text::hide_all()), (HideTarget::Icons, text::hide_icons()), (HideTarget::Fences, text::hide_fences())];
 		let targets = targets.into_iter().map(|(target, name)| o.radio(name, settings.double_click_target == target, Command::HideTarget(target))).collect();
+		entries.push(when(settings.double_click_to_hide, open(text::menu_double_click(), targets)));
+		entries.extend(capture.map(|status| o.item(format!("{status} · {}", text::glass_stop()), Command::AutoCapture(false))));
 		entries.extend([
-			when(settings.double_click_to_hide, open(text::menu_double_click(), targets)),
 			Entry { checked: locked, ..when(there, o.item(text::menu_lock_all(), Command::LockAll(!locked))) },
 			when(there, o.item(text::menu_reset_positions(), Command::ResetPositions)),
 			Entry::default(),

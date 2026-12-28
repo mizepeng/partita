@@ -34,6 +34,8 @@ pub(super) struct Dragging {
 	pub(super) tab: usize,
 	/// 松手会合并到哪个分区。
 	pub(super) merge: Option<usize>,
+	/// 刚从标签组里拆出来：原来那组里剩下的一个标签的编号。
+	pub(super) torn: Option<usize>,
 	/// 拖到过别的显示器：原来在第几个显示器，展开的范围是什么。
 	pub(super) origin: Option<(usize, Rect)>,
 	pub(super) hand: Hand,
@@ -170,10 +172,28 @@ impl App {
 		let f = &s.fences[from];
 		let bounds = detached(s.work, (f.bounds.width(), f.bounds.height()), f.style().edge, frame.strip(), cursor);
 		let fence = s.detach(&self.gpu, &self.painter, from, tab, bounds)?;
+		s.fences[fence].motion.birth(at);
+		let torn = Some(s.fences[from].tab().number);
 		let f = &s.fences[fence];
-		self.drag = Some(Dragging { screen, fence, shown: f.visible(), bounds, fitted: None, sides: Sides::default(), from: cursor, tab: 0, merge: None, origin: None, moved: false, hand, companions: Vec::new() });
+		self.drag = Some(Dragging { screen, fence, shown: f.visible(), bounds, fitted: None, sides: Sides::default(), from: cursor, tab: 0, merge: None, torn, origin: None, moved: false, hand, companions: Vec::new() });
 		self.dirty = true;
 		Ok(())
+	}
+
+	/// 拖着分区时，和要合并进去的那个、或者刚拆出来的那一组之间拉着液桥。
+	pub(super) fn connect(&mut self, at: f64) -> Result<()> {
+		let Some(d) = &self.drag else {
+			return Ok(());
+		};
+		let torn = d.torn.and_then(|number| self.find_tab(number)).filter(|t| t.0 == d.screen).map(|t| t.1);
+		let s = &mut self.screens[d.screen];
+		match d.merge.or(torn) {
+			Some(to) => s.link(&self.gpu, d.fence, s.fences[to].visible(), at),
+			None => {
+				s.unlink(at);
+				Ok(())
+			}
+		}
 	}
 
 	/// 拖着分区时，看松手会不会合并，换掉标题栏上的提示。
@@ -219,10 +239,13 @@ impl App {
 			self.focus = Some(f.tabs[tab].number);
 		}
 		let s = &mut self.screens[screen];
+		// 正滑到一半时从当时的位置和材质接着变。
+		let f = &s.fences[fence];
+		let (capsule, before) = (f.look.capsule, f.shown_material());
 		s.activate(&self.painter, fence, tab);
-		// 正滑到一半时从当时的位置接着滑。
 		let f = &mut s.fences[fence];
-		f.motion.slide(f.look.capsule, now());
+		let previous = before.filter(|&b| f.skin().glass() && b != f.skin().material);
+		f.motion.slide(capsule, previous, now());
 		self.dirty = true;
 		self.update_hover();
 	}
@@ -674,7 +697,7 @@ impl App {
 					// 滑动的途中又按住，就停在这里。
 					f.slide = None;
 					f.roomy = sides.any();
-					self.drag = Some(Dragging { screen, fence, shown: f.visible(), bounds: f.bounds, fitted: f.fitted, sides, from: point, tab: tab.unwrap_or(f.active), merge: None, origin: None, moved: false, hand, companions });
+					self.drag = Some(Dragging { screen, fence, shown: f.visible(), bounds: f.bounds, fitted: f.fitted, sides, from: point, tab: tab.unwrap_or(f.active), merge: None, torn: None, origin: None, moved: false, hand, companions });
 				}
 				self.update_hover();
 			}
@@ -791,6 +814,7 @@ impl App {
 		let Some(d) = self.drag.take() else {
 			return Ok(());
 		};
+		self.screens[d.screen].unlink(now());
 		if d.hand.real() {
 			let _ = unsafe { ReleaseCapture() };
 		}

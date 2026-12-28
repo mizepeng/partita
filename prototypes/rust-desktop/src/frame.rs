@@ -187,10 +187,21 @@ impl Frame {
 		}
 	}
 
+	/// 标签条从哪里到哪里。
+	fn tabs_room(&self) -> (i32, i32) {
+		let gap = self.px(4.0);
+		(self.start() - self.px(6.0), self.length() - self.metrics.border - gap - self.buttons_length() - gap)
+	}
+
+	/// 标签占满了整条，两头没有空着的地方。
+	pub fn tabs_shared(&self, strips: &[Rect]) -> bool {
+		let ends = strips.first().zip(strips.last()).map(|(a, b)| if self.vertical() { (a.top, b.bottom) } else { (a.left, b.right) });
+		ends == Some(self.tabs_room())
+	}
+
 	/// 各个标签接收鼠标的范围，高度是整个标题栏。`wanted` 是每个标签自己需要的长度，含标签后面的空隙。
 	pub fn tabs(&self, wanted: &[i32]) -> Vec<Rect> {
-		let (border, gap) = (self.metrics.border, self.px(4.0));
-		let (start, end) = (self.start() - self.px(6.0), self.length() - border - gap - self.buttons_length() - gap);
+		let (start, end) = self.tabs_room();
 		let (room, count) = ((end - start).max(0), wanted.len().max(1) as i32);
 		let total: i32 = wanted.iter().sum();
 		if self.style.fill || total > room {

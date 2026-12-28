@@ -181,6 +181,10 @@ texts! {
 	color_amber: "琥珀橙", "Amber";
 	color_cloud: "云朵白", "Cloud white";
 	menu_global_material: "使用全局材质", "Use global material";
+	glass_stop: "停止取景", "Stop capture";
+	glass_connect: "开启自动取景", "Enable auto capture";
+	glass_running: "正在取景", "Capturing";
+	glass_paused: "暂停取景", "Paused";
 	menu_apply_to_all: "应用到所有分区…", "Apply to all zones…";
 	apply_appearance_title: "外观应用到所有分区", "Apply appearance to all zones";
 	apply: "应用", "Apply";

@@ -51,6 +51,8 @@ pub(super) enum Command {
 	/// 双击桌面时藏哪些。
 	HideTarget(HideTarget),
 	LockAll(bool),
+	/// 取不取动态壁纸的画面。
+	AutoCapture(bool),
 	ResetPositions,
 	/// 打开或者关掉开机启动。
 	Autostart,
@@ -440,6 +442,7 @@ impl App {
 			Command::Organize => self.organize(),
 			Command::HideTarget(target) => self.set_hide_target(target),
 			Command::LockAll(on) => self.lock_all(on),
+			Command::AutoCapture(on) => self.set_auto_capture(on),
 			Command::ResetPositions => return self.reset_positions().map(|_| ()),
 			Command::Autostart => self.set_autostart(),
 			Command::Exit => self.quit = true,

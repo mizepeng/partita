@@ -4,6 +4,7 @@ mod band;
 mod browse;
 mod check;
 mod check_appearance;
+mod check_effects;
 mod check_browse;
 mod check_cells;
 mod check_commands;
@@ -37,6 +38,7 @@ mod marks;
 mod operations;
 mod organize;
 mod pointer;
+mod restraint;
 mod script;
 mod together;
 mod tray;
@@ -99,6 +101,7 @@ pub use check_details::{details, prepare_details};
 pub use check_cells::free_cells;
 pub use check_badges::badges;
 pub use check_appearance::{appearance, prepare_appearance};
+pub use check_effects::{effects, film_pace, prepare_effects};
 pub use check_marks::{marks, prepare_marks};
 pub use check_drops::drops;
 pub use check_layers::layers;
@@ -126,6 +129,7 @@ use flights::{Boarding, Flying};
 use operations::{After, NameClick, RenameSoon};
 use organize::Organizer;
 use pointer::*;
+use restraint::Restraint;
 use script::*;
 use tray::Tray;
 use veil::Veil;
@@ -359,6 +363,8 @@ pub struct App {
 	/// 盯着系统里影响外观的设置，接管时才有。
 	watch: Option<Watch>,
 	ambience: Ambience,
+	/// 玻璃动效现在该做到什么程度。
+	restraint: Restraint,
 	/// 系统设置变了，到这个时刻重新看一遍。
 	ambience_at: Option<f64>,
 	/// 上次读壁纸时的壁纸设置。
@@ -496,7 +502,7 @@ impl App {
 			}
 		}
 		let source = options.live.unwrap_or(if options.isolated { Source::Off } else { Source::Desktop });
-		let live = live::watch(source, options.live_interval.unwrap_or(live::INTERVAL), &gpu.device, monitors.iter().map(|m| m.area).reduce(Rect::union).unwrap_or_default())?;
+		let live = live::watch(source, options.live_interval, &gpu.device, monitors.iter().map(|m| m.area).reduce(Rect::union).unwrap_or_default())?;
 		// 演示内容不读文件，用不着后台线程。
 		let portals = screens.iter().flat_map(|s| &s.fences).flat_map(|f| &f.tabs).any(|t| t.group.folder.is_some());
 		let watcher = if portals || desk.is_some() { Some(files::start()?) } else { None };
@@ -595,6 +601,7 @@ impl App {
 			displays_at: None,
 			wallpaper_at: None,
 			ambience,
+			restraint: Restraint::default(),
 			ambience_at: None,
 			paper_signature: wallpaper::signature(),
 			drawable: !options.device.warp,
@@ -730,6 +737,7 @@ impl App {
 
 	/// 动态壁纸有新画面就换上，停了就收拾。真正重画在提交的时候。
 	fn play(&mut self) -> Result<()> {
+		let capturing = self.auto_capture();
 		let Some(live) = &mut self.live else {
 			return Ok(());
 		};
@@ -738,7 +746,7 @@ impl App {
 			Some(Change::Frame(paper)) => self.screens.iter_mut().for_each(|s| s.show_live(Some(paper.clone()))),
 			Some(Change::Stopped(state)) => {
 				for screen in &mut self.screens {
-					if state == State::Paused {
+					if state == State::Paused && capturing {
 						screen.shrink_live(&self.gpu)?;
 					} else {
 						screen.show_live(None);
@@ -765,13 +773,15 @@ impl App {
 			let unused = !self.screens.iter().any(Screen::glazed);
 			let hidden = live::locked() || self.veil.fences || self.screens.iter().flat_map(|s| s.fences.iter()).all(|f| !f.lifted && covered(f.visible(), &covers));
 			self.hidden_since = hidden.then(|| self.hidden_since.unwrap_or(at));
-			live.want(!unused && self.hidden_since.is_none_or(|since| at - since < HIDDEN));
+			let wanted = !unused && self.auto_capture() && self.hidden_since.is_none_or(|since| at - since < HIDDEN);
+			live.want(wanted);
+			self.restrain(at);
 		}
 		Some(self.look_at)
 	}
 
 	fn animating(&self) -> bool {
-		now() < self.lively || self.banding() || self.drag.is_some() || self.tab_drag.is_some() || self.screens.iter().flat_map(|s| &s.fences).any(|f| f.roll.is_some() || f.scrolling.is_some() || f.slide.is_some()) || self.screens.iter().any(Screen::misting)
+		now() < self.lively || self.banding() || self.drag.is_some() || self.tab_drag.is_some() || self.screens.iter().flat_map(|s| &s.fences).any(|f| f.roll.is_some() || f.scrolling.is_some() || f.slide.is_some()) || self.screens.iter().any(|s| s.misting() || s.wisping())
 	}
 
 	/// 可变刷新率的屏幕平时会降频，动起来时请合成器跑满。
@@ -815,6 +825,7 @@ impl App {
 			self.pull(cursor);
 			self.pull_along()?;
 			self.aim(cursor);
+			self.connect(input)?;
 		}
 		if let Some(cursor) = self.cursor {
 			self.hold(cursor);
@@ -976,13 +987,16 @@ impl App {
 	fn commit(&mut self) -> Result<bool> {
 		let at = now();
 		self.fit_papers(false)?;
+		self.restrain(at);
 		for i in 0..self.screens.len() {
 			let over = self.fence_under_cursor(i);
 			let screen = &mut self.screens[i];
 			self.dirty |= screen.unfold(&self.painter);
-			if screen.update_looks(&self.painter, at, self.cursor, over) {
+			let pace = self.restraint.pace(i);
+			if screen.update_looks(&self.painter, at, self.cursor, over, &pace) {
 				self.lively = at + LINGER;
 			}
+			self.dirty |= screen.tend_wisps(&self.gpu, at, &pace)?;
 			self.dirty |= screen.flush(&self.gpu, &self.painter)?;
 			// 分区一停下就要能点，不等玻璃的动效做完。拖动中途不用更新：鼠标已被捕获。
 			if self.drag.is_none() && self.tab_drag.is_none() && screen.fences.iter().all(|f| f.slide.is_none()) {

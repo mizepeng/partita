@@ -19,10 +19,12 @@ use crate::loose::Layer;
 use crate::marquee::Marquee;
 use crate::metrics::{log, now};
 use crate::model::{Metrics, Point, Rect, Roll, Spot, active_after, layers_below, raise, repaint_order, without};
-use crate::motion::{self, Look, Motion, Scene, Vec4};
+use crate::motion::{self, Detail, Look, Manner, Motion, Pace, Scene, Vec4};
 use crate::scene::{Item, Tab, last_chosen};
 use crate::settings::FenceView;
+use crate::settings::glass::GlassStyle;
 use crate::skin::{Backdrop, Skin};
+use crate::wisp::Wisp;
 
 pub struct Fence {
 	/// 合并在一起的标签，至少一个。只有当前标签的内容画在表面上。
@@ -216,6 +218,12 @@ impl Fence {
 	}
 
 	/// 圆角和四周留的边每个分区可以不一样，其余的整个显示器相同。
+	/// 玻璃现在的材质，换标签换到一半时是中间的样子。不是玻璃时为空。
+	pub fn shown_material(&self) -> Option<GlassStyle> {
+		let own = self.skin().material;
+		self.skin().glass().then(|| self.look.mix.map_or(own, |(from, t)| own.blend_from(&from, t)))
+	}
+
 	fn metrics(&self, metrics: &Metrics) -> Metrics {
 		Metrics { radius: self.skin().radius * metrics.scale, margin: self.skin().margin(metrics.scale), ..*metrics }
 	}
@@ -412,6 +420,11 @@ pub struct Screen {
 	capture: bool,
 	/// 玻璃或位置变了、还没画的分区。
 	changed: Vec<usize>,
+	/// 上次按帧率更新动效是什么时候。
+	looked: f64,
+	/// 删掉的分区留下的空壳，和两个分区之间的液桥。
+	shells: Vec<Wisp>,
+	bridge: Option<Wisp>,
 	/// 内容里还没画的几块，空的是整个分区。能透出它们的上层玻璃也要重画。
 	touched: Vec<(usize, Option<Rect>)>,
 }
@@ -497,6 +510,9 @@ impl Screen {
 			veiled: false,
 			opened: false,
 			misted: None,
+			looked: 0.0,
+			shells: Vec::new(),
+			bridge: None,
 			sky,
 			_target: target,
 			front: Front { canvas: front.0, input: front.1, root: None, region: Default::default(), shown: false },
@@ -506,7 +522,7 @@ impl Screen {
 			screen.mark_content(i, None);
 			screen.attach(i)?;
 		}
-		screen.update_looks(painter, now(), None, None);
+		screen.update_looks(painter, now(), None, None, &Pace::default());
 		screen.flush(gpu, painter)?;
 		screen.update_region();
 		Ok(screen)
@@ -731,7 +747,7 @@ impl Screen {
 	}
 
 	/// 按现在的状态画内容里的几块，`None` 是整个。
-	fn paint_content(&mut self, painter: &Painter, index: usize, parts: &[Option<Rect>]) -> Result<()> {
+	fn paint_content(&mut self, gpu: &Gpu, painter: &Painter, index: usize, parts: &[Option<Rect>]) -> Result<()> {
 		let f = &mut self.fences[index];
 		let blank = std::mem::take(&mut f.surfaces.blank);
 		let f = &self.fences[index];
@@ -746,7 +762,7 @@ impl Screen {
 			let mut origin = POINT::default();
 			unsafe {
 				let surface: IDXGISurface = f.surfaces.content.BeginDraw(Some(&area), &mut origin)?;
-				let painted = painter.paint(&surface, &Region { at: (origin.x, origin.y), clip }, true, &f.content(&self.metrics, self.line));
+				let painted = painter.paint(gpu, &surface, &Region { at: (origin.x, origin.y), clip }, true, &f.content(&self.metrics, self.line));
 				f.surfaces.content.EndDraw()?;
 				painted?;
 			}
@@ -762,21 +778,32 @@ impl Screen {
 	/// 算出每个分区的玻璃这一刻的样子，和画过的不同就要重画。返回动效还有没有做完。
 	///
 	/// `cursor` 是鼠标的屏幕位置，离得远时可以不给。`over` 是鼠标在哪个分区上。
-	pub fn update_looks(&mut self, painter: &Painter, at: f64, cursor: Option<Point>, over: Option<usize>) -> bool {
+	///
+	/// 动效按 `pace` 限制帧率。位置、大小或者内容反正要重画的分区总是用这一刻的样子，拖动不受限制。
+	pub fn update_looks(&mut self, painter: &Painter, at: f64, cursor: Option<Point>, over: Option<usize>, pace: &Pace) -> bool {
 		let areas = self.drawn();
 		let mut running = false;
+		let due = pace.due(self.looked, at);
+		if due {
+			self.looked = at;
+		}
 		if let Some(soft) = self.soft.as_mut().filter(|s| s.before.is_some()) {
 			soft.before.take_if(|b| at - b.1 >= Soft::FADE);
 			running = soft.before.is_some();
 			self.renew(softened);
 		}
 		for index in 0..self.fences.len() {
-			let scene = self.scene(painter, &areas, index, cursor, over == Some(index));
+			let mut scene = self.scene(painter, &areas, index, cursor, over == Some(index));
+			scene.manner.detail = pace.detail;
 			let f = &mut self.fences[index];
 			// 动效都画在玻璃里，别的背景只要知道标题栏在哪里。
 			let (look, moving) = if f.skin().glass() { f.motion.look(&scene, at) } else { (Look { title: scene.title, ..Default::default() }, false) };
 			running |= moving;
 			if look != f.look {
+				if !due && !self.changed.contains(&index) && !self.touched.iter().any(|t| t.0 == index) {
+					running = true;
+					continue;
+				}
 				f.look = look;
 				f.revision += 1;
 				self.changed.push(index);
@@ -787,10 +814,11 @@ impl Screen {
 
 	fn scene(&self, painter: &Painter, areas: &[Rect], index: usize, cursor: Option<Point>, over: bool) -> Scene {
 		let (f, m) = (&self.fences[index], &self.fences[index].metrics(&self.metrics));
+		let style = f.skin().material;
 		let (frame, scale, scroll) = (f.frame(m), m.scale, f.tab().scroll);
 		let open = f.extent > frame.strip();
 		let most = if open { frame.max_scroll(&f.flow) } else { 0 };
-		let edge = |more: bool| if more { 0.5 } else { 0.0 };
+		let edge = |more: bool| if more { f32::from(style.scroll) * 0.01 } else { 0.0 };
 		// 排布相对整个分区，玻璃画面相对看得见的部分。
 		let (whole, shown) = (f.whole(), areas[index]);
 		let (dx, dy) = (m.margin + whole.left - shown.left, m.margin + whole.top - shown.top);
@@ -801,27 +829,31 @@ impl Screen {
 		let (mut icon, mut tint) = (Vec4::default(), [0.0; 3]);
 		if let Some(Spot::Item(item)) = f.hover
 			&& let Some(place) = f.items()[item].icon
+			&& style.glow > 0
 		{
 			let picture = frame.picture(frame.cell(&f.flow, scroll, item));
 			if picture.intersect(frame.view()).is_some() {
 				let [left, top, right, bottom] = area(picture);
-				icon = [f32::midpoint(left, right), f32::midpoint(top, bottom), (right - left).max(24.0 * scale), 0.55];
+				icon = [f32::midpoint(left, right), f32::midpoint(top, bottom), (right - left).max(24.0 * scale), f32::from(style.glow) * 0.01];
 				tint = painter.icon_tint(picture.width(), place);
 			}
 		}
 		let list = area(frame.list());
 		Scene {
+			manner: Manner { style, ..Default::default() },
 			scale,
 			place: (f.bounds.left, f.bounds.top),
+			outer: shown.inflate(m.margin),
 			over,
 			pointer: cursor.map(|p| self.local(index, p)),
 			approach: cursor.filter(|_| !over).map_or(0.0, |p| motion::approach(areas[index], p, scale)),
 			target: f.highlight.is_some(),
 			title: if f.collapsed || !frame.style.bare { area(frame.bar_inner()) } else { Vec4::default() },
-			scroll: if most > 0 { [list[1], list[3], edge(scroll > 0), edge(scroll < most)] } else { Vec4::default() },
+			scroll: if most > 0 && style.scroll > 0 { [list[1], list[3], edge(scroll > 0), edge(scroll < most)] } else { Vec4::default() },
 			icon,
 			tint,
 			capsule: f.strips.get(f.active).map_or(Vec4::default(), |&strip| area(frame.tab_face(strip))),
+			vertical: frame.vertical(),
 			near: motion::neighbor(index, areas, scale),
 		}
 	}
@@ -848,7 +880,7 @@ impl Screen {
 			if !parts.is_empty() {
 				self.fences[index].kept = None;
 			}
-			self.paint_content(painter, index, &parts)?;
+			self.paint_content(gpu, painter, index, &parts)?;
 		}
 		let after = self.drawn();
 		let mut list = repaint_order(&self.order, &self.shown, &after, &changed);
@@ -984,6 +1016,75 @@ impl Screen {
 		Ok(())
 	}
 
+	/// 删掉第 `index` 个分区之前，留下一个缩小着消失的空壳。不是玻璃的不留。
+	pub fn leave_shell(&mut self, gpu: &Gpu, index: usize, at: f64) -> Result<()> {
+		let f = &self.fences[index];
+		if f.skin().glass() && !f.away() && self.paper().is_some() {
+			self.shells.push(Wisp::shell(gpu, self.root_of(index), f.visible(), f.metrics(&self.metrics), *f.skin(), at)?);
+		}
+		Ok(())
+	}
+
+	/// 从第 `from` 个分区到 `to` 拉一道液桥，太远了就断开。
+	pub fn link(&mut self, gpu: &Gpu, from: usize, to: Rect, at: f64) -> Result<()> {
+		let f = &self.fences[from];
+		let skin = *f.skin();
+		let shape = if skin.glass() && !f.away() { motion::bridge(f.visible(), to, self.metrics.scale, skin.material.fusion) } else { None };
+		let Some(shape) = shape.filter(|_| self.paper().is_some()) else {
+			self.unlink(at);
+			return Ok(());
+		};
+		if self.bridge.is_none() {
+			self.bridge = Some(Wisp::bridge(gpu, self.root_of(from), f.metrics(&self.metrics), skin)?);
+		}
+		self.bridge.as_mut().expect("刚建好").stretch(shape);
+		Ok(())
+	}
+
+	/// 液桥开始断开。
+	pub fn unlink(&mut self, at: f64) {
+		self.bridge.iter_mut().for_each(|b| b.part(at));
+	}
+
+	/// 液桥画在哪里，还连着没有。
+	pub fn linked(&self) -> Option<(Rect, bool)> {
+		self.bridge.as_ref().map(|b| (b.area(), b.joined()))
+	}
+
+	/// 还有没有正在消失的玻璃。
+	pub const fn wisping(&self) -> bool {
+		!self.shells.is_empty() || self.bridge.is_some()
+	}
+
+	/// 推进空壳和液桥，返回画面有没有变。
+	pub fn tend_wisps(&mut self, gpu: &Gpu, at: f64, pace: &Pace) -> Result<bool> {
+		if !self.wisping() {
+			return Ok(false);
+		}
+		let paper = self.paper().cloned().filter(|_| pace.detail != Detail::Still && !self.veiled);
+		let Some(paper) = paper else {
+			self.shells.clear();
+			self.bridge = None;
+			return Ok(true);
+		};
+		let room = self.shells.iter().chain(&self.bridge).map(Wisp::room).reduce(|a, b| (a.0.max(b.0), a.1.max(b.1))).unwrap_or_default();
+		self.make_scratch(gpu, room, 0)?;
+		let (area, scratch) = (self.area, &self.scratch);
+		let mut left = Vec::new();
+		for mut wisp in self.shells.drain(..) {
+			if wisp.draw(gpu, scratch, &paper, area, at)? {
+				left.push(wisp);
+			}
+		}
+		self.shells = left;
+		if let Some(bridge) = &mut self.bridge
+			&& !bridge.draw(gpu, scratch, &paper, area, at)?
+		{
+			self.bridge = None;
+		}
+		Ok(true)
+	}
+
 	/// 草稿要放得下最大的分区。
 	fn make_scratch(&mut self, gpu: &Gpu, room: (i32, i32), margin: i32) -> Result<()> {
 		let (width, height) = (room.0 + 2 * margin, room.1 + 2 * margin);
@@ -1068,7 +1169,7 @@ impl Screen {
 				let size = (f.whole().width(), f.whole().height());
 				let layer = gpu.create_temporary_layer(size.0, size.1)?;
 				let region = Region { at: (0, 0), clip: Rect::new(0, 0, size.0, size.1) };
-				painter.paint(&layer.texture.cast()?, &region, true, &f.content(&self.metrics, self.line))?;
+				painter.paint(gpu, &layer.texture.cast()?, &region, true, &f.content(&self.metrics, self.line))?;
 				f.kept = Some(layer);
 			}
 		}
@@ -1093,7 +1194,7 @@ impl Screen {
 				continue;
 			}
 			let region = Region { at: (inner.left, inner.top), clip: shown.offset(-whole.left, -whole.top) };
-			painter.paint(&surface, &region, false, &f.content(&self.metrics, self.line))?;
+			painter.paint(gpu, &surface, &region, false, &f.content(&self.metrics, self.line))?;
 		}
 		Ok(())
 	}
@@ -1436,7 +1537,7 @@ impl Screen {
 			gpu.draw_layer(&layer, &self.scratch.view, (self.scratch.width, self.scratch.height), (outer.left, outer.top), outer);
 		}
 		let clip = Rect::new(0, 0, layer.width, layer.height);
-		painter.paint(&layer.texture.cast()?, &Region { at: (0, 0), clip }, false, &f.content(&self.metrics, self.line))?;
+		painter.paint(gpu, &layer.texture.cast()?, &Region { at: (0, 0), clip }, false, &f.content(&self.metrics, self.line))?;
 		Ok(layer)
 	}
 

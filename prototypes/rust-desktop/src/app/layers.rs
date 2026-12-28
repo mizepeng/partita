@@ -90,7 +90,7 @@ pub(super) fn enroll(window: HWND, front: bool) {
 	}
 }
 
-fn role(window: HWND) -> isize {
+pub(super) fn role(window: HWND) -> isize {
 	unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) }
 }
 

@@ -11,12 +11,13 @@ use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice2, IDCompositionDesktopDevice, IDCompositionSurface, IDCompositionVirtualSurface};
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
-	DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter3, IDXGIDevice,
+	DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter3, IDXGIDevice, IDXGISurface,
 };
 use windows::core::{Interface, Result};
 
 use crate::model::{Metrics, Rect};
-use crate::motion::{Look, WAVES};
+use crate::motion::{LAMPS, Look, WAVES};
+use crate::settings::glass::GlassStyle;
 use crate::settings::glass::GlassQuality;
 use crate::skin::Skin;
 
@@ -26,13 +27,18 @@ const GLASS: &[u8] = include_bytes!("../shaders/LiquidGlass.ps");
 const FLEXIBLE_GLASS: &[u8] = include_bytes!("../shaders/LiquidGlassFull.ps");
 const FULL_GLASS: &[u8] = include_bytes!("../../../src/MyDesktop/Assets/Shaders/LiquidGlass.ps");
 const PLATE: &[u8] = include_bytes!("../shaders/Plate.ps");
+const GLOW: &[u8] = include_bytes!("../shaders/Glow.ps");
 const LAYER: &[u8] = include_bytes!("../../../src/MyDesktop/Assets/Shaders/GlassLayer.ps");
 
 /// 着色器里 `Glass` 常量缓冲的浮点数个数：120 个参数、24 道波纹、8 个飞行光源。
-const GLASS_FLOATS: usize = 120 + 24 * 4 + 16 * 4;
+const GLASS_ROWS: usize = 30;
+/// 固定的几行后面是水波和图标带来的光。
+const GLASS_FLOATS: usize = 4 * (GLASS_ROWS + 2 * WAVES + 2 * LAMPS);
 
 /// `Plate` 常量缓冲的浮点数个数。
 const PLATE_FLOATS: usize = 32;
+/// `Glow` 常量缓冲的浮点数个数。
+const GLOW_FLOATS: usize = 20;
 
 /// 建设备时的可选项，用来比较显卡驱动的固定开销。
 #[derive(Clone, Debug, Default)]
@@ -88,6 +94,21 @@ pub struct Backing<'a> {
 	pub before: Option<(&'a Wallpaper, f32)>,
 }
 
+/// 选中的图标背后的一片光。
+#[derive(Clone, Copy, Debug)]
+pub struct Halo {
+	/// 照亮的圆角底色。
+	pub area: Rect,
+	pub corner: f32,
+	/// 图标的中心和光能照到多远。
+	pub center: [f32; 2],
+	pub radius: f32,
+	/// 颜色，和最亮的地方有多不透明。
+	pub color: ([f32; 3], f32),
+	/// 冰晶有多明显、晶面多大，图标多大。
+	pub ice: (f32, f32, f32),
+}
+
 pub struct Gpu {
 	pub device: ID3D11Device,
 	pub context: ID3D11DeviceContext,
@@ -97,6 +118,8 @@ pub struct Gpu {
 	glass: ID3D11PixelShader,
 	/// 第一次用到才建。
 	flexible: OnceCell<ID3D11PixelShader>,
+	/// 光晕的着色器和它的参数，也是用到才建。
+	glow: OnceCell<(ID3D11PixelShader, ID3D11Buffer)>,
 	plate: ID3D11PixelShader,
 	layer: ID3D11PixelShader,
 	glass_constants: ID3D11Buffer,
@@ -174,6 +197,7 @@ impl Gpu {
 				vertex: vertex.unwrap(),
 				glass: glass.unwrap(),
 				flexible: OnceCell::new(),
+				glow: OnceCell::new(),
 				plate: plate.unwrap(),
 				layer: layer.unwrap(),
 				sampler: sampler.unwrap(),
@@ -313,14 +337,16 @@ impl Gpu {
 	pub fn draw_glass(&self, layer: &Layer, panel: &Panel, wallpaper: &Wallpaper, stack: Option<&Stack>, look: &Look) -> Result<()> {
 		let q = &self.quality;
 		let standard = GlassQuality::STANDARD;
-		let plain = (q.percent, q.samples, q.antialias, q.lighting, panel.skin.material.shine) == (standard.percent, standard.samples, standard.antialias, standard.lighting, 100);
+		// 刚换到材质不同的标签时，从原来的材质过渡过来。
+		let material = look.mix.map_or(panel.skin.material, |(from, t)| panel.skin.material.blend_from(&from, t));
+		let plain = (q.percent, q.samples, q.antialias, q.lighting, material.shine) == (standard.percent, standard.samples, standard.antialias, standard.lighting, 100);
 		let shader = if plain { &self.glass } else { self.flexible()? };
 		let outer = panel.bounds.inflate(panel.metrics.margin);
 		let (width, height) = (outer.width(), outer.height());
 		self.clear(layer);
 		let paint = |target: &Layer, (w, h): (i32, i32)| {
 			let ratio = [width as f32 / w as f32, height as f32 / h as f32];
-			let values = glass_constants(panel, q, ratio, wallpaper, stack.map(|s| s.area), look);
+			let values = glass_constants(panel, &material, q, ratio, wallpaper, stack.map(|s| s.area), look);
 			unsafe { self.context.UpdateSubresource(&self.glass_constants, 0, None, values.as_ptr().cast(), 0, 0) };
 			self.prepare(&target.target, shader, &self.glass_constants, false);
 			self.draw(Rect::new(0, 0, w, h), [Some(&wallpaper.view), stack.map(|s| s.view)]);
@@ -387,6 +413,40 @@ impl Gpu {
 		self.unbind();
 	}
 
+	/// 在表面上叠几片光晕。`shift` 是分区左上角在表面里的位置，`origin` 是分区的中心，只画 `clip` 以内。后两个和光晕都相对分区左上角。
+	pub fn draw_halos(&self, surface: &IDXGISurface, shift: (i32, i32), origin: [f32; 2], clip: Rect, halos: &[Halo]) -> Result<()> {
+		let mut target = None;
+		unsafe { self.device.CreateRenderTargetView(&surface.cast::<ID3D11Texture2D>()?, None, Some(&mut target))? };
+		let target = target.unwrap();
+		if self.glow.get().is_none() {
+			let mut shader = None;
+			unsafe { self.device.CreatePixelShader(GLOW, None, Some(&mut shader))? };
+			let _ = self.glow.set((shader.unwrap(), constant_buffer(&self.device, GLOW_FLOATS)?));
+		}
+		let (shader, constants) = self.glow.get().expect("刚建好");
+		self.prepare(&target, shader, constants, true);
+		let to = |[x, y]: [f32; 2]| [x + shift.0 as f32, y + shift.1 as f32];
+		for halo in halos {
+			let Some(shown) = halo.area.intersect(clip) else {
+				continue;
+			};
+			let area = halo.area.offset(shift.0, shift.1);
+			let ([r, g, b], strength) = halo.color;
+			let ([x, y], [middle_x, middle_y], (ice, cell, size)) = (to(halo.center), to(origin), halo.ice);
+			let rows: [[f32; 4]; GLOW_FLOATS / 4] = [
+				[area.left as f32, area.top as f32, area.right as f32, area.bottom as f32],
+				[r, g, b, strength],
+				[x, y, halo.radius, halo.corner],
+				[middle_x, middle_y, cell, ice],
+				[1.8 * cell / size, 0.0, 0.0, 0.0],
+			];
+			unsafe { self.context.UpdateSubresource(constants, 0, None, rows.as_ptr().cast(), 0, 0) };
+			self.draw(shown.offset(shift.0, shift.1), [None, None]);
+		}
+		self.unbind();
+		Ok(())
+	}
+
 	/// 按预乘透明度把 `source` 叠进 `target`。`at` 是来源左上角在目标里的位置，只画 `clip` 以内。
 	pub fn draw_layer(&self, target: &Layer, source: &ID3D11ShaderResourceView, size: (i32, i32), at: (i32, i32), clip: Rect) {
 		let whole = Rect::new(at.0, at.1, size.0, size.1);
@@ -450,9 +510,8 @@ fn constant_buffer(device: &ID3D11Device, floats: usize) -> Result<ID3D11Buffer>
 }
 
 /// 玻璃着色器的全部参数。`ratio` 是屏幕上的像素比画面里的大多少倍。
-fn glass_constants(panel: &Panel, quality: &GlassQuality, ratio: [f32; 2], wallpaper: &Wallpaper, stack: Option<Rect>, look: &Look) -> [f32; GLASS_FLOATS] {
+fn glass_constants(panel: &Panel, m: &GlassStyle, quality: &GlassQuality, ratio: [f32; 2], wallpaper: &Wallpaper, stack: Option<Rect>, look: &Look) -> [f32; GLASS_FLOATS] {
 	let Panel { bounds, metrics, skin } = panel;
-	let m = &skin.material;
 	let row = |values: [i16; 4]| values.map(f32::from);
 	let part = |value: i16| f32::from(value) * 0.01;
 	let outer = bounds.inflate(metrics.margin);
@@ -463,7 +522,7 @@ fn glass_constants(panel: &Panel, quality: &GlassQuality, ratio: [f32; 2], wallp
 		let (w, h) = (area.width() as f32, area.height() as f32);
 		[screen_width / w, screen_height / h, (wallpaper.left - area.left) as f32 / w, (wallpaper.top - area.top) as f32 / h]
 	});
-	let rows: [[f32; 4]; 30] = [
+	let rows: [[f32; 4]; GLASS_ROWS] = [
 		// size、offset
 		[width, height, (outer.left - wallpaper.left) as f32, (outer.top - wallpaper.top) as f32],
 		// pixel、radius、scale
@@ -478,15 +537,14 @@ fn glass_constants(panel: &Panel, quality: &GlassQuality, ratio: [f32; 2], wallp
 		[quality.samples as f32, quality.antialias as f32, quality.lighting as f32, 0.0],
 		look.travel,
 		look.landing,
-		// mState：拖放目标、标签胶囊、全屏、可读性
+		// mState：拖放目标、标签胶囊、全屏（着色器里没有用到）、可读性
 		[if look.target { 1.0 } else { 0.0 }, part(m.tab), 0.0, part(m.readability)],
 		look.title,
 		look.scroll,
 		look.icon,
 		// mGlow，最后一项小于 0 时是深色文字
 		[look.tint[0], look.tint[1], look.tint[2], if skin.light { -1.0 } else { 1.0 }],
-		// mLink，两个分区之间的液桥，没有做
-		[0.0; 4],
+		look.link,
 		look.elastic,
 		look.capsule,
 		look.near,
@@ -511,13 +569,14 @@ fn glass_constants(panel: &Panel, quality: &GlassQuality, ratio: [f32; 2], wallp
 		// Readability、liveDisplay、CenterZoom、FillAngle
 		row([m.readability, 0, m.center_zoom, m.fill_angle]),
 		// FillHue、FillColor、rippleCount、lampCount
-		[f32::from(m.fill_hue), f32::from(m.fill_color), look.wave_count as f32, 0.0],
+		[f32::from(m.fill_hue), f32::from(m.fill_color), look.wave_count as f32, look.lamp_count as f32],
 		// liveClip
 		[0.0; 4],
 		layer,
 	];
 	let mut values = [0.0; GLASS_FLOATS];
-	values[..120].copy_from_slice(rows.as_flattened());
-	values[120..120 + 4 * WAVES].copy_from_slice(look.waves.as_flattened());
+	for (to, from) in values.iter_mut().zip(rows.iter().chain(&look.waves).chain(&look.lamps).flatten()) {
+		*to = *from;
+	}
 	values
 }

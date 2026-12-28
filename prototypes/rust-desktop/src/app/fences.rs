@@ -136,6 +136,7 @@ impl App {
 		desk.settings.fences.push(settings);
 		desk.save_soon();
 		let fence = self.screens[near].add(&self.gpu, &self.painter, Plan { tabs: vec![tab], active: 0, bounds, rolled_up: false, locked: false })?;
+		self.screens[near].fences[fence].motion.birth(now());
 		self.watch_again(near, fence, 0);
 		self.lay_out();
 		Ok(number)
@@ -243,6 +244,7 @@ impl App {
 		let gone = if s.fences[fence].tabs.len() > 1 {
 			s.take_tab(&self.painter, fence, tab)
 		} else {
+			s.leave_shell(&self.gpu, fence, now())?;
 			s.remove(&self.gpu, &self.painter, fence)?.pop().expect("至少有一个标签")
 		};
 		if gone.group.folder.is_some()
@@ -291,7 +293,12 @@ impl App {
 		let spot = free_spot(shown, &others, work, gap).unwrap_or(shown);
 		let bounds = bounds.offset(spot.left - shown.left, spot.top - shown.top);
 		self.forget_pointer();
-		self.screens[screen].detach(&self.gpu, &self.painter, fence, tab, bounds)?;
+		let s = &mut self.screens[screen];
+		let new = s.detach(&self.gpu, &self.painter, fence, tab, bounds)?;
+		s.fences[new].motion.birth(now());
+		// 和原来那组之间拉出一道液桥，马上断开。
+		s.link(&self.gpu, new, s.fences[fence].visible(), now())?;
+		s.unlink(now());
 		self.dirty = true;
 		self.keep_layout();
 		Ok(())

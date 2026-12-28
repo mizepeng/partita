@@ -1,4 +1,4 @@
-"""编译原型用的着色器：从 WPF 版的 LiquidGlass.hlsl 生成两份玻璃，再加上分区背景 Plate.hlsl。
+"""编译原型用的着色器：从 WPF 版的 LiquidGlass.hlsl 生成两份玻璃，再加上分区背景 Plate.hlsl 和选中图标的光晕 Glow.hlsl。
 
 - LiquidGlass.ps：标准画质用的。保留全部动效和材质，只把不会变的画质档位、HDR 和动态壁纸固定下来，编译器就能去掉这些分支。
 - LiquidGlassFull.ps：换了画质或者高光强度时才加载，只固定 HDR 和动态壁纸。
@@ -51,6 +51,7 @@ def main():
 			source.write_text(text[:end] + macros + text[end:], encoding="utf-8")
 			compile(source, "Pixel", output)
 	compile(HERE / "Plate.hlsl", "Plate", "Plate.ps")
+	compile(HERE / "Glow.hlsl", "Glow", "Glow.ps")
 
 
 main()

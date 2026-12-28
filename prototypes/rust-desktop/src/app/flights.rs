@@ -3,6 +3,7 @@
 use super::*;
 use crate::desktop::layout;
 use crate::flight::{DURATION, Flight, GROUP_STAGGER, SHADOW, STAGGER, Sprite, centered};
+use crate::motion::glow_color;
 use crate::text::fold;
 
 /// 落地比算好的晚一点再换成真正的图标，免得还差最后一帧。
@@ -16,6 +17,8 @@ pub(super) struct Flying {
 	/// 飞向哪个标签，空的是飞向桌面。
 	number: Option<usize>,
 	lands: f64,
+	/// 落在分区里看得见的地方时，怎么飞的、图标是什么颜色，照在玻璃上用。
+	lit: Option<(Flight, [f32; 3])>,
 	/// 经过几个显示器就有几个，丢弃时从画面上拿走。
 	_sprites: Vec<Sprite>,
 }
@@ -75,7 +78,15 @@ impl App {
 		for screen in self.screens.iter().filter(|s| s.area.intersect(reach).is_some()) {
 			sprites.push(Sprite::new(&self.gpu, screen.sky()?, &surface, flight, size, pad)?);
 		}
-		self.flying.push(Flying { key, number, lands: now() + flight.delay + DURATION + SETTLE, _sprites: sprites });
+		let start = now() + flight.delay;
+		let lit = number.filter(|_| !flight.fade_out).map(|number| (number, glow_color(self.painter.icon_tint(size, place))));
+		if let Some((number, color)) = lit
+			&& let Some((screen, fence, _)) = self.find_tab(number)
+		{
+			self.screens[screen].fences[fence].motion.fly(*flight, start, color);
+			self.lively = now() + LINGER;
+		}
+		self.flying.push(Flying { key, number, lands: start + DURATION + SETTLE, lit: lit.map(|(_, color)| (*flight, color)), _sprites: sprites });
 		self.dirty = true;
 		Ok(())
 	}
@@ -154,6 +165,9 @@ impl App {
 			let keys: Vec<String> = Vec::from_iter(landed.iter().map(|f: &Flying| f.key.clone()));
 			self.set_away(&keys, false);
 			self.dirty = true;
+			for f in &landed {
+				self.touch_down(f, at);
+			}
 		}
 		while self.boarding.front().is_some_and(|b| at >= b.at) {
 			let b = self.boarding.pop_front().expect("刚看过");
@@ -172,6 +186,21 @@ impl App {
 		let tidy = self.tend_tidy()?;
 		let next = self.flying.iter().map(|f| f.lands).chain(self.boarding.front().map(|b| b.at)).chain(tidy);
 		Ok(next.reduce(f64::min))
+	}
+
+	/// 图标落在玻璃上，荡开一圈水波，亮一下。落点按现在的格子算，路上只决定力度。
+	fn touch_down(&mut self, flying: &Flying, at: f64) {
+		let Some((number, (flight, color))) = flying.number.zip(flying.lit) else {
+			return;
+		};
+		let Some(((screen, fence, _), picture)) = self.find_tab(number).zip(self.picture_in(number, &flying.key)) else {
+			return;
+		};
+		let s = &mut self.screens[screen];
+		let middle = s.local(fence, Point { x: (picture.left + picture.right) / 2, y: (picture.top + picture.bottom) / 2 });
+		let (scale, response) = (s.metrics.scale, s.fences[fence].skin().material.velocity_response);
+		s.fences[fence].motion.touch_down(middle, picture.width() as f32, flight.energy(1.0, scale, response), color, at, scale);
+		self.lively = at + LINGER;
 	}
 
 	/// 不飞了，全部直接落地。

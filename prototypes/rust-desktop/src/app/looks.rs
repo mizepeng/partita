@@ -54,8 +54,12 @@ impl App {
 		effects.extend([Entry::default(), o.radio(text::menu_follow_global(), own.effect().is_none(), set(Change::Effect(None)))]);
 
 		let mut entries = vec![open(text::menu_background_color(), colors), open(text::menu_background_effect(), effects)];
-		if own.effect().unwrap_or(all.effect()) == BackgroundEffect::LiquidGlass && own.glass_material.is_some() {
-			entries.push(o.item(text::menu_global_material(), set(Change::GlobalMaterial)));
+		if own.effect().unwrap_or(all.effect()) == BackgroundEffect::LiquidGlass {
+			let (name, on) = if all.glass_auto_capture { (text::glass_stop(), false) } else { (text::glass_connect(), true) };
+			entries.push(o.item(name, Command::AutoCapture(on)));
+			if own.glass_material.is_some() {
+				entries.push(o.item(text::menu_global_material(), set(Change::GlobalMaterial)));
+			}
 		}
 		let shown = [(text::menu_show(), true), (text::menu_hide(), false)];
 		entries.push(open(text::menu_border(), o.overriding(own.border, shown, text::menu_follow_global(), |v| set(Change::Border(v)))));
