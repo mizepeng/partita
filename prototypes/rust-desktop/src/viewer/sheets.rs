@@ -59,10 +59,6 @@ impl Sheets {
 		Self { tops: Vec::new(), widest, zoom, factor: 0.0, pane: Pane::default(), pages, room: (0.0, 0.0), scale: 1.0, target: Some(at), current: at, drag: None, from: whole.0, total: whole.1, layer: Layer::default(), selecting: None, sizes }
 	}
 
-	pub fn count(&self) -> usize {
-		self.sizes.len()
-	}
-
 	/// 最宽的一页撑满宽度，别的按同一比例缩放。多减 1 吸收取整的误差，免得出现横的滚动条。
 	fn lay(&mut self) {
 		self.factor = ((self.room.0 - 2.0 * EDGE - BAR - 1.0) / self.widest).max(0.001) * self.zoom;

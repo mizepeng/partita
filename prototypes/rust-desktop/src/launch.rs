@@ -29,6 +29,7 @@ use windows::core::{BOOL, BSTR, Error, HRESULT, HSTRING, Interface, PCWSTR, PWST
 
 use crate::files::{Reporter, Update};
 use crate::digest::{keyed, random};
+use crate::disk::Disk;
 use crate::jobs::spawn;
 use crate::metrics::{log, now};
 use crate::operate::exact;
@@ -48,7 +49,7 @@ const MOST_RAISES: usize = 3;
 pub static BUSY: AtomicBool = AtomicBool::new(false);
 
 /// 要打开的一个项目。
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Opening {
 	pub name: String,
 	/// 文件是完整路径，系统图标是 `::{CLSID}`。
@@ -57,6 +58,12 @@ pub struct Opening {
 	/// 是在速览里搜到的文件。
 	#[serde(default)]
 	pub searched: Option<Searched>,
+	/// 是在右键菜单里选的「打开」，不用这类文件默认的那条命令。
+	#[serde(default)]
+	pub chosen: bool,
+	/// 桌面上的磁盘图标，要核对还是不是它。
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub disk: Option<Disk>,
 }
 
 /// 速览里搜到的文件打开时另外要做的。
@@ -69,6 +76,15 @@ pub struct Searched {
 }
 
 impl Opening {
+	pub fn new(name: String, path: PathBuf, folder: bool) -> Self {
+		Self { name, path, folder, ..Default::default() }
+	}
+
+	/// 在桌面上打开文件夹和系统图标由资源管理器自己管，不用等它们的窗口。
+	fn has_window(&self) -> bool {
+		!self.folder && !self.path.to_string_lossy().starts_with("::") && !self.searched.as_ref().is_some_and(|s| s.locate)
+	}
+
 	/// 交给资源管理器的写法。
 	fn wording(&self) -> String {
 		let path = self.path.to_string_lossy();
@@ -89,6 +105,10 @@ enum Reply {
 	/// 打开的是哪些程序，要在真的打开之前说。
 	Targets(Vec<Target>),
 	Failed { name: String, error: String, searched: bool },
+	/// 磁盘没准备好或者换了，一个都没有打开。
+	DiskChanged,
+	/// 只有资源管理器打得开，它还没准备好。
+	NotReady { name: String },
 }
 
 /// 从打开的路径推出来的程序。
@@ -194,8 +214,19 @@ pub fn serve() -> Result<()> {
 		let _ = writeln!(output, "{}", serde_json::to_string(&reply).expect("只有文字"));
 		let _ = output.flush();
 	};
-	say(Reply::Targets(all.iter().filter(|o| !o.searched.as_ref().is_some_and(|s| s.locate)).map(|o| resolve(&o.path)).collect()));
+	// 一起打开的只要有一个磁盘不对就都不打开。
+	if all.iter().filter_map(|o| o.disk.as_ref()).any(|d| !d.is_mounted()) {
+		log("桌面上的磁盘没准备好或者换了，不打开");
+		say(Reply::DiskChanged);
+		return Ok(());
+	}
+	say(Reply::Targets(all.iter().filter(|o| o.has_window()).map(|o| resolve(&o.path)).collect()));
 	for one in all {
+		if one.disk.is_some() && explorer().is_err() {
+			log("没有找到资源管理器的桌面，磁盘图标打不开");
+			say(Reply::NotReady { name: one.name });
+			continue;
+		}
 		let done = match &one.searched {
 			Some(searched) if searched.locate => locate(&one.path),
 			Some(searched) => open_one(&one).inspect(|()| FileUsage::load(&searched.store, keyed, random).add(&one.path.to_string_lossy())),
@@ -222,7 +253,7 @@ fn locate(path: &Path) -> Result<()> {
 }
 
 /// 资源管理器桌面的接口，由它启动的程序不继承本进程的环境。
-fn explorer() -> Result<IShellDispatch2> {
+pub fn explorer() -> Result<IShellDispatch2> {
 	unsafe {
 		let view: IDispatch = crate::desktop::view::explorer_view()?.GetItemObject(SVGIO_BACKGROUND)?;
 		view.cast::<IShellFolderViewDual>()?.Application()?.cast()
@@ -231,32 +262,37 @@ fn explorer() -> Result<IShellDispatch2> {
 
 /// 让资源管理器启动一个程序。它没在运行时出错，不自己启动。
 pub fn through_explorer(program: &str, arguments: &str, folder: &str) -> Result<()> {
-	let text = |t: &str| VARIANT::from(BSTR::from(t));
-	unsafe { explorer()?.ShellExecute(&BSTR::from(program), &text(arguments), &text(folder), &VARIANT::default(), &VARIANT::from(SW_SHOWNORMAL.0)) }
+	through(&explorer()?, program, arguments, folder, "")
+}
+
+/// 请资源管理器打开。`verb` 是右键菜单里选的命令，空的是这类文件默认的那条，和双击一样。
+pub fn through(shell: &IShellDispatch2, path: &str, arguments: &str, folder: &str, verb: &str) -> Result<()> {
+	let text = |t: &str| if t.is_empty() { VARIANT::default() } else { VARIANT::from(BSTR::from(t)) };
+	unsafe { shell.ShellExecute(&BSTR::from(path), &text(arguments), &text(folder), &text(verb), &VARIANT::from(SW_SHOWNORMAL.0)) }
 }
 
 fn open_one(one: &Opening) -> Result<()> {
 	let path = one.wording();
 	let folder = if path.starts_with("shell:") || path.contains("://") { String::new() } else { one.path.parent().map_or(String::new(), |p| p.to_string_lossy().into_owned()) };
+	let verb = if one.chosen { "open" } else { "" };
 	match explorer() {
-		Ok(shell) => {
-			let missing = VARIANT::default();
-			unsafe { shell.ShellExecute(&BSTR::from(&path), &missing, &VARIANT::from(BSTR::from(&folder)), &missing, &VARIANT::from(SW_SHOWNORMAL.0)) }
-		}
+		Ok(shell) => through(&shell, &path, "", &folder, verb),
 		// 资源管理器没在运行或者正在重启，自己来打开。
 		Err(error) => {
 			log(format_args!("没有找到资源管理器的桌面，由本程序打开：{error}"));
-			by_itself(&path, "", &folder)
+			by_itself(&path, "", &folder, verb)
 		}
 	}
 }
 
-fn by_itself(path: &str, arguments: &str, folder: &str) -> Result<()> {
+fn by_itself(path: &str, arguments: &str, folder: &str, verb: &str) -> Result<()> {
+	let operation = HSTRING::from(verb);
 	let [path, arguments, folder] = [path, arguments, folder].map(HSTRING::from);
 	let mut info = SHELLEXECUTEINFOW {
 		cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
 		// 本进程马上就退出，要等启动交接完。
 		fMask: SEE_MASK_NOASYNC,
+		lpVerb: if verb.is_empty() { PCWSTR::null() } else { PCWSTR(operation.as_ptr()) },
 		lpFile: PCWSTR(path.as_ptr()),
 		lpParameters: PCWSTR(arguments.as_ptr()),
 		lpDirectory: PCWSTR(folder.as_ptr()),
@@ -300,7 +336,7 @@ pub fn serve_program() -> Result<()> {
 	let [path, folder] = [&program.path, &program.folder].map(|p| p.to_string_lossy().into_owned());
 	let done = through_explorer(&path, &program.arguments, &folder).or_else(|error| {
 		log(format_args!("资源管理器没能启动程序：{error}"));
-		if program.alone { by_itself(&path, &program.arguments, &folder) } else { Err(error) }
+		if program.alone { by_itself(&path, &program.arguments, &folder, "") } else { Err(error) }
 	});
 	print!("{}", done.map_or_else(|error| error.code().0, |()| 0));
 	Ok(())
@@ -308,7 +344,6 @@ pub fn serve_program() -> Result<()> {
 
 /// 打开这些项目，马上返回。打不开的由 [`Update::Unopened`] 告诉界面。
 pub fn open(all: Vec<Opening>, reporter: Reporter) {
-	static TURN: AtomicU64 = AtomicU64::new(0);
 	let turn = TURN.fetch_add(1, Ordering::Relaxed) + 1;
 	let watch = Watch::start();
 	std::thread::spawn(move || {
@@ -325,6 +360,8 @@ pub fn open(all: Vec<Opening>, reporter: Reporter) {
 						}
 					}
 					Reply::Failed { name, error, searched } => _ = reporter.send(Update::Unopened { name, error, searched }),
+					Reply::DiskChanged => _ = reporter.send(Update::DiskChanged),
+					Reply::NotReady { name } => _ = reporter.send(Update::Unopened { name, error: crate::text::desktop_not_ready_retry().to_owned(), searched: false }),
 				}
 			}
 			child.wait().map(|_| ())
@@ -333,6 +370,14 @@ pub fn open(all: Vec<Opening>, reporter: Reporter) {
 			log(format_args!("启动打开文件的进程失败：{error}"));
 		}
 	});
+}
+
+/// 第几次打开。
+static TURN: AtomicU64 = AtomicU64::new(0);
+
+/// 上一次打开的不用再管了。用户接着做了别的事，不能再把它提到最前面。
+pub fn forget() {
+	TURN.fetch_add(1, Ordering::Relaxed);
 }
 
 /// 下一步做什么。
@@ -497,7 +542,7 @@ mod tests {
 
 	#[test]
 	fn explorer_gets_the_right_wording() {
-		let wording = |path: &str, folder| Opening { name: String::new(), path: path.into(), folder, searched: None }.wording();
+		let wording = |path: &str, folder| Opening::new(String::new(), path.into(), folder).wording();
 		assert_eq!(wording("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", true), "shell:::{20D04FE0-3AEA-1069-A2D8-08002B30309D}");
 		assert_eq!(wording(r"C:\桌面\资料", true), r"C:\桌面\资料\");
 		assert_eq!(wording(r"C:\", true), r"C:\");

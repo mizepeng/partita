@@ -301,7 +301,8 @@ impl App {
 						if let Some(desk) = &mut self.desk {
 							desk.usage.add(&s.key);
 						}
-						self.hand_over_to_explorer(vec![Opening { name: s.name, path: s.key.into(), folder: s.folder && !s.file.is_empty(), searched: None }]);
+						let disk = self.disk(Path::new(&s.key)).cloned();
+						self.hand_over_to_explorer(vec![Opening { disk, ..Opening::new(s.name, s.key.into(), s.folder && !s.file.is_empty()) }]);
 					}
 					None => self.end_peek(true),
 				}

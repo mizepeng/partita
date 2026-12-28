@@ -13,13 +13,14 @@ use windows::Win32::System::Ole::{CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFF
 use windows::Win32::System::SystemServices::{MK_CONTROL, MK_SHIFT, MODIFIERKEYS_FLAGS};
 use windows::Win32::UI::Shell::{
 	BHID_DataObject, CLSID_DragDropHelper, DROPDESCRIPTION, DROPIMAGE_INVALID, DROPIMAGE_NOIMAGE, DROPIMAGETYPE, DSH_ALLOWDROPDESCRIPTIONTEXT, DragQueryFileW, HDROP, IDragSourceHelper2,
-	IDropTargetHelper, IShellItemArray, SHCreateShellItemArrayFromIDLists, SHDRAGIMAGE, SHDoDragDrop, SHParseDisplayName,
+	IDropTargetHelper, IShellItemArray, SHCreateShellItemArrayFromIDLists, SHDRAGIMAGE, SHCreateDataObject, SHDoDragDrop, SHParseDisplayName,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
 	DispatchMessageW, KillTimer, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT, SetTimer, TranslateMessage,
 };
 use windows::core::{Error, HSTRING, Ref, Result, implement, w};
 
+use crate::disk;
 use crate::app::{App, Drop, Offer};
 use crate::forward::Forward;
 use crate::metrics::{log, now};
@@ -234,7 +235,8 @@ impl Target {
 			PATHS.with_borrow(|paths| {
 				let own = app.plan_drop(window, point, Offer { keys: Keys::of(keys), allowed }, paths);
 				let icon = app.icon_for_drop(window, point, own.is_some(), paths);
-				(own, icon)
+				// 磁盘图标不接收拖放，也不能当成放进它所在的分区。拖着磁盘图标时别的图标也不接收。
+				if icon.as_deref().is_some_and(is_disk) { (None, None) } else { (own, icon.filter(|_| !paths.iter().any(|p| is_disk(p)))) }
 			})
 		}) else {
 			return Plan::Nothing;
@@ -452,8 +454,30 @@ pub fn items(paths: &[PathBuf]) -> Result<IShellItemArray> {
 	result
 }
 
+fn is_disk(path: &Path) -> bool {
+	disk::letter(&path.to_string_lossy()).is_some()
+}
+
 pub fn data_object(paths: &[PathBuf]) -> Result<IDataObject> {
+	if paths.iter().any(|p| is_disk(p)) {
+		return layout_only();
+	}
 	unsafe { items(paths)?.BindToHandler(None, &BHID_DataObject) }
+}
+
+/// 只在本程序里换位置时拖着的数据：一个记号，没有文件，别的程序放不了。拖的是哪些由本程序自己记着。
+fn layout_only() -> Result<IDataObject> {
+	unsafe {
+		let data: IDataObject = SHCreateDataObject(None, None, None)?;
+		let format = FORMATETC { cfFormat: RegisterClipboardFormatW(w!("Partita.DesktopLayout")) as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+		let memory = GlobalAlloc(GMEM_MOVEABLE, 1)?;
+		GlobalLock(memory).cast::<u8>().write(1);
+		let _ = GlobalUnlock(memory);
+		let mut medium = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, ..Default::default() };
+		medium.u.hGlobal = memory;
+		data.SetData(&format, &medium, true).inspect_err(|_| _ = GlobalFree(Some(memory)))?;
+		Ok(data)
+	}
 }
 
 /// 拖着走的样子。
@@ -504,7 +528,8 @@ pub fn drag_out(window: HWND, paths: &[PathBuf], preview: Option<&Preview>) -> R
 		if timer == 0 {
 			log(format_args!("拖动期间界面不会更新：{}", Error::from_thread()));
 		}
-		let result = SHDoDragDrop(Some(window), &data, None, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK);
+		let allowed = if paths.iter().any(|p| is_disk(p)) { DROPEFFECT_MOVE } else { DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK };
+		let result = SHDoDragDrop(Some(window), &data, None, allowed);
 		let _ = KillTimer(Some(window), TICK);
 		result.map(|_| ())
 	}

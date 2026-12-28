@@ -17,13 +17,14 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTask
 use windows::Win32::System::Threading::BELOW_NORMAL_PRIORITY_CLASS;
 use windows::Win32::UI::Shell::{
 	IShellItem, IShellItemImageFactory, IShellLinkW, ShellLink, SHCreateItemFromParsingName, SIGDN_NORMALDISPLAY, SIIGBF, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT,
-	SHDefExtractIconW, SHFILEINFOW, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES, SHGSI_ICONLOCATION, SHGetFileInfoW, SHGetStockIconInfo, SHSTOCKICONINFO, SIID_FOLDER,
+	SHDefExtractIconW, SHFILEINFOW, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES, SHGSI_ICONLOCATION, SHGetFileInfoW, SHGetStockIconInfo, SHSTOCKICONINFO, SHSTOCKICONID, SIID_DRIVEFIXED, SIID_FOLDER,
 };
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
 use windows::core::{HSTRING, Interface, PCWSTR, Result};
 
 use crate::badges::{Badges, Looks};
+use crate::disk;
 use crate::files::ANY_FOLDER;
 use crate::metrics;
 use crate::settings::rules::has_extension;
@@ -237,7 +238,10 @@ fn kind_name(key: &Path) -> String {
 /// 设置里选了的扩展名优先取缩略图，其他的只取类型图标。文件夹只取图标，否则拿到的是系统自带的黄色文件夹，见 `docs/dev/constraints.md`。
 fn load_icon(path: &Path, size: i32, folder: bool, badges: &mut Badges) -> Result<Vec<u8>> {
 	if path.as_os_str() == ANY_FOLDER {
-		return Ok(any_folder(size)?.center(size));
+		return Ok(stock(SIID_FOLDER, size)?.center(size));
+	}
+	if let Some(letter) = disk::letter(&path.to_string_lossy()) {
+		return Ok(disk_picture(letter, size)?.center(size));
 	}
 	let item = shell_item(path)?;
 	let factory: IShellItemImageFactory = item.cast()?;
@@ -264,11 +268,27 @@ pub fn stamped(path: &Path, size: i32) -> Vec<usize> {
 	(0..4).filter(|&i| drawn(i)).map(|i| i as usize).collect()
 }
 
-/// 系统通用的文件夹图标。
-fn any_folder(size: i32) -> Result<Picture> {
+/// 磁盘图标的样子：现在挂着的卷自己的图标，不叠角标。读不到卷，或者取的途中换了，用系统通用的磁盘图标。
+fn disk_picture(letter: char, size: i32) -> Result<Picture> {
+	let volume = disk::read_volume(letter);
+	let own = || {
+		let factory: IShellItemImageFactory = shell_item(Path::new(&disk::root(letter)))?.cast()?;
+		let bitmap = unsafe { factory.GetImage(SIZE { cx: size, cy: size }, SIIGBF_ICONONLY) }?;
+		let read = read_bitmap(bitmap);
+		let _ = unsafe { DeleteObject(bitmap.into()) };
+		let mut picture = read?;
+		premultiply(&mut picture.pixels);
+		Result::Ok(picture)
+	};
+	let own = volume.as_ref().and_then(|_| own().ok()).filter(|_| disk::read_volume(letter) == volume);
+	own.map_or_else(|| stock(SIID_DRIVEFIXED, size), Ok)
+}
+
+/// 系统通用的一种图标。
+fn stock(kind: SHSTOCKICONID, size: i32) -> Result<Picture> {
 	unsafe {
 		let mut info = SHSTOCKICONINFO { cbSize: size_of::<SHSTOCKICONINFO>() as u32, ..Default::default() };
-		SHGetStockIconInfo(SIID_FOLDER, SHGSI_ICONLOCATION, &mut info)?;
+		SHGetStockIconInfo(kind, SHGSI_ICONLOCATION, &mut info)?;
 		let path = info.szPath;
 		let mut icon = HICON::default();
 		SHDefExtractIconW(PCWSTR(path.as_ptr()), info.iIcon, 0, Some(&mut icon), None, size as u32).ok()?;

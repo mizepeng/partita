@@ -286,7 +286,7 @@ impl App {
 				let _ = preview.to.send(Sent::Close(false));
 				let path = PathBuf::from(path);
 				let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-				self.hand_over_to_explorer(vec![Opening { name, path, folder: false, searched: None }]);
+				self.hand_over_to_explorer(vec![Opening::new(name, path, false)]);
 			}
 			Some(Said::Probed(answer) | Said::Copied(answer)) => {
 				if answer.starts_with("失败") {

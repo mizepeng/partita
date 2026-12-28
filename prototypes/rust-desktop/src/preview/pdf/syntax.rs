@@ -34,8 +34,8 @@ pub enum Object {
 	Text(Rc<Vec<u8>>),
 	Array(Rc<Vec<Object>>),
 	Dict(Rc<Dict>),
-	/// 编号和代数。
-	Reference(u32, u32),
+	/// 编号。同一个编号只有最后写的那个有用，不看代数。
+	Reference(u32),
 	Stream(Rc<Stream>),
 }
 
@@ -334,10 +334,10 @@ impl<'a> Lexer<'a> {
 				let kept = self.at;
 				if let Some(number) = whole(number)
 					&& let Token::Value(Object::Number(generation)) = self.token()
-					&& let Some(generation) = whole(generation)
+					&& whole(generation).is_some()
 					&& matches!(self.token(), Token::Word(b"R"))
 				{
-					return Some(Object::Reference(number, generation));
+					return Some(Object::Reference(number));
 				}
 				self.at = kept;
 				Object::Number(number)
@@ -374,7 +374,7 @@ mod tests {
 		let dict = dict.dict().unwrap();
 		let array = dict.get("A").array().unwrap();
 		assert_eq!(array.len(), 3);
-		assert!(matches!(array[1], Object::Reference(2, 0)));
+		assert!(matches!(array[1], Object::Reference(2)));
 		assert!(matches!(dict.get("B").dict().unwrap().get("C"), Object::Bool(true)));
 		assert!(dict.get("D").is_null() && dict.get("E").is_null());
 	}

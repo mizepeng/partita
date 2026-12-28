@@ -75,7 +75,6 @@ macro_rules! texts {
 }
 
 /// 设置窗口和各个对话框的文字。
-#[allow(dead_code)]
 pub mod settings;
 pub mod arrange;
 pub mod find;
@@ -100,7 +99,6 @@ texts! {
 
 	// 分区
 	new_fence_title: "新建分区", "New zone";
-	fallback_folder_name: "分区", "Zone";
 	drop_to_merge: "松手合并为标签页", "Release to combine as tabs";
 	filter_placeholder: "筛选（支持拼音、首字母）", "Filter";
 	empty_desktop_fence: "把桌面图标拖到这里", "Drag desktop icons here";
@@ -168,6 +166,8 @@ texts! {
 	menu_lock_all: "锁定所有分区", "Lock all zones";
 	menu_reset_positions: "重置分区位置", "Reset zone positions";
 	menu_autostart: "开机自动启动", "Start with Windows";
+	back_up_title: "备份配置", "Back up settings";
+	desktop_not_ready_retry: "资源管理器的桌面尚未就绪，请稍后重试", "The File Explorer desktop isn't ready yet. Try again in a moment.";
 	check_for_updates: "检查更新…", "Check for updates…";
 	menu_exit: "退出", "Exit";
 	tray_new_fence: "新建分区", "New zone";
@@ -552,6 +552,11 @@ pub fn smart_smaller_than(mb: f64) -> String {
 }
 
 pub fn not_settings_file() -> String {
+	let name = product();
+	pick!("这不是{name}的配置文件", "This isn't a {name} settings file")
+}
+
+pub fn not_settings_file_or_damaged() -> String {
 	let name = product();
 	pick!("这不是{name}的配置文件，或者文件已损坏", "This isn't a {name} settings file, or the file is damaged")
 }

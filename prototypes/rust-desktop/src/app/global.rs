@@ -87,7 +87,7 @@ impl App {
 
 	/// 打开赞助版的商品页。名称写成网址，打不开时才认得出来。
 	pub(super) fn support(&mut self) {
-		self.hand_over_to_explorer(vec![Opening { name: PAGE.to_owned(), path: PAGE.into(), folder: false, searched: None }]);
+		self.hand_over_to_explorer(vec![Opening::new(PAGE.to_owned(), PAGE.into(), false)]);
 	}
 
 	pub(super) fn tray_menu(&mut self, point: Point) {

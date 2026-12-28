@@ -16,8 +16,6 @@ texts! {
 	language_section: "语言", "Language";
 	language_title: "界面语言", "Display language";
 	language_hint: "改了要重启格律才生效。跟随系统：Windows 显示语言是中文时用简体中文，其他语言用英文", "Takes effect after Partita restarts. Follow system uses Simplified Chinese when the Windows display language is Chinese, and English otherwise.";
-	restart_reason_overlays: "取消勾选的角标处理程序：角标已不再显示，但已经载入的扩展要重启格律才会卸载", "Unchecked overlay handlers: the overlays are no longer shown, but extensions that are already loaded are unloaded only after Partita restarts";
-	restart_reason_hardware: "关掉了硬件加速：已改用 CPU 绘制，但显卡驱动已经占用的内存要重启格律才会释放", "Hardware acceleration turned off: drawing now uses the CPU, but memory already held by the graphics driver is freed only after Partita restarts";
 	restart_reason_language: "界面语言：要重启格律才会切换", "Display language: switches after Partita restarts";
 }
 
@@ -36,7 +34,6 @@ texts! {
 	peek_search_hint: "关掉后速览只把分区和桌面图标浮上来，不弹出搜索框", "When off, Peek only brings zones and desktop icons to the front.";
 	peek_search_locked_label: "在速览中搜索加锁分区的图标", "Search icons in locked zones in Peek";
 	peek_search_locked_hint: "开启后，即使桌面分区仍有密码锁，输入关键词也能找到并打开里面的图标。未输入时仍隐藏。", "When on, typing in Peek lets you find and open icons even in locked desktop zones. They stay hidden until you type.";
-	peek_search_locked_verify: "验证后允许在速览中搜索并打开加锁桌面分区的图标。", "Verify to allow Peek to find and open icons in locked desktop zones.";
 	section_preview: "文件预览", "File preview";
 	redetect: "重新检测", "Detect again";
 	space_preview_label: "空格预览文件", "Preview files with Space";
@@ -49,7 +46,6 @@ texts! {
 	hardware_acceleration_label: "硬件加速", "Hardware acceleration";
 	hardware_acceleration_hint: "用显卡绘制分区、桌面图标、搜索框和动画，效果更流畅，但会提高显卡负载和内存占用。关掉后立即改用 CPU 绘制，但显卡驱动已经占用的内存要重启格律软件才会释放（不用重启电脑）", "Uses the graphics card to draw zones, desktop icons, the search box and animations for smoother results, at the cost of more GPU load and memory. Turning it off switches to the CPU right away, but memory already held by the graphics driver is freed only after Partita restarts (no PC restart needed).";
 	reset_page_label: "把这一页的设置恢复成默认值", "Reset the settings on this page to their defaults";
-	page_desktop: "桌面", "Desktop";
 	desktop_page_hint: "在桌面空白处和桌面图标上的操作。", "What happens on empty desktop space and on desktop icons.";
 	section_mouse: "鼠标操作", "Mouse";
 	double_click_hide_label: "双击桌面空白处隐藏/显示", "Double-click empty desktop space to hide or show";
@@ -63,7 +59,6 @@ texts! {
 	section_context_menu: "右键菜单", "Context menu";
 	show_in_desktop_menu_label: "在桌面右键菜单中显示格律", "Show Partita in the desktop context menu";
 	show_in_desktop_menu_hint: "只在桌面空白处右键时出现；用安装包安装时，Windows 11 的新式菜单里也会出现", "Appears only when you right-click empty desktop space. When installed with the installer, it also appears in the new Windows 11 menu.";
-	page_zones: "分区", "Zones";
 	raise_fence_on_click_label: "点击分区时临时置顶", "Temporarily bring a zone to the front when clicked";
 	raise_fence_on_click_hint: "点击分区露出的部分，就能看到被其他窗口挡住的图标。点分区外或按 Esc 立即恢复，只移开鼠标则等 300 毫秒", "Click the visible part of a zone to reach icons behind other windows. Click outside or press Esc to send it back immediately, or move the pointer away for 300 ms.";
 	section_icons: "图标", "Icons";
@@ -107,7 +102,6 @@ texts! {
 	section_manage_zones: "分区管理", "Manage zones";
 	new_portal_fence_button: "新建文件夹映射分区…", "New folder zone…";
 	tidy_up_button: "一键整理桌面…", "Tidy up desktop…";
-	page_appearance: "外观", "Appearance";
 	appearance_page_hint: "以下是所有分区的默认外观。单个分区可以在右键菜单里单独设置颜色、不透明度、背景效果、边框、图标大小和间距，以及是否显示图标名称。", "These are the defaults for all zones. Right-click a zone to set its color, opacity, background effect, border, icon size, spacing and icon names.";
 	settings_appearance_title: "设置界面外观", "Settings appearance";
 	settings_follow: "跟随格律全局外观", "Match Partita’s global appearance";
@@ -185,8 +179,6 @@ texts! {
 	password_lock_hint: "在分区右键菜单勾选「密码锁」，验证后才显示图标。卷起或鼠标离开后自动重新锁上。默认不参与速览搜索，可在「常规」中允许搜索加锁桌面分区里的图标。所有分区共用一个密码，配置里只存校验值。用密码解锁时，清除密码会取消所有分区的密码锁。", "Turn on Password lock in a zone's context menu to require verification. The zone locks again when rolled up or when the pointer leaves. Peek skips protected zones by default. In General, you can include locked desktop zones. All zones share one password. Only its hash is stored. When unlocking with a password, clearing it removes the lock from all zones.";
 	relock_delay_label: "鼠标离开后多久重新锁上", "Lock again after the pointer leaves for";
 	relock_delay_hint: "解锁的分区在鼠标离开这么久之后重新锁上；卷起分区时总是立即锁上", "An unlocked zone locks again this long after the pointer leaves; rolling it up always locks it right away";
-	page_overlays: "角标", "Overlays";
-	page_rules: "整理规则", "Rules";
 	rules_page_hint: "一键整理时，桌面上的图标按下列规则从上到下匹配，归入同名分区（不存在时自动创建）。只是归类显示，文件仍留在桌面文件夹里。每条规则可以按扩展名、名称、快捷方式目标、快捷方式类别匹配：同一栏里用分号分隔的多个值满足一个即可，填了的几栏都要满足，留空的栏不参与。", "When you tidy up, desktop icons are matched against these rules from top to bottom and go into the zone with the same name (created if needed). This only changes how they're shown; files stay in your Desktop folder. A rule can match by extension, name, shortcut target and shortcut category: any one of the semicolon-separated values in a field is enough, every filled-in field must match, and empty fields are ignored.";
 	auto_organize_label: "自动整理新文件", "Tidy up new files automatically";
 	auto_organize_hint: "桌面上新出现的文件（如刚下载、刚保存的文件）几秒后自动按规则归入分区", "New files on the desktop (such as downloads or files you just saved) are put into zones by the rules after a few seconds";
@@ -210,7 +202,6 @@ texts! {
 	add_category_rules: "添加分类规则", "Add category rules";
 	add_category_rules_tip: "为分类表里还没有规则的类别各建一条规则，排在「快捷方式」规则前面", "Adds a rule for each category in the list that has no rule yet, placed before the Shortcuts rule";
 	edit_categories: "编辑分类表…", "Edit category list…";
-	page_backup: "备份", "Backup";
 	backup_page_hint: "备份包含全部分区（位置、成员、外观）和所有设置。一键整理、删除分区、恢复配置之前会自动备份一份，只保留最近 30 份。恢复后程序会重新启动。", "A backup contains all zones (position, contents, appearance) and all settings. A backup is made automatically before tidying up, deleting a zone or restoring settings, and the latest 30 are kept. Partita restarts after a restore.";
 	backup_now: "立即备份", "Back up now";
 	export_settings_button: "导出当前配置…", "Export settings…";
@@ -223,10 +214,7 @@ texts! {
 	reset_all_button: "恢复全部默认设置…", "Reset all settings…";
 	reset_all_title: "恢复全部默认设置", "Reset all settings";
 	reset_all_hint: "常规、桌面、分区、外观、隐私模式、角标各页的选项和整理规则恢复成默认值；已经建好的分区、分区里的图标和各分区单独设置的外观都不受影响。恢复前自动备份一份", "Resets the options on the General, Desktop, Zones, Appearance, Privacy mode and Overlays pages and the rules. Existing zones, their icons and each zone's own appearance aren't affected. A backup is made first.";
-	page_help: "使用说明", "Help";
-	page_credits: "致谢", "Credits";
 	credits_hint: "格律能有今天的样子，离不开下面这些用户：他们报告问题后耐心地发日志、一遍遍帮忙测试，或者提出了被采纳的好建议。谢谢你们！", "Partita wouldn't be what it is without these users. They reported problems and patiently sent logs, tested again and again, or suggested great ideas that were adopted. Thank you!";
-	page_about: "关于", "About";
 	sponsor_badge: "赞助版", "Supporter edition";
 	sponsor_thanks_title: "感谢你的赞助", "Thank you for your support";
 	sponsor_thanks_note: "谢谢你愿意为格律付费。每一份赞助，都是我继续把它打磨下去的底气。", "Thank you for choosing to pay for Partita. Every bit of support gives me the confidence to keep polishing it.";
@@ -238,8 +226,6 @@ texts! {
 	update_install_hint: "下载完成后会自动安装并退出格律，装完自动重新启动；系统会弹出管理员确认", "After downloading, Partita installs the update, closes and starts again. Windows asks for administrator permission.";
 	install_update: "立即更新", "Update now";
 	skip_update: "跳过此版本", "Skip this version";
-	store_updates_label: "由 Microsoft Store 自动更新", "Updated automatically by the Microsoft Store";
-	store_updates_hint: "也可以在 Microsoft Store 的「库」里手动获取更新", "You can also get updates manually from Library in the Microsoft Store";
 	section_data: "数据", "Data";
 	open: "打开", "Open";
 	data_dir_label: "配置与日志目录", "Settings and log folder";
@@ -402,7 +388,6 @@ texts! {
 	// 液态玻璃的编辑器
 	glass_saver: "系统节电时", "Energy saver";
 	glass_transparency: "跟随 Windows 透明效果", "Follow Windows transparency";
-	glass_system_off: "当前系统已关闭透明效果或启用高对比度。", "Transparency is disabled or High Contrast is active.";
 	glass_editor: "液态玻璃设置", "Glass editor";
 	glass_edit: "调节液态玻璃…", "Customize liquid glass…";
 	glass_local: "只调整这个分区的材质", "Material for this zone";
@@ -438,37 +423,9 @@ texts! {
 	glass_motion: "流体动画", "Motion";
 	glass_fullscreen: "全屏应用运行时", "Full-screen apps";
 	glass_device_hint: "画质与取景适用于本机所有玻璃分区，不随材质导出。主预览按所选比例渲染，缩略图固定为 100%。极致档为 150%，可手动调至 200%。比例越高，显存占用越大。", "Quality and source apply to all glass zones on this PC and are excluded from exports. The main preview uses your render scale. Thumbnails use 100%. Ultra uses 150%. You can set up to 200% manually. Higher scales use more GPU memory.";
-	glass_source_title: "屏幕实时取景", "Live display capture";
-	glass_off: "未启动屏幕取景", "Display capture off";
-	glass_choose_source: "手动指定显示器", "Choose displays manually";
-	glass_source_changed: "显示器或桌面会话已变化，请刷新显示器列表。", "Display or session changed. Refresh the display list.";
-	glass_auto: "自动跟随分区和预览窗口取景", "Automatically follow zones and previews";
-	glass_connect: "开启自动取景", "Enable auto capture";
-	glass_waiting: "已开启自动取景，等待可用的玻璃分区和桌面。", "Auto capture is on. Waiting for an available glass zone and desktop.";
-	glass_start: "使用所选显示器", "Use selected displays";
-	glass_stop: "停止取景", "Stop capture";
-	glass_rescan: "刷新显示器", "Refresh displays";
-	glass_running: "正在取景", "Capturing";
-	glass_starting: "等待第一帧", "Waiting for a frame";
-	glass_paused: "暂停取景", "Paused";
-	glass_occluded: "取景范围内的玻璃分区均被遮挡，移开窗口后自动恢复。", "All glass zones in the capture area are covered. Capture resumes when uncovered.";
-	glass_checking: "暂时无法核实窗口层级或排除覆盖层，正在重试。", "Checking window order and overlay exclusions. Retrying…";
-	glass_failure: "屏幕取景不可用。请检查系统支持和授权，或重新选择显示器。", "Display capture unavailable. Check support and permissions or select the display again.";
 	glass_stopped: "取景已停止，需手动重新开启", "Capture stopped. Start again manually.";
-	glass_consent_pending: "正在等待 Windows 确认是否隐藏取景边框…", "Waiting for Windows to confirm borderless capture…";
-	glass_border_required: " · 系统保留取景边框", " · System border enabled";
-	glass_preview_source: "打开玻璃预览时，会自动跟随窗口所在的显示器取景。", "Capture automatically follows glass previews when opened.";
-	glass_preview_ready: "已就绪，玻璃预览打开时取景", "Ready to capture while a glass preview is open";
-	glass_preview_unavailable: "预览使用系统背景。实时预览需要允许显示器无边框取景。", "Previews use the system backdrop. Live previews require borderless display capture.";
-	glass_unavailable: "请启用硬件加速并显示液态玻璃分区，或为玻璃预览选择显示器。隐私模式、锁定或会话断开时无法取景。", "Enable acceleration and show a glass zone or choose a display for glass previews. Capture is unavailable in privacy mode or while locked or disconnected.";
-	glass_source_help: "仅在分区或预览所在的屏幕取景，跨屏时分别显示两侧画面。画面可能包含其他应用，仅在本机处理，不保存、不上传。若系统要求显示边框，预览使用系统背景。", "Only displays with zones or previews are captured. A window spanning displays uses the image from each display. Frames may include other apps and stay local without being saved or uploaded. Previews use the system backdrop if a border is required.";
-	glass_manual_hint: "可多选。应用后关闭自动取景，仅本次运行使用勾选的屏幕。停止取景后保持关闭。取消材质编辑不会撤销取景更改。", "Select one or more displays. Applying disables auto capture and limits capture to your selection for this session. Stopping keeps capture off. Canceling material edits does not undo capture changes.";
-	glass_hdr: "HDR 显示器（以浮点格式取景）", "HDR display (floating point)";
 	glass_failed_preview: "预览不可用，请检查硬件加速和显卡支持。", "Preview unavailable. Check GPU support and hardware acceleration.";
-	glass_default_material: "使用全局材质", "Use global material";
 	glass_close: "关闭", "Close";
-	glass_pick: "请先选择要取景的显示器。", "Select a display to capture first.";
-	glass_reset_all: "恢复默认", "Reset";
 	glass_preset_intro: "预设只改材质。全局画质可在「画质」页单独设置。", "Presets change the material only. Set global quality on the Quality tab.";
 	glass_on_desktop: "在分区上预览", "Preview on zones";
 	glass_device_card: "全局画质设置", "Global quality settings";
@@ -483,22 +440,7 @@ pub fn glass_custom_preset(name: &str) -> String {
 	pick!("自定义 · {name}", "Custom · {name}")
 }
 
-pub fn glass_source_name(index: usize, detail: &str) -> String {
-	pick!("显示器 {index} · {detail}", "Display {index} · {detail}")
-}
-
 texts! {
-	// 各种选项的名称
-	color_graphite: "石墨黑", "Graphite";
-	color_space_gray: "深空灰", "Space gray";
-	color_navy: "海军蓝", "Navy";
-	color_sky_blue: "天空蓝", "Sky blue";
-	color_teal: "湖水青", "Teal";
-	color_forest: "森林绿", "Forest green";
-	color_twilight: "暮光紫", "Twilight purple";
-	color_rose: "玫瑰红", "Rose";
-	color_amber: "琥珀橙", "Amber";
-	color_cloud: "云朵白", "Cloud white";
 }
 
 texts! {
@@ -536,21 +478,9 @@ texts! {
 	disk_icon: "磁盘", "Drive";
 	disk_changed: "磁盘未就绪或已更换。请刷新桌面后重新选择。", "The drive is unavailable or has changed. Refresh the desktop and select it again.";
 	disk_action_unavailable: "桌面磁盘图标不支持此操作。其他项目未改动，请单独选择后再试。", "The selection includes a desktop drive icon that doesn't support this action. Select the other items separately. No items were changed.";
-	open_failed_title: "打开失败", "Couldn't open";
-	delete_mixed_title: "删除多个项目", "Delete multiple items";
-	delete: "删除", "Delete";
-	rename_title: "重命名", "Rename";
-	rename_invalid_chars: "文件名不能包含下列任何字符：\n\\ / : * ? \" < > |", "A file name can't contain any of the following characters:\n\\ / : * ? \" < > |";
-	drop_failed_title: "拖放失败", "Couldn't drop";
 	opacity_dialog_title: "分区不透明度", "Zone opacity";
 	opacity_dialog_hint: "拖动滑块调整背景的不透明度，分区会实时预览；方向键每次调 1%。", "Drag the slider to adjust the background opacity. The zone previews the change as you go; the arrow keys change it by 1%.";
-	password_current: "当前密码", "Current password";
-	password_new: "新密码", "New password";
-	password_confirm: "再输一遍新密码", "Confirm new password";
 	caps_lock_on: "大写锁定已打开", "Caps Lock is on";
-	password_empty: "新密码不能为空", "The new password can't be empty";
-	password_mismatch: "两次输入的新密码不一样", "The new passwords don't match";
-	smart_dialog_window_title: "智能分区", "Smart zone";
 	smart_dialog_hint: "分区实时显示来源文件夹里符合下面全部条件的项目，只是显示，文件不移动。留空的条件不参与；只看来源文件夹这一层，文件夹按它自己的修改时间判断，设了扩展名或大小时不显示文件夹。", "The zone shows the items in the source folder that meet all the conditions below. It only shows them; files aren't moved. Empty conditions are ignored. Only the top level of the source folder is checked; folders are judged by their own modified date and are hidden when an extension or size is set.";
 	smart_dialog_name: "分区名称", "Zone name";
 	smart_dialog_folder: "来源文件夹", "Source folder";
@@ -575,42 +505,13 @@ texts! {
 	smart_dialog_bad_range: "「大于」要比「小于」的值小，否则没有文件符合。", "\"Larger than\" must be less than \"smaller than\", or no files will match.";
 }
 
-pub fn open_failed(name: &str, error: &str) -> String {
-	pick!("无法打开「{name}」：\n{error}", "Couldn't open \"{name}\":\n{error}")
-}
-
-pub fn shortcut_name(name: &str) -> String {
-	pick!("{name} - 快捷方式", "{name} - Shortcut")
-}
-
 pub fn smart_dialog_folder_missing(folder: &str) -> String {
 	pick!("来源文件夹不存在：{folder}", "The source folder doesn't exist: {folder}")
 }
 
 texts! {
 	// 分区
-	pick_portal_folder: "选择要映射到分区的文件夹", "Choose a folder to show in a zone";
-	new_portal_fence_title: "新建映射分区", "New folder zone";
-	folder_already_mapped: "这个文件夹已经有对应的分区了。", "This folder already has a zone.";
 	smart_fence_default_title: "智能分区", "Smart zone";
-	new_smart_fence_title: "新建智能分区", "New smart zone";
-	pick_new_portal_folder: "选择要映射的文件夹", "Choose a folder";
-	change_portal_folder_title: "更换映射文件夹", "Change folder";
-	no_desktop_portal: "桌面上的图标请直接拖进普通分区收纳，不需要映射桌面文件夹。", "Drag desktop icons straight into a regular zone. There's no need to show the Desktop folder in a zone.";
-	delete_fence_title: "删除分区", "Delete zone";
-	draw_create_fence: "创建分区", "Create zone";
-	draw_create_portal_fence: "创建映射分区…", "Create folder zone…";
-	draw_create_smart_fence: "创建智能分区", "Create smart zone";
-	highlight_red: "红色", "Red";
-	highlight_orange: "橙色", "Orange";
-	highlight_yellow: "黄色", "Yellow";
-	highlight_green: "绿色", "Green";
-	highlight_blue: "蓝色", "Blue";
-	highlight_purple: "紫色", "Purple";
-	remove_highlight: "取消高亮", "Remove highlight";
-	highlight: "高亮", "Highlight";
-	apply_appearance_title: "外观应用到所有分区", "Apply appearance to all zones";
-	apply: "应用", "Apply";
 	restore_settings_title: "恢复配置", "Restore settings";
 	restore_confirm: "将用这份配置替换当前的全部分区和设置，程序会重新启动。\n\n当前配置会先自动备份一份，恢复错了可以再恢复回来。", "All your current zones and settings will be replaced with this file, and Partita will restart.\n\nYour current settings are backed up first, so you can switch back if needed.";
 	restore_and_restart: "恢复并重启", "Restore and restart";
@@ -631,18 +532,6 @@ texts! {
 	hello_verified: "验证通过", "Verified";
 	hello_retries_exhausted: "验证失败次数太多", "Too many failed attempts";
 	hello_canceled: "取消了验证", "Verification was canceled";
-}
-
-pub fn smart_source_unavailable(error: &str) -> String {
-	pick!("取不到来源文件夹：{error}", "Couldn't get the source folder: {error}")
-}
-
-pub fn smart_source_missing(folder: &str) -> String {
-	pick!("来源文件夹不存在：{folder}", "The source folder doesn't exist: {folder}")
-}
-
-pub fn already_mapped(folder: &str, title: &str) -> String {
-	pick!("「{folder}」已经映射成分区「{title}」了。", "\"{folder}\" is already shown in the zone \"{title}\".")
 }
 
 pub fn restore_unreadable(error: &str) -> String {
@@ -772,13 +661,6 @@ pub fn search_expand(count: usize) -> String {
 }
 
 texts! {
-	// 启动
-	instance_not_responding: "格律正在运行，但没有响应。请稍后再试。", "Partita is running but isn't responding. Try again later.";
-	auto_start_title: "格律开机启动", "Partita startup";
-	desktop_window_missing: "资源管理器的桌面窗口还没出现", "The File Explorer desktop window hasn't appeared yet";
-	sponsor_edition_title: "格律赞助版", "Partita Sponsor Edition";
-	free_edition_installed: "电脑上还装着免费版格律。两个版本不能同时使用（桌面右键菜单、开机启动会冲突），请先卸载免费版。\n\n分区和设置两个版本共用：卸载最后问是否删除分区设置时选「保留」，换成赞助版后原样保留。\n\n卸载完成后，从开始菜单重新打开格律。", "The free edition of Partita is still installed on this PC. The two editions can't be used at the same time (their desktop context menus and startup entries conflict), so uninstall the free edition first.\n\nBoth editions share the same zones and settings. When the uninstaller asks at the end whether to delete them, choose \"Keep\", and the Sponsor Edition will pick them up as they are.\n\nAfter uninstalling, open Partita again from the Start menu.";
-	uninstall_free_edition: "卸载免费版", "Uninstall free edition";
 }
 
 texts! {

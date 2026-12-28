@@ -21,7 +21,6 @@ pub enum Tone {
 	Link,
 	Caution,
 	Critical,
-	Success,
 	/// 写死的颜色。
 	Fixed(Color),
 	/// 平时的颜色，和鼠标停在所在的按钮上时的。
@@ -250,7 +249,6 @@ impl Palette {
 			Tone::Link => self.link,
 			Tone::Caution => self.caution,
 			Tone::Critical => self.critical,
-			Tone::Success => self.success,
 			Tone::Fixed(color) | Tone::Flip(color, _) => color,
 			Tone::Own(_, link) if self.contrast => if link { self.link } else { self.text },
 			Tone::Own(color, _) => color,

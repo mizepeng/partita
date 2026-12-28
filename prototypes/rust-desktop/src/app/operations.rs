@@ -11,6 +11,7 @@ use super::*;
 use crate::desktop::agent;
 use crate::desktop::host::PASTE;
 use crate::desktop::layout::Renamed;
+use crate::disk::{self, Disk};
 use crate::hook::is_desktop;
 use crate::menu::{Request, Subject};
 use crate::operate::{self, Outcome, Task};
@@ -76,6 +77,11 @@ fn title(task: &Task) -> &'static str {
 	}
 }
 
+/// 里面有没有桌面上的磁盘图标。
+pub(super) fn holds_disk(paths: &[PathBuf]) -> bool {
+	paths.iter().any(|p| disk::letter(&p.to_string_lossy()).is_some())
+}
+
 impl App {
 	/// 交给子进程去做，做完以后接着做 `then`。
 	///
@@ -131,18 +137,35 @@ impl App {
 		if let Some(watcher) = &self.watcher {
 			unsafe { keybd_event(VK_NONAME.0 as u8, 0, KEYEVENTF_KEYUP, 0) };
 			let menu = Menu::start(watcher.reporter.clone());
-			menu.show(Request { verb: verb.to_owned(), subject: Subject::Items(paths), started: now(), ..Default::default() });
+			let subject = Subject::Items(paths);
+			menu.show(Request { verb: verb.to_owned(), system: self.has_system(&subject), subject, started: now(), ..Default::default() });
 			self.menus += 1;
 		}
 	}
 
+	/// 里面有没有此电脑这样的系统图标。它们也可能有真实的路径，要看它自己是什么。
+	pub(super) fn has_system(&self, subject: &Subject) -> bool {
+		let Subject::Items(paths) = subject else {
+			return false;
+		};
+		paths.iter().any(|p| self.find_item(p).is_some_and(|at| !self.item(at).file))
+	}
+
 	/// 属性窗口，作用于从当前图标发起时合得到一起的那些。
-	pub(super) fn properties(&mut self) {
+	pub(super) fn properties(&mut self) -> Result<()> {
 		let all = self.ordered();
 		if let Some(at) = self.current(&all).map(|i| all[i]) {
 			let paths = self.gather(at);
-			self.invoke("properties", paths);
+			if !self.refuse_disks(&paths)? {
+				self.invoke("properties", paths);
+			}
 		}
+		Ok(())
+	}
+
+	/// 选中的全部项目的路径。
+	fn chosen_paths(&self) -> Vec<PathBuf> {
+		self.chosen_items().into_iter().filter_map(|at| self.item(at).path.clone()).collect()
 	}
 
 	/// 一个标签正显示的文件夹，桌面分区是用户的桌面。文件夹不在了就没有。
@@ -159,8 +182,27 @@ impl App {
 		number.is_none_or(|n| self.find_tab(n).is_some_and(|(s, f, t)| self.screens[s].fences[f].tabs[t].group.desktop))
 	}
 
+	/// 桌面上的磁盘图标，没有就不是。刚换了资源管理器、还没重新认出来的也没有。
+	pub(super) fn disk(&self, path: &Path) -> Option<&Disk> {
+		self.entry(path)?.disk.as_ref()
+	}
+
+	/// 这些磁盘图标都还在，也都没有换过。
+	pub(super) fn still_there(&self, disks: &[Disk]) -> bool {
+		disks.iter().all(|disk| self.disk(Path::new(&disk::key_of(disk.letter))) == Some(disk))
+	}
+
+	/// 里面有磁盘图标时说一声做不了，一起选中的别的也都不动。返回有没有。
+	fn refuse_disks(&mut self, paths: &[PathBuf]) -> Result<bool> {
+		let any = holds_disk(paths);
+		if any {
+			self.tell(text::settings::disk_icon(), text::settings::disk_action_unavailable().to_owned())?;
+		}
+		Ok(any)
+	}
+
 	/// 桌面上的项目在快照里的样子。
-	fn entry(&self, path: &Path) -> Option<&crate::desktop::layout::Entry> {
+	pub(super) fn entry(&self, path: &Path) -> Option<&crate::desktop::layout::Entry> {
 		self.desk.as_ref()?.snapshot.as_ref()?.find(&path.to_string_lossy())
 	}
 
@@ -168,6 +210,9 @@ impl App {
 	///
 	/// 此电脑这类系统图标用它们自己的「删除」命令，只是从桌面上移除。用户文件夹这类有真实路径的不处理，免得误删整个文件夹。
 	pub(super) fn delete(&mut self, erase: bool) -> Result<()> {
+		if self.refuse_disks(&self.chosen_paths())? {
+			return Ok(());
+		}
 		let paths: Vec<(PathBuf, bool)> = self.chosen_items().into_iter().map(|at| self.item(at)).filter_map(|i| Some((i.path.clone()?, i.file))).collect();
 		let files: Vec<PathBuf> = paths.iter().filter(|p| p.1).map(|p| p.0.clone()).collect();
 		let system = paths.iter().filter(|(p, file)| !file && p.to_string_lossy().starts_with("::") && self.entry(p).is_some_and(|e| e.can_delete));
@@ -201,6 +246,9 @@ impl App {
 
 	/// 选中的文件放进剪贴板，系统图标不算。
 	pub(super) fn clip(&mut self, cut: bool) -> Result<()> {
+		if self.refuse_disks(&self.chosen_paths())? {
+			return Ok(());
+		}
 		let paths: Vec<PathBuf> = self.chosen_items().into_iter().map(|at| self.item(at)).filter(|i| i.file).filter_map(|i| i.path.clone()).collect();
 		if paths.is_empty() { Ok(()) } else { self.operate(Task::Clip { paths, cut }, |_, _| Ok(())) }
 	}
@@ -381,6 +429,9 @@ impl App {
 
 	/// 桌面或者分区里第一个能改名的选中项。
 	pub(super) fn rename_first(&mut self) -> Result<()> {
+		if holds_disk(&self.chosen_paths()) {
+			return Ok(());
+		}
 		let all = self.ordered();
 		let found = all.into_iter().find(|&at| self.item(at).selected && self.can_rename(at));
 		found.map_or(Ok(()), |at| self.begin_rename(at))

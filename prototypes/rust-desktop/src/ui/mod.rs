@@ -139,8 +139,6 @@ pub struct Words {
 	pub trim: bool,
 	/// 每行多高，不写就按字体来。
 	pub line: Option<f32>,
-	/// 中间划一道线。
-	pub crossed: bool,
 	/// 模糊到什么程度，后一项是鼠标指着所在的控件时露出来。
 	pub blurred: Option<(u8, bool)>,
 	/// 字和字之间另外空多少。
@@ -163,7 +161,6 @@ impl Words {
 			wrap: true,
 			trim: false,
 			line: None,
-			crossed: false,
 			blurred: None,
 			spacing: 0.0,
 			gilded: None,
@@ -205,8 +202,6 @@ pub enum Back {
 	Fill(Tone, bool),
 	/// 自己配色的按钮，依次是平时、鼠标停在上面、按着。
 	Shade([theme::Color; 3]),
-	/// 只有边框。
-	Frame(Tone),
 	/// 一条细线。
 	Line,
 }
@@ -663,10 +658,6 @@ impl<T> Node<T> {
 		self.words(|w| w.tone = tone)
 	}
 
-	pub fn face(self, face: Face) -> Self {
-		self.words(|w| w.face = face)
-	}
-
 	pub fn line_height(self, line: f32) -> Self {
 		self.words(|w| w.line = Some(line))
 	}
@@ -695,10 +686,5 @@ impl<T> Node<T> {
 	/// 里面的链接用这种颜色，鼠标指着才有下划线。
 	pub fn quiet_links(self, tone: Tone) -> Self {
 		self.words(|w| w.spans.iter_mut().for_each(|s| (s.tone, s.underline) = (Some(tone), false)))
-	}
-
-	/// 划掉。
-	pub fn crossed(self, crossed: bool) -> Self {
-		self.words(|w| w.crossed = crossed)
 	}
 }

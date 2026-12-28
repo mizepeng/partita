@@ -46,10 +46,6 @@ impl Letters {
 		Some(Self { text: text.to_vec(), spots: spots.as_chunks().0.to_vec() })
 	}
 
-	pub fn text(&self) -> &[u16] {
-		&self.text
-	}
-
 	/// 这个字占整页的哪一块，从 0 到 1。
 	fn spot(&self, at: usize) -> Area {
 		let [left, top, right, bottom] = self.spots[at].map(|v| f32::from(v) / 65535.0);

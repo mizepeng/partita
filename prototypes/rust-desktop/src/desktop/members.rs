@@ -127,7 +127,7 @@ mod tests {
 	}
 
 	fn snapshot(list: &[&str]) -> Snapshot {
-		let entry = |key: &&str| Entry { key: (*key).to_owned(), name: String::new(), file: true, folder: false, at: Point { x: 0, y: 0 }, icon: None, can_rename: true, can_delete: true, hidden: false };
+		let entry = |key: &&str| Entry { key: (*key).to_owned(), name: String::new(), file: true, folder: false, at: Point { x: 0, y: 0 }, icon: None, can_rename: true, can_delete: true, hidden: false, disk: None };
 		Snapshot { items: list.iter().map(entry).collect(), ..Default::default() }
 	}
 

@@ -6,10 +6,11 @@ use windows::Win32::Foundation::GlobalFree;
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::UI::Input::Ime::{HIMC, ImmAssociateContext};
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_F4, VK_SPACE, VK_F10, VK_LEFT, VK_RETURN};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_F4, VK_F10, VK_LEFT, VK_RETURN};
 
 use super::edit::Typed;
 use super::*;
+use crate::keys;
 
 /// 鼠标离开窗口。常量在 `Win32_UI_Controls` 里，为它一个不值得多开一项。
 pub(super) const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -210,8 +211,8 @@ unsafe extern "system" fn input_procedure(window: HWND, message: u32, wparam: WP
 		}
 		// 点了就拿到焦点，才收得到按键。层级由 `WM_WINDOWPOSCHANGING` 保持不变。
 		WM_MOUSEACTIVATE => return LRESULT(MA_ACTIVATE as isize),
-		// 按住空格不放时，预览开了又关。
-		WM_KEYDOWN if wparam.0 == usize::from(VK_SPACE.0) && lparam.0 & 1 << 30 != 0 => {}
+		// 按住不放时，预览会开了又关，文件会打开好几次。
+		WM_KEYDOWN | WM_SYSKEYDOWN if keys::is_once(wparam.0 as u16) && lparam.0 & 1 << 30 != 0 => {}
 		WM_KEYDOWN => push(Event::Key(wparam.0 as u16)),
 		// 吞掉 Alt+F4，分区不能被这样关掉。其余带 Alt 的归系统，只有这几个是本程序的。
 		WM_SYSKEYDOWN if wparam.0 == usize::from(VK_F4.0) => {}

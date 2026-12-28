@@ -15,6 +15,7 @@ mod check_commands;
 mod check_details;
 mod check_dialogs;
 mod check_displays;
+mod check_disks;
 mod check_drops;
 mod check_explorer;
 mod check_fences;
@@ -143,6 +144,7 @@ pub use check_settings::{prepare_settings, settings_window};
 pub use check_dialogs::{dialogs, prepare_dialogs};
 pub use check_studio::{prepare_studio, studio};
 pub use check_marks::{marks, prepare_marks};
+pub use check_disks::disks;
 pub use check_drops::drops;
 pub use check_layers::layers;
 pub use check_together::together;
@@ -393,9 +395,8 @@ pub struct App {
 	open_menus: Vec<Menu>,
 	/// 正弹着的菜单是第几个。
 	popped: Option<u64>,
-	/// 最近几个菜单里各条是什么命令。
-	/// 最后一项是从哪个图标弹出的。
-	offered: VecDeque<(u64, Vec<Command>, Option<PathBuf>)>,
+	/// 最近几个菜单里各条是什么命令，从哪个图标弹出的，里面有哪些磁盘图标。
+	offered: VecDeque<command::Offered>,
 	/// 问过用户几次，和还没回答的接下来做什么。
 	asked: u64,
 	waiting: HashMap<u64, Then>,
@@ -1066,6 +1067,7 @@ impl App {
 						self.tell(text::open_failed_title(), text::open_failed(&name, error.trim()))?;
 					}
 				}
+				Update::DiskChanged => self.tell(text::open_failed_title(), text::settings::disk_changed().to_owned())?,
 				Update::Chosen { menu, choice } => self.chosen(menu, choice)?,
 				Update::Answered { number, answer } => self.answered(number, answer)?,
 				Update::Operated { number, outcome } => self.operated(number, outcome)?,

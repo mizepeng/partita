@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use super::displays::seat;
 use super::manage::fit;
 use super::*;
+use crate::disk::Disk;
 use crate::badges::{Looks, Stale};
 use crate::desktop::agent::{Command, Event as Told, Link};
 use crate::desktop::layout::{self, Entry, Moves, Snapshot, nearest};
@@ -65,6 +66,8 @@ pub(super) struct Carried {
 	pub(super) from: Point,
 	/// 全是散放图标时各自的格子，松手后保持相对位置。混有分区里的就是空的。
 	pub(super) cells: HashMap<String, Point>,
+	/// 里面的磁盘图标。只要有一个，这一组就只能换位置和归属，不碰文件。
+	pub(super) disks: Vec<Disk>,
 }
 
 pub(super) struct Desk {
@@ -402,7 +405,11 @@ impl App {
 				desk.stumble();
 			}
 			Some(Told::Snapshot(snapshot)) => self.take_snapshot(snapshot, &monitors),
-			Some(Told::Replaced) => desk.fresh = true,
+			Some(Told::Replaced) => {
+				desk.fresh = true;
+				// 新的资源管理器里要重新认，旧的不能再用。
+				desk.snapshot.iter_mut().flat_map(|s| &mut s.items).for_each(|e| e.disk = None);
+			}
 			Some(Told::Settings { icons_off }) => {
 				desk.icons_off = icons_off;
 				self.show_loose();

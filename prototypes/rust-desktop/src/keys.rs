@@ -65,6 +65,11 @@ impl Key {
 	}
 }
 
+/// 按住不放时只算一次的物理键：打开、属性、预览和菜单。按着 Alt+回车先松开 Alt，剩下的回车也不能变成打开。
+pub fn is_once(code: u16) -> bool {
+	[VK_RETURN, VK_SPACE, VK_APPS, VK_F10].iter().any(|k| k.0 == code)
+}
+
 /// 按下 `code` 是哪个命令，空的由别人处理。
 pub fn command(code: u16, mods: Mods) -> Option<Key> {
 	let Mods { control, shift, alt } = mods;

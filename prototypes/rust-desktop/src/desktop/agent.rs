@@ -473,7 +473,7 @@ impl Agent {
 				self.with_view("写回图标位置", |view| {
 					let found = view.place(&keys, &points)?;
 					if found < keys.len() {
-						log(format_args!("桌面助手：要挪 {} 个图标，桌面上只有 {found} 个", keys.len()));
+						log(format_args!("桌面助手：要挪 {} 个图标，桌面上只有 {found} 个，都没有挪", keys.len()));
 					}
 					Ok(())
 				});

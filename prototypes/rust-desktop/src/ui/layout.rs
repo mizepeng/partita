@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
-use super::{Align, Area, Back, Edges, Face, Field, Item, Kind, Mark, Node, Picture, Role, Sketch, Sort, Width, Words};
+use super::{Align, Area, Back, Face, Field, Item, Kind, Mark, Node, Picture, Role, Sketch, Sort, Width, Words};
 
 /// 量文字。
 pub trait Measure {
@@ -437,11 +437,6 @@ pub const THUMB: f32 = 20.0;
 pub fn thumb(range: &super::Range, area: Area, value: f64) -> f32 {
 	let part = ((value - range.from) / (range.to - range.from)).clamp(0.0, 1.0) as f32;
 	area.x + THUMB / 2.0 + part * (area.width - THUMB).max(0.0)
-}
-
-/// 四边一样的边距。
-pub const fn all(edge: f32) -> Edges {
-	[edge; 4]
 }
 
 #[cfg(test)]

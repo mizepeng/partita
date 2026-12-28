@@ -151,11 +151,11 @@ fn read(file: &Path) -> io::Result<AppSettings> {
 /// 读备份或导出的配置。随便选一个别的 JSON 文件会被拒绝，免得把配置清空。
 pub fn read_exported(file: &Path) -> Result<AppSettings, String> {
 	let content = fs::read_to_string(file).map_err(|e| crate::text::reason(&e))?;
-	let value: serde_json::Value = serde_json::from_str(content.trim_start_matches('\u{feff}')).map_err(|_| text::not_settings_file())?;
+	let value: serde_json::Value = serde_json::from_str(content.trim_start_matches('\u{feff}')).map_err(|_| text::not_settings_file_or_damaged())?;
 	if value.get("Fences").is_none() {
 		return Err(text::not_settings_file());
 	}
-	AppSettings::parse(&content).map_err(|_| text::not_settings_file())
+	AppSettings::parse(&content).map_err(|_| text::not_settings_file_or_damaged())
 }
 
 fn parse_backup(file: PathBuf) -> Option<Backup> {

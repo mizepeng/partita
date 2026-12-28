@@ -108,7 +108,7 @@ pub fn check_jobs() -> Vec<Step> {
 		(Act::Menu(0, 2, "close"), vec![Expect::Selected(vec![(0, 0), (0, 2)]), finished(2, 0, 0)]),
 		(Act::Menu(2, 3, "close"), vec![Expect::Selected(vec![(2, 3)]), finished(3, 0, 0)]),
 		// 打开属性窗口，进程要等它关掉才退出。
-		(Act::Menu(0, 1, "properties"), vec![finished(4, 0, 0)]),
+		(Act::Menu(0, 1, "verb:properties"), vec![finished(4, 0, 0)]),
 		// 菜单进程中途崩溃，之后照常可用。
 		(Act::Menu(0, 1, "crash"), vec![finished(5, 0, 1)]),
 		(Act::Menu(0, 1, "close"), vec![finished(6, 0, 1)]),

@@ -154,7 +154,8 @@ pub fn verb(menu: &IContextMenu, command: u32) -> String {
 	let mut name = [0u16; 256];
 	// 有的扩展不认这个问法，取不到就按普通命令算。
 	let read = unsafe { menu.GetCommandString(command as usize, GCS_VERBW, None, PSTR(name.as_mut_ptr().cast()), name.len() as u32) };
-	let length = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+	// 填满了却没写结束符的不能当真，截断的动词可能变成另一条命令。
+	let length = name.iter().position(|&c| c == 0).unwrap_or(0);
 	read.map_or_else(|_| String::new(), |()| String::from_utf16_lossy(&name[..length]))
 }
 

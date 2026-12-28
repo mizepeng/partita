@@ -96,7 +96,7 @@ impl App {
 			}
 			Key::Menu => self.key_menu(),
 			Key::Preview => self.toggle_preview(),
-			Key::Properties => self.properties(),
+			Key::Properties => self.properties()?,
 			Key::Delete => self.delete(false)?,
 			Key::Erase => self.delete(true)?,
 			Key::Rename => self.rename_first()?,
@@ -174,9 +174,16 @@ impl App {
 
 	/// 菜单键：弹出选中图标的菜单，没有选中的就弹出分区的菜单。
 	fn key_menu(&mut self) {
+		let shut = self.focused().is_some_and(|(screen, fence)| self.screens[screen].fences[fence].collapsed);
+		if shut {
+			return;
+		}
 		let all = self.ordered();
 		if let Some(at) = self.current(&all).map(|i| all[i]) {
-			let point = self.icon_area(at).middle();
+			self.reveal(at);
+			// 弹在看得见的那一部分的正中，图标比分区还大时也不会跑到外面。
+			let (area, view) = (self.icon_area(at), self.view_area(at));
+			let point = area.intersect(view).unwrap_or(view).middle();
 			self.item_menu(at, point, false, now());
 		} else if let Some((screen, fence)) = self.focused() {
 			let whole = self.screens[screen].fences[fence].whole();
@@ -194,6 +201,18 @@ impl App {
 			Home::Fence(fence) => {
 				let (f, whole) = (&s.fences[fence], s.fences[fence].whole());
 				s.frame(fence).cell(&f.flow, f.tab().scroll, at.index).offset(whole.left, whole.top)
+			}
+		}
+	}
+
+	/// 图标在屏幕上哪一块范围里才看得见。
+	fn view_area(&self, at: At) -> Rect {
+		let s = &self.screens[at.screen];
+		match at.home {
+			Home::Desktop => s.work,
+			Home::Fence(fence) => {
+				let whole = s.fences[fence].whole();
+				s.frame(fence).list().offset(whole.left, whole.top)
 			}
 		}
 	}

@@ -23,7 +23,7 @@ impl Window {
 		};
 		if let Err(error) = store.back_up(&self.settings, reason) {
 			log(format_args!("备份配置失败：{error}"));
-			self.tell(t::page_backup(), t::backup_failed(&text::reason(&error), &self.state.folder.to_string_lossy()));
+			self.tell(text::back_up_title(), t::backup_failed(&text::reason(&error), &self.state.folder.to_string_lossy()));
 			return false;
 		}
 		self.list_backups();

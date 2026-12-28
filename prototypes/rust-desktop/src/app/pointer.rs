@@ -1,5 +1,6 @@
 //! 鼠标：悬停、选中、拖动、滚动、菜单和双击。
 
+use super::operations::holds_disk;
 use super::*;
 use super::together::Companion;
 use crate::align::Snap;
@@ -491,12 +492,14 @@ impl App {
 	/// 右键点这个图标时，菜单是关于哪些文件的。只是鼠标停在上面，还不能取消别处的选中。
 	pub(super) fn subject_of(&self, at: At) -> Subject {
 		let item = self.item(at);
-		if !item.selected {
-			return item.path.clone().map_or(Subject::Own, |p| Subject::Items(vec![p]));
-		}
 		let origin = self.origin(at);
-		let paths: Vec<PathBuf> = self.places().into_iter().filter(|&a| self.item(a).selected && self.origin(a) == origin).filter_map(|a| self.item(a).path.clone()).collect();
-		if paths.is_empty() { Subject::Own } else { Subject::Items(paths) }
+		let paths: Vec<PathBuf> = if item.selected {
+			self.places().into_iter().filter(|&a| self.item(a).selected && self.origin(a) == origin).filter_map(|a| self.item(a).path.clone()).collect()
+		} else {
+			item.path.clone().into_iter().collect()
+		};
+		// 磁盘图标没有系统的菜单。
+		if paths.is_empty() || holds_disk(&paths) { Subject::Own } else { Subject::Items(paths) }
 	}
 
 	/// 没有准备好的菜单进程就启动一个，再让它先加载 `subject` 的菜单。

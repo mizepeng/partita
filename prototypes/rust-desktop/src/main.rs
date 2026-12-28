@@ -15,9 +15,9 @@ mod bundled;
 mod clock;
 mod content;
 mod demo;
-#[allow(dead_code)]
 mod desktop;
 mod digest;
+mod disk;
 mod entries;
 mod everything;
 mod explorer_menu;
@@ -33,7 +33,6 @@ mod guides;
 mod hello;
 mod helper;
 mod hook;
-#[allow(dead_code)]
 mod hotkey;
 mod isolate;
 mod jobs;
@@ -51,11 +50,9 @@ mod motion;
 mod operate;
 mod panel;
 mod password;
-#[allow(dead_code)]
 mod pinyin;
 mod placement;
 mod plans;
-#[allow(dead_code)]
 mod preview;
 mod privacy;
 mod registry;
@@ -64,7 +61,6 @@ mod score;
 mod screen;
 mod search;
 // 写好了还没有全部接上，接完再去掉。
-#[allow(dead_code)]
 mod settings;
 mod single;
 mod skin;
@@ -72,16 +68,14 @@ mod smear;
 mod snapshot;
 mod sorting;
 mod sponsor;
-#[allow(dead_code)]
 mod text;
 mod tip;
 mod tools;
 mod transfer;
-#[allow(dead_code)]
 mod ui;
 mod update;
 mod usage;
-#[allow(dead_code)]
+mod verbs;
 mod viewer;
 mod wallpaper;
 mod wisp;
@@ -212,7 +206,7 @@ fn main() -> ExitCode {
 		}
 		let prepared = match suite {
 			Suite::Takeover | Suite::Free => app::prepare(&root, suite == Suite::Free),
-			Suite::Fences | Suite::Commands | Suite::Displays | Suite::Operations | Suite::Drops | Suite::Layers | Suite::Together | Suite::Cells | Suite::Badges => app::prepare_fences(&root),
+			Suite::Fences | Suite::Commands | Suite::Displays | Suite::Operations | Suite::Drops | Suite::Disks | Suite::Layers | Suite::Together | Suite::Cells | Suite::Badges => app::prepare_fences(&root),
 			Suite::Marks => app::prepare_marks(&root),
 			Suite::Appearance => app::prepare_appearance(&root),
 			Suite::Effects => app::prepare_effects(&root),
@@ -256,6 +250,7 @@ fn main() -> ExitCode {
 			Suite::Organize => app::organize(),
 			Suite::Keyboard => app::keyboard(),
 			Suite::Operations => app::operations(),
+			Suite::Disks => app::disks(),
 			Suite::Drops => app::drops(),
 			Suite::Layers => app::layers(),
 			Suite::Together => app::together(),
@@ -539,6 +534,8 @@ enum Suite {
 	Operations,
 	/// 拖到图标上、建快捷方式和拖动的预览图。
 	Drops,
+	/// Windhawk 模组放的磁盘图标。
+	Disks,
 	/// 窗口层级、点击浮起和让位。
 	Layers,
 	/// 框选分区、一起移动。
@@ -580,6 +577,7 @@ impl Suite {
 			"--check-keyboard" => Self::Keyboard,
 			"--check-operations" => Self::Operations,
 			"--check-drops" => Self::Drops,
+			"--check-disks" => Self::Disks,
 			"--check-layers" => Self::Layers,
 			"--check-together" => Self::Together,
 			"--check-cells" => Self::Cells,

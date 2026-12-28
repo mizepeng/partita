@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::disk::Disk;
 use crate::model::{Point, Rect};
 use crate::text::{fold, same};
 
@@ -27,6 +28,9 @@ pub struct Entry {
 	/// 有隐藏属性。
 	#[serde(default)]
 	pub hidden: bool,
+	/// Windhawk 模组放的磁盘图标，见 [`crate::disk`]。
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub disk: Option<Disk>,
 }
 
 /// 本程序给桌面上的一个项目改了名：原来和现在的完整路径、显示的名称，和记到什么时候。
@@ -383,7 +387,7 @@ mod tests {
 		for (i, &(column, row)) in cells.iter().enumerate() {
 			let at = result.position(&[MONITOR], at(column * 100, row * 100));
 			let key = format!("C:\\桌面\\{i}");
-			result.items.push(Entry { name: i.to_string(), key, file: true, folder: false, at, icon: None, can_rename: true, can_delete: true, hidden: false });
+			result.items.push(Entry { name: i.to_string(), key, file: true, folder: false, at, icon: None, can_rename: true, can_delete: true, hidden: false, disk: None });
 		}
 		result
 	}

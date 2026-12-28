@@ -21,6 +21,11 @@ pub(super) fn key(app: &App, code: u16) -> Result<()> {
 	unsafe { PostMessageW(Some(app.screens[0].input), WM_KEYDOWN, WPARAM(usize::from(code)), LPARAM(0)) }
 }
 
+/// 同 `key`，这个键一直按着没松。
+fn again(app: &App, code: u16) -> Result<()> {
+	unsafe { PostMessageW(Some(app.screens[0].input), WM_KEYDOWN, WPARAM(usize::from(code)), LPARAM(1 << 30)) }
+}
+
 /// 当作钩子看到了这些，和真的一样从后台线程那边过来。
 pub(super) fn see(app: &App, all: &[Seen]) -> Result<()> {
 	let reporter = &app.watcher.as_ref().expect("接管时一定有").reporter;
@@ -74,7 +79,7 @@ fn covered_by_front(app: &App, point: Point) -> bool {
 
 /// 最近弹出的菜单里有没有这样的命令。
 fn offers(app: &App, wanted: fn(&Command) -> bool) -> bool {
-	app.offered.back().is_some_and(|o| o.1.iter().any(wanted))
+	app.offered.back().is_some_and(|o| o.commands.iter().any(wanted))
 }
 
 fn single(app: &mut App, on: bool) -> Result<()> {
@@ -268,6 +273,15 @@ pub fn keyboard() -> VecDeque<Step> {
 			Ok(())
 		}),
 		check("菜单关了", |a| a.popped.is_none(), 3.0),
+		act("按住回车不放", |a| {
+			NOTED.set(a.opened as u64);
+			key(a, VK_RETURN.0)?;
+			(0..3).try_for_each(|_| again(a, VK_RETURN.0))
+		}),
+		Step::Wait(0.2),
+		check("只打开一次", |a| a.opened as u64 == NOTED.get() + 1, 0.0),
+		act("又按了一次回车", |a| key(a, VK_RETURN.0)),
+		check("再打开一次", |a| a.opened as u64 == NOTED.get() + 2, 1.0),
 		// 滚动。
 		act("图标放大到放不下，按 End", |a| {
 			let one = number(a, "工作");
@@ -280,6 +294,19 @@ pub fn keyboard() -> VecDeque<Step> {
 			let cell = s.frame(f).cell(&s.fences[f].flow, s.fences[f].tab().scroll, all - 1);
 			s.fences[f].tab().scroll > 0 && s.frame(f).view().encloses(cell) && picked(a, "工作") == [all - 1]
 		}, 2.0),
+		act("把它滚到看不见，按菜单键", |a| {
+			let f = index(a, "工作");
+			a.screens[0].fences[f].tab_mut().scroll = 0;
+			a.refresh(0, f, None);
+			NOTED.set(a.menus as u64);
+			key(a, VK_APPS.0)
+		}),
+		check("滚回来再弹出菜单", |a| a.popped.is_some() && a.menus as u64 > NOTED.get() && fence(a, "工作").tab().scroll > 0, 2.0),
+		act("关掉菜单", |a| {
+			a.close_menus();
+			Ok(())
+		}),
+		check("菜单关了", |a| a.popped.is_none(), 3.0),
 		act("从底下框选，中途滚到顶上", |a| {
 			let (from, to) = ends(a, "工作");
 			pull(a, from, shift(to, 20, 60))

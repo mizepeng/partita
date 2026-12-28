@@ -316,7 +316,7 @@ impl Canvas {
 	pub fn layout(&self, words: &Words, width: f32) -> Result<IDWriteTextLayout> {
 		let width = if width.is_finite() { width.max(0.0) } else { 1e6 };
 		let mut hash = DefaultHasher::new();
-		(&words.text, words.size.to_bits(), words.weight, words.face, &words.family, words.align as u8, words.wrap, words.trim, words.line.map(f32::to_bits), words.crossed, words.spacing.to_bits(), width.to_bits()).hash(&mut hash);
+		(&words.text, words.size.to_bits(), words.weight, words.face, &words.family, words.align as u8, words.wrap, words.trim, words.line.map(f32::to_bits), words.spacing.to_bits(), width.to_bits()).hash(&mut hash);
 		for span in &words.spans {
 			(span.start, span.end, span.bold, span.italic, span.underline, span.mono).hash(&mut hash);
 		}
@@ -362,10 +362,6 @@ impl Canvas {
 				let mut metrics = DWRITE_TEXT_METRICS::default();
 				self.write.CreateTextLayout(&[u16::from(b'0'); 4], &format, 1e5, 1e5)?.GetMetrics(&mut metrics)?;
 				layout.SetIncrementalTabStop(metrics.width)?;
-			}
-			let all = DWRITE_TEXT_RANGE { startPosition: 0, length: units.len() as u32 };
-			if words.crossed {
-				layout.SetStrikethrough(true, all)?;
 			}
 			if words.spacing != 0.0 && units.len() > 1 {
 				// 最后一个字后面不空，右边才对得齐。
@@ -444,11 +440,6 @@ impl Canvas {
 	/// 鼠标正指着现在画的这一个。
 	pub fn hovered(&self) -> bool {
 		self.hover.get()
-	}
-
-	/// 不打码了，模糊图还回去。
-	pub fn forget_smears(&self) {
-		self.smears.borrow_mut().clear();
 	}
 
 	/// 一行文字，上下居中。
@@ -652,7 +643,6 @@ impl Canvas {
 				}
 			}
 			Back::Shade(tones) => self.fill(area, corner, tones[if !enabled { 0 } else if pressed { 2 } else { usize::from(hover) }]),
-			Back::Frame(tone) => self.outline(area, corner, p.tone(tone), self.hair()),
 			Back::Line => self.fill(Area { height: self.hair(), ..self.snapped(area) }, 0.0, p.divider),
 		}
 	}

@@ -182,6 +182,8 @@ pub enum Update {
 	Autostart(String),
 	/// 打不开这个项目。
 	Unopened { name: String, error: String, searched: bool },
+	/// 要打开的磁盘图标，那个磁盘没准备好或者换了。
+	DiskChanged,
 	/// 文件搜索的子进程说的，前面是第几次启动的。
 	Searched(u64, crate::finder::Said),
 	/// 桌面助手说的话，空的是它没了。前一项是第几次启动的助手。

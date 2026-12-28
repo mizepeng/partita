@@ -40,7 +40,7 @@ impl App {
 		let Some(path) = item.path.clone() else {
 			return Ok(());
 		};
-		let opening = Opening { name: item.name.clone(), path: path.clone(), folder: item.folder && item.file, searched: None };
+		let opening = self.opening(at, path.clone());
 		if let Home::Fence(fence) = at.home
 			&& item.folder
 			&& item.file
@@ -71,6 +71,11 @@ impl App {
 		Ok(())
 	}
 
+	fn opening(&self, at: At, path: PathBuf) -> Opening {
+		let (item, disk) = (self.item(at), self.disk(&path).cloned());
+		Opening { disk, ..Opening::new(item.name.clone(), path, item.folder && item.file) }
+	}
+
 	/// 记下打开了桌面上的哪些图标，搜索框据此排「常用」。映射分区里的不在搜索范围内，不用记。
 	fn note_usage(&mut self, all: &[At]) {
 		let desktop = |at: &&At| match at.home {
@@ -88,14 +93,17 @@ impl App {
 		if let [only] = all {
 			return self.open(*only);
 		}
-		let item = |&at: &At| {
-			let item = self.item(at);
-			Some(Opening { name: item.name.clone(), path: item.path.clone()?, folder: item.folder && item.file, searched: None })
-		};
-		let opening = all.iter().filter_map(item).collect();
+		let opening = all.iter().filter_map(|&at| Some(self.opening(at, self.item(at).path.clone()?))).collect();
 		self.note_usage(all);
 		self.hand_over_to_explorer(opening);
 		Ok(())
+	}
+
+	/// 在右键菜单里选了「打开」。和双击不同，文件夹不在分区里进去，也不算常用。
+	pub(super) fn open_chosen(&mut self, at: At) {
+		if let Some(path) = self.item(at).path.clone() {
+			self.hand_over_to_explorer(vec![Opening { chosen: true, ..self.opening(at, path) }]);
+		}
 	}
 
 	/// 交给资源管理器打开。自动测试只数打开了几个，不启动任何东西。

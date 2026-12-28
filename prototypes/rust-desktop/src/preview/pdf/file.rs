@@ -129,7 +129,7 @@ impl File {
 	pub fn resolve(&mut self, value: &Object) -> Object {
 		let mut value = value.clone();
 		for _ in 0..32 {
-			let Object::Reference(number, _) = value else {
+			let Object::Reference(number) = value else {
 				return value;
 			};
 			value = self.load(number);
@@ -448,7 +448,7 @@ impl File {
 					return;
 				}
 				Some("Catalog") => {
-					self.trailer.0.insert("Root".to_owned(), Object::Reference(number, 0));
+					self.trailer.0.insert("Root".to_owned(), Object::Reference(number));
 					return;
 				}
 				_ => {}

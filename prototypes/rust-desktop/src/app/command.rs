@@ -1,8 +1,10 @@
 //! 分区菜单和图标菜单里属于本程序的条目：怎么排、现在勾着哪个、选中以后做什么。结构与 WPF 版 `FenceWindow.FenceMenuItems` 一致。
 
 use super::fences::{Fresh, TEMPLATES};
+use super::operations::holds_disk;
 use super::*;
 use crate::align::Arrange;
+use crate::disk::Disk;
 use crate::entries::{Entry, What};
 use crate::frame::reveal;
 use crate::jobs::Menu;
@@ -50,6 +52,8 @@ pub(super) enum Command {
 	Delete(usize),
 	/// 从这个分区移到桌面上。桌面分区的只改归属，映射分区的真的移动文件。
 	MoveOut(usize, Vec<PathBuf>),
+	/// 打开这些图标，里面有磁盘图标。
+	OpenItems(Vec<PathBuf>),
 	Pin(usize, Vec<String>, bool),
 	/// 换成这种高亮，没有颜色就是取消。
 	Highlight(Vec<PathBuf>, Option<String>),
@@ -81,7 +85,7 @@ pub(super) enum Command {
 }
 
 /// 菜单怎么弹出。
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Manner {
 	/// 按着 Shift 点的，要显示扩展的命令。
 	pub(super) extended: bool,
@@ -89,6 +93,18 @@ pub(super) struct Manner {
 	pub(super) started: Option<f64>,
 	/// 弹在这个位置的上面。
 	pub(super) above: bool,
+	/// 里面有哪些磁盘图标。
+	pub(super) disks: Vec<Disk>,
+}
+
+/// 弹出过的一个菜单。
+pub(super) struct Offered {
+	menu: u64,
+	/// 各条是什么命令。
+	pub(super) commands: Vec<Command>,
+	/// 从哪个图标弹出的。
+	from: Option<PathBuf>,
+	disks: Vec<Disk>,
 }
 
 /// 改分区的哪一项设置。
@@ -323,8 +339,8 @@ impl App {
 			let pinned = keys.iter().all(|k| own.pinned.iter().any(|p| text::same(p, k)));
 			entries.push(offer.item(if pinned { text::menu_unpin() } else { text::menu_pin() }, Command::Pin(tab.number, keys, !pinned)));
 		}
-		// 映射分区显示的是文件夹本身，整理规则只往桌面分区里归。
-		if !own.is_portal {
+		// 映射分区显示的是文件夹本身，整理规则只往桌面分区里归。磁盘图标没有类型。
+		if !own.is_portal && !holds_disk(paths) {
 			entries.push(offer.item(text::menu_add_rule(), Command::AddRule(tab.number, paths.to_vec())));
 		}
 		(entries, offer.0)
@@ -362,15 +378,27 @@ impl App {
 	/// 弹出选中图标的菜单，`at` 是从哪个图标发起的。
 	pub(super) fn item_menu(&mut self, at: At, point: Point, extended: bool, started: f64) {
 		let paths = self.gather(at);
-		if !paths.is_empty() {
-			let offer = self.item_entries(at, &paths);
-			self.show_menu(Subject::Items(paths), offer, point, Manner { extended, started: Some(started), above: false });
+		if paths.is_empty() {
+			return;
 		}
+		let (mut entries, mut commands) = self.item_entries(at, &paths);
+		let disks: Vec<Disk> = paths.iter().filter_map(|p| self.disk(p)).cloned().collect();
+		let subject = if holds_disk(&paths) {
+			// 系统的菜单只有资源管理器里才取得到，这里只给「打开」和本程序自己的。
+			let ready = !disks.is_empty() && disks.iter().all(Disk::can_open);
+			let open = Entry { main: true, disabled: !ready, text: text::settings::open().to_owned(), kind: What::Choice(commands.len() as u32), ..Default::default() };
+			commands.push(Command::OpenItems(paths));
+			entries.splice(0..0, [open, Entry::default()]);
+			Subject::Own
+		} else {
+			Subject::Items(paths)
+		};
+		self.show_menu(subject, (entries, commands), point, Manner { extended, started: Some(started), above: false, disks });
 	}
 
 	pub(super) fn fence_menu(&mut self, screen: usize, fence: usize, subject: Subject, point: Point, extended: bool, started: f64) {
 		if let Some(offer) = self.fence_entries(screen, fence, subject == Subject::Own) {
-			self.show_menu(subject, offer, point, Manner { extended, started: Some(started), above: false });
+			self.show_menu(subject, offer, point, Manner { extended, started: Some(started), ..Default::default() });
 		}
 	}
 
@@ -401,7 +429,7 @@ impl App {
 		}
 	}
 
-	pub(super) fn show_menu(&mut self, subject: Subject, (entries, commands): (Vec<Entry>, Vec<Command>), point: Point, Manner { extended, started, above }: Manner) {
+	pub(super) fn show_menu(&mut self, subject: Subject, (entries, commands): (Vec<Entry>, Vec<Command>), point: Point, Manner { extended, started, above, disks }: Manner) {
 		/// 菜单关掉以后，选中的编号可能晚一点才到，前几个菜单的命令还留着。
 		const KEEP: usize = 4;
 		let started = started.unwrap_or_else(now);
@@ -411,11 +439,12 @@ impl App {
 			self.menus += 1;
 			self.popped = Some(menu.number);
 			let from = self.lead.clone().filter(|_| matches!(subject, Subject::Items(_)));
-			self.offered.push_back((menu.number, commands, from));
+			self.offered.push_back(Offered { menu: menu.number, commands, from, disks });
 			if self.offered.len() > KEEP {
 				self.offered.pop_front();
 			}
-			menu.show(Request { point, above, extended, started, probe, entries, subject, ..Default::default() });
+			let system = self.has_system(&subject);
+			menu.show(Request { point, above, extended, started, probe, entries, system, subject, ..Default::default() });
 			self.open_menus.push(menu);
 			// 接着准备下一个，连着点也不用等。
 			(self.prepare_at, self.prepared, self.moved) = (Some(started + AFTER_SHOW), false, started);
@@ -430,12 +459,31 @@ impl App {
 				self.drawing_closed(menu)
 			}
 			Choice::Own(index) => {
-				let command = self.offered.iter().find(|o| o.0 == menu).and_then(|o| o.1.get(index as usize)).cloned();
+				let Some(offered) = self.offered.iter().find(|o| o.menu == menu) else {
+					return Ok(());
+				};
+				if !self.still_there(&offered.disks) {
+					log("菜单开着的时候磁盘换了或者拔掉了，选的命令不做");
+					return Ok(());
+				}
+				let command = offered.commands.get(index as usize).cloned();
 				command.map_or(Ok(()), |c| self.run(c))
 			}
 			Choice::Rename => {
-				let from = self.offered.iter().find(|o| o.0 == menu).and_then(|o| o.2.clone());
+				let from = self.offered.iter().find(|o| o.menu == menu).and_then(|o| o.from.clone());
 				from.and_then(|path| self.find_item(&path)).map_or(Ok(()), |at| self.begin_rename(at))
+			}
+			Choice::Leave => {
+				self.yield_to_app();
+				launch::forget();
+				Ok(())
+			}
+			Choice::Open => {
+				let from = self.offered.iter().find(|o| o.menu == menu).and_then(|o| o.from.clone());
+				if let Some(at) = from.and_then(|path| self.find_item(&path)) {
+					self.open_chosen(at);
+				}
+				Ok(())
 			}
 		}
 	}
@@ -469,7 +517,7 @@ impl App {
 			Command::Password(number) => self.toggle_password(number),
 			Command::OpenFolder(number) => {
 				let folder = self.find_tab(number).and_then(|(s, f, t)| self.screens[s].fences[f].tabs[t].group.folder.clone());
-				self.hand_over_to_explorer(folder.map(|path| Opening { name: path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned(), path, folder: true, searched: None }).into_iter().collect());
+				self.hand_over_to_explorer(folder.map(|path| Opening::new(path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned(), path, true)).into_iter().collect());
 			}
 			Command::CopyPath(number) => {
 				let folder = self.find_tab(number).and_then(|(s, f, t)| self.screens[s].fences[f].tabs[t].group.folder.clone());
@@ -482,6 +530,10 @@ impl App {
 			}
 			Command::ChangeFolder(number) => return self.change_folder(number),
 			Command::Delete(number) => return self.delete_fence(number),
+			Command::OpenItems(paths) => {
+				let all: Vec<At> = paths.iter().filter_map(|p| self.find_item(p)).collect();
+				return if all.len() == paths.len() { self.open_all(&all) } else { Ok(()) };
+			}
 			Command::MoveOut(number, paths) => {
 				if self.settings_of(number).is_some_and(|s| s.is_portal) {
 					if let Some(folder) = self.desk.as_ref().and_then(|d| d.folders.first()).cloned() {

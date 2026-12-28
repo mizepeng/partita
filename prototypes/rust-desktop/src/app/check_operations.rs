@@ -24,6 +24,16 @@ use crate::text::same;
 /// 假装桌面上有的系统图标，名称是虚构的。
 const SYSTEM: &str = "::{00000000-0000-0000-0000-000000000001}";
 
+/// 这次运行的日志里有几行写着这个，菜单进程写的也在里面。
+fn said(what: &str) -> usize {
+	std::fs::read_to_string(crate::metrics::log_path()).unwrap_or_default().lines().filter(|l| l.contains(what)).count()
+}
+
+/// 有几次属性是核对清楚以后交出去的。
+fn handed() -> usize {
+	said("已经请资源管理器执行 properties")
+}
+
 /// 正在给哪个文件改名。
 fn renaming(app: &App) -> Option<String> {
 	match &app.field.as_ref()?.purpose {
@@ -55,7 +65,7 @@ fn nth(app: &App, title: &str, index: usize) -> At {
 }
 
 /// 散放的第一个文件，名称以 `kind` 结尾。
-fn first_loose(app: &App, kind: &str) -> At {
+pub(super) fn first_loose(app: &App, kind: &str) -> At {
 	let find = |i: &crate::loose::Loose| i.item.path.as_ref().is_some_and(|p| p.to_string_lossy().ends_with(kind));
 	At { screen: 0, home: Home::Desktop, index: app.screens[0].loose.icons().iter().position(find).expect("有这种文件散放着") }
 }
@@ -95,7 +105,7 @@ fn mix(app: &mut App) {
 	let snapshot = app.desk.as_mut().and_then(|d| d.snapshot.as_mut()).expect("已经接管");
 	if snapshot.find(SYSTEM).is_none() {
 		let at = snapshot.items[0].at;
-		snapshot.items.push(Entry { key: SYSTEM.to_owned(), name: "虚构的系统图标".to_owned(), file: false, folder: false, at, icon: None, can_rename: true, can_delete: true, hidden: false });
+		snapshot.items.push(Entry { key: SYSTEM.to_owned(), name: "虚构的系统图标".to_owned(), file: false, folder: false, at, icon: None, can_rename: true, can_delete: true, hidden: false, disk: None });
 	}
 	app.lay_out();
 	app.select(None, false);
@@ -244,7 +254,7 @@ pub fn operations() -> VecDeque<Step> {
 		check("是打开，不是改名", |a| a.field.is_none() && a.opened as u64 == NOTED.get() + 1, 0.0),
 		act("右键菜单里选重命名", |a| {
 			let at = center(a, loose(a, "散放的.bmp").expect("还在"));
-			choose(a, at, "rename")
+			choose(a, at, "verb:rename")
 		}),
 		check("输入框开着", |a| renaming(a).as_deref() == Some("散放的.bmp"), 6.0),
 		act("放弃", |a| escape(a)),
@@ -369,6 +379,39 @@ pub fn operations() -> VecDeque<Step> {
 			let asked: Vec<&str> = a.invoked.iter().map(|i| i.0.as_str()).collect();
 			asked == ["desktop 701A", "desktop 701B", "desktop 7020", "properties"] && a.invoked[3].1.iter().all(|p| same(&p.to_string_lossy(), &path(a, "散放的.bmp").to_string_lossy())) && a.invoked[3].1.len() == 1
 		}, 0.0),
+		// 系统菜单里的「打开」和「属性」。
+		act("右键菜单里选打开", |a| {
+			NOTED.set(a.opened as u64);
+			let at = center(a, inside(a, "映射", "短.txt"));
+			choose(a, at, "verb:open")
+		}),
+		check("交给主程序打开，和双击一样", |a| a.opened as u64 == NOTED.get() + 1 && a.popped.is_none(), 6.0),
+		act("看一个文件的属性", |a| {
+			let at = center(a, inside(a, "映射", "短.txt"));
+			choose(a, at, "verb:properties")
+		}),
+		check("核对清楚，由外壳打开", |a| handed() == 1 && a.menus == 0, 12.0),
+		act("看两个文件合起来的属性", |a| {
+			let (one, two) = (inside(a, "映射", "短.txt"), inside(a, "映射", "又一个.txt"));
+			a.select(Some(one), false);
+			a.set_selected(two, true);
+			let at = center(a, one);
+			choose(a, at, "verb:properties")
+		}),
+		check("两个一起交出去", |a| handed() == 2 && a.menus == 0, 12.0),
+		act("看文件夹自己的属性", |a| {
+			let at = empty(a, "映射");
+			choose(a, at, "verb:properties")
+		}),
+		check("是文件夹的，不是选中的那两个", |a| handed() == 3 && a.menus == 0, 12.0),
+		act("看两个快捷方式合起来的属性", |a| {
+			let all: Vec<At> = names(a, "工作").iter().filter(|n| n.ends_with(".lnk")).take(2).map(|n| inside(a, "工作", n)).collect();
+			a.select(Some(all[0]), false);
+			a.set_selected(all[1], true);
+			let at = center(a, all[0]);
+			choose(a, at, "verb:properties")
+		}),
+		check("对不上，由原来的菜单打开", |a| handed() == 3 && said("由原来的菜单执行 properties") == 1 && a.menus == 0, 12.0),
 		check("文件操作的进程都正常结束", |a| a.operating.is_empty() && a.finished.2 == 0, 3.0),
 		Step::Quit,
 	]);

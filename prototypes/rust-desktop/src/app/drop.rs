@@ -2,6 +2,7 @@
 
 use windows::core::Interface;
 
+use super::operations::holds_disk;
 use super::*;
 use crate::content::Highlight;
 use crate::desktop::members;
@@ -88,6 +89,11 @@ impl App {
 		}
 		let (screen, hit) = self.hit(window, point)?;
 		let carried = self.desk.as_ref().and_then(|d| d.carried.as_ref());
+		let layout_only = holds_disk(paths);
+		// 拖着的时候磁盘换了，或者一起拖的有哪个没了，整组都不放，免得只放了一部分。
+		if layout_only && !carried.is_some_and(|c| self.still_there(&c.disks) && c.disks.len() == paths.iter().filter(|p| holds_disk(std::slice::from_ref(p))).count() && paths.iter().all(|p| self.entry(p).is_some())) {
+			return None;
+		}
 		let own_move = |target, what| offer.allowed.moves.then_some(Drop { target, action: Action::Move, what });
 		let Some(fence) = hit.fence() else {
 			// 别的程序拖来的只会碰到图标，由图标自己接收。空白处由资源管理器接收。
@@ -144,6 +150,10 @@ impl App {
 		let (slot, marker) = (inserts.then_some(slot), marker.filter(|_| inserts));
 		if group.desktop && on_desktop {
 			return own_move(on(highlight, marker), What::Assign { number, keys, slot });
+		}
+		// 映射分区里是真的文件，放不了磁盘图标，也不能只放一起拖着的那些文件。
+		if layout_only {
+			return None;
 		}
 		let folder = if group.desktop { self.desk.as_ref()?.folders.first()?.clone() } else { group.folder.clone()? };
 		let (action, paths) = self.choose_files(&folder, paths, offer)?;
@@ -414,6 +424,7 @@ impl App {
 	pub(super) fn begin_drag_out(&mut self, at: At, paths: &[PathBuf], from: Point) {
 		self.dragging_out = true;
 		let desktop = self.origin(at).is_none();
+		let disks = paths.iter().filter_map(|p| self.disk(p)).cloned().collect();
 		let Some(desk) = &mut self.desk else {
 			return;
 		};
@@ -422,7 +433,7 @@ impl App {
 			let fenced = members::fenced(&desk.settings.fences);
 			let loose = keys.iter().all(|k| !fenced.contains(&fold(k)));
 			let cells = if loose { keys.iter().filter_map(|k| Some((fold(k), *desk.cells.get(&fold(k))?))).collect() } else { Default::default() };
-			desk.carried = Some(desk::Carried { keys, from, cells });
+			desk.carried = Some(desk::Carried { keys, from, cells, disks });
 		}
 		self.screens.iter_mut().for_each(|s| s.capture(true));
 		self.peek_dragged();

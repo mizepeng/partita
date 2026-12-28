@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetDoubleClickTime, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_SPACE};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetDoubleClickTime, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::{
 	CallNextHookEx, DispatchMessageW, GA_ROOT, GUI_INMENUMODE, GUI_POPUPMENUMODE, GUITHREADINFO, GetAncestor, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetSystemMetrics,
 	GetWindowThreadProcessId, HHOOK, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SM_CXDOUBLECLK, SM_CXDRAG, SM_CYDOUBLECLK, SM_CYDRAG, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN,
@@ -116,11 +116,32 @@ impl Watch {
 	}
 }
 
+/// 按着没松的那些键，只记 [`keys::is_once`] 的。
+#[derive(Default)]
+struct Held(Vec<u16>);
+
+impl Held {
+	/// 这个键按着没松，又来了一次。看的是物理键，中途松开 Alt 也还是同一次。
+	fn repeats(&mut self, code: u16) -> bool {
+		if !keys::is_once(code) {
+			return false;
+		}
+		let again = self.0.contains(&code);
+		if !again {
+			self.0.push(code);
+		}
+		again
+	}
+
+	fn release(&mut self, code: u16) {
+		self.0.retain(|&k| k != code);
+	}
+}
+
 struct Hooked {
 	reporter: Reporter,
 	watch: Watch,
-	/// 空格按着没松，重复的不再报。
-	space: bool,
+	held: Held,
 }
 
 thread_local! {
@@ -137,7 +158,7 @@ impl Hook {
 	pub fn start(reporter: Reporter) -> Result<Self> {
 		let (ready, started) = std::sync::mpsc::channel();
 		let running = std::thread::spawn(move || {
-			HOOKED.set(Some(Hooked { reporter, watch: Watch::default(), space: false }));
+			HOOKED.set(Some(Hooked { reporter, watch: Watch::default(), held: Held::default() }));
 			let hooks = install();
 			let _ = ready.send((unsafe { GetCurrentThreadId() }, hooks.as_ref().map(|_| ()).map_err(Clone::clone)));
 			let Ok(hooks) = hooks else {
@@ -223,7 +244,7 @@ impl Hooked {
 	/// 返回要不要扣下这个按键。
 	fn key(&mut self, code: u16, down: bool) -> bool {
 		if !down {
-			self.space &= code != VK_SPACE.0;
+			self.held.release(code);
 			return false;
 		}
 		// 带着 Win 键的组合键属于系统。
@@ -240,7 +261,7 @@ impl Hooked {
 			return false;
 		}
 		let space = seen == Seen::Key(Key::Preview, mods);
-		let again = space && std::mem::replace(&mut self.space, true);
+		let again = self.held.repeats(code);
 		let taken = !space || SPACE.load(Ordering::Relaxed);
 		if !again {
 			let _ = self.reporter.send(Update::Seen(if taken { seen } else { Seen::Spared }));
@@ -281,6 +302,8 @@ fn desktop_has_focus() -> bool {
 
 #[cfg(test)]
 mod tests {
+	use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DELETE, VK_RETURN};
+
 	use super::*;
 
 	const NONE: Mods = Mods { control: false, shift: false, alt: false };
@@ -299,6 +322,18 @@ mod tests {
 		let seen = at(watch, WM_LBUTTONDOWN, x, time, true);
 		at(watch, WM_LBUTTONUP, x, time, true);
 		matches!(seen, Some(Seen::Pressed { twice: true, .. }))
+	}
+
+	#[test]
+	fn held_keys_count_once() {
+		let mut held = Held::default();
+		let (enter, delete) = (VK_RETURN.0, VK_DELETE.0);
+		assert_eq!([held.repeats(enter), held.repeats(enter), held.repeats(delete), held.repeats(delete)], [false, true, false, false]);
+		// 别的键松开不影响，自己松开以后重新算。
+		held.release(delete);
+		assert!(held.repeats(enter));
+		held.release(enter);
+		assert!(!held.repeats(enter));
 	}
 
 	#[test]

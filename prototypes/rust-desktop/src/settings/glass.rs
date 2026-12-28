@@ -11,7 +11,6 @@ pub struct Parameter {
 	pub min: i16,
 	pub max: i16,
 	pub step: i16,
-	pub standard: i16,
 	pub get: fn(&GlassStyle) -> i16,
 	pub set: fn(&mut GlassStyle, i16),
 }
@@ -33,7 +32,6 @@ macro_rules! parameters {
 					min: $min,
 					max: $max,
 					step: $step,
-					standard: $standard,
 					get: |style| style.$field,
 					set: |style, value| style.$field = value,
 				},)*

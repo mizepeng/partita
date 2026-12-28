@@ -107,7 +107,7 @@ impl App {
 				}
 				let name = Path::new(&path).file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
 				let store = self.desk.as_ref().map(|d| d.store_folder().to_owned()).unwrap_or_default();
-				self.hand_over_to_explorer(vec![Opening { name, path: path.into(), folder: false, searched: Some(Searched { store, locate }) }]);
+				self.hand_over_to_explorer(vec![Opening { searched: Some(Searched { store, locate }), ..Opening::new(name, path.into(), false) }]);
 			}
 			// 又输入了别的，或者保护范围变了。
 			Said::Looking(_) | Said::Found { .. } | Said::Checked { .. } => {}

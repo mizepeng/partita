@@ -732,13 +732,13 @@ impl AppSettings {
 		self.stored_preview_tool = if self.use_built_in_preview || self.use_pulse_preview { PreviewProvider::None } else { tool };
 	}
 
-	/// 去掉标签组里已经不存在的和重复的分区，不足两个的组解散，同组的位置和大小以当前标签为准。返回有没有变。
 	/// 加锁分区里的文件夹和图标，在速览里搜文件时不能露出来。
 	pub fn locked_paths(&self) -> Vec<String> {
 		let inside = |f: &FenceSettings| if f.is_portal { vec![f.folder_path.clone()] } else { f.members.iter().filter(|m| !m.starts_with("::{")).cloned().collect() };
 		self.fences.iter().filter(|f| f.password_locked).flat_map(inside).collect()
 	}
 
+	/// 去掉标签组里已经不存在的和重复的分区，不足两个的组解散，同组的位置和大小以当前标签为准。返回有没有变。
 	pub fn normalize_groups(&mut self) -> bool {
 		let mut changed = false;
 		let mut taken: Vec<String> = Vec::new();
@@ -894,7 +894,12 @@ mod tests {
 		let text = include_str!("../../fixtures/settings-full.json");
 		let settings = AppSettings::parse(text).unwrap();
 		let theirs: Value = serde_json::from_str(text).unwrap();
-		let ours: Value = serde_json::from_str(&settings.to_json().unwrap()).unwrap();
+		let written = settings.to_json().unwrap();
+		// 反过来让 WPF 版读一遍时用，见 `fixtures/export`。
+		if let Some(path) = std::env::var_os("PARTITA_WRITE_SETTINGS") {
+			std::fs::write(path, &written).unwrap();
+		}
+		let ours: Value = serde_json::from_str(&written).unwrap();
 		assert_eq!(normalized(ours), normalized(theirs));
 		// 不认识的字段会落在 `extra` 里，这里必须是空的。
 		assert!(settings.extra.is_empty(), "{:?}", settings.extra.keys());
