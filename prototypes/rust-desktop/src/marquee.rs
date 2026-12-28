@@ -1,27 +1,18 @@
-//! 选框：半透明的底加四条细边。每一块都是拉伸开的一个像素，跟着鼠标变时只改位置和大小，不画任何东西。
+//! 选框：半透明的底加四条细边。
 
-use windows::Win32::Graphics::DirectComposition::{DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, DCOMPOSITION_BORDER_MODE_HARD, IDCompositionSurface, IDCompositionVisual, IDCompositionVisual2};
-use windows::core::{Interface, Result};
-use windows_numerics::Matrix3x2;
+use windows::Win32::Graphics::DirectComposition::IDCompositionVisual;
+use windows::core::Result;
 
+use crate::blocks::{Blocks, premultiply};
 use crate::gpu::Gpu;
 use crate::model::Rect;
 
-/// 底和边的颜色，预乘透明度。底是 #3B82F6 的两成，边是 #60A5FA 的八成。
-const FILL: [f32; 4] = premultiply([0x3B, 0x82, 0xF6], 0x33);
-const EDGE: [f32; 4] = premultiply([0x60, 0xA5, 0xFA], 0xCC);
-
-const fn premultiply(color: [u8; 3], alpha: u8) -> [f32; 4] {
-	let a = alpha as f32 / 255.0;
-	[color[0] as f32 / 255.0 * a, color[1] as f32 / 255.0 * a, color[2] as f32 / 255.0 * a, a]
-}
+/// 底是 #3B82F6 的两成，边是 #60A5FA 的八成。
+const COLORS: [[f32; 4]; 2] = [premultiply([0x3B, 0x82, 0xF6], 0x33), premultiply([0x60, 0xA5, 0xFA], 0xCC)];
 
 /// 丢弃时从画面上拿走，随下一次提交生效。
 pub struct Marquee {
-	parent: IDCompositionVisual,
-	root: IDCompositionVisual2,
-	/// 底、上、下、左、右。
-	parts: [IDCompositionVisual2; 5],
+	blocks: Blocks,
 	placed: Rect,
 }
 
@@ -42,29 +33,7 @@ fn split(area: Rect, thick: i32) -> [Rect; 5] {
 impl Marquee {
 	/// 放在 `parent` 的最上面，里面用 `parent` 的坐标。
 	pub fn new(gpu: &Gpu, parent: &IDCompositionVisual) -> Result<Self> {
-		let dot = |color: [f32; 4]| -> Result<IDCompositionSurface> {
-			let layer = gpu.create_temporary_layer(1, 1)?;
-			gpu.fill(&layer, color);
-			let surface = gpu.create_surface(1, 1)?;
-			gpu.upload(&surface, &layer, 1, 1)?;
-			Ok(surface)
-		};
-		let (fill, edge) = (dot(FILL)?, dot(EDGE)?);
-		unsafe {
-			let root = gpu.composition.CreateVisual()?;
-			let part = |surface: &IDCompositionSurface| -> Result<IDCompositionVisual2> {
-				let visual = gpu.composition.CreateVisual()?;
-				visual.SetContent(surface)?;
-				// 不插值，边缘才是实的。
-				visual.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR)?;
-				visual.SetBorderMode(DCOMPOSITION_BORDER_MODE_HARD)?;
-				root.AddVisual(&visual, true, None)?;
-				Ok(visual)
-			};
-			let parts = [part(&fill)?, part(&edge)?, part(&edge)?, part(&edge)?, part(&edge)?];
-			parent.AddVisual(&root, true, None)?;
-			Ok(Self { parent: parent.clone(), root, parts, placed: Rect::default() })
-		}
+		Ok(Self { blocks: Blocks::new(gpu, parent, &COLORS)?, placed: Rect::default() })
 	}
 
 	/// 画在哪里，坐标和 `parent` 里的一样。
@@ -73,21 +42,14 @@ impl Marquee {
 	}
 
 	/// 挪到 `area`，返回有没有变。
-	pub fn place(&mut self, area: Rect, thick: i32) -> Result<bool> {
+	pub fn place(&mut self, gpu: &Gpu, area: Rect, thick: i32) -> Result<bool> {
 		if std::mem::replace(&mut self.placed, area) == area {
 			return Ok(false);
 		}
-		for (visual, part) in self.parts.iter().zip(split(area, thick)) {
-			let matrix = Matrix3x2 { m11: part.width() as f32, m12: 0.0, m21: 0.0, m22: part.height() as f32, m31: part.left as f32, m32: part.top as f32 };
-			unsafe { visual.SetTransform2(&matrix)? };
-		}
+		let [fill, edges @ ..] = split(area, thick);
+		let edges = edges.into_iter().map(|e| (e, 1));
+		self.blocks.show(gpu, &std::iter::once((fill, 0)).chain(edges).collect::<Vec<_>>())?;
 		Ok(true)
-	}
-}
-
-impl Drop for Marquee {
-	fn drop(&mut self) {
-		let _ = self.root.cast::<IDCompositionVisual>().and_then(|root| unsafe { self.parent.RemoveVisual(&root) });
 	}
 }
 

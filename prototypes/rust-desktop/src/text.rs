@@ -63,6 +63,8 @@ macro_rules! texts {
 /// 设置窗口和各个对话框的文字。
 #[allow(dead_code)]
 pub mod settings;
+pub mod arrange;
+pub mod icons;
 pub mod lock;
 
 texts! {
@@ -203,7 +205,6 @@ texts! {
 	menu_add_rule: "以后把这类文件都放到这里…", "Always put files like these here…";
 	menu_list: "列表", "List";
 	menu_details: "详细信息", "Details";
-	menu_icon_size_global: "图标大小跟随全局", "Use global icon size";
 	menu_appearance: "外观", "Appearance";
 	menu_background_color: "背景颜色", "Background color";
 	menu_opacity: "不透明度", "Opacity";
@@ -333,8 +334,8 @@ pub fn delete_fence_confirm(title: &str, portal: bool) -> String {
 pub fn apply_appearance_confirm(title: &str, others: usize) -> String {
 	let zones = if others == 1 { "zone".to_owned() } else { format!("{others} zones") };
 	pick!(
-		"把分区「{title}」的外观应用到其他 {others} 个分区？\n\n会照搬背景颜色、不透明度、背景效果、边框、图标大小和是否显示图标名称；各分区的位置、大小、名称和里面的内容不变。\n\n应用前会自动备份当前配置，可以在设置里恢复。",
-		"Apply the appearance of \"{title}\" to the other {zones}?\n\nThis copies the background color, opacity, background effect, border, icon size and whether icon names are shown. Each zone keeps its position, size, name and contents.\n\nYour current settings are backed up first, and you can restore them in settings."
+		"把分区「{title}」的外观应用到其他 {others} 个分区？\n\n会照搬背景颜色、不透明度、背景效果、边框、图标大小、间距和是否显示图标名称。各分区的位置、大小、名称和里面的内容不变。\n\n应用前会自动备份当前配置，可以在设置里恢复。",
+		"Apply the appearance of \"{title}\" to the other {zones}?\n\nThis copies the background color, opacity, background effect, border, icon size, spacing and whether icon names are shown. Each zone keeps its position, size, name and contents.\n\nYour current settings are backed up first, and you can restore them in settings."
 	)
 }
 

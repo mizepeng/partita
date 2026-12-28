@@ -1,7 +1,6 @@
 //! 系统和设置里影响外观的部分变了，全部分区跟着换样子。
 
 use super::command::{Change, Command, Offer, open, when};
-use super::studio::tried;
 use super::*;
 use crate::acrylic::Acrylic;
 use crate::entries::Entry;
@@ -16,7 +15,7 @@ const QUIET: f64 = 0.2;
 pub(super) fn dress(desk: &mut Desk, painter: &mut Painter, system: &Ambience, live: bool, glass: bool) -> Result<bool> {
 	let refaced = painter.set_faces(Faces::new(&desk.settings, &system.font, system.text_scale))?;
 	let around = Surroundings { contrast: system.contrast, transparency: system.transparency, window: system.window, window_text: system.window_text, live, glass, acrylic: Acrylic::usable() };
-	desk.theme = Theme { around, columns: Some(painter.columns()), ..desk.theme };
+	desk.theme = Theme { around, columns: Some(painter.columns()), font: Some(painter.fence_size()), ..desk.theme };
 	Ok(refaced)
 }
 
@@ -99,7 +98,8 @@ impl App {
 			for other in desk.settings.fences.iter_mut().filter(|f| f.id != own.id) {
 				other.set_effect(own.effect());
 				(other.color, other.opacity, other.border, other.glass_material) = (own.color.clone(), own.opacity, own.border, own.glass_material);
-				(other.icon_size, other.show_icon_names) = (own.icon_size, own.show_icon_names);
+				other.set_icon_options(own.icon_options());
+				other.show_icon_names = own.show_icon_names;
 			}
 			desk.save_soon();
 			log(format_args!("分区「{}」的外观应用到其他分区", own.title));
@@ -151,7 +151,7 @@ impl App {
 		let Some(desk) = &mut self.desk else {
 			return false;
 		};
-		self.gpu.quality = tried(self.trial.as_ref(), &desk.settings).glass_quality;
+		self.gpu.quality = self.trial.as_ref().map_or(desk.settings.glass_quality, |t| t.quality);
 		dress(desk, &mut self.painter, &self.ambience, live, glass).unwrap_or_else(|error| {
 			log(format_args!("换字体失败：{error}"));
 			false

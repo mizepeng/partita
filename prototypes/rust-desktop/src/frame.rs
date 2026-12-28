@@ -1,8 +1,9 @@
 //! 一个分区里怎么排：标题栏在哪边、按钮和标签在哪里、图标怎么排、鼠标落在哪里。
 //!
-//! 尺寸取自 WPF 版 `Views/FenceWindow.xaml`。坐标除非另外说明，都相对分区展开时的左上角，单位是物理像素。
+//! 尺寸取自 WPF 版 `Views/FenceWindow.xaml`，取整也和它一样，正好一半时取偶数：差一两个像素，换过来时一行就可能少排一个。坐标除非另外说明，都相对分区展开时的左上角，单位是物理像素。
 
 use crate::model::{Button, Metrics, Point, Rect, Spot};
+use crate::settings::icons::IconLayout;
 use crate::settings::{FenceView, RollEdge};
 
 /// 影响排布的设置。
@@ -15,8 +16,12 @@ pub struct Style {
 	/// 收起以后整个藏起来，鼠标停一会儿才露出来。
 	pub hides: bool,
 	pub view: FenceView,
-	/// 图标视图的图标边长，DIP。
-	pub icon: i32,
+	/// 图标视图里图标的大小和间距。
+	pub icons: IconLayout,
+	/// 图标取的是多大的，DIP。正在预览时和画出来的不一样大。
+	pub source: i32,
+	/// 名称的字号，DIP。间距调小时名称要留多宽跟着它走。
+	pub font: f32,
 	/// 图标视图显示名称。
 	pub names: bool,
 	/// 图标放在自己记下的格子里。
@@ -37,7 +42,7 @@ pub struct Style {
 
 impl Default for Style {
 	fn default() -> Self {
-		Self { edge: RollEdge::Top, bare: false, hides: false, view: FenceView::Icons, icon: 48, names: true, free: false, columns: [140.0, 110.0, 80.0], sorted: None, fill: true, right: false, filter: false, back: false }
+		Self { edge: RollEdge::Top, bare: false, hides: false, view: FenceView::Icons, icons: IconLayout::DEFAULT, source: IconLayout::DEFAULT.size, font: 12.0, names: true, free: false, columns: [140.0, 110.0, 80.0], sorted: None, fill: true, right: false, filter: false, back: false }
 	}
 }
 
@@ -71,6 +76,21 @@ pub struct Flow {
 	pub cells: Vec<Rect>,
 	/// 全部内容多高。
 	pub height: i32,
+	/// 展开的完整名称伸到了哪里，没有展开的是 0。只让滚动的范围变长，格子不动。
+	pub below: i32,
+	/// 自由摆放时格子的大小。
+	pub free: Option<(i32, i32)>,
+}
+
+impl Flow {
+	/// 能滚动的内容多高，算上展开的名称。
+	const fn extent(&self) -> i32 {
+		if self.below > self.height { self.below } else { self.height }
+	}
+}
+
+fn round(value: f64) -> i32 {
+	value.round_ties_even() as i32
 }
 
 /// 详细信息视图里一列的横向范围，相对一行的左上角。
@@ -78,7 +98,11 @@ pub type Column = (i32, i32);
 
 impl Frame {
 	fn px(&self, dip: f32) -> i32 {
-		(dip * self.metrics.scale).round() as i32
+		(dip * self.metrics.scale).round_ties_even() as i32
+	}
+
+	fn scale(&self) -> f64 {
+		f64::from(self.metrics.scale)
 	}
 
 	/// 标题栏竖放。
@@ -205,7 +229,7 @@ impl Frame {
 		let (room, count) = ((end - start).max(0), wanted.len().max(1) as i32);
 		let total: i32 = wanted.iter().sum();
 		if self.style.fill || total > room {
-			let edge = |i: usize| start + room * i as i32 / count;
+			let edge = |i: usize| start + (2 * room * i as i32 + count) / (2 * count);
 			return (0..wanted.len()).map(|i| self.along(edge(i), edge(i + 1))).collect();
 		}
 		let mut at = if self.style.right { end - total } else { start };
@@ -256,14 +280,18 @@ impl Frame {
 		let body = self.body();
 		matches!(self.style.view, FenceView::Details).then(|| {
 			let left = body.left + self.px(4.0);
-			Rect::new(left, body.top + self.px(2.0), body.right - self.px(4.0) - left, self.px(8.0) + self.metrics.line)
+			Rect::new(left, body.top + self.px(2.0), body.right - self.px(4.0) - left, self.header_height())
 		})
+	}
+
+	fn header_height(&self) -> i32 {
+		round(f64::from(self.metrics.border + self.metrics.line) + 7.0 * self.scale())
 	}
 
 	/// 放图标的区域，不含表头，含四周的空白。
 	pub fn list(&self) -> Rect {
 		let body = self.body();
-		Rect { top: self.header().map_or(body.top, |h| h.bottom + self.px(2.0)), ..body }
+		Rect { top: self.header().map_or(body.top, |h| h.bottom + self.px(4.0) - self.px(2.0)), ..body }
 	}
 
 	/// 图标画在这个范围里，超出的裁掉。
@@ -271,35 +299,71 @@ impl Frame {
 		self.list().inflate(-self.px(4.0))
 	}
 
-	/// 图标的边长。
+	/// 取多大的图标，像素。图标视图里画出来的可能更小，见 `content`。
 	pub fn icon(&self) -> i32 {
-		self.px(if self.style.view == FenceView::Icons { self.style.icon as f32 } else { 20.0 })
+		self.px(if self.style.view == FenceView::Icons { self.style.source as f32 } else { 20.0 })
+	}
+
+	/// 图标视图里一格的内容本来有多宽，DIP。
+	fn full_content(&self) -> f64 {
+		self.style.icons.content_width(self.style.names, f64::from(self.style.font))
+	}
+
+	/// 图标视图里名称有多宽、图标画多大。分区窄得一列都放不下时先收窄名称和留白，再缩小图标。
+	fn content(&self) -> (i32, i32) {
+		let scale = self.scale();
+		let side = f64::from(2 * self.metrics.border) + (3.0 * scale).ceil();
+		let room = (f64::from(self.view().width()) - 2.0 * side) / scale;
+		let width = self.full_content().min(room.max(1.0));
+		(round(width * scale), round(width.min(f64::from(self.style.icons.size)) * scale))
 	}
 
 	/// 图标视图里名称的宽度，不显示名称时只比图标宽一点。
 	pub fn name_width(&self) -> i32 {
-		self.px((self.style.icon + if self.style.names { 44 } else { 16 }) as f32)
+		self.content().0
+	}
+
+	/// 图标视图里图标上面、名称下面、图标和名称之间留多高。
+	fn gaps(&self) -> [f64; 3] {
+		self.style.icons.gaps(self.style.names).map(|dip| dip * self.scale())
+	}
+
+	/// 一格四周的外边距，两侧合计。
+	fn margin(&self) -> i32 {
+		self.px(2.0)
+	}
+
+	/// 内容宽 `content` 时一格有多宽。
+	fn width_around(&self, content: i32) -> i32 {
+		round(f64::from(content + 2 * self.metrics.border) + 6.0 * self.scale()) + self.margin()
 	}
 
 	/// 图标视图一格有多宽。
 	fn cell_width(&self) -> i32 {
-		self.name_width() + 2 * self.pad(3.0)
+		self.width_around(self.content().0)
 	}
 
-	/// 图标视图里名称有 `lines` 行时一格有多高。
-	fn cell_height(&self, lines: u32) -> i32 {
+	/// 图标视图里图标画成 `picture` 大、名称有 `lines` 行时一格有多高。
+	fn height_around(&self, picture: i32, lines: u32) -> i32 {
+		let [above, below, between] = self.gaps();
 		let text = if self.style.names { lines.clamp(1, 2) as i32 * self.metrics.line } else { 0 };
-		self.pad(5.0) + self.pad(4.0) + self.icon() + self.px(4.0) + text
+		round(f64::from(picture + round(between) + text + 2 * self.metrics.border) + above + below) + self.margin()
 	}
 
-	/// 项目一侧的外边距、边框和 `padding` 加起来。
-	fn pad(&self, padding: f32) -> i32 {
-		2 * self.metrics.border + self.px(padding)
+	fn cell_height(&self, lines: u32) -> i32 {
+		self.height_around(self.content().1, lines)
+	}
+
+	/// 列表里一行的内容有多高。
+	fn row_content(&self) -> i32 {
+		// 详细信息视图里另外几列的文字总是离顶端 2。
+		let drop = if self.style.view == FenceView::Details { self.metrics.drop.max(self.px(2.0)) } else { self.metrics.drop };
+		self.px(20.0).max(drop + self.metrics.line)
 	}
 
 	/// 列表里一行有多高。
 	fn row_height(&self) -> i32 {
-		3 * self.metrics.border + 2 * self.px(3.0) + self.px(20.0).max(self.metrics.line)
+		round(f64::from(2 * self.metrics.border + self.row_content()) + 6.0 * self.scale()) + self.metrics.border
 	}
 
 	/// 列表视图排成几列，每列至少 200 DIP。
@@ -334,12 +398,13 @@ impl Frame {
 			let (columns, height) = (self.list_columns(), self.row_height());
 			let rows = count.div_ceil(columns) as i32 * height;
 			let width = self.row_width(rows);
-			let edge = |i: usize| width * i as i32 / columns as i32;
+			// 每列一样宽，位置各自取整，相邻两列之间可能差一个像素。
+			let part = |i: usize| round(f64::from(width) * i as f64 / columns as f64);
 			for i in 0..count {
 				let (column, row) = (i % columns, (i / columns) as i32);
-				cells.push(Rect { left: edge(column), top: row * height, right: edge(column + 1), bottom: (row + 1) * height });
+				cells.push(Rect::new(part(column), row * height, part(1), height));
 			}
-			return Flow { cells, height: rows };
+			return Flow { cells, height: rows, below: 0, free: None };
 		}
 		let columns = self.icon_columns();
 		if self.style.free {
@@ -347,7 +412,7 @@ impl Frame {
 			let places = place_free(count, free, columns as i32);
 			let rows = places.iter().map(|p| p.1 + 1).max().unwrap_or(0);
 			cells.extend(places.iter().zip(lines).map(|(p, &l)| Rect::new(p.0 * w, p.1 * h, w, self.cell_height(l))));
-			return Flow { cells, height: rows * h };
+			return Flow { cells, height: rows * h, below: 0, free: Some((w, h)) };
 		}
 		let mut top = 0;
 		for row in lines.chunks(columns) {
@@ -355,7 +420,7 @@ impl Frame {
 			cells.extend(row.iter().enumerate().map(|(i, &l)| Rect::new(i as i32 * self.cell_width(), top, self.cell_width(), self.cell_height(l))));
 			top += height;
 		}
-		Flow { cells, height: top }
+		Flow { cells, height: top, below: 0, free: None }
 	}
 
 	/// 第 `index` 个图标滚动以后的格子。
@@ -365,31 +430,39 @@ impl Frame {
 	}
 
 	/// 悬停和选中时有底色的范围。
-	pub const fn face(&self, cell: Rect) -> Rect {
+	pub fn face(&self, cell: Rect) -> Rect {
 		let one = self.metrics.border;
-		if matches!(self.style.view, FenceView::Icons) { cell.inflate(-one) } else { Rect { bottom: cell.bottom - one, ..cell } }
+		if self.style.view != FenceView::Icons {
+			// 详细信息视图给滚动条让出位置时只收窄内容，底色还是满宽。
+			let right = if self.style.view == FenceView::Details { cell.left + self.view().width() } else { cell.right };
+			return Rect { bottom: cell.bottom - one, right, ..cell };
+		}
+		let after = self.margin() - one;
+		Rect { left: cell.left + one, top: cell.top + one, right: cell.right - after, bottom: cell.bottom - after }
 	}
 
 	/// 图标在格子里的位置。
 	pub fn picture(&self, cell: Rect) -> Rect {
-		let (face, icon) = (self.face(cell), self.icon());
+		let (face, one) = (self.face(cell), self.metrics.border);
 		if self.style.view == FenceView::Icons {
-			return Rect::new(cell.left + (cell.width() - icon) / 2, face.top + self.metrics.border + self.px(5.0), icon, icon);
+			let (width, icon) = self.content();
+			let left = face.left + one + self.px(3.0) + round(f64::from(width - icon) / 2.0);
+			return Rect::new(left, face.top + one + round(self.gaps()[0]), icon, icon);
 		}
-		Rect::new(face.left + self.metrics.border + self.px(6.0), face.top + self.metrics.border + self.px(3.0), icon, icon)
+		let icon = self.icon();
+		Rect::new(face.left + one + self.px(4.0) + self.px(2.0), face.top + one + self.px(3.0), icon, icon)
 	}
 
 	/// 名称在格子里的位置。图标视图给出放得下两行的高度，详细信息视图只到名称列为止。
 	pub fn name(&self, cell: Rect) -> Rect {
 		let picture = self.picture(cell);
 		if self.style.view == FenceView::Icons {
-			let width = self.name_width();
-			return Rect::new(cell.left + (cell.width() - width) / 2, picture.bottom + self.px(4.0), width, 2 * self.metrics.line + self.px(2.0));
+			let left = self.face(cell).left + self.metrics.border + self.px(3.0);
+			return Rect::new(left, picture.bottom + round(self.gaps()[2]), self.name_width(), 2 * self.metrics.line + self.px(2.0));
 		}
 		let left = picture.right + self.px(8.0);
 		let right = if self.style.view == FenceView::Details { cell.left + self.columns(cell.width())[0].1 } else { cell.right - self.metrics.border - self.px(4.0) };
-		// 名称和图标的中线对齐，展开成几行时第一行也不动。
-		let top = picture.top + ((picture.height() - self.metrics.line) / 2).max(0);
+		let top = picture.top + self.metrics.drop;
 		Rect { left, top, right: right.max(left), bottom: top + self.metrics.line }
 	}
 
@@ -402,8 +475,25 @@ impl Frame {
 	/// 展开完整名称以后有底色的范围，盖在下面的图标上。
 	pub fn open_face(&self, cell: Rect, lines: u32) -> Rect {
 		let (face, text) = (self.face(cell), self.name(cell).top + lines as i32 * self.metrics.line);
-		let below = self.px(if self.style.view == FenceView::Icons { 4.0 } else { 3.0 });
+		let below = if self.style.view == FenceView::Icons { round(self.gaps()[1]) } else { self.px(3.0) };
 		Rect { bottom: face.bottom.max(text + below + self.metrics.border), ..face }
+	}
+
+	/// 展开的名称下面还要留多少，和一格下面的外边距一样。
+	pub fn open_end(&self, cell: Rect, lines: u32) -> i32 {
+		self.open_face(cell, lines).bottom + (cell.bottom - self.face(cell).bottom)
+	}
+
+	/// 为了看见内容里的 `top` 到 `bottom`，从 `from` 滚到哪里最近。放不下时先看上面。
+	pub fn scroll_to(&self, flow: &Flow, from: i32, (top, bottom): (i32, i32)) -> i32 {
+		let view = self.view().height();
+		let (above, under, large) = (top < from && bottom < from + view, bottom > from + view && top > from, bottom - top > view);
+		let to = match (above, under, large) {
+			(true, _, false) | (_, true, true) => top,
+			(true, ..) | (_, true, _) => bottom - view,
+			_ => from,
+		};
+		to.clamp(0, self.max_scroll(flow))
 	}
 
 	/// 详细信息视图四列的范围，相对一行的左边：名称、修改日期、类型、大小。名称至少留 120 DIP，放不下的从右往左不显示。
@@ -442,7 +532,7 @@ impl Frame {
 
 	/// 最多能往下滚多少。放得下时是 0。
 	pub fn max_scroll(&self, flow: &Flow) -> i32 {
-		(flow.height - self.view().height()).max(0)
+		(flow.extent() - self.view().height()).max(0)
 	}
 
 	/// 滚动条占的一条。放得下时没有。
@@ -454,7 +544,7 @@ impl Frame {
 	/// 滚动条滑块。放得下时没有。
 	pub fn thumb(&self, flow: &Flow, scroll: i32) -> Option<Rect> {
 		let (track, most) = (self.track(flow)?, self.max_scroll(flow));
-		let height = (track.height() * self.view().height() / flow.height).max(self.px(16.0)).min(track.height());
+		let height = (track.height() * self.view().height() / flow.extent()).max(self.px(16.0)).min(track.height());
 		let at = track.top + ((i64::from(track.height() - height) * i64::from(scroll.clamp(0, most))) / i64::from(most)) as i32;
 		Some(Rect::new(track.left, at, track.width(), height))
 	}
@@ -524,11 +614,18 @@ impl Frame {
 
 	/// 刚好装下整数列、整数行图标时分区的宽和高，最多到工作区那么大。
 	pub fn grid_sizes(&self, flow: &Flow, work: (i32, i32)) -> (Vec<i32>, Vec<i32>) {
-		if flow.cells.is_empty() || self.style.free {
+		if flow.cells.is_empty() {
 			return (Vec::new(), Vec::new());
 		}
 		let view = self.view();
 		let chrome = (self.size.0 - view.width(), self.size.1 - view.height());
+		// 分区窄得只有一列时格子是收窄过的，按没收窄的算，免得每个宽度都像刚好放得下。
+		let width = self.width_around(round(self.full_content() * self.scale()));
+		let widths = || (1..).map(|n| chrome.0 + n * width).take_while(|&w| w <= work.0).collect();
+		if let Some((_, height)) = flow.free {
+			// 第一行可能空着，每一行都一样高。
+			return (widths(), (1..).map(|n| chrome.1 + n * height).take_while(|&h| h <= work.1).collect());
+		}
 		let mut bottoms: Vec<(i32, i32)> = Vec::new();
 		for cell in &flow.cells {
 			match bottoms.last_mut().filter(|b| b.0 == cell.top) {
@@ -543,11 +640,7 @@ impl Frame {
 			heights.push(next);
 			next += first;
 		}
-		let widths = if self.style.view == FenceView::Icons {
-			(1..).map(|n| chrome.0 + n * self.cell_width()).take_while(|&w| w <= work.0).collect()
-		} else {
-			Vec::new()
-		};
+		let widths = if self.style.view == FenceView::Icons { widths() } else { Vec::new() };
 		(widths, heights.into_iter().map(|h| h + chrome.1).collect())
 	}
 
@@ -642,7 +735,8 @@ pub fn drag_divider(widths: [f32; 3], divider: usize, dx: f32, room: f32) -> [f3
 pub fn arrange(work: Rect, metrics: &Metrics, count: usize, columns: i32, rows: i32) -> Vec<Rect> {
 	let frame = Frame { size: (0, 0), style: Style::default(), metrics: *metrics };
 	let view = frame.view();
-	let (width, height) = (columns * frame.cell_width() - view.width(), rows * frame.cell_height(1) - view.height());
+	let (wide, picture) = (round(frame.full_content() * frame.scale()), frame.icon());
+	let (width, height) = (columns * frame.width_around(wide) - view.width(), rows * frame.height_around(picture, 1) - view.height());
 	let gap = (24.0 * metrics.scale) as i32;
 	let per_row = ((work.width() - gap) / (width + gap)).clamp(1, 3) as usize;
 	(0..count)
@@ -899,6 +993,29 @@ mod tests {
 	}
 
 	#[test]
+	fn long_names_can_be_scrolled_to() {
+		let f = frame((300, 200), Style::default());
+		let mut flow = f.flow(&[1; 3], &[]);
+		let (last, most) = (flow.cells[2], f.max_scroll(&flow));
+		flow.below = f.open_end(last, 6);
+		assert!(f.max_scroll(&flow) > most);
+		// 滚到底时最后一行名称露出来了。
+		let face = f.open_face(f.cell(&flow, f.max_scroll(&flow), 2), 6);
+		assert!(face.bottom <= f.view().bottom, "{face:?}");
+		// 名称短时不变。
+		flow.below = f.open_end(last, 1);
+		assert_eq!(f.max_scroll(&flow), most);
+	}
+
+	#[test]
+	fn scrolls_no_further_than_needed() {
+		let f = frame((300, 200), Style::default());
+		let (flow, view) = (f.flow(&[1; 40], &[]), f.view().height());
+		assert_eq!([f.scroll_to(&flow, 100, (110, 130)), f.scroll_to(&flow, 100, (50, 80)), f.scroll_to(&flow, 0, (view, view + 20))], [100, 50, 20]);
+		assert_eq!([f.scroll_to(&flow, 0, (view, 3 * view)), f.scroll_to(&flow, 5 * view, (0, 2 * view))], [view, view]);
+	}
+
+	#[test]
 	fn free_cells_keep_their_gaps() {
 		assert_eq!(place_free(4, &[Some((2, 0)), None, Some((2, 0)), Some((9, 0))], 3), [(2, 0), (0, 1), (1, 1), (2, 1)]);
 		let f = frame((700, 400), Style { free: true, ..Default::default() });
@@ -973,5 +1090,33 @@ mod tests {
 		// 贴着屏幕上边时标题栏点得到最上面一行。
 		let docked = Rect::new(100, 0, 400, 300);
 		assert!(!f.grip(docked, false, false, screen, Point { x: 300, y: 0 }).any());
+	}
+
+	/// 从 WPF 版的分区里量到的几组：视口，第一个和最后一个的底色，最后一个的图标和名称。
+	#[test]
+	#[rustfmt::skip]
+	fn matches_the_original_pixels() {
+		type Sample<'a> = (f32, (i32, i32), RollEdge, FenceView, [i32; 3], bool, f32, i32, &'a [u32], [i32; 4], [[i32; 4]; 2], [i32; 4], [i32; 2]);
+		let samples: [Sample; 8] = [
+			(1.0, (809, 600), RollEdge::Left, FenceView::Icons, [92, 53, 207], true, 12.0, 17, &[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], [35, 5, 804, 595], [[36, 6, 159, 140], [36, 278, 159, 412]], [52, 289, 144, 381], [40, 385]),
+			(1.5, (876, 209), RollEdge::Right, FenceView::Icons, [55, 42, 88], true, 12.0, 24, &[2, 1, 1, 2], [8, 8, 823, 201], [[10, 10, 133, 162], [388, 10, 511, 162]], [408, 19, 490, 101], [394, 107]),
+			(2.0, (1342, 1132), RollEdge::Left, FenceView::Icons, [76, 194, 145], true, 12.0, 31, &[1, 2, 1, 1, 1, 1, 1, 1, 2], [70, 10, 1332, 1122], [[72, 12, 411, 233], [758, 493, 1097, 745]], [852, 509, 1004, 661], [766, 669]),
+			(1.0, (647, 389), RollEdge::Left, FenceView::Icons, [39, 55, 46], false, 12.0, 17, &[1, 1, 1, 1, 1, 1, 1, 1, 1, 1], [35, 5, 642, 384], [[36, 6, 92, 53], [558, 6, 614, 53]], [566, 9, 605, 48], [0, 0]),
+			(1.0, (506, 454), RollEdge::Right, FenceView::List, [25, 60, 266], true, 9.0, 14, &[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], [5, 5, 471, 449], [[5, 5, 238, 33], [5, 266, 238, 294]], [12, 270, 32, 290], [40, 274]),
+			(1.5, (798, 401), RollEdge::Left, FenceView::List, [45, 79, 44], true, 16.0, 31, &[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], [53, 8, 790, 393], [[53, 8, 421, 52], [53, 376, 421, 420]], [64, 382, 94, 412], [106, 382]),
+			(2.0, (1412, 750), RollEdge::Bottom, FenceView::Details, [50, 81, 272], true, 9.0, 24, &[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], [10, 58, 1402, 680], [[10, 58, 1402, 114], [10, 1044, 1402, 1100]], [24, 1052, 64, 1092], [80, 1060]),
+			(1.5, (1038, 144), RollEdge::Top, FenceView::Details, [89, 197, 263], true, 16.0, 31, &[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], [8, 103, 1030, 136], [[8, 103, 1030, 150], [8, 740, 1030, 787]], [19, 746, 49, 776], [61, 746]),
+		];
+		for (scale, size, edge, view, [icon, wide, tall], names, font, line, lines, shown, faces, picture, name) in samples {
+			let drop = (((20.0 - 1.27 * font) / 2.0).round_ties_even().max(0.0) * scale).round_ties_even() as i32;
+			let style = Style { edge, view, names, font, icons: IconLayout { size: icon, wide, tall }, ..Default::default() };
+			let frame = Frame { size, style, metrics: Metrics::new(scale).with_line((line, drop)) };
+			let four = |r: Rect| [r.left, r.top, r.right, r.bottom];
+			let flow = frame.flow(lines, &[]);
+			let [first, last] = [0, lines.len() - 1].map(|i| frame.cell(&flow, 0, i));
+			let text = frame.name(last);
+			assert_eq!((four(frame.view()), [four(frame.face(first)), four(frame.face(last))], four(frame.picture(last))), (shown, faces, picture), "{scale} {view:?}");
+			assert_eq!(if names { [text.left, text.top] } else { [0, 0] }, name, "{scale} {view:?}");
+		}
 	}
 }

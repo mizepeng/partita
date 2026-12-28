@@ -213,7 +213,7 @@ pub fn appearance() -> VecDeque<Step> {
 		}),
 		check("行变高，几列变宽", |a| {
 			let style = fence(a, "映射").style();
-			a.screens[0].metrics.line as u64 > NOTED.get() && a.screens[0].metrics.line == (a.painter.fence_line() * a.screens[0].metrics.scale - 0.01).ceil() as i32 && style.columns[0] > 150.0 && style.columns[1] == (110.0_f32 * 16.0 / 12.0).ceil()
+			a.screens[0].metrics.line as u64 > NOTED.get() && a.screens[0].metrics.line == a.painter.fence_line(a.screens[0].metrics.scale).0 && style.columns[0] > 150.0 && style.columns[1] == (110.0_f32 * 16.0 / 12.0).ceil()
 		}, 1.0),
 		check("散放图标的名称也变大", |a| a.screens[0].loose.look().line == 21.0, 0.0),
 		act("存两张大字的", |a| {

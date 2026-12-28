@@ -16,6 +16,8 @@ use crate::content::{Content, Crumb, Highlight, Hint, Painter, Region};
 use crate::frame::{Flow, Frame, Hit, Shape, Style, hit_test, reveal};
 use crate::gpu::{self, Backing, Gpu, Panel, Stack, Wallpaper};
 use crate::loose::Layer;
+use crate::align::Guide;
+use crate::guides::Guides;
 use crate::marquee::Marquee;
 use crate::metrics::{log, now};
 use crate::model::{Metrics, Point, Rect, Roll, Spot, active_after, layers_below, raise, repaint_order, without};
@@ -251,15 +253,33 @@ impl Fence {
 		let lines: Vec<u32> = tab.group.items.iter().map(|i| i.lines).collect();
 		let places: Vec<Option<(i32, i32)>> = if frame.style.free { tab.group.items.iter().map(|i| i.place).collect() } else { Vec::new() };
 		self.flow = frame.flow(&lines, &places);
-		self.open = None;
+		let open = self.expanded(painter, &frame);
+		self.expand(&frame, open);
 		let most = frame.max_scroll(&self.flow);
 		self.scrolling.take_if(|s| s.to > most);
+		let tab = &mut self.tabs[self.active];
 		tab.scroll = tab.scroll.min(most);
 		let wanted = |t: &Tab| if frame.style.fill { 0 } else { painter.tab_length(&frame, t) };
 		let lead = painter.lead(&frame, &self.tabs[self.active], self.locked, self.tabs.len());
 		self.crumbs = if self.tabs.len() > 1 { Vec::new() } else { painter.crumbs(&frame, &self.tabs[0], lead) };
 		self.strips = if self.tabs.len() > 1 { frame.tabs(&self.tabs.iter().map(wanted).collect::<Vec<_>>()) } else { Vec::new() };
 		self.locks = painter.locks(&frame, &self.tabs, &self.strips, self.locked);
+	}
+
+	/// 最后选中的图标要展开完整名称，返回第几个、名称有几行。
+	fn expanded(&self, painter: &Painter, frame: &Frame) -> Option<(usize, u32)> {
+		let lines = |i: usize| painter.fence_lines(&self.items()[i].name, frame.metrics.scale, frame.name(self.flow.cells[i]).width());
+		match frame.style.view {
+			FenceView::Icons if frame.style.names => last_chosen(self.items().iter()).map(|i| (i, self.items()[i].lines)),
+			FenceView::List => last_chosen(self.items().iter()).map(|i| (i, lines(i))),
+			FenceView::Icons | FenceView::Details => None,
+		}
+	}
+
+	/// 展开这个图标的名称，画在格子外面的部分也要能滚到。
+	fn expand(&mut self, frame: &Frame, open: Option<(usize, u32)>) {
+		self.open = open;
+		self.flow.below = open.map_or(0, |(i, lines)| frame.open_end(self.flow.cells[i], lines));
 	}
 
 	/// 当前标签。
@@ -420,6 +440,7 @@ pub struct Screen {
 	/// 现在能接鼠标的范围是按哪些位置算的，前面是分区，后面是图标。
 	region: Reach,
 	marquee: Option<Marquee>,
+	guides: Option<Guides>,
 	/// 用置顶的窗口接住整个显示器上的鼠标，等右键松开。
 	catching: bool,
 	/// 正拖着本程序的东西，整个显示器都要接住，不能落到资源管理器藏着的图标列表上。
@@ -504,6 +525,7 @@ impl Screen {
 			region: Default::default(),
 			capture: false,
 			marquee: None,
+			guides: None,
 			catching: false,
 			loose,
 			fences,
@@ -637,23 +659,24 @@ impl Screen {
 		let mut changed = self.loose.unfold(painter);
 		for index in 0..self.fences.len() {
 			let (f, frame) = (&self.fences[index], self.frame(index));
-			let can = match frame.style.view {
-				FenceView::Icons => frame.style.names,
-				FenceView::List => true,
-				FenceView::Details => false,
-			};
-			let want = last_chosen(f.items().iter()).filter(|_| can);
-			if want == f.open.map(|o| o.0) {
+			let after = f.expanded(painter, &frame);
+			if after == f.open {
 				continue;
 			}
 			let cell = |i: usize| frame.cell(&f.flow, f.tab().scroll, i);
-			let after = want.map(|i| {
-				let item = &f.items()[i];
-				(i, if frame.style.view == FenceView::Icons { item.lines } else { painter.fence_lines(&item.name, frame.metrics.scale, frame.name(cell(i)).width()) })
-			});
 			let areas: Vec<Rect> = f.open.into_iter().chain(after).filter_map(|(i, lines)| frame.open_face(cell(i), lines).intersect(frame.view())).collect();
-			self.fences[index].open = after;
-			self.mark_content(index, Some(&areas));
+			let f = &mut self.fences[index];
+			f.expand(&frame, after);
+			// 收起以后没有那么长了，滚过头的退回来。
+			let most = frame.max_scroll(&f.flow);
+			f.scrolling.take_if(|s| s.to > most);
+			let moved = f.tab().scroll > most;
+			f.tab_mut().scroll = f.tab().scroll.min(most);
+			if frame.track(&f.flow).is_some() || moved {
+				self.mark_content(index, Some(&[frame.list()]));
+			} else {
+				self.mark_content(index, Some(&areas));
+			}
 			changed = true;
 		}
 		changed
@@ -848,7 +871,7 @@ impl Screen {
 			if picture.intersect(frame.view()).is_some() {
 				let [left, top, right, bottom] = area(picture);
 				icon = [f32::midpoint(left, right), f32::midpoint(top, bottom), (right - left).max(24.0 * scale), f32::from(style.glow) * 0.01];
-				tint = painter.icon_tint(picture.width(), place);
+				tint = painter.icon_tint(frame.icon(), place);
 			}
 		}
 		let list = area(frame.list());
@@ -1235,12 +1258,40 @@ impl Screen {
 				None => Marquee::new(gpu, self.sky()?)?,
 			});
 		}
-		self.marquee.as_mut().map_or(Ok(false), |m| m.place(place, self.metrics.border))
+		self.marquee.as_mut().map_or(Ok(false), |m| m.place(gpu, place, self.metrics.border))
 	}
 
 	/// 选框现在画在哪里，没有时为空。
 	pub fn marquee(&self) -> Option<Rect> {
 		self.marquee.as_ref().map(Marquee::placed)
+	}
+
+	/// 拖着 `fence` 时的提示线，画在它所在的那一层窗口里。返回有没有变。
+	pub fn show_guides(&mut self, gpu: &Gpu, fence: usize, mut guides: Vec<Guide>) -> Result<bool> {
+		if guides.is_empty() {
+			return Ok(self.hide_guides());
+		}
+		let front = self.front.root.as_ref().filter(|_| self.fences[fence].lifted).map(|r| &r.1);
+		if front.is_some() {
+			guides.iter_mut().for_each(|g| *g = g.offset(-self.area.left, -self.area.top));
+		}
+		if self.guides.is_none() {
+			self.guides = Some(match front {
+				Some(root) => Guides::new(gpu, root)?,
+				None => Guides::new(gpu, self.sky()?)?,
+			});
+		}
+		self.guides.as_mut().map_or(Ok(false), |g| g.show(gpu, guides, self.metrics.scale))
+	}
+
+	/// 收起提示线，返回原来有没有。
+	pub fn hide_guides(&mut self) -> bool {
+		self.guides.take().is_some()
+	}
+
+	/// 画着的提示线，检查用。
+	pub fn guides(&self) -> &[Guide] {
+		self.guides.as_ref().map_or(&[], Guides::shown)
 	}
 
 	/// 这个位置是什么。分区都藏着时只有桌面。

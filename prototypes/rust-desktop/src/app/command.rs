@@ -2,12 +2,14 @@
 
 use super::fences::{Fresh, TEMPLATES};
 use super::*;
+use crate::align::Arrange;
 use crate::entries::{Entry, What};
 use crate::frame::reveal;
 use crate::jobs::Menu;
 use crate::launch::Opening;
 use crate::menu::{Choice, Request, Subject};
 use crate::operate::{Task, clipboard_has_files};
+use crate::settings::icons::IconOptions;
 use crate::settings::{BackgroundEffect, FenceSettings, FenceView, HideTarget, IconSizeMode, RollEdge, SortField};
 use crate::sorting::order_key;
 use crate::text;
@@ -25,6 +27,8 @@ pub(super) enum Command {
 	PickColor(usize, [u8; 3]),
 	/// 用滑块调不透明度。
 	PickOpacity(usize),
+	/// 调一个标签的图标大小和间距。
+	PickIcons(usize),
 	/// 单独调这个分区的玻璃材质。
 	EditGlass(usize),
 	/// 改智能分区的条件。
@@ -56,6 +60,8 @@ pub(super) enum Command {
 	/// 在框好的地方新建分区，收进这些图标。
 	Draw(usize, Rect, Vec<String>),
 	Organize,
+	/// 把这些分区排整齐。
+	Arrange(Vec<usize>, Arrange),
 	/// 双击桌面时藏哪些。
 	HideTarget(HideTarget),
 	LockAll(bool),
@@ -93,12 +99,15 @@ pub(super) enum Change {
 	Free,
 	/// 自由摆放时去掉空格。
 	Compact,
+	/// 换一种视图，后一项空的是大小不变。
 	View(FenceView, Option<IconSizeMode>),
 	Names(Option<bool>),
 	Color(Option<[u8; 3]>),
 	Effect(Option<BackgroundEffect>),
 	/// 不再单独设不透明度。
 	GlobalOpacity,
+	/// 图标的大小和间距都跟随全局。
+	GlobalIcons,
 	Border(Option<bool>),
 	/// 玻璃不再单独设材质。
 	GlobalMaterial,
@@ -154,18 +163,20 @@ pub(super) fn when(enabled: bool, entry: Entry) -> Entry {
 	Entry { disabled: !enabled, ..entry }
 }
 
-const SIZES: [IconSizeMode; 4] = [IconSizeMode::Small, IconSizeMode::Medium, IconSizeMode::Large, IconSizeMode::ExtraLarge];
 const SORTS: [SortField; 5] = [SortField::Name, SortField::Type, SortField::Size, SortField::Modified, SortField::Custom];
 const EDGES: [RollEdge; 4] = [RollEdge::Top, RollEdge::Bottom, RollEdge::Left, RollEdge::Right];
 
 /// 单独改过、没有跟随全局的设置叫什么。
 fn customized(fence: &FenceSettings) -> Vec<&'static str> {
+	let icons = fence.icon_options();
 	let names = [
 		(fence.color.is_some(), text::menu_background_color()),
 		(fence.opacity.is_some(), text::menu_opacity()),
 		(fence.effect().is_some(), text::menu_background_effect()),
 		(fence.border.is_some(), text::menu_border()),
-		(fence.icon_size.is_some(), text::menu_icon_size()),
+		(icons.size.is_some(), text::menu_icon_size()),
+		(icons.wide.is_some(), text::icons::horizontal()),
+		(icons.tall.is_some(), text::icons::vertical()),
 		(fence.show_icon_names.is_some(), text::menu_icon_names()),
 		(fence.show_title_bar.is_some(), text::menu_title_bar()),
 		(fence.auto_hide.is_some(), text::menu_auto_hide()),
@@ -181,7 +192,7 @@ impl App {
 	}
 
 	/// 分区菜单的条目，作用于当前标签。`alone` 是没有插在文件夹的系统菜单里，那里已经有粘贴和新建。
-	fn fence_entries(&self, screen: usize, fence: usize, alone: bool) -> Option<(Vec<Entry>, Vec<Command>)> {
+	pub(super) fn fence_entries(&self, screen: usize, fence: usize, alone: bool) -> Option<(Vec<Entry>, Vec<Command>)> {
 		let f = &self.screens[screen].fences[fence];
 		let number = f.tab().number;
 		let (all, own) = (&self.desk.as_ref()?.settings, self.settings_of(number)?);
@@ -191,14 +202,15 @@ impl App {
 		let mut offer = Offer::default();
 		let o = &mut offer;
 		let smart = o.smart(screen, None);
-		let mut entries = vec![open(
+		let mut entries: Vec<Entry> = self.arrange_entry(o, screen, fence).into_iter().collect();
+		entries.push(open(
 			text::menu_new(),
 			vec![
 				o.item(text::menu_new_fence(), Command::New(Fresh::Empty, screen, None)),
 				o.item(text::menu_new_portal_fence(), Command::New(Fresh::Folder, screen, None)),
 				open(text::menu_new_smart_fence(), smart),
 			],
-		)];
+		));
 		entries.push(line());
 		if alone {
 			// 自动测试不看剪贴板，当作里面有文件。
@@ -220,13 +232,19 @@ impl App {
 		}
 		entries.push(open(text::menu_sort_by(), sort));
 
-		let size = own.icon_size.unwrap_or(all.default_icon_size);
+		let (icons, options) = (own.view == FenceView::Icons, own.icon_options());
+		let size = options.resolve(all.icon_layout()).size;
+		let preset = IconSizeMode::exactly(size);
 		let mut view: Vec<Entry> =
-			SIZES.into_iter().map(|s| o.radio(text::icon_size_name(s), own.view == FenceView::Icons && size == s, set(Change::View(FenceView::Icons, Some(s))))).collect();
-		view.push(o.radio(text::menu_list(), own.view == FenceView::List, set(Change::View(FenceView::List, own.icon_size))));
-		view.push(o.radio(text::menu_details(), own.view == FenceView::Details, set(Change::View(FenceView::Details, own.icon_size))));
+			IconSizeMode::ALL.into_iter().map(|s| o.radio(text::icon_size_name(s), icons && preset == Some(s), set(Change::View(FenceView::Icons, Some(s))))).collect();
+		if preset.is_none() {
+			view.push(o.radio(text::icons::custom_size(size), icons, set(Change::View(FenceView::Icons, None))));
+		}
+		view.push(o.radio(text::menu_list(), own.view == FenceView::List, set(Change::View(FenceView::List, None))));
+		view.push(o.radio(text::menu_details(), own.view == FenceView::Details, set(Change::View(FenceView::Details, None))));
 		view.push(line());
-		view.push(Entry { checked: own.icon_size.is_none(), ..o.item(text::menu_icon_size_global(), set(Change::View(own.view, None))) });
+		view.push(when(icons, o.item(text::icons::adjust(), Command::PickIcons(number))));
+		view.push(Entry { checked: options == IconOptions::default(), ..o.item(text::icons::menu_global(), set(Change::GlobalIcons)) });
 		entries.push(open(text::menu_view(), view));
 
 		entries.extend([open(text::menu_appearance(), self.appearance_entries(o, number, own)), line(), o.item(text::menu_rename_fence(), Command::Rename(number))]);
@@ -435,6 +453,7 @@ impl App {
 			Command::Set(number, change) => self.set(number, change),
 			Command::PickColor(number, start) => return self.pick_color(number, start),
 			Command::PickOpacity(number) => self.pick_opacity(number),
+			Command::PickIcons(number) => self.open_icons(Some(number)),
 			Command::EditGlass(number) => self.open_glass(Some(number), false),
 			Command::EditSmart(number) => self.edit_smart(number),
 			Command::ApplyToAll(number) => return self.apply_to_all(number),
@@ -478,6 +497,7 @@ impl App {
 			Command::AddRule(number, paths) => self.add_rule(number, paths),
 			Command::Draw(screen, at, keys) => return self.create_drawn(screen, at, &keys),
 			Command::Organize => self.organize(),
+			Command::Arrange(chosen, how) => return self.arrange(&chosen, how),
 			Command::HideTarget(target) => self.set_hide_target(target),
 			Command::LockAll(on) => self.lock_all(on),
 			Command::AutoCapture(on) => self.set_auto_capture(on),
@@ -533,11 +553,27 @@ impl App {
 			}
 			// 只在图标视图里起作用，从现在的样子开始。
 			Change::Free => self.change_settings(number, false, |own| {
-				(own.view, own.free_layout) = (FenceView::Icons, true);
-				own.free_cells.clear();
+				own.view = FenceView::Icons;
+				// 已经是自由摆放时只切回图标视图，摆好的留着。
+				if !std::mem::replace(&mut own.free_layout, true) {
+					own.free_cells.clear();
+				}
 			}),
 			Change::Compact => self.change_settings(number, false, |own| own.free_cells.clear()),
-			Change::View(view, size) => self.change_settings(number, false, |own| (own.view, own.icon_size) = (view, size)),
+			// 选预设只改大小，间距留着。
+			Change::View(view, size) => {
+				self.close_icons(|edited| edited.is_none_or(|n| n == number));
+				self.change_settings(number, false, |own| {
+					own.view = view;
+					if let Some(size) = size {
+						own.set_icon_options(IconOptions { size: Some(size.dip()), ..own.icon_options() });
+					}
+				});
+			}
+			Change::GlobalIcons => {
+				self.close_icons(|edited| edited.is_none_or(|n| n == number));
+				self.change_settings(number, false, |own| own.set_icon_options(IconOptions::default()));
+			}
 			Change::Color(color) => self.change_settings(number, false, |own| own.color = color.map(|[r, g, b]| format!("#{r:02X}{g:02X}{b:02X}"))),
 			Change::Effect(effect) => {
 				if self.settings_of(number).is_some_and(|own| own.effect() != effect) {
@@ -611,8 +647,10 @@ impl App {
 			if answer == Answer::Button(0) {
 				app.close_opacity(Some(number));
 				app.close_glass(|edited| edited == Some(number));
+				app.close_icons(|edited| edited == Some(number));
 				app.change_settings(number, false, |own| {
-					(own.color, own.opacity, own.border, own.icon_size, own.show_icon_names) = (None, None, None, None, None);
+					(own.color, own.opacity, own.border, own.show_icon_names) = (None, None, None, None);
+					own.set_icon_options(IconOptions::default());
 					own.set_effect(None);
 				});
 				app.change_settings(number, true, |own| (own.show_title_bar, own.auto_hide) = (None, None));

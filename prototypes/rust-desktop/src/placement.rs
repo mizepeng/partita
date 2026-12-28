@@ -1,101 +1,9 @@
-//! 分区摆在哪里：吸附、调整大小、找空位、换显示器和换缩放比例以后的位置。规则与 WPF 版一致，坐标都是屏幕物理像素。
+//! 分区摆在哪里：找空位、换显示器和换缩放比例以后的位置。规则与 WPF 版一致，坐标都是屏幕物理像素。
 
 use crate::desktop::layout::Monitor;
-use crate::frame::{Sides, reveal};
+use crate::frame::reveal;
 use crate::model::{Metrics, Point, Rect};
 use crate::settings::RollEdge;
-
-/// 可以吸附的四组线。
-#[derive(Debug, Default)]
-pub struct Lines {
-	pub left: Vec<i32>,
-	pub right: Vec<i32>,
-	pub top: Vec<i32>,
-	pub bottom: Vec<i32>,
-}
-
-impl Lines {
-	/// 工作区的边，以及旁边分区的边和隔着间距的邻接线。离得远的分区不算，免得被它的延长线吸住。
-	pub fn collect(rect: Rect, work: Rect, others: &[Rect], gap: i32, near: i32) -> Self {
-		let mut lines = Self { left: vec![work.left], right: vec![work.right], top: vec![work.top], bottom: vec![work.bottom] };
-		for o in others {
-			if rect.top < o.bottom + near && o.top < rect.bottom + near {
-				lines.left.extend([o.left, o.right + gap]);
-				lines.right.extend([o.right, o.left - gap]);
-			}
-			if rect.left < o.right + near && o.left < rect.right + near {
-				lines.top.extend([o.top, o.bottom + gap]);
-				lines.bottom.extend([o.bottom, o.top - gap]);
-			}
-		}
-		lines
-	}
-}
-
-/// 离 `edge` 最近的线差多少，都超过 `threshold` 时为空。
-fn snap(edge: i32, lines: &[i32], threshold: i32) -> Option<i32> {
-	lines.iter().map(|line| line - edge).filter(|d| d.abs() <= threshold).min_by_key(|d| d.abs())
-}
-
-fn closer(a: Option<i32>, b: Option<i32>) -> i32 {
-	match (a, b) {
-		(Some(a), Some(b)) => if a.abs() <= b.abs() { a } else { b },
-		(a, b) => a.or(b).unwrap_or(0),
-	}
-}
-
-/// 把整个分区吸到最近的线上。
-pub fn snap_move(rect: Rect, lines: &Lines, threshold: i32) -> Rect {
-	let dx = closer(snap(rect.left, &lines.left, threshold), snap(rect.right, &lines.right, threshold));
-	let dy = closer(snap(rect.top, &lines.top, threshold), snap(rect.bottom, &lines.bottom, threshold));
-	rect.offset(dx, dy)
-}
-
-/// 拖着 `sides` 这几条边，鼠标离起点 `moved` 时的范围。
-///
-/// 总是从拖动前的范围算起，不拿上一次的结果累加，吸住以后才拖得开。`least` 是最小的宽高。
-pub fn resize(start: Rect, sides: Sides, moved: Point, lines: &Lines, threshold: i32, least: (i32, i32)) -> Rect {
-	let mut r = start;
-	let pull = |edge: &mut i32, on: bool, by: i32, lines: &[i32]| {
-		if on {
-			*edge += by;
-			*edge += snap(*edge, lines, threshold).unwrap_or(0);
-		}
-	};
-	pull(&mut r.left, sides.left, moved.x, &lines.left);
-	pull(&mut r.right, sides.right, moved.x, &lines.right);
-	pull(&mut r.top, sides.top, moved.y, &lines.top);
-	pull(&mut r.bottom, sides.bottom, moved.y, &lines.bottom);
-	if r.width() < least.0 {
-		if sides.left { r.left = r.right - least.0 } else { r.right = r.left + least.0 }
-	}
-	if r.height() < least.1 {
-		if sides.top { r.top = r.bottom - least.1 } else { r.bottom = r.top + least.1 }
-	}
-	r
-}
-
-/// 调整大小时碰到旁边的分区就停住，留出间距，最多退回拖动前的位置。拖动前就叠在一起的不管。
-pub fn stop_at_neighbors(start: Rect, mut r: Rect, sides: Sides, others: &[Rect], gap: i32) -> Rect {
-	for o in others {
-		if o.intersect(start).is_some() || o.inflate(gap).intersect(r).is_none() {
-			continue;
-		}
-		let right = if sides.right && o.left >= start.right { r.right - start.right.max(o.left - gap) } else { 0 };
-		let left = if sides.left && o.right <= start.left { start.left.min(o.right + gap) - r.left } else { 0 };
-		let bottom = if sides.bottom && o.top >= start.bottom { r.bottom - start.bottom.max(o.top - gap) } else { 0 };
-		let top = if sides.top && o.bottom <= start.top { start.top.min(o.bottom + gap) - r.top } else { 0 };
-		// 同时压住两条边时，退得少的那条停住。
-		match [right, left, bottom, top].into_iter().filter(|&p| p > 0).min() {
-			Some(pull) if pull == right => r.right -= pull,
-			Some(pull) if pull == left => r.left += pull,
-			Some(pull) if pull == bottom => r.bottom -= pull,
-			Some(pull) => r.top += pull,
-			None => {}
-		}
-	}
-	r
-}
 
 /// 收进工作区，大小不变。比工作区还大时靠左上对齐。
 pub fn pull_inside(rect: Rect, work: Rect) -> Rect {
@@ -370,40 +278,12 @@ mod tests {
 	const WORK: Rect = Rect::new(0, 0, 1000, 800);
 
 	#[test]
-	fn moving_snaps_to_edges_and_neighbors() {
-		let other = Rect::new(400, 100, 200, 200);
-		let place = |rect: Rect| snap_move(rect, &Lines::collect(rect, WORK, &[other], 10, 12), 12);
-		assert_eq!(place(Rect::new(7, 300, 100, 100)), Rect::new(0, 300, 100, 100));
-		// 贴着旁边的分区留出间距，上边也对齐。
-		assert_eq!(place(Rect::new(605, 105, 100, 100)), Rect::new(610, 100, 100, 100));
-		// 远处的分区不吸。
-		assert_eq!(place(Rect::new(405, 500, 100, 100)), Rect::new(405, 500, 100, 100));
-	}
-
-	#[test]
 	fn detached_tab_is_centered_and_stays_inside() {
 		let at = |edge, x, y| detached(WORK, (400, 300), edge, 30, Point { x, y });
 		assert_eq!(at(RollEdge::Top, 500, 400), Rect::new(300, 385, 400, 300));
 		assert_eq!(at(RollEdge::Right, 500, 400), Rect::new(115, 250, 400, 300));
 		assert_eq!(at(RollEdge::Top, 10, 5), Rect::new(0, 0, 400, 300));
 		assert_eq!(at(RollEdge::Top, 999, 799), Rect::new(600, 500, 400, 300));
-	}
-
-	#[test]
-	fn resizing_stops_at_neighbors() {
-		let start = Rect::new(100, 100, 200, 200);
-		let sides = Sides { right: true, bottom: true, ..Default::default() };
-		let none = Lines::default();
-		let to = |x, y| resize(start, sides, Point { x, y }, &none, 12, (120, 80));
-		assert_eq!(to(50, 20), Rect::new(100, 100, 250, 220));
-		assert_eq!(to(-500, -500), Rect::new(100, 100, 120, 80));
-		let left = Sides { left: true, ..Default::default() };
-		assert_eq!(resize(start, left, Point { x: 500, y: 0 }, &none, 12, (120, 80)), Rect { left: 180, ..start });
-		let other = Rect::new(400, 100, 100, 100);
-		assert_eq!(stop_at_neighbors(start, to(150, 0), sides, &[other], 10).right, 390);
-		// 已经叠着的不管。
-		let over = Rect::new(250, 100, 100, 100);
-		assert_eq!(stop_at_neighbors(start, to(150, 0), sides, &[over], 10).right, 450);
 	}
 
 	#[test]

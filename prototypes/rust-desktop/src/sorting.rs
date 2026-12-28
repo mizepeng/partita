@@ -78,18 +78,21 @@ pub fn sort(items: &mut [Item], order: &Order) {
 /// 自由摆放时把 `moving` 挪到第几列第几行：按现在的先后依次放进从 `target` 起没有被占的格子。
 ///
 /// `recorded` 是记下的格子，`shown` 是显示着的图标现在在哪一格。返回的把所有图标的格子都记下来，没记过的不会因为别的图标挪动而跳位置。
+/// 图标或间距调大以后原来那一列暂时放不下的，记录留着，等放得下了再回去。
 pub fn move_to_cell(recorded: &[FreeCell], shown: &[(String, (i32, i32))], moving: &[String], target: (i32, i32), columns: i32) -> Vec<FreeCell> {
 	let mut placed: Vec<FreeCell> = Vec::new();
 	let mut known: HashMap<String, usize> = HashMap::new();
 	let shown_cells = shown.iter().map(|(key, (column, row))| FreeCell { key: key.clone(), column: *column, row: *row });
+	let squeezed = recorded.iter().filter(|c| c.column >= columns).cloned();
 	// 现在看不到的图标留着原来的记录，显示着的以现在的位置为准。
-	for cell in shown_cells.chain(recorded.iter().cloned()) {
+	for cell in squeezed.chain(shown_cells).chain(recorded.iter().cloned()) {
 		known.entry(fold(&cell.key)).or_insert_with(|| {
 			placed.push(cell);
 			placed.len() - 1
 		});
 	}
-	let rank = |key: &String| known.get(&fold(key)).filter(|&&i| i < shown.len()).map_or(i32::MAX, |&i| placed[i].row * columns + placed[i].column);
+	let now: HashMap<String, i32> = shown.iter().map(|(key, (column, row))| (fold(key), row * columns + column)).collect();
+	let rank = |key: &String| now.get(&fold(key)).copied().unwrap_or(i32::MAX);
 	let mut queue: Vec<&String> = Vec::new();
 	for key in moving {
 		if !queue.iter().any(|k| same(k, key)) {
@@ -100,6 +103,8 @@ pub fn move_to_cell(recorded: &[FreeCell], shown: &[(String, (i32, i32))], movin
 	queue.sort_by_key(|key| rank(key));
 	placed.retain(|c| !queue.iter().any(|k| same(k, &c.key)));
 	let mut used: HashSet<(i32, i32)> = placed.iter().filter(|c| c.column < columns).map(|c| (c.column, c.row)).collect();
+	// 暂时排在别处的也占着现在的格子。
+	used.extend(shown.iter().filter(|(key, _)| !queue.iter().any(|k| same(k, key))).map(|s| s.1));
 	let mut next = target.1 * columns + target.0.clamp(0, columns - 1);
 	for key in queue {
 		while !used.insert((next % columns, next / columns)) {
@@ -140,8 +145,9 @@ mod tests {
 		assert_eq!(go(&[], &["a"], (2, 2)), [at("a", 2, 2), at("b", 1, 0), at("c", 2, 0), at("d", 0, 1)]);
 		// 目标被占着就往后找，几个一起挪时保持现在的先后，自己让出来的格子可以用。
 		assert_eq!(go(&[], &["C", "a"], (0, 0)), [at("C", 2, 0), at("a", 0, 0), at("b", 1, 0), at("d", 0, 1)]);
-		// 新来的排在后面，看不到的图标留着记录，格子不让给别人。
-		assert_eq!(go(&[cell("gone", 1, 1), cell("a", 9, 9)], &["new", "d"], (0, 1)), [at("a", 0, 0), at("b", 1, 0), at("c", 2, 0), at("d", 0, 1), at("gone", 1, 1), at("new", 2, 1)]);
+		// 新来的排在后面，看不到的图标留着记录，格子不让给别人。暂时放不下的 a 也留着原来的记录，现在占着的格子别人不能用。
+		assert_eq!(go(&[cell("a", 9, 9)], &["d"], (0, 0)), [at("a", 9, 9), at("b", 1, 0), at("c", 2, 0), at("d", 0, 1)]);
+		assert_eq!(go(&[cell("gone", 1, 1), cell("a", 9, 9)], &["new", "d"], (0, 1)), [at("a", 9, 9), at("b", 1, 0), at("c", 2, 0), at("d", 0, 1), at("gone", 1, 1), at("new", 2, 1)]);
 		// 比现在的列数还靠右的记录放不下，不占格子。
 		assert_eq!(go(&[cell("far", 5, 0)], &["a"], (5, 1)).last(), Some(&at("far", 5, 0)));
 	}

@@ -6,6 +6,7 @@ use crate::hello::Hello;
 use crate::hotkey::Hotkey;
 use crate::panel::Errand;
 use crate::settings::{FenceLockMethod, HideTarget, PrivacyContent, PrivacyReveal, StartupVisibility, TabAlignment, parse_color};
+use crate::text::arrange;
 
 const TARGETS: [HideTarget; 3] = [HideTarget::All, HideTarget::Icons, HideTarget::Fences];
 
@@ -189,7 +190,7 @@ impl Window {
 	pub(super) fn zones(&self) -> Vec<N> {
 		let s = &self.settings;
 		let sides = options(&[TabAlignment::Left, TabAlignment::Right], |v| t::tab_alignment_name(v).to_owned(), s.tab_alignment, |s, v| s.tab_alignment = v);
-		let gap = if s.snap_gap == 0.0 { t::snap_gap_touching().to_owned() } else { format!("{:.0}", s.snap_gap) };
+		let wide = |v: f64| if v == 0.0 { t::snap_gap_touching().to_owned() } else { format!("{v:.0}") };
 		let act = |label: &str, deed: Deed| button(label, move |w: &mut Self| w.deed(deed.clone())).margin(0.0, 0.0, 8.0, 0.0);
 		vec![
 			page_title(Page::Zones.name()),
@@ -222,7 +223,9 @@ impl Window {
 			section(t::section_move_resize()),
 			switch(t::snap_label(), t::snap_hint(), s.snap_to_edges, |s, on| s.snap_to_edges = on),
 			switch(t::snap_grid_label(), t::snap_grid_hint(), s.snap_to_grid, |s, on| s.snap_to_grid = on),
-			usable(dial(t::snap_gap_label(), t::snap_gap_hint(), (0.0, 24.0, 2.0), s.snap_gap, gap, 64.0, |s, v| s.snap_gap = v), s.snap_to_edges),
+			usable(dial(t::snap_gap_label(), t::snap_gap_hint(), (0.0, 24.0, 2.0), s.snap_gap, wide(s.snap_gap), 64.0, |s, v| s.snap_gap = v), s.snap_to_edges),
+			usable(dial(arrange::margin_label(), arrange::margin_hint(), (0.0, 48.0, 2.0), s.snap_screen_margin, wide(s.snap_screen_margin), 64.0, |s, v| s.snap_screen_margin = v), s.snap_to_edges),
+			switch(arrange::guides_label(), arrange::guides_hint(), s.show_snap_guides, |s, on| s.show_snap_guides = on),
 			section(t::folder_zones()),
 			switch(t::show_hidden_label(), t::show_hidden_hint(), s.show_hidden_files, |s, on| s.show_hidden_files = on),
 			switch(t::open_folders_in_explorer_label(), t::open_folders_in_explorer_hint(), s.open_portal_folders_in_explorer, |s, on| s.open_portal_folders_in_explorer = on),
@@ -341,13 +344,13 @@ pub(super) fn reset(s: &mut AppSettings, page: Page) {
 		Page::Desktop => put!(double_click_to_hide, double_click_target, startup_visibility, startup_hide_target, draw_to_create, desktop_single_click_open, desktop_context_menu),
 		Page::Zones => put!(
 			expand_on_hover, yield_after_open, raise_fence_on_click, fence_single_click_open, collapse_delay, show_title_bars, auto_hide, auto_hide_show_line, auto_hide_line_color,
-			auto_hide_reveal_delay, tabs_fill_width, tab_alignment, switch_tab_on_hover, tab_hover_delay, snap_to_edges, snap_to_grid, snap_gap, show_hidden_files,
-			open_portal_folders_in_explorer,
+			auto_hide_reveal_delay, tabs_fill_width, tab_alignment, switch_tab_on_hover, tab_hover_delay, snap_to_edges, snap_to_grid, snap_gap, snap_screen_margin, show_snap_guides,
+			show_hidden_files, open_portal_folders_in_explorer,
 		),
 		Page::Appearance => {
 			put!(
 				default_color, default_opacity, content_follows_opacity, staff_in_title_bar, bar_lines_between_tabs, staff_behind_icons, glass_material, glass_quality, glass_auto_capture,
-				blur_radius, default_border, corner_radius, default_icon_size, fence_font_family, fence_font_size, desktop_font_family, desktop_font_size, show_icon_names, follow_text_scale,
+				blur_radius, default_border, corner_radius, default_icon_size, default_icon_size_dip, default_icon_horizontal_spacing, default_icon_vertical_spacing, fence_font_family, fence_font_size, desktop_font_family, desktop_font_size, show_icon_names, follow_text_scale,
 				text_shadow, flight_animation, thumbnail_extensions,
 			);
 			s.set_effect(new.effect());

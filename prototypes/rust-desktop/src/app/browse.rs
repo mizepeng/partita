@@ -185,10 +185,20 @@ impl App {
 			return;
 		};
 		let s = &mut self.screens[at.screen];
+		// 选中以后名称要展开，一起滚进来。
+		self.dirty |= s.unfold(&self.painter);
 		let (frame, f) = (s.frame(fence), &mut s.fences[fence]);
-		let (cell, view) = (f.flow.cells[at.index], frame.view().height());
+		let cell = f.flow.cells[at.index];
+		let room = match f.open {
+			Some((i, lines)) if i == at.index && frame.open_face(cell, lines).bottom > cell.bottom => {
+				let open = frame.open_face(cell, lines);
+				// 一屏放不下时先看名称。
+				if open.height() > frame.view().height() { frame.open_name(cell, lines) } else { open }
+			}
+			_ => cell,
+		};
 		let from = f.tab().scroll;
-		let to = from.min(cell.top).max(cell.bottom - view).clamp(0, frame.max_scroll(&f.flow));
+		let to = frame.scroll_to(&f.flow, from, (room.top, room.bottom));
 		f.scrolling = None;
 		if to != from {
 			f.tab_mut().scroll = to;

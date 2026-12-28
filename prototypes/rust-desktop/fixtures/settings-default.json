@@ -21,6 +21,8 @@
   "AutoHideLineColor": "#FFFFFF",
   "AutoHideRevealDelay": 50,
   "SnapToEdges": true,
+  "ShowSnapGuides": true,
+  "SnapScreenMargin": 0,
   "SnapGap": 0,
   "SnapToGrid": true,
   "DrawToCreate": true,
@@ -35,6 +37,8 @@
   "PeekShowSearch": true,
   "PeekSearchLockedZones": false,
   "FileSearchEnabled": false,
+  "UseExternalEverything": false,
+  "ResumeBundledFolderSearch": false,
   "PrivacyMode": false,
   "PrivacyAreas": {
     "DesktopIcons": {
@@ -80,6 +84,7 @@
   "ShowIconNames": true,
   "HardwareAcceleration": true,
   "FlightAnimation": true,
+  "SettingsFollowsAppearance": false,
   "DefaultColor": "#1E1E1E",
   "DefaultOpacity": 0.25,
   "ContentFollowsOpacity": false,
@@ -88,6 +93,8 @@
   "StaffBehindIcons": false,
   "CornerRadius": 8,
   "DefaultIconSize": "Medium",
+  "DefaultIconHorizontalSpacing": 100,
+  "DefaultIconVerticalSpacing": 100,
   "DefaultBackground": "Acrylic",
   "GlassMaterial": {
     "Version": 1,

@@ -1,9 +1,11 @@
 //! 程序的主体：启动、消息循环、每一帧的推进、后台结果的处理。鼠标、窗口、自动测试各在自己的文件里。
 
+mod align;
 mod band;
 mod browse;
 mod check;
 mod check_about;
+mod check_align;
 mod check_appearance;
 mod check_effects;
 mod check_browse;
@@ -24,6 +26,7 @@ mod check_settings;
 mod check_operations;
 mod check_organize;
 mod check_finder;
+mod check_icons;
 mod check_locks;
 mod check_preview;
 mod check_tools;
@@ -44,6 +47,7 @@ mod fences;
 mod file_search;
 mod flights;
 mod global;
+mod icons;
 mod keyboard;
 pub mod layers;
 mod looks;
@@ -127,6 +131,8 @@ pub use check_details::{details, prepare_details};
 pub use check_cells::free_cells;
 pub use check_badges::badges;
 pub use check_about::{about_page, prepare_about};
+pub use check_align::{aligning, prepare_align};
+pub use check_icons::{icon_layout, prepare_icons};
 pub use check_appearance::{appearance, prepare_appearance};
 pub use check_effects::{effects, film_pace, prepare_effects};
 pub use check_settings::{prepare_settings, settings_window};
@@ -448,6 +454,8 @@ pub struct App {
 	sought: u64,
 	/// 液态玻璃编辑器正在分区上预览的。
 	trial: Option<studio::Trial>,
+	/// 正在预览的图标大小和间距。
+	icons: icons::Preview,
 	/// 自动测试时窗口报告的结果。
 	replies: Vec<String>,
 	/// 遇到过的、认不出来的系统角标，和第一次遇到它的文件。
@@ -699,6 +707,7 @@ impl App {
 			panels: Vec::new(),
 			smart_ahead: Default::default(),
 			trial: None,
+			icons: icons::Preview::default(),
 			opened_panels: 0,
 			preview: None,
 			previews: 0,

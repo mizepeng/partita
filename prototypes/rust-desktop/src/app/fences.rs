@@ -137,7 +137,7 @@ impl App {
 		let number = self.numbers;
 		self.numbers += 1;
 		let desk = self.desk.as_mut().expect("没有配置时不能新建");
-		let tab = tab_of(&desk.theme, &tried(self.trial.as_ref(), &desk.settings), &settings, number);
+		let tab = tab_of(&desk.theme, &tried(self.trial.as_ref(), self.icons.trial.as_ref(), &desk.settings), &settings, number);
 		log(format_args!("新建分区「{}」，在 {bounds:?}", settings.title));
 		desk.settings.fences.push(settings);
 		desk.save_soon();

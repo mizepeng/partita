@@ -2,6 +2,7 @@
 
 use super::*;
 use super::together::Companion;
+use crate::align::Snap;
 use crate::jobs::Menu;
 use crate::menu::Subject;
 use crate::placement::detached;
@@ -41,6 +42,8 @@ pub(super) struct Dragging {
 	pub(super) hand: Hand,
 	/// 框选以后跟着一起移动的分区。
 	pub(super) companions: Vec<Companion>,
+	/// 上一次吸在哪里。
+	pub(super) snap: std::cell::Cell<Snap>,
 }
 
 impl Dragging {
@@ -175,7 +178,7 @@ impl App {
 		s.fences[fence].motion.birth(at);
 		let torn = Some(s.fences[from].tab().number);
 		let f = &s.fences[fence];
-		self.drag = Some(Dragging { screen, fence, shown: f.visible(), bounds, fitted: None, sides: Sides::default(), from: cursor, tab: 0, merge: None, torn, origin: None, moved: false, hand, companions: Vec::new() });
+		self.drag = Some(Dragging { screen, fence, shown: f.visible(), bounds, fitted: None, sides: Sides::default(), from: cursor, tab: 0, merge: None, torn, origin: None, moved: false, hand, companions: Vec::new(), snap: Default::default() });
 		self.dirty = true;
 		Ok(())
 	}
@@ -382,6 +385,13 @@ impl App {
 					self.refresh(at.screen, fence, Some(&[cell]));
 				}
 			}
+		}
+	}
+
+	/// 图标都不选中，框选中的分区不变。
+	pub(super) fn deselect(&mut self) {
+		for at in self.places() {
+			self.set_selected(at, false);
 		}
 	}
 
@@ -717,7 +727,7 @@ impl App {
 					// 滑动的途中又按住，就停在这里。
 					f.slide = None;
 					f.roomy = sides.any();
-					self.drag = Some(Dragging { screen, fence, shown: f.visible(), bounds: f.bounds, fitted: f.fitted, sides, from: point, tab: tab.unwrap_or(f.active), merge: None, torn: None, origin: None, moved: false, hand, companions });
+					self.drag = Some(Dragging { screen, fence, shown: f.visible(), bounds: f.bounds, fitted: f.fitted, sides, from: point, tab: tab.unwrap_or(f.active), merge: None, torn: None, origin: None, moved: false, hand, companions, snap: Default::default() });
 				}
 				self.update_hover();
 			}
@@ -842,6 +852,7 @@ impl App {
 		let Some(d) = self.drag.take() else {
 			return Ok(());
 		};
+		self.hide_guides();
 		self.screens[d.screen].unlink(now());
 		if d.hand.real() {
 			let _ = unsafe { ReleaseCapture() };

@@ -1,11 +1,12 @@
 //! 分区本身的变化：移动、调整大小、松手避让、卷起和悬停展开、标题栏按钮的显示。规则与 WPF 版 `FenceWindow.xaml.cs` 一致。
 
+use super::align::resized;
 use super::desk::group_of;
 use super::studio::tried;
 use super::*;
 use crate::content::Hint;
 use crate::frame::{Shape, Sides, Style};
-use crate::placement::{self, Lines, auto_edge, expanded, free_spot, hover_extent, least_size, pull_inside, snap_move, stop_at_neighbors, strip_edge};
+use crate::placement::{auto_edge, expanded, free_spot, hover_extent, pull_inside, strip_edge};
 use crate::screen::Slide;
 use crate::settings::{AppSettings, FenceSettings, FenceView, RollEdge, TabAlignment, parse_color};
 use crate::skin::{Skin, Theme};
@@ -21,6 +22,11 @@ pub(super) struct Habits {
 	pub(super) snap: bool,
 	/// 调整大小时吸到整列整行。
 	pub(super) grid: bool,
+	/// 吸附以后分区之间、屏幕边缘各留多宽，都是缩放前的大小。
+	pub(super) gap: f64,
+	pub(super) margin: f64,
+	/// 画对齐的提示线。
+	pub(super) guides: bool,
 	/// 松手时避开别的分区。
 	pub(super) avoid: bool,
 	pub(super) expand: bool,
@@ -38,6 +44,9 @@ impl Habits {
 		Self {
 			snap: settings.snap_to_edges,
 			grid: settings.snap_to_grid,
+			gap: settings.snap_gap,
+			margin: settings.snap_screen_margin,
+			guides: settings.show_snap_guides,
 			avoid: true,
 			expand: settings.expand_on_hover,
 			collapse_after: seconds(settings.collapse_delay).max(0.1),
@@ -46,7 +55,7 @@ impl Habits {
 		}
 	}
 
-	const DEMO: Self = Self { snap: true, grid: true, avoid: false, expand: false, collapse_after: 0.4, switch_after: None, reveal_after: 0.0 };
+	const DEMO: Self = Self { snap: true, grid: true, gap: 0.0, margin: 0.0, guides: true, avoid: false, expand: false, collapse_after: 0.4, switch_after: None, reveal_after: 0.0 };
 }
 
 /// 分区的排布，自己没有设的跟随全局设置。
@@ -61,7 +70,9 @@ pub(super) fn style_of(theme: &Theme, settings: &AppSettings, fence: &FenceSetti
 		// 展开时没有标题栏的，收起以后也不露出来。
 		hides: bare || !theme.revealed && fence.auto_hide.unwrap_or(settings.auto_hide),
 		view: fence.view,
-		icon: fence.icon_size.unwrap_or(settings.default_icon_size).dip(),
+		icons: settings.icons_shown(fence),
+		source: fence.icon_options().resolve(settings.icon_layout()).size,
+		font: theme.font.unwrap_or(Style::default().font),
 		names: fence.show_icon_names.unwrap_or(settings.show_icon_names),
 		free: fence.free_layout && fence.view == FenceView::Icons,
 		columns: std::array::from_fn(|i| widths[i].map_or(standard[i], |w| w as f32)),
@@ -99,61 +110,23 @@ impl App {
 		s.fences.iter().enumerate().filter(|&(i, _)| i != fence).map(|(_, f)| f.settled(&s.metrics)).collect()
 	}
 
-	/// 拖着的分区在鼠标移到 `cursor` 时看得见的范围。
-	fn dragged(&self, d: &Dragging, cursor: Point) -> Rect {
-		let s = &self.screens[d.screen];
-		let f = &s.fences[d.fence];
-		if f.locked {
-			return d.shown;
-		}
-		let (m, habits) = (&s.metrics, self.habits());
-		let moved = Point { x: cursor.x - d.from.x, y: cursor.y - d.from.y };
-		// 自动测试时不吸附，保证每次刷新都有位移。
-		let snaps = d.hand.real() && habits.snap;
-		let around: Vec<Rect> = s.fences.iter().enumerate().filter(|&(i, f)| i != d.fence && !d.companions.iter().any(|c| c.is(f))).map(|(_, f)| f.visible()).collect();
-		let lines = |rect: Rect| if snaps { Lines::collect(rect, s.work, &around, m.gap, m.snap) } else { Lines::default() };
-		if !d.sides.any() {
-			let rect = d.shown.offset(moved.x, moved.y);
-			return snap_move(rect, &lines(rect), m.snap);
-		}
-		let on = |side: bool, by: i32| if side { by } else { 0 };
-		let raw = Rect {
-			left: d.shown.left + on(d.sides.left, moved.x),
-			top: d.shown.top + on(d.sides.top, moved.y),
-			right: d.shown.right + on(d.sides.right, moved.x),
-			bottom: d.shown.bottom + on(d.sides.bottom, moved.y),
-		};
-		let mut lines = lines(raw);
-		if habits.grid && d.hand.real() && !f.collapsed {
-			// 整列整行的大小换算成拖着的那条边的位置。
-			let (widths, heights) = f.frame(m).grid_sizes(&f.flow, (s.work.width(), s.work.height()));
-			lines.left.extend(widths.iter().map(|w| raw.right - w));
-			lines.right.extend(widths.iter().map(|w| raw.left + w));
-			lines.top.extend(heights.iter().map(|h| raw.bottom - h));
-			lines.bottom.extend(heights.iter().map(|h| raw.top + h));
-		}
-		let least = least_size(m);
-		// 收起的那一条厚度不变，不按最小的宽高撑开。
-		let least = match (f.collapsed, f.frame(m).vertical()) {
-			(false, _) => least,
-			(true, true) => (0, least.1),
-			(true, false) => (least.0, 0),
-		};
-		let rect = placement::resize(d.shown, d.sides, moved, &lines, m.snap, least);
-		// 卷起的只占一条，展开的部分压着旁边的分区也没有关系。
-		if f.rolled_up { rect } else { stop_at_neighbors(d.shown, rect, d.sides, &self.neighbors(d.screen, d.fence), m.gap) }
-	}
-
 	/// 正拖着的分区跟到鼠标的位置。
 	pub(super) fn pull(&mut self, cursor: Point) {
 		self.drag.iter_mut().for_each(|d| d.note(cursor));
 		let Some(d) = self.drag.as_ref().filter(|d| d.moved) else {
 			return;
 		};
-		let shown = self.dragged(d, cursor);
+		let mut snap = d.snap.take();
+		let (shown, guides) = self.dragged(d, cursor, &mut snap);
+		d.snap.set(snap);
 		let (screen, fence, sides, start) = (d.screen, d.fence, d.sides, d.shown);
 		let (bounds, fitted) = (d.bounds, d.fitted);
 		let s = &mut self.screens[screen];
+		match s.show_guides(&self.gpu, fence, guides) {
+			Ok(changed) => self.dirty |= changed,
+			// 画不出提示线不影响拖动。
+			Err(error) => log(format_args!("画不出对齐的提示线：{error}")),
+		}
 		let f = &s.fences[fence];
 		if !sides.any() {
 			let (dx, dy) = (shown.left - start.left, shown.top - start.top);
@@ -163,12 +136,9 @@ impl App {
 		if !f.rolled_up {
 			s.place(&self.painter, fence, shown, None);
 		} else if shown != start {
-			// 只有拖过的方向换成新的大小，临时展开时放不下的那一边不能当成用户改的。
-			let vertical = f.frame(&s.metrics).vertical();
-			let width = if vertical && !(sides.left || sides.right) { bounds.width() } else { shown.width() };
-			let height = if !vertical && !(sides.top || sides.bottom) { bounds.height() } else { shown.height() };
+			let whole = expanded(shown, resized(d, shown, f.frame(&s.metrics).vertical()), f.style().edge);
 			let fitted = (!f.collapsed).then_some(shown);
-			s.place(&self.painter, fence, expanded(shown, (width, height), f.style().edge), fitted);
+			s.place(&self.painter, fence, whole, fitted);
 		}
 		let hint = self.hint(screen, fence);
 		let s = &mut self.screens[screen];
@@ -315,7 +285,7 @@ impl App {
 		};
 		let f = &mut self.screens[screen].fences[fence];
 		let t = &mut f.tabs[tab];
-		let current = self.desk.as_ref().map(|d| (d.theme, tried(self.trial.as_ref(), &d.settings)));
+		let current = self.desk.as_ref().map(|d| (d.theme, tried(self.trial.as_ref(), self.icons.trial.as_ref(), &d.settings)));
 		match current.as_ref().and_then(|(theme, settings)| Some((theme, settings, settings.fence(&t.group.id)?))) {
 			Some((theme, settings, own)) => fit(theme, settings, own, t),
 			None => t.style.back = t.root.is_some(),
@@ -332,11 +302,11 @@ impl App {
 		let Some(desk) = &self.desk else {
 			return;
 		};
-		let (settings, theme) = (tried(self.trial.as_ref(), &desk.settings).into_owned(), desk.theme);
-		let (line, name_line) = (hidden_line(&settings), self.painter.fence_line());
+		let (settings, theme) = (tried(self.trial.as_ref(), self.icons.trial.as_ref(), &desk.settings).into_owned(), desk.theme);
+		let line = hidden_line(&settings);
 		for screen in 0..self.screens.len() {
 			let s = &mut self.screens[screen];
-			s.metrics = s.metrics.with_gap(settings.snap_gap).with_line(name_line);
+			s.metrics = s.metrics.with_gap(settings.snap_gap).with_line(self.painter.fence_line(s.metrics.scale));
 			let line_changed = std::mem::replace(&mut s.line, line) != line;
 			for fence in 0..self.screens[screen].fences.len() {
 				let s = &mut self.screens[screen];

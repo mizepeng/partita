@@ -94,7 +94,7 @@ texts! {
 	tab_hover_delay_label: "停留多久切换", "Hover delay";
 	section_move_resize: "移动与调整大小", "Move and resize";
 	snap_label: "移动或调整分区时自动吸附对齐", "Snap zones when moving or resizing";
-	snap_hint: "吸附到屏幕边缘和相邻的分区", "Snaps to screen edges and nearby zones";
+	snap_hint: "对齐工作区和分区的边缘、中心与间距。拖动时按住 Ctrl 暂停吸附", "Snap to edges, centers and equal gaps. Hold Ctrl while dragging to pause snapping.";
 	snap_grid_label: "调整大小时按图标整行整列吸附", "Snap size to whole rows and columns of icons";
 	snap_grid_hint: "分区尺寸恰好容纳一行、两行……图标时会吸住", "Sizes stick when they fit exactly one, two or more rows of icons";
 	snap_gap_label: "吸附时分区之间的间距", "Gap between snapped zones";
@@ -108,7 +108,20 @@ texts! {
 	new_portal_fence_button: "新建文件夹映射分区…", "New folder zone…";
 	tidy_up_button: "一键整理桌面…", "Tidy up desktop…";
 	page_appearance: "外观", "Appearance";
-	appearance_page_hint: "以下是所有分区的默认外观。单个分区可以在它的右键菜单里单独设置颜色、不透明度、背景效果、边框、图标大小和是否显示图标名称。", "These are the default appearance settings for all zones. Each zone can set its own color, opacity, background effect, border, icon size and icon names from its context menu.";
+	appearance_page_hint: "以下是所有分区的默认外观。单个分区可以在右键菜单里单独设置颜色、不透明度、背景效果、边框、图标大小和间距，以及是否显示图标名称。", "These are the defaults for all zones. Right-click a zone to set its color, opacity, background effect, border, icon size, spacing and icon names.";
+	settings_appearance_title: "设置界面外观", "Settings appearance";
+	settings_follow: "跟随格律全局外观", "Match Partita’s global appearance";
+	settings_follow_hint: "勾选后，设置窗口和调节对话框使用全局颜色、背景效果和圆角。关闭时可单独选择背景。", "Use the global color, background effect and corners for Settings and its dialogs. Leave this off to choose a separate background.";
+	settings_background: "设置窗口背景", "Settings window background";
+	settings_system_default: "系统默认", "System default";
+	settings_blur_hint: "毛玻璃使用静态壁纸。壁纸不可用时，改用半透明背景。", "Frosted glass uses static wallpaper and falls back to translucency if unavailable.";
+	settings_glass_hint: "当前未使用实时画面。设置窗口只复用已允许的无边框取景，无法取景时使用静态壁纸或系统亚克力。", "Live view is off. Settings only uses displays already approved for borderless capture. Static wallpaper or acrylic is used otherwise.";
+	settings_glass_live: "正在使用已允许的显示器取景。停止取景后，设置窗口将改用静态壁纸或系统亚克力。", "Using an approved display for live glass. Stopping capture switches Settings to static wallpaper or acrylic.";
+	settings_solid_hint: "高对比度、关闭透明效果或开启隐私模式时，设置界面使用纯色背景。", "Settings uses a solid background in high contrast or privacy mode, or when transparency is off.";
+	settings_fallback_hint: "当前无法使用所选材质，已临时改用半透明背景。", "This material is unavailable. Settings is temporarily using translucency.";
+	minimize_window: "最小化", "Minimize";
+	maximize_window: "最大化", "Maximize";
+	restore_window: "还原", "Restore";
 	custom_color_label: "自定义", "Custom";
 	section_opacity: "背景不透明度", "Background opacity";
 	fade_content_label: "图标和文字也跟着变淡", "Fade icons and text too";
@@ -144,7 +157,7 @@ texts! {
 	flight_animation_hint: "开机启动、整理桌面时图标从桌面飞进分区，删除分区时飞回桌面；关掉后图标直接出现在新位置", "Icons fly from the desktop into zones at startup and when tidying up, and fly back when a zone is deleted. When off, icons appear in their new place right away.";
 	reset_all_appearance: "全部重置", "Reset all";
 	reset_appearance_label: "所有分区改用默认外观", "Use the default appearance for all zones";
-	reset_appearance_hint: "清除各分区单独设置的颜色、不透明度、背景效果、边框、图标大小和图标名称", "Clears each zone's own color, opacity, background effect, border, icon size and icon name settings";
+	reset_appearance_hint: "清除各分区单独设置的颜色、不透明度、背景效果、边框、图标大小、间距和图标名称", "Clears each zone's own color, opacity, background effect, border, icon size, spacing and icon name settings";
 	menu_privacy_mode_label: "隐私模式", "Privacy mode";
 	privacy_mode_hint: "把桌面和分区里的图标换成同色的色团、名称和分区标题模糊打码，适合共享屏幕、录屏或身边有人时；托盘菜单和桌面右键菜单里也能开关", "Replaces icons on the desktop and in zones with blobs of color and blurs names and zone titles, for screen sharing, recording or when people are around. You can also turn it on or off from the tray menu and the desktop context menu.";
 	section_privacy_what: "打码哪些内容", "What to obscure";
@@ -178,12 +191,12 @@ texts! {
 	auto_organize_label: "自动整理新文件", "Tidy up new files automatically";
 	auto_organize_hint: "桌面上新出现的文件（如刚下载、刚保存的文件）几秒后自动按规则归入分区", "New files on the desktop (such as downloads or files you just saved) are put into zones by the rules after a few seconds";
 	section_rule_list: "规则列表", "Rules";
-	rule_extensions_placeholder: "扩展名，用分号分隔，例如 .jpg; .png", "Extensions, separated by semicolons, for example .jpg; .png";
+	rule_extensions_placeholder: "扩展名，如 .jpg; .png", "Extensions, e.g. .jpg; .png";
 	delete_rule: "删除规则", "Delete rule";
 	rule_name_tip: "名称条件，分号分隔。带 * 或 ? 的是通配符（如 *报告*、截图??），不带的是包含（名称里有这段文字就算）。不区分大小写。", "Name conditions, separated by semicolons. Values with * or ? are wildcards (such as *report*, Screenshot??); others match names that contain them. Case doesn't matter.";
-	rule_name_placeholder: "名称，可用通配符", "Name, wildcards allowed";
+	rule_name_placeholder: "名称或通配符", "Name pattern";
 	rule_target_tip: "快捷方式指向的程序，分号分隔，只对快捷方式起作用。写 exe 名（如 photoshop.exe、*code*.exe）按程序名匹配；含 \\ / : 的按完整目标匹配（如 D:\\Games\\*、steam://*）。", "Programs that shortcuts point to, separated by semicolons; applies only to shortcuts. An exe name (such as photoshop.exe, *code*.exe) matches the program name; entries containing \\ / : match the full target (such as D:\\Games\\*, steam://*).";
-	rule_target_placeholder: "快捷方式指向的程序", "Program the shortcut points to";
+	rule_target_placeholder: "快捷方式目标", "Shortcut target";
 	rule_category_tip: "快捷方式分类表里的类别名（如 游戏），目标程序在分类表的这个类别里才算。点下面的「编辑分类表…」修改分类表。", "A category name from the shortcut category list (such as Games). Matches when the target program is in that category. Click \"Edit category list…\" below to change the list.";
 	rule_category_placeholder: "快捷方式类别", "Shortcut category";
 	rule_folders_hint: "桌面上的所有文件夹", "All folders on the desktop";
@@ -286,7 +299,7 @@ texts! {
 	snap_gap_touching: "紧贴", "Touching";
 	immediately: "立即", "Immediately";
 	reset_appearance_title: "重置外观", "Reset appearance";
-	reset_appearance_confirm: "所有分区单独设置的颜色、不透明度、背景效果、边框、图标大小和图标名称都将清除，改用默认外观。", "Each zone's own color, opacity, background effect, border, icon size and icon name settings will be cleared, and all zones will use the default appearance.";
+	reset_appearance_confirm: "所有分区单独设置的颜色、不透明度、背景效果、边框、图标大小、间距和图标名称都将清除，改用默认外观。", "Each zone's own color, opacity, background effect, border, icon size, spacing and icon name settings will be cleared. All zones will use the default appearance.";
 	reset_all_confirm: "常规、桌面、分区、外观、隐私模式、角标各页的选项和整理规则都将恢复成默认值，自己加的整理规则会被删除。\n\n已经建好的分区、分区里的图标和各分区单独设置的外观都不受影响。\n\n恢复前会自动备份一份，可以在「备份」页的备份列表里找回。", "The options on the General, Desktop, Zones, Appearance, Privacy mode and Overlays pages and the rules will be reset to their defaults, and rules you added will be deleted.\n\nExisting zones, their icons and each zone's own appearance aren't affected.\n\nA backup is made first, and you can find it in the list on the Backup page.";
 	reset_all_button_short: "全部恢复", "Reset all";
 	new_rule_name: "新规则", "New rule";
@@ -520,6 +533,9 @@ pub fn overlay_seen_item(overlay: usize, path: &str) -> String {
 
 texts! {
 	// 对话框
+	disk_icon: "磁盘", "Drive";
+	disk_changed: "磁盘未就绪或已更换。请刷新桌面后重新选择。", "The drive is unavailable or has changed. Refresh the desktop and select it again.";
+	disk_action_unavailable: "桌面磁盘图标不支持此操作。其他项目未改动，请单独选择后再试。", "The selection includes a desktop drive icon that doesn't support this action. Select the other items separately. No items were changed.";
 	open_failed_title: "打开失败", "Couldn't open";
 	delete_mixed_title: "删除多个项目", "Delete multiple items";
 	delete: "删除", "Delete";
@@ -707,10 +723,17 @@ pub fn file_preview_page(page: usize, total: usize) -> String {
 texts! {
 	// 文件搜索
 	file_search_title: "在速览中搜索本机文件", "Search local files in Peek";
-	file_search_hint: "用格律内置的 Everything 搜索整台电脑，输入至少两个字符后开始。首次开启需要管理员授权一次。关闭后只搜桌面图标。", "Searches the whole PC with Partita’s copy of Everything once you type two characters. Needs administrator approval the first time. When off, only desktop icons are searched.";
+	file_search_hint: "输入至少两个字符后开始搜索。关闭后只搜桌面图标。", "Type at least two characters to search. When off, only desktop icons are searched.";
 	built_in_search: "内置 Everything", "Built-in Everything";
+	external_search: "外部 Everything", "External Everything";
+	use_external_search: "使用已安装的 Everything", "Use my installed copy of Everything";
+	external_search_hint: "请先启动自己的 Everything。格律会使用它现有的索引和排除规则，切换时保留已安装的格律索引服务。", "Start your copy of Everything to use its index and exclusions. Switching keeps any existing Partita indexing service installed.";
+	external_search_missing: "未检测到运行中的 Everything，请先启动它", "Everything is not running. Start it first.";
+	external_search_restricted: "无法验证外部 Everything，请检查版本和运行权限", "Cannot verify Everything. Check its version and permissions.";
+	external_search_ready: "已连接到你的 Everything", "Connected to your copy of Everything";
+	external_search_fallback: "外部 Everything 暂不可用，仅搜索桌面图标", "Everything unavailable. Searching desktop icons only.";
 	search_options: "Everything 设置…", "Everything options…";
-	search_options_hint: "在内置版的原生选项中管理索引位置和排除规则，与单独安装的 Everything 相互独立。", "Manage folders and exclusions in the built-in copy’s own options. Your separate Everything installation is unaffected.";
+	search_options_hint: "内置版单独建立索引，首次搜索整台电脑需管理员授权。可在「Everything 设置…」中管理索引位置和排除规则。", "The built-in copy has its own index. Whole-PC search needs administrator approval once. Manage folders and exclusions in Everything options.";
 	search_component_missing: "内置组件缺失或校验失败，请重新安装格律", "Built-in component missing or invalid. Reinstall Partita.";
 	search_restricted: "无法确认格律的搜索实例", "Could not verify Partita’s search instance";
 	search_everything_unavailable: "索引正在加载或暂不可用", "Index is loading or unavailable";

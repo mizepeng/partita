@@ -11,6 +11,8 @@ pub(super) struct Companion {
 	screen: usize,
 	bounds: Rect,
 	fitted: Option<Rect>,
+	/// 收起以后占着的范围，展开着就是整个。
+	pub(super) settled: Rect,
 }
 
 impl Companion {
@@ -68,10 +70,11 @@ impl App {
 		}
 		let mut found = Vec::new();
 		for (s, on) in self.screens.iter_mut().enumerate() {
+			let metrics = on.metrics;
 			for (_, f) in on.fences.iter_mut().enumerate().filter(|(i, f)| (s, *i) != (screen, fence) && f.chosen && !f.locked) {
 				// 正滑向空位的停在这里，免得两边抢着摆。
 				f.slide = None;
-				found.push(Companion { number: f.tab().number, screen: s, bounds: f.bounds, fitted: f.fitted });
+				found.push(Companion { number: f.tab().number, screen: s, bounds: f.bounds, fitted: f.fitted, settled: f.settled(&metrics) });
 			}
 		}
 		found
@@ -147,6 +150,7 @@ impl App {
 		if d.hand.real() {
 			let _ = unsafe { ReleaseCapture() };
 		}
+		self.hide_guides();
 		self.screens[d.screen].unlink(now());
 		if let Some(to) = d.merge {
 			self.hint_merge(d.screen, to, None);
@@ -154,7 +158,7 @@ impl App {
 		let f = &mut self.screens[d.screen].fences[d.fence];
 		(f.hint, f.roomy) = (None, false);
 		let (home, bounds) = d.origin.unwrap_or((d.screen, d.bounds));
-		let leader = Companion { number: f.tab().number, screen: home, bounds, fitted: d.fitted.filter(|_| d.origin.is_none()) };
+		let leader = Companion { number: f.tab().number, screen: home, bounds, fitted: d.fitted.filter(|_| d.origin.is_none()), settled: bounds };
 		for c in std::iter::once(leader).chain(d.companions) {
 			let Some((screen, fence, _)) = self.find_tab(c.number) else {
 				continue;

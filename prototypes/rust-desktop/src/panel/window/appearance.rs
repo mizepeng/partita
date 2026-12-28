@@ -1,9 +1,10 @@
 //! 「外观」页。
 
 use super::super::parts::*;
-use super::general::{mark, options, switch};
+use super::general::{mark, switch};
 use super::*;
 use crate::settings::glass::GlassStyle;
+use crate::settings::icons::IconLayout;
 use crate::settings::{BackgroundEffect, FenceSettings, IconSizeMode};
 use crate::skin::COLORS;
 
@@ -115,6 +116,27 @@ impl Window {
 		card(measured(slider, format!("{radius:.0}"), 52.0))
 	}
 
+	fn icon_sizes(&self) -> N {
+		let layout = self.settings.icon_layout();
+		let preset = IconSizeMode::ALL.into_iter().position(|m| m.dip() == layout.size);
+		let mut names: Vec<String> = IconSizeMode::ALL.into_iter().map(|m| text::icon_size_name(m).to_owned()).collect();
+		if preset.is_none() {
+			names.push(text::icons::custom_size(layout.size));
+		}
+		let chosen = Some(preset.unwrap_or(IconSizeMode::ALL.len()));
+		let sizes = combo(names, chosen, move |w: &mut Self, i| {
+			if let Some(mode) = IconSizeMode::ALL.get(i) {
+				w.change(|s| s.set_icon_layout(IconLayout { size: mode.dip(), ..layout }));
+			}
+		});
+		let adjust = button(text::icons::adjust(), |w: &mut Self| w.deed(Deed::EditIcons)).at_least(170.0, 0.0);
+		// 对话框开着时先不能改，免得两边改同一项。
+		card(column(vec![
+			beside(text(t::default_icon_size_label()), sizes.named(t::default_icon_size_label()).fixed(170.0).enabled(!self.state.sizing)),
+			beside(hint(text::icons::summary(layout)).margin(0.0, 0.0, 0.0, 0.0), adjust).margin(0.0, 8.0, 0.0, 0.0),
+		]))
+	}
+
 	fn thumbnails(&self) -> N {
 		let label = t::thumbnail_extensions_label();
 		let list = self.late("thumbnails", label, &self.settings.thumbnail_extensions, |w, text| w.change(|s| s.thumbnail_extensions = text.to_owned()));
@@ -128,12 +150,10 @@ impl Window {
 
 	pub(super) fn appearance(&self) -> Vec<N> {
 		let s = &self.settings;
-		const SIZES: [IconSizeMode; 4] = [IconSizeMode::Small, IconSizeMode::Medium, IconSizeMode::Large, IconSizeMode::ExtraLarge];
 		let percent = (s.default_opacity * 100.0).round();
 		let opacity = slider(0.0, 100.0, 5.0, percent, |w: &mut Self, (v, _)| w.change(|s| s.default_opacity = v / 100.0)).named(t::section_opacity());
 		let blur = slider(1.0, 12.0, 1.0, s.blur_radius, |w: &mut Self, (v, _)| w.change(|s| s.blur_radius = v));
 		let effect = s.effect();
-		let sizes = options(&SIZES, |v| text::icon_size_name(v).to_owned(), s.default_icon_size, |s, v| s.default_icon_size = v);
 		vec![
 			page_title(Page::Appearance.name()),
 			hint(t::appearance_page_hint()),
@@ -152,7 +172,7 @@ impl Window {
 			section(t::section_corner_radius()),
 			self.corners(),
 			section(t::section_icons_and_text()),
-			card(beside(text(t::default_icon_size_label()), sizes.named(t::default_icon_size_label()).fixed(170.0))),
+			self.icon_sizes(),
 			self.font_card(t::fence_font_label(), t::fence_font_hint(), s.fence_font_family.as_deref(), s.fence_font_size, |s, f| s.fence_font_family = f, |s, v| s.fence_font_size = v),
 			self.font_card(t::desktop_font_label(), t::desktop_font_hint(), s.desktop_font_family.as_deref(), s.desktop_font_size, |s, f| s.desktop_font_family = f, |s, v| s.desktop_font_size = v),
 			switch(t::follow_text_scale_label(), t::follow_text_scale_hint(), s.follow_text_scale, |s, on| s.follow_text_scale = on),

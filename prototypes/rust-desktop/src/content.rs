@@ -10,7 +10,7 @@ use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D_RECT_U, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT};
 use windows::Win32::Graphics::Direct2D::{
 	D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
-	D2D1_BRUSH_PROPERTIES, D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED, D2D1_COLOR_SPACE_SRGB, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+	D2D1_BRUSH_PROPERTIES, D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED, D2D1_COLOR_SPACE_SRGB, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
 	D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Bitmap1, ID2D1Brush, ID2D1Device,
 	ID2D1DeviceContext, ID2D1Factory1, ID2D1LinearGradientBrush, ID2D1SolidColorBrush,
 };
@@ -37,7 +37,7 @@ use crate::privacy::Mask;
 use crate::scene::{Item, Tab};
 use crate::score::{self, Score, Tones};
 use crate::settings::FenceView;
-use crate::skin::{Faces, Skin, Wash, halo, sheen};
+use crate::skin::{Face, Faces, Skin, Wash, halo, sheen};
 use crate::smear::{Line, Smears};
 use crate::text;
 
@@ -152,9 +152,10 @@ pub struct Painter {
 	/// 每种缩放比例的显示器各一套字体。
 	formats: Vec<Formats>,
 	faces: Faces,
+	/// 列表里名称离顶端多远，DIP。
+	drop: f32,
 	edition: u32,
 	/// 分区里和桌面上的字体一行有多高，和其中基线以上占多少，都是字号的倍数。
-	spacing: [(f32, f32); 2],
 	pen: Cell<Pen>,
 	/// 文字的颜色。
 	white: ID2D1SolidColorBrush,
@@ -220,6 +221,8 @@ impl Pen {
 /// 一种缩放比例下的全部字体。
 struct Formats {
 	scale: f32,
+	/// 分区里的名称一行有多高，像素。
+	line: i32,
 	/// 桌面上图标下面的名称。
 	loose: IDWriteTextFormat,
 	/// 图标下面的名称：居中，最多两行。
@@ -354,7 +357,8 @@ fn sheet(context: &ID2D1DeviceContext, size: i32, capacity: usize) -> Result<ID2
 }
 
 impl Formats {
-	fn new(write: &IDWriteFactory, scale: f32, faces: &Faces, rise: f32) -> Result<Self> {
+	fn new(write: &IDWriteFactory, scale: f32, faces: &Faces) -> Result<Self> {
+		let (line_height, baseline) = line_of(write, &faces.fence, scale);
 		unsafe {
 			let font = |family: PCWSTR, size: f32, weight| {
 				write.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * scale, w!("zh-CN"))
@@ -381,7 +385,7 @@ impl Formats {
 			loose.SetTrimming(&trimming, &ellipsis)?;
 			// 行高和资源管理器一样，不随字体变。
 			let height = loose_line(faces.desktop.size) * scale;
-			loose.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, height, height * rise)?;
+			loose.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, height, height * rise(write, &faces.desktop.family))?;
 			let row = line(normal, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?;
 			let size = line(normal, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING)?;
 			let title = line(heading, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING)?;
@@ -397,11 +401,14 @@ impl Formats {
 			};
 			let (glyph, arrow, cover) = (sign(11.0)?, sign(8.0)?, sign(28.0)?);
 			let open = format(normal, DWRITE_FONT_WEIGHT_NORMAL)?;
+			for lined in [&name, &row, &size, &open] {
+				lined.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, line_height as f32, baseline)?;
+			}
 			let big = format(22.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
 			let empty = format(normal, DWRITE_FONT_WEIGHT_NORMAL)?;
 			empty.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
 			empty.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-			Ok(Self { scale, loose, name, row, open, size, title, tab, upright, glyph, arrow, big, empty, cover })
+			Ok(Self { scale, line: line_height, loose, name, row, open, size, title, tab, upright, glyph, arrow, big, empty, cover })
 		}
 	}
 
@@ -439,7 +446,6 @@ impl Painter {
 				tint: brush(1.0, 1.0)?,
 				sheen: RefCell::new(None),
 				pen: Cell::new(Pen::plain(1.0)),
-				spacing: [(0.0, 0.0); 2],
 				sheets: BTreeMap::new(),
 				folders: BTreeMap::new(),
 				smears: RefCell::default(),
@@ -447,6 +453,7 @@ impl Painter {
 				context,
 				write,
 				faces,
+				drop: 0.0,
 				edition: 0,
 			};
 			painter.rebuild(scales)?;
@@ -456,9 +463,8 @@ impl Painter {
 
 	/// 按现在的字体重新建一遍。
 	fn rebuild(&mut self, scales: &[f32]) -> Result<()> {
-		let faces = &self.faces;
-		self.spacing = [spacing(&self.write, &faces.fence.family), spacing(&self.write, &faces.desktop.family)];
 		self.formats.clear();
+		self.drop = drop_of(&self.write, &self.faces.fence);
 		self.set_scales(scales)
 	}
 
@@ -478,9 +484,15 @@ impl Painter {
 		&self.faces
 	}
 
-	/// 分区里的名称一行有多高，DIP。
-	pub fn fence_line(&self) -> f32 {
-		self.spacing[0].0 * self.faces.fence.size
+	/// 分区里的名称在这种缩放比例下一行有多高、在列表里离顶端多远，像素。
+	pub fn fence_line(&self, scale: f32) -> (i32, i32) {
+		let line = self.formats.iter().find(|f| f.scale == scale).map_or_else(|| line_of(&self.write, &self.faces.fence, scale).0, |f| f.line);
+		(line, (self.drop * scale).round_ties_even() as i32)
+	}
+
+	/// 分区里名称的字号，DIP。
+	pub const fn fence_size(&self) -> f32 {
+		self.faces.fence.size
 	}
 
 	/// 桌面上的图标怎么排，图标的边长是 `icon` DIP。
@@ -506,7 +518,7 @@ impl Painter {
 			}
 			formats.push(match self.formats.iter().position(|f| f.scale == scale) {
 				Some(index) => self.formats.swap_remove(index),
-				None => Formats::new(&self.write, scale, &self.faces, self.spacing[1].1)?,
+				None => Formats::new(&self.write, scale, &self.faces)?,
 			});
 		}
 		self.formats = formats;
@@ -675,7 +687,7 @@ impl Painter {
 			if area.intersect(clip).is_none() {
 				continue;
 			}
-			let Some(color) = item.icon.and_then(|place| halo(&tab.skin, self.icon_tint(picture.width(), place))) else {
+			let Some(color) = item.icon.and_then(|place| halo(&tab.skin, self.icon_tint(frame.icon(), place))) else {
 				continue;
 			};
 			let size = (picture.width() as f32).max(24.0 * scale);
@@ -1005,7 +1017,7 @@ impl Painter {
 			}
 			self.context.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 		}
-		self.image(area, place, 1.0, hidden)
+		self.image(area, area.width(), place, 1.0, hidden)
 	}
 
 	/// 散放图标拖着走的样子，左上角是能点中的范围的左上角。`count` 是一共拖着几个。
@@ -1015,7 +1027,7 @@ impl Painter {
 		self.dip(Pen::plain(look.scale));
 		self.draw(surface, (0, 0), face, true, || {
 			if let Some(place) = item.icon {
-				self.image(look.picture(), place, opacity(item), mask.icons)?;
+				self.image(look.picture(), look.icon, place, opacity(item), mask.icons)?;
 			}
 			self.words(f, &item.name, &f.loose, look.label(), 1.0, mask.blurred_name())?;
 			self.badge(f, face, look.picture(), count)
@@ -1079,7 +1091,7 @@ impl Painter {
 				}
 				let mask = layer.mask().item(layer.hover() == Some(i), icon.item.editing);
 				if let Some(place) = icon.item.icon {
-					self.image(look.picture().offset(icon.cell.x, icon.cell.y), place, opacity(&icon.item), mask.icons)?;
+					self.image(look.picture().offset(icon.cell.x, icon.cell.y), look.icon, place, opacity(&icon.item), mask.icons)?;
 				}
 				if !icon.item.editing {
 					let label = layer.open().filter(|o| o.0 == i).map_or_else(|| look.label(), |o| look.open_label(o.1));
@@ -1234,12 +1246,12 @@ impl Painter {
 	}
 
 	/// 图标，`hidden` 为真时换成它主色的色团。
-	fn image(&self, area: Rect, place: usize, opacity: f32, hidden: bool) -> Result<()> {
+	fn image(&self, area: Rect, size: i32, place: usize, opacity: f32, hidden: bool) -> Result<()> {
 		if !hidden {
-			self.picture_at(area, place, opacity);
+			self.picture_at(area, size, place, opacity);
 			return Ok(());
 		}
-		let (blob, from) = self.smears.borrow_mut().blob(&self.context, self.icon_tint(area.width(), place))?;
+		let (blob, from) = self.smears.borrow_mut().blob(&self.context, self.icon_tint(size, place))?;
 		unsafe { self.context.DrawBitmap(&blob, Some(&float(area)), opacity, D2D1_INTERPOLATION_MODE_LINEAR, Some(&from), None) };
 		Ok(())
 	}
@@ -1247,16 +1259,17 @@ impl Painter {
 	/// 系统的文件夹图标，还没取到时空着。
 	fn folder(&self, area: Rect, opacity: f32) {
 		if let Some(&place) = self.folders.get(&area.width()) {
-			self.picture_at(area, place, opacity);
+			self.picture_at(area, area.width(), place, opacity);
 		}
 	}
 
-	fn picture_at(&self, area: Rect, place: usize, opacity: f32) {
-		let size = area.width();
+	/// 边长是 `size` 的第 `place` 个图标画在 `area` 里。
+	fn picture_at(&self, area: Rect, size: i32, place: usize, opacity: f32) {
 		if let Some(icons) = self.sheets.get(&size) {
-			// 位置都是整像素，不缩放，不会发虚。
+			// 位置都是整像素，平时不缩放，不会发虚。预览大小和分区窄得放不下时才缩放。
+			let mode = if area.width() == size { D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR } else { D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC };
 			let (to, from) = (float(area), float(tile(place, ICON_COLUMNS, size)));
-			unsafe { self.context.DrawBitmap(&icons.bitmap, Some(&to), opacity, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, Some(&from), None) };
+			unsafe { self.context.DrawBitmap(&icons.bitmap, Some(&to), opacity, mode, Some(&from), None) };
 		}
 	}
 
@@ -1400,7 +1413,7 @@ impl Painter {
 		let mask = mask.item(hover, item.editing);
 		let level = mask.blurred_name();
 		if let Some(icon) = item.icon {
-			self.image(frame.picture(cell), icon, opacity(item), mask.icons)?;
+			self.image(frame.picture(cell), frame.icon(), icon, opacity(item), mask.icons)?;
 		}
 		let name = open.map_or_else(|| frame.name(cell), |lines| frame.open_name(cell, lines));
 		if frame.style.view == FenceView::Icons {
@@ -1620,22 +1633,57 @@ fn loose_line(size: f32) -> f32 {
 	(size * 4.0 / 3.0).round()
 }
 
-/// 一种字体一行有多高，和基线以上占其中多少，前者是字号的倍数。没有这种字体时按微软雅黑算。
-fn spacing(write: &IDWriteFactory, family: &str) -> (f32, f32) {
-	const USUAL: (f32, f32) = (1.32, 0.8);
+/// 系统里的一种字体，没有时为空。
+fn font_named(write: &IDWriteFactory, family: &str) -> Option<IDWriteFont> {
 	let mut fonts = None;
 	let (mut index, mut exists) = (0, BOOL::default());
-	let measure = || unsafe {
+	unsafe {
 		write.GetSystemFontCollection(&mut fonts, false).ok()?;
 		let fonts = fonts?;
 		fonts.FindFamilyName(&HSTRING::from(family), &mut index, &mut exists).ok()?;
-		let font = exists.as_bool().then(|| fonts.GetFontFamily(index).ok())??.GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL).ok()?;
+		let family = exists.as_bool().then(|| fonts.GetFontFamily(index).ok())??;
+		family.GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL).ok()
+	}
+}
+
+/// 字体设计时定的一行有多高，以及其中基线以上占多少，都按字号的倍数算。没有这种字体时按微软雅黑算。
+fn design(write: &IDWriteFactory, family: &str) -> (f32, f32) {
+	let measure = || {
 		let mut m = DWRITE_FONT_METRICS::default();
-		font.GetMetrics(&mut m);
-		let line = f32::from(m.ascent) + f32::from(m.descent) + f32::from(m.lineGap);
-		(line > 0.0 && m.designUnitsPerEm > 0).then(|| (line / f32::from(m.designUnitsPerEm), f32::from(m.ascent) / line))
+		unsafe { font_named(write, family)?.GetMetrics(&mut m) };
+		let em = f32::from(m.designUnitsPerEm);
+		let line = (f32::from(m.ascent) + f32::from(m.descent) + f32::from(m.lineGap)) / em;
+		(line > 0.0).then(|| (line, f32::from(m.ascent) / em))
 	};
-	measure().unwrap_or(USUAL)
+	measure().unwrap_or((1.27, 1.016))
+}
+
+/// 基线以上占一行的多少。
+fn rise(write: &IDWriteFactory, family: &str) -> f32 {
+	let (line, ascent) = design(write, family);
+	ascent / line
+}
+
+/// 列表里名称离顶端多远，DIP。
+fn drop_of(write: &IDWriteFactory, face: &Face) -> f32 {
+	((20.0 - design(write, &face.family).0 * face.size) / 2.0).round_ties_even().max(0.0)
+}
+
+/// 分区里的名称一行有多高，基线在哪里，都是像素。
+///
+/// 按 GDI 的整像素度量，WPF 版的文字就是这么排的，行高差一点格子就对不上。
+fn line_of(write: &IDWriteFactory, face: &Face, scale: f32) -> (i32, f32) {
+	let measure = || {
+		let mut m = DWRITE_FONT_METRICS::default();
+		unsafe { font_named(write, &face.family)?.CreateFontFace().ok()?.GetGdiCompatibleMetrics(face.size, scale, None, &mut m).ok()? };
+		let px = |units: f32| units * face.size * scale / f32::from(m.designUnitsPerEm);
+		let line = px(f32::from(m.ascent) + f32::from(m.descent) + f32::from(m.lineGap)).round();
+		(line >= 1.0).then(|| (line as i32, px(f32::from(m.ascent)).round()))
+	};
+	measure().unwrap_or_else(|| {
+		let line = (face.size * scale * 1.32).ceil();
+		(line as i32, (line * 0.8).round())
+	})
 }
 
 /// 竖排的标题每个字单独一行，去掉空格，路径的分隔符换成圆点。

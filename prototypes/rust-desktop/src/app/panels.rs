@@ -10,6 +10,7 @@ use super::fences::{folder_title, known_folder, unique_title};
 use super::*;
 use crate::badges::Looks;
 use crate::panel::{self, Conditions, Deed, Errand, Said, Sent, State as Situation, Which};
+use crate::settings::icons::IconOptions;
 use crate::settings::rules::SmartFilter;
 use crate::settings::{AppSettings, BackgroundEffect, FenceSettings};
 use crate::settings::store::{BackupReason, read_exported};
@@ -29,6 +30,8 @@ pub(super) enum Aim {
 	Smart(usize),
 	/// 调这个标签的玻璃材质，空的是全局的。
 	Glass(Option<usize>),
+	/// 调这个标签的图标大小和间距，空的是全局的。
+	Icons(Option<usize>),
 	/// 验证分区密码锁或者换密码，通过以后对哪个标签做。
 	Lock(Errand, Option<usize>),
 }
@@ -89,6 +92,7 @@ impl App {
 			peek_taken: self.peek_taken,
 			privacy_taken: self.privacy_taken,
 			editing: self.panels.iter().any(|p| p.aim == Aim::Glass(None)),
+			sizing: self.panels.iter().any(|p| p.aim == Aim::Icons(None)),
 			covered: self.private() || matches!(aim, Aim::Glass(Some(number)) if self.sealed(number)),
 			sandbox: self.isolated,
 		}
@@ -221,6 +225,10 @@ impl App {
 		let left = old.effect() != new.effect() && new.effect() != BackgroundEffect::LiquidGlass;
 		let followers: Vec<usize> = self.screens.iter().flat_map(|s| &s.fences).flat_map(|f| &f.tabs).map(|t| t.number).filter(|&n| left && self.settings_of(n).is_some_and(|own| own.effect().is_none())).collect();
 		self.close_glass(|number| shared || number.map_or(old.glass_material != new.glass_material, |n| followers.contains(&n)));
+		// 调图标的对话框是从原来的大小开始的，不能再写回来。
+		if old.icon_layout() != new.icon_layout() {
+			self.close_icons(|number| number.is_none());
+		}
 		self.restyle();
 		if old.desktop_context_menu != new.desktop_context_menu {
 			self.apply_explorer_menu();
@@ -265,6 +273,16 @@ impl App {
 			}
 			Deed::EditGlass => {
 				self.open_glass(None, true);
+				Ok(())
+			}
+			Deed::EditIcons => {
+				self.open_icons(None);
+				Ok(())
+			}
+			Deed::Icons(options, done) => {
+				if let Aim::Icons(number) = aim {
+					if done { self.apply_icons(number, options) } else { self.try_icons(number, options) }
+				}
 				Ok(())
 			}
 			Deed::TryGlass(wanted) => {
@@ -360,6 +378,7 @@ impl App {
 				}
 			}
 			Aim::Glass(number) => self.try_glass(number, None),
+			Aim::Icons(_) => self.drop_icons(),
 			_ => {}
 		}
 	}
@@ -383,7 +402,7 @@ impl App {
 
 	/// 这个标签要没了，关掉给它开的对话框。
 	pub(super) fn drop_panels(&mut self, number: usize) {
-		self.close_panels(|aim| matches!(aim, Aim::Opacity(n, _) | Aim::Smart(n) | Aim::Glass(Some(n)) | Aim::Lock(_, Some(n)) if n == number));
+		self.close_panels(|aim| matches!(aim, Aim::Opacity(n, _) | Aim::Smart(n) | Aim::Glass(Some(n)) | Aim::Icons(Some(n)) | Aim::Lock(_, Some(n)) if n == number));
 	}
 
 	/// 不等窗口回话就当作它已经关了，以后再说什么都不听。
@@ -478,12 +497,14 @@ impl App {
 	fn reset_appearance(&mut self) {
 		self.close_opacity(None);
 		self.close_glass(|number| number.is_some());
+		self.close_icons(|number| number.is_some());
 		let Some(desk) = &mut self.desk else {
 			return;
 		};
 		for own in &mut desk.settings.fences {
 			own.set_effect(None);
-			(own.color, own.opacity, own.border, own.icon_size, own.show_icon_names) = (None, None, None, None, None);
+			(own.color, own.opacity, own.border, own.show_icon_names) = (None, None, None, None);
+			own.set_icon_options(IconOptions::default());
 		}
 		desk.save_soon();
 		log("清除了各分区单独设置的外观");

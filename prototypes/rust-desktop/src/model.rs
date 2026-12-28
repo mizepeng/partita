@@ -85,10 +85,10 @@ pub struct Metrics {
 	pub border: i32,
 	/// 图标名称一行的高度。
 	pub line: i32,
+	/// 列表里名称离一行内容的顶端多远，和 20 高的图标对齐。
+	pub drop: i32,
 	/// 分区之间留的间距。
 	pub gap: i32,
-	/// 离边多近就吸过去。
-	pub snap: i32,
 	pub radius: f32,
 	/// 玻璃画面比分区多出的一圈，留给外投影。算法同 `FenceWindow.PaddingForGlass`。
 	pub margin: i32,
@@ -97,16 +97,16 @@ pub struct Metrics {
 impl Metrics {
 	pub fn new(scale: f32) -> Self {
 		let px = |dip: f32| (dip * scale).round() as i32;
-		Self { scale, title: px(30.0), border: px(1.0), line: px(16.0), gap: 0, snap: px(12.0), radius: 8.0 * scale, margin: (34.0 * scale).ceil() as i32 }
+		Self { scale, title: px(30.0), border: px(1.0), line: px(16.0), drop: px(2.0), gap: 0, radius: 8.0 * scale, margin: (34.0 * scale).ceil() as i32 }
 	}
 
 	pub fn with_gap(self, dip: f64) -> Self {
 		Self { gap: (dip * f64::from(self.scale)).round() as i32, ..self }
 	}
 
-	/// 名称一行有多高，跟着字体走。
-	pub fn with_line(self, dip: f32) -> Self {
-		Self { line: (dip * self.scale - 0.01).ceil() as i32, ..self }
+	/// 名称一行有多高、在列表里离顶端多远，跟着字体走。
+	pub const fn with_line(self, (line, drop): (i32, i32)) -> Self {
+		Self { line, drop, ..self }
 	}
 }
 

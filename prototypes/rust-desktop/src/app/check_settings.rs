@@ -153,6 +153,11 @@ pub fn settings_window() -> VecDeque<Step> {
 		act("往下看", |a| rest(a, "Zones2")),
 		act("间距调到 12", |a| slide(a, t::snap_gap_label(), 12.0)),
 		check("分区的间距跟着变", |a| now(a).snap_gap == 12.0 && a.screens[0].metrics.gap == (12.0 * a.screens[0].metrics.scale).round() as i32, 2.0),
+		act("屏幕边缘留白调到 16，不要提示线", |a| {
+			slide(a, text::arrange::margin_label(), 16.0)?;
+			tap(a, text::arrange::guides_label())
+		}),
+		check("都存下来了", |a| now(a).snap_screen_margin == 16.0 && !now(a).show_snap_guides, 2.0),
 		act("不显示标题栏", |a| tap(a, t::show_title_bars_label())),
 		check("分区的标题栏没了", |a| fence(a, "工作").tab().style.bare, 2.0),
 		act("留一道细线，改它的颜色", |a| {
@@ -179,7 +184,7 @@ pub fn settings_window() -> VecDeque<Step> {
 			tap(a, t::reset_page_button())?;
 			tap(a, t::reset_page_button())
 		}),
-		check("都改回来了", |a| now(a).show_title_bars && now(a).snap_gap == AppSettings::default().snap_gap && !fence(a, "工作").tab().style.bare, 2.0),
+		check("都改回来了", |a| now(a).show_title_bars && now(a).snap_gap == AppSettings::default().snap_gap && now(a).snap_screen_margin == 0.0 && now(a).show_snap_guides && !fence(a, "工作").tab().style.bare, 2.0),
 		// 外观。
 		act("外观", |a| turn(a, Page::Appearance)),
 		check("到了", |a| on_page(a, Page::Appearance, &format!("{}：下拉 {}", text::menu_background_effect(), text::effect_name(BackgroundEffect::Acrylic, false))), 2.0),

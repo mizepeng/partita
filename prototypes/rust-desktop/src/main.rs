@@ -2,6 +2,7 @@
 #![windows_subsystem = "windows"]
 
 mod acrylic;
+mod align;
 mod ambience;
 mod app;
 mod ask;
@@ -9,6 +10,7 @@ mod autostart;
 mod background;
 mod badges;
 mod bc7;
+mod blocks;
 mod bundled;
 mod clock;
 mod content;
@@ -27,6 +29,7 @@ mod forward;
 mod frame;
 mod gpu;
 mod guard;
+mod guides;
 mod hello;
 mod helper;
 mod hook;
@@ -225,6 +228,8 @@ fn main() -> ExitCode {
 			Suite::About => app::prepare_about(&root),
 			Suite::Explorer => app::prepare_explorer(&root),
 			Suite::Update => app::prepare_update(&root),
+			Suite::Align => app::prepare_align(&root),
+			Suite::Icons => app::prepare_icons(&root),
 			Suite::Global => app::prepare_global(&root),
 			Suite::Browse => app::prepare_browse(&root),
 			Suite::Details => app::prepare_details(&root),
@@ -268,6 +273,8 @@ fn main() -> ExitCode {
 			Suite::About => app::about_page(),
 			Suite::Explorer => app::explorer(),
 			Suite::Update => app::updating(),
+			Suite::Align => app::aligning(),
+			Suite::Icons => app::icon_layout(),
 			Suite::Badges => app::badges(),
 			Suite::Global => app::global(),
 		};
@@ -545,6 +552,9 @@ enum Suite {
 	Explorer,
 	/// 自动更新。
 	Update,
+	/// 吸附的提示线，一次排好几个分区。
+	Align,
+	Icons,
 }
 
 impl Suite {
@@ -583,6 +593,8 @@ impl Suite {
 			"--check-about" => Self::About,
 			"--check-explorer" => Self::Explorer,
 			"--check-update" => Self::Update,
+			"--check-align" => Self::Align,
+			"--check-icons" => Self::Icons,
 			_ => return None,
 		})
 	}

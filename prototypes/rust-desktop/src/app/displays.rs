@@ -324,6 +324,7 @@ impl App {
 		if to == from {
 			return Ok(());
 		}
+		self.hide_guides();
 		self.screens[from].unlink(now());
 		if let Some(merge) = self.drag.as_mut().and_then(|d| d.merge.take()) {
 			self.hint_merge(from, merge, None);
@@ -391,7 +392,7 @@ pub(super) fn create_screen(gpu: &Gpu, painter: &Painter, wic: &IWICImagingFacto
 	let papers = papers(gpu, wic, monitor.area, radius, needs(plans.iter().flat_map(|p| &p.tabs)))?;
 	let (canvas, input) = create_windows(monitor.area, false)?;
 	let front = create_windows(monitor.area, true)?;
-	let metrics = Metrics::new(monitor.scale).with_gap(settings.map_or(0.0, |s| s.snap_gap)).with_line(painter.fence_line());
+	let metrics = Metrics::new(monitor.scale).with_gap(settings.map_or(0.0, |s| s.snap_gap)).with_line(painter.fence_line(monitor.scale));
 	let setup = Setup { canvas, input, front, area: monitor.area, work: monitor.work, metrics, line: settings.and_then(manage::hidden_line) };
 	Screen::new(gpu, painter, setup, papers, radius, plans)
 }

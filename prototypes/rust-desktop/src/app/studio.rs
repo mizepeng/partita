@@ -6,6 +6,7 @@ use super::panels::Aim;
 use super::*;
 use crate::panel::{Recipe, Sent, Which};
 use crate::settings::glass::{GlassQuality, GlassStyle};
+use crate::settings::icons::IconTrial;
 use crate::settings::{AppSettings, BackgroundEffect};
 
 /// 编辑器正在分区上预览的材质和画质。不改配置，免得草稿被别的操作一起存下来。
@@ -14,15 +15,19 @@ pub(super) struct Trial {
 	/// 只改这个标签，空的是跟随全局材质的全部分区。
 	id: Option<String>,
 	style: GlassStyle,
-	quality: GlassQuality,
+	pub(super) quality: GlassQuality,
 }
 
-/// 套上正在预览的材质以后的配置，分区的样子照它算。
-pub(super) fn tried<'a>(trial: Option<&Trial>, settings: &'a AppSettings) -> Cow<'a, AppSettings> {
-	let Some(trial) = trial else {
+/// 套上正在预览的材质、图标大小和间距以后的配置，分区的样子照它算。
+pub(super) fn tried<'a>(trial: Option<&Trial>, icons: Option<&IconTrial>, settings: &'a AppSettings) -> Cow<'a, AppSettings> {
+	if trial.is_none() && icons.is_none() {
 		return Cow::Borrowed(settings);
-	};
+	}
 	let mut settings = settings.clone();
+	settings.icon_trial = icons.cloned();
+	let Some(trial) = trial else {
+		return Cow::Owned(settings);
+	};
 	settings.glass_quality = trial.quality;
 	match &trial.id {
 		None => settings.glass_material = trial.style,
@@ -110,13 +115,13 @@ mod tests {
 		let odd = GlassStyle { refraction: -40, ..GlassStyle::STANDARD };
 		let mut settings = AppSettings::default();
 		settings.fences = vec![fence("a", None), fence("b", Some(odd))];
-		assert!(matches!(tried(None, &settings), Cow::Borrowed(_)));
+		assert!(matches!(tried(None, None, &settings), Cow::Borrowed(_)));
 		let quality = GlassQuality { percent: 50, ..GlassQuality::STANDARD };
 		let trial = Trial { id: None, style: clear, quality };
-		let seen = tried(Some(&trial), &settings);
+		let seen = tried(Some(&trial), None, &settings);
 		assert_eq!((seen.glass_material, seen.glass_quality.percent), (clear, 50));
 		assert_eq!([seen.fences[0].glass_material, seen.fences[1].glass_material], [None, Some(odd)]);
-		let seen = tried(Some(&Trial { id: Some("b".to_owned()), ..trial }), &settings).into_owned();
+		let seen = tried(Some(&Trial { id: Some("b".to_owned()), ..trial }), None, &settings).into_owned();
 		assert_eq!(seen.glass_material, settings.glass_material);
 		assert_eq!([seen.fences[0].glass_material, seen.fences[1].glass_material], [None, Some(clear)]);
 	}

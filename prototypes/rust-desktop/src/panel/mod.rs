@@ -5,6 +5,7 @@
 
 mod brand;
 mod dialogs;
+mod icons;
 mod lock;
 mod parts;
 mod studio;
@@ -22,6 +23,7 @@ use serde_json::{Map, Value};
 use crate::hello::Hello;
 use crate::metrics::log;
 use crate::settings::glass::{GlassQuality, GlassStyle};
+use crate::settings::icons::{IconLayout, IconOptions};
 use crate::settings::rules::SmartFilter;
 use crate::settings::{AppSettings, FenceLockMethod, Pairs};
 use crate::text::settings::Page;
@@ -42,6 +44,8 @@ pub enum Which {
 	Smart { form: Conditions, new: bool, desktops: Vec<PathBuf> },
 	/// 调液态玻璃的材质，从 `style` 开始。`local` 是只调一个分区的，`quiet` 是不进任务栏。
 	Glass { style: GlassStyle, local: bool, quiet: bool },
+	/// 调图标的大小和间距，没有单独设的跟随 `standard`。`local` 是只调一个分区的。
+	Icons { options: IconOptions, standard: IconLayout, local: bool },
 	/// 验证分区密码锁，或者换密码。`zone` 是分区的名称，取消密码锁时要说。
 	Lock { errand: Errand, zone: String },
 }
@@ -105,6 +109,8 @@ pub struct State {
 	pub privacy_taken: bool,
 	/// 全局的液态玻璃编辑器开着，设置窗口里那几项先不能改。
 	pub editing: bool,
+	/// 调全局图标大小和间距的对话框开着，设置窗口里先不能改。
+	pub sizing: bool,
 	/// 开着隐私模式，或者正调着的分区锁着，不能在分区上预览玻璃。
 	pub covered: bool,
 	/// 自动检查：不动系统的设置，不打开别的程序，也不弹系统的对话框。
@@ -162,6 +168,10 @@ pub enum Deed {
 	Restore(PathBuf),
 	/// 打开全局的液态玻璃编辑器。
 	EditGlass,
+	/// 打开调全局图标大小和间距的对话框。
+	EditIcons,
+	/// 图标的大小和间距调成了这样，后一项是用户点了确定。
+	Icons(IconOptions, bool),
 	/// 清除各分区单独设置的外观。
 	ResetAppearance,
 	/// 打开或者停掉液态玻璃的取景。
@@ -252,6 +262,7 @@ pub fn serve() -> windows::core::Result<()> {
 		Which::Settings(page) => window::open(page, settings, state, relay(heard)),
 		Which::Glass { style, local, quiet } => studio::open(style, local, quiet, settings, state, relay(heard)),
 		Which::Opacity(start) => dialogs::opacity(start, relay(heard)),
+		Which::Icons { options, standard, local } => icons::open(options, standard, local, relay(heard)),
 		Which::Smart { form, new, desktops } => dialogs::smart(form, new, desktops, state.sandbox, relay(heard)),
 		Which::Lock { errand, zone } => lock::open(errand, &zone, settings, state.sandbox, heard),
 	}

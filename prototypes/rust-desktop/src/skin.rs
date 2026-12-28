@@ -73,6 +73,8 @@ pub struct Theme {
 	pub around: Surroundings,
 	/// 详细信息视图里没调过的几列有多宽，DIP，随字体变。空的用标准宽度。
 	pub columns: Option<[f32; 3]>,
+	/// 分区里名称的字号，DIP，已经算上系统的文本大小。空的是 12。
+	pub font: Option<f32>,
 	/// 正在速览，隐藏的标题栏和藏着的分区都露出来。
 	pub revealed: bool,
 	/// 桌面或者本程序在前台，隐私模式可以设成这时露出来。

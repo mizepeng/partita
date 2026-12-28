@@ -20,6 +20,8 @@ pub(super) struct Band {
 	shown: bool,
 	/// 按着 Ctrl 或 Shift 开始的，原来选中的要留着。
 	before: HashSet<PathBuf>,
+	/// 在框选中的分区里按下右键：松开时还能一次排好它们，拖出选框才取消选中。
+	chosen: bool,
 }
 
 impl Band {
@@ -41,13 +43,16 @@ const fn touches(band: Rect, area: Rect) -> bool {
 impl App {
 	/// 在空白处按下，可能要框选。`number` 是在哪个分区里。
 	pub(super) fn start_band(&mut self, right: bool, number: Option<usize>, from: Point, add: bool) {
-		if !add {
+		let chosen = right && !add && number.is_some_and(|n| self.is_chosen(n));
+		if chosen {
+			self.deselect();
+		} else if !add {
 			self.select(None, false);
 		}
 		let before = self.places().into_iter().filter(|&at| self.item(at).selected).filter_map(|at| self.item(at).path.clone()).collect();
 		let scroll = number.and_then(|n| self.find_tab(n)).map_or(0, |(s, f, t)| self.screens[s].fences[f].tabs[t].scroll);
 		self.focus = number;
-		self.band = Some(Band { right, number, from, scroll, shown: false, before });
+		self.band = Some(Band { right, number, from, scroll, shown: false, before, chosen });
 	}
 
 	/// 选框已经出来了，每次刷新都要跟着鼠标变。
@@ -60,6 +65,9 @@ impl App {
 		let (dx, dy) = unsafe { (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG)) };
 		if let Some(band) = self.band.as_mut().filter(|b| b.number.is_some() && ((point.x - b.from.x).abs() >= dx || (point.y - b.from.y).abs() >= dy)) {
 			band.shown = true;
+			if band.chosen {
+				self.clear_chosen();
+			}
 		}
 	}
 

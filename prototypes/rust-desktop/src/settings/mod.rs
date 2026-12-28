@@ -3,6 +3,7 @@
 
 pub mod categories;
 pub mod glass;
+pub mod icons;
 pub mod rules;
 pub mod store;
 
@@ -291,7 +292,14 @@ pub struct FenceSettings {
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub glass_material: Option<GlassStyle>,
 	pub border: Option<bool>,
+	/// 最接近的一档，旧版只认得它。不正好时下面另有精确的，读写都经过 `icon_options`。
 	pub icon_size: Option<IconSizeMode>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub icon_size_dip: Option<i32>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub icon_horizontal_spacing: Option<i32>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub icon_vertical_spacing: Option<i32>,
 	pub show_icon_names: Option<bool>,
 	pub view: FenceView,
 	pub sort_by: SortField,
@@ -338,6 +346,9 @@ impl Default for FenceSettings {
 			glass_material: None,
 			border: None,
 			icon_size: None,
+			icon_size_dip: None,
+			icon_horizontal_spacing: None,
+			icon_vertical_spacing: None,
 			show_icon_names: None,
 			view: FenceView::Icons,
 			sort_by: SortField::Name,
@@ -430,6 +441,10 @@ pub struct AppSettings {
 	/// 吸附后分区之间留多宽，DIP。
 	pub snap_gap: f64,
 	pub snap_to_grid: bool,
+	/// 吸附时画出对齐和间距的提示线。
+	pub show_snap_guides: bool,
+	/// 吸附到屏幕边缘时留多宽，DIP，和分区之间的间距分开算。
+	pub snap_screen_margin: f64,
 	pub draw_to_create: bool,
 	pub desktop_context_menu: bool,
 	pub auto_check_updates: bool,
@@ -442,6 +457,10 @@ pub struct AppSettings {
 	pub peek_show_search: bool,
 	pub peek_search_locked_zones: bool,
 	pub file_search_enabled: bool,
+	/// 用已经装好的 Everything 搜文件，不用自带的。
+	pub use_external_everything: bool,
+	/// 只搜选定文件夹的人换到已安装的 Everything 时记下，换回自带的以后接着用原来的范围。
+	pub resume_bundled_folder_search: bool,
 	pub privacy_mode: bool,
 	#[serde(default = "PrivacyAreas::missing")]
 	pub privacy_areas: PrivacyAreas,
@@ -455,6 +474,10 @@ pub struct AppSettings {
 	pub preview_follows_appearance: bool,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub preview_background: Option<BackgroundEffect>,
+	/// 设置窗口和对话框用分区的背景效果。跟随时也留着上次手动选的。
+	pub settings_follows_appearance: bool,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub settings_background: Option<BackgroundEffect>,
 	/// 内置预览和 Pulse 存成「无」加标记，旧版读到就当没有启用。取用一律经过 [`Self::preview`]。
 	#[serde(rename = "PreviewTool", default = "legacy::preview_tool", deserialize_with = "legacy::read_preview_tool")]
 	stored_preview_tool: PreviewProvider,
@@ -482,7 +505,12 @@ pub struct AppSettings {
 	pub bar_lines_between_tabs: bool,
 	pub staff_behind_icons: bool,
 	pub corner_radius: f64,
+	/// 同分区里的，读写都经过 `icon_layout`。
 	pub default_icon_size: IconSizeMode,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub default_icon_size_dip: Option<i32>,
+	pub default_icon_horizontal_spacing: i32,
+	pub default_icon_vertical_spacing: i32,
 	/// 旧配置省略了当时的默认值毛玻璃。
 	#[serde(default = "legacy::background")]
 	pub default_background: BackgroundEffect,
@@ -514,6 +542,9 @@ pub struct AppSettings {
 	pub fences: Vec<FenceSettings>,
 	pub groups: Vec<FenceGroup>,
 	pub rules: Vec<OrganizeRule>,
+	/// 正在预览的图标大小和间距，只放在拿去画的那一份里。
+	#[serde(skip)]
+	pub icon_trial: Option<icons::IconTrial>,
 	#[serde(flatten)]
 	pub extra: Map<String, Value>,
 }
@@ -545,6 +576,8 @@ impl Default for AppSettings {
 			snap_to_edges: true,
 			snap_gap: 0.0,
 			snap_to_grid: true,
+			show_snap_guides: true,
+			snap_screen_margin: 0.0,
 			draw_to_create: true,
 			desktop_context_menu: true,
 			auto_check_updates: true,
@@ -557,6 +590,8 @@ impl Default for AppSettings {
 			peek_show_search: true,
 			peek_search_locked_zones: false,
 			file_search_enabled: false,
+			use_external_everything: false,
+			resume_bundled_folder_search: false,
 			privacy_mode: false,
 			privacy_areas: PrivacyAreas::default(),
 			privacy_reveal: PrivacyReveal::Hover,
@@ -567,6 +602,8 @@ impl Default for AppSettings {
 			fence_relock_seconds: 3.0,
 			preview_follows_appearance: true,
 			preview_background: None,
+			settings_follows_appearance: false,
+			settings_background: None,
 			stored_preview_tool: PreviewProvider::None,
 			use_built_in_preview: true,
 			use_pulse_preview: false,
@@ -591,6 +628,9 @@ impl Default for AppSettings {
 			staff_behind_icons: false,
 			corner_radius: 8.0,
 			default_icon_size: IconSizeMode::Medium,
+			default_icon_size_dip: None,
+			default_icon_horizontal_spacing: 100,
+			default_icon_vertical_spacing: 100,
 			default_background: BackgroundEffect::Acrylic,
 			default_glass: false,
 			glass_material: GlassStyle::STANDARD,
@@ -613,6 +653,7 @@ impl Default for AppSettings {
 			fences: Vec::new(),
 			groups: Vec::new(),
 			rules: OrganizeRule::defaults([]),
+			icon_trial: None,
 			extra: Map::new(),
 		}
 	}
