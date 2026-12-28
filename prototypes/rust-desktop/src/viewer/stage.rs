@@ -286,6 +286,7 @@ impl Stage {
 			Content::List(list) if list.pointed().is_some_and(|r| r.opens()) => Pointer::Hand,
 			Content::View(view) if view.dragging() => Pointer::Hand,
 			Content::Sheets(sheets) if sheets.dragging() => Pointer::Hand,
+			Content::Sheets(sheets) if sheets.over_text(x - self.area.x, y - self.area.y) => Pointer::Text,
 			_ => Pointer::Arrow,
 		}
 	}
@@ -319,7 +320,16 @@ impl Stage {
 				format!("清单 选中 {} {}", list.chosen.map(row).unwrap_or_default(), pane(&list.pane))
 			}
 			Content::View(view) => format!("图片 {:.3} {}", view.zoom, pane(&view.pane)),
-			Content::Sheets(sheets) => format!("连续 {:.3} 第 {} 页 {}", sheets.zoom, sheets.current + 1, pane(&sheets.pane)),
+			Content::Sheets(sheets) => {
+				let page = sheets.place(sheets.current);
+				lines.push(format!("这一页：{:.2} {:.2} {:.2} {:.2}", self.area.x + page.x, self.area.y + page.y, page.width, page.height));
+				lines.push(if sheets.layer.off { "文字层：没有".to_owned() } else { format!("文字层：{} 页有字", sheets.layer.count()) });
+				if let Some((from, to)) = sheets.chosen() {
+					let end = if to.1 == usize::MAX { "末尾".to_owned() } else { to.1.to_string() };
+					lines.push(format!("选中：{} 页 {} 到 {} 页 {end}", from.0 + 1, from.1, to.0 + 1));
+				}
+				format!("连续 {:.3} 第 {} 页 {}", sheets.zoom, sheets.current + 1, pane(&sheets.pane))
+			}
 		};
 		lines.push(format!("内容：{what} [{}]", place(self.area)));
 		if let Some(notice) = &self.notice {

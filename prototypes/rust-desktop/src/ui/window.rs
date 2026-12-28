@@ -614,6 +614,8 @@ pub fn run<T: App>(app: T, options: Options, started: impl FnOnce(Poster)) -> Re
 		}
 	}
 	WINDOW.set(0);
+	// 留到进程退出时才放掉的话，显卡的线程已经没有了，进程会异常结束。
+	DEVICE.set(None);
 	let Window { host, .. } = window;
 	Ok(host.into_inner().app)
 }

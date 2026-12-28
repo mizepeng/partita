@@ -4,6 +4,7 @@
 pub mod decode;
 pub mod inflate;
 mod office;
+mod pdf;
 mod picture;
 mod slides;
 mod tar;

@@ -7,6 +7,7 @@ mod article;
 mod cells;
 mod code;
 mod grid;
+mod letters;
 mod list;
 pub mod look;
 mod media;

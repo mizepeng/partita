@@ -278,8 +278,8 @@ where
 		for said in output.lines().map_while(Result::ok).filter_map(|line| serde_json::from_str::<R>(&line).ok()) {
 			let _ = reporter.send(heard(Some(said)));
 		}
-		if !child.wait().is_ok_and(|status| status.success()) {
-			log(format_args!("{mode} 进程异常结束"));
+		if let Some(status) = child.wait().ok().filter(|status| !status.success()) {
+			log(format_args!("{mode} 进程异常结束（{status}）"));
 		}
 		let _ = reporter.send(heard(None));
 	});

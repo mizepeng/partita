@@ -58,7 +58,7 @@ z('文.odt',[('content.xml',f'<office:document-content {O}><office:body><office:
 z('表.ods',[('content.xml',f'<office:document-content {O}><office:body><office:spreadsheet><table:table table:name="表一"><table:table-row><table:table-cell table:number-columns-repeated="3"><text:p>重复</text:p></table:table-cell><table:table-cell><text:p>尾</text:p></table:table-cell><table:table-cell table:number-columns-repeated="1000"/></table:table-row><table:table-row/><table:table-row><table:table-cell/><table:table-cell><text:p>二</text:p></table:table-cell></table:table-row></table:table><table:table table:name="表二"/></office:spreadsheet></office:body></office:document-content>')])
 z('片.odp',[('content.xml',f'<office:document-content {O}><office:automatic-styles><style:style style:name="dp1"><style:drawing-page-properties draw:fill-color="#203040"/></style:style><style:style style:name="T1"><style:text-properties fo:font-size="32pt" fo:color="#ffcc00" fo:font-weight="bold"/></style:style></office:automatic-styles><office:body><office:presentation><draw:page draw:style-name="dp1"><draw:frame svg:x="2cm" svg:y="1cm" svg:width="20cm" svg:height="3cm"><draw:text-box><text:p><text:span text:style-name="T1">开放格式的标题</text:span></text:p></draw:text-box></draw:frame><draw:frame svg:x="2cm" svg:y="6cm" svg:width="8cm" svg:height="5cm"><draw:image xlink:href="Pictures/a.png"/></draw:frame></draw:page></office:presentation></office:body></office:document-content>'),('Pictures/a.png',png)])
 w('坏.pdf','%PDF-1.4 坏的'); w('坏.png',b'\x89PNG\r\n\x1a\n0000'); w('坏.docx',b'PK\x03\x04xx')
-w('不是.jpg','其实是文字'); w('程序.exe',b'MZ'); 
+w('不是.jpg','其实是文字'); w('程序.exe',b'MZ');
 os.makedirs(d+'夹/子',exist_ok=True); w('夹/甲.txt','甲'); w('夹/乙10.txt','乙'); w('夹/乙2.txt','乙')
 
 # 有目录、有各种排版的长文。
@@ -72,6 +72,21 @@ for n in range(12):
     for line in range(16): g.rectangle((40, 160 + line * 24, page.width - 60 - line * 37 % 200, 168 + line * 24), fill=(90, 90, 90))
     pages.append(page)
 pages[0].save(d + '多页.pdf', save_all=True, append_images=pages[1:], resolution=72)
+def text_pdf(path, count):
+    """每页两行字的 PDF，中间空着，压缩了内容。"""
+    import zlib
+    objects={1: b'<< /Type /Catalog /Pages 2 0 R >>', 3: b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>'}
+    for n in range(count):
+        body=zlib.compress(b'BT /F 24 Tf 60 742 Td (Page %d has some words) Tj 0 -42 Td (and a second line) Tj ET' % (n + 1))
+        objects[4 + 2 * n]=b'<< /Filter /FlateDecode /Length %d >>\nstream\n%s\nendstream' % (len(body), body)
+        objects[5 + 2 * n]=b'<< /Type /Page /Parent 2 0 R /Contents %d 0 R >>' % (4 + 2 * n)
+    objects[2]=b'<< /Type /Pages /Count %d /Kids [%s] /MediaBox [0 0 595 842] /Resources << /Font << /F 3 0 R >> >> >>' % (count, b' '.join(b'%d 0 R' % (5 + 2 * n) for n in range(count)))
+    out=bytearray(b'%PDF-1.7\n'); rows=b'0000000000 65535 f \n'
+    for n in sorted(objects): rows += b'%010d 00000 n \n' % len(out); out += b'%d 0 obj\n%s\nendobj\n' % (n, objects[n])
+    start=len(out); out += b'xref\n0 %d\n%strailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n' % (len(objects) + 1, rows, len(objects) + 1, start)
+    open(path, 'wb').write(out)
+
+text_pdf(d + '带字.pdf', 60)
 import math,struct,wave
 with wave.open(d + '曲.wav', 'wb') as f:
     f.setnchannels(1); f.setsampwidth(2); f.setframerate(22050)

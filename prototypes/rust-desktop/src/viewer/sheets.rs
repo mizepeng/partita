@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use windows::core::Result;
 
+use super::letters::{Hit, KEPT, Layer, Letters, Place};
 use super::look::Ink;
 use super::pane::{BAR, Pane};
 use super::picture::ZOOM;
@@ -41,15 +42,21 @@ pub struct Sheets {
 	target: Option<usize>,
 	pub current: usize,
 	drag: Option<(f32, f32)>,
+	/// 第一页是整份文档的第几页，和整份文档有几页。
+	from: usize,
+	total: usize,
+	pub layer: Layer,
+	/// 正在拖着选字，鼠标在哪里。
+	selecting: Option<(f32, f32)>,
 }
 
 impl Sheets {
-	/// `at` 是先看第几页，`picture` 是它已经读好的画面。
-	pub fn new(sizes: Vec<(f32, f32)>, at: usize, picture: Rc<Picture>, zoom: f32) -> Self {
+	/// `at` 是先看第几页，`picture` 是它已经读好的画面。`whole` 是第一页在整份文档里是第几页，和整份文档有几页。
+	pub fn new(sizes: Vec<(f32, f32)>, at: usize, picture: Rc<Picture>, zoom: f32, whole: (usize, usize)) -> Self {
 		let widest = sizes.iter().map(|s| s.0).fold(1.0, f32::max);
 		let asked = picture.width.max(picture.height);
 		let pages = BTreeMap::from([(at, Page { picture: Some(picture), asked })]);
-		Self { tops: Vec::new(), widest, zoom, factor: 0.0, pane: Pane::default(), pages, room: (0.0, 0.0), scale: 1.0, target: Some(at), current: at, drag: None, sizes }
+		Self { tops: Vec::new(), widest, zoom, factor: 0.0, pane: Pane::default(), pages, room: (0.0, 0.0), scale: 1.0, target: Some(at), current: at, drag: None, from: whole.0, total: whole.1, layer: Layer::default(), selecting: None, sizes }
 	}
 
 	pub fn count(&self) -> usize {
@@ -99,6 +106,13 @@ impl Sheets {
 	/// 整列比窗口窄时居中，左边空多少。
 	fn left(&self) -> f32 {
 		((self.pane.x.view - self.pane.x.whole) / 2.0).max(0.0)
+	}
+
+	/// 这一页在窗口里哪里。
+	pub fn place(&self, page: usize) -> Area {
+		let (width, height) = self.sizes[page];
+		let left = self.left() + EDGE - self.pane.x.at + (self.widest - width) * self.factor / 2.0;
+		Area::new(left, self.tops.get(page).copied().unwrap_or(0.0) - self.pane.y.at, width * self.factor, height * self.factor)
 	}
 
 	/// 上边不低于 `y` 的最后一页。
@@ -182,12 +196,121 @@ impl Sheets {
 		}
 	}
 
+	/// 离当前页最近、留得下的这些页。缩得很小时看得见的可能更多，都去读的话新读的挤掉还要显示的，没完没了。
+	fn near(&self) -> Vec<usize> {
+		let mut pages: Vec<usize> = self.pages.keys().copied().collect();
+		pages.sort_by_key(|p| p.abs_diff(self.current));
+		pages.truncate(KEPT);
+		pages.iter_mut().for_each(|p| *p += self.from);
+		pages
+	}
+
+	/// 下一个要读文字的页，整份文档里的页码。
+	pub fn unread(&self) -> Option<usize> {
+		if self.tops.is_empty() { None } else { self.layer.wanted(self.near()) }
+	}
+
+	/// 读到了一页的文字。
+	pub fn read(&mut self, page: usize, letters: Letters) {
+		let near = self.near();
+		self.layer.put(page, letters, &near);
+	}
+
+	/// 窗口里的一个位置点到哪一页的哪个字。
+	fn hit(&self, (x, y): (f32, f32), nearest: bool) -> Option<(usize, Hit)> {
+		if self.tops.is_empty() {
+			return None;
+		}
+		let mut page = self.at(self.pane.y.at + y);
+		// 在两页中间的空白里，靠近下一页就算下一页的开头。
+		if page + 1 < self.tops.len() && y > self.place(page).bottom() + GAP / 2.0 {
+			page += 1;
+		}
+		let place = self.place(page);
+		let hit = self.layer.of(self.from + page)?.hit((x - place.x, y - place.y), (place.width, place.height), nearest)?;
+		Some((self.from + page, hit))
+	}
+
+	/// 鼠标在字上。
+	pub fn over_text(&self, x: f32, y: f32) -> bool {
+		self.selecting.is_some() || self.drag.is_none() && self.pane.free() && self.hit((x, y), false).is_some_and(|(_, hit)| hit.on)
+	}
+
+	/// 从字上按下时开始选，返回真。双击选词，三击选行。不在字上就撤掉选区。
+	fn select(&mut self, touch: &Touch) -> bool {
+		let Some((page, hit)) = self.hit((touch.x, touch.y), false).filter(|(_, hit)| hit.on) else {
+			self.layer.unselect();
+			return false;
+		};
+		self.layer.used(page);
+		let whole = match (touch.clicks, self.layer.of(page)) {
+			(2, Some(letters)) => Some(letters.word(hit.at)),
+			(3.., Some(letters)) => Some(letters.line(hit.at)),
+			_ => None,
+		};
+		if let Some((from, to)) = whole {
+			self.layer.choose((page, from), (page, to));
+		} else {
+			self.layer.choose((page, hit.caret), (page, hit.caret));
+			self.selecting = Some((touch.x, touch.y));
+		}
+		true
+	}
+
+	/// 选到鼠标那里，在外面时算到最近的边上。
+	fn extend(&mut self) {
+		let Some((x, y)) = self.selecting else {
+			return;
+		};
+		let within = (x.clamp(0.0, self.pane.x.view), y.clamp(0.0, self.pane.y.view));
+		if let Some((page, hit)) = self.hit(within, true) {
+			self.layer.used(page);
+			self.layer.extend((page, hit.caret));
+		}
+	}
+
+	/// 拖着选字拖出了边，往外多少。
+	fn outside(&self) -> (f32, f32) {
+		let past = |at: f32, view: f32| if at < 0.0 { at } else { (at - view).max(0.0) };
+		self.selecting.map_or((0.0, 0.0), |(x, y)| (past(x, self.pane.x.view), past(y, self.pane.y.view)))
+	}
+
+	/// 该不该隔一会儿滚一点。
+	pub fn crawling(&self) -> bool {
+		self.outside() != (0.0, 0.0)
+	}
+
+	/// 拖着选字拖在外面时，往那边滚一点，选区跟着长。
+	pub fn crawl(&mut self) {
+		let (x, y) = self.outside();
+		self.pane.x.by((x / 2.0).clamp(-40.0, 40.0));
+		self.pane.y.by((y / 2.0).clamp(-40.0, 40.0));
+		self.follow();
+		self.extend();
+	}
+
+	/// 选中整份文档的字。
+	pub fn select_all(&mut self) {
+		if !self.layer.off {
+			self.layer.choose((0, 0), (self.total.max(1) - 1, usize::MAX));
+		}
+	}
+
+	pub fn chosen(&self) -> Option<(Place, Place)> {
+		self.layer.chosen()
+	}
+
+	/// 有字可以选，或者已经选着。
+	pub fn readable(&self) -> bool {
+		!self.layer.off && (self.layer.count() > 0 || self.layer.chosen().is_some())
+	}
+
 	pub fn draw(&mut self, canvas: &Canvas, area: Area, ink: &Ink) -> Result<()> {
 		self.resize((area.width, area.height), canvas.scale());
-		let left = area.x + self.left() + EDGE - self.pane.x.at;
+		let [r, g, b, _] = ink.accent;
 		for (&page, held) in &self.pages {
-			let (width, height) = self.sizes[page];
-			let to = Area::new(left + (self.widest - width) * self.factor / 2.0, area.y + self.tops[page] - self.pane.y.at, width * self.factor, height * self.factor);
+			let place = self.place(page);
+			let to = Area { x: area.x + place.x, y: area.y + place.y, ..place };
 			if to.bottom() < area.y || to.y > area.bottom() {
 				continue;
 			}
@@ -195,6 +318,9 @@ impl Sheets {
 			match &held.picture {
 				Some(picture) => canvas.stretch(picture, None, to)?,
 				None => canvas.fill(canvas.snapped(to), 0.0, [1.0; 4]),
+			}
+			for run in self.layer.runs(self.from + page) {
+				canvas.fill(Area::new(to.x + run.x * to.width, to.y + run.y * to.height, run.width * to.width, run.height * to.height), 0.0, [r, g, b, 0.35]);
 			}
 		}
 		self.pane.draw(canvas, area, ink)
@@ -244,7 +370,7 @@ impl Sheets {
 	}
 
 	pub fn touch(&mut self, touch: &Touch) {
-		if self.drag.is_none() && self.pane.touch(touch) {
+		if self.drag.is_none() && self.selecting.is_none() && self.pane.touch(touch) {
 			if matches!(touch.phase, Phase::Down | Phase::Move) {
 				self.target = None;
 				self.follow();
@@ -254,11 +380,18 @@ impl Sheets {
 		match touch.phase {
 			Phase::Down => {
 				self.target = None;
+				if self.select(touch) {
+					return;
+				}
 				if touch.clicks == 2 {
 					self.reset();
 				} else {
 					self.drag = Some((touch.x, touch.y));
 				}
+			}
+			Phase::Move if self.selecting.is_some() => {
+				self.selecting = Some((touch.x, touch.y));
+				self.extend();
 			}
 			Phase::Move if self.drag.is_some() => {
 				if let Some((x, y)) = self.drag.replace((touch.x, touch.y)) {
@@ -267,7 +400,7 @@ impl Sheets {
 					self.follow();
 				}
 			}
-			Phase::Up => self.drag = None,
+			Phase::Up => (self.drag, self.selecting) = (None, None),
 			_ => {}
 		}
 	}
@@ -282,7 +415,7 @@ mod tests {
 	use super::*;
 
 	fn sheets(count: usize) -> Sheets {
-		let mut made = Sheets::new(vec![(600.0, 800.0); count], 0, Rc::new(Picture::new(600, 800, Vec::new())), 1.0);
+		let mut made = Sheets::new(vec![(600.0, 800.0); count], 0, Rc::new(Picture::new(600, 800, Vec::new())), 1.0, (0, count));
 		// 宽度正好让一页占 600。
 		made.resize((600.0 + 2.0 * EDGE + BAR + 1.0, 500.0), 1.0);
 		made
@@ -318,6 +451,56 @@ mod tests {
 		// 跳过去的那一页算当前页，直到自己滚动。
 		made.jump(1);
 		assert_eq!(made.current, 1);
+	}
+
+	/// 每页中间有一行「abcd」，每个字宽 60、高 80。
+	fn letters() -> Letters {
+		let place = |part: f32| ((part * 65535.0).round() as u16).to_le_bytes();
+		let mut data: Vec<u8> = b"abcd".iter().flat_map(|c| [*c, 0]).collect();
+		(0..4).for_each(|n| data.extend([0.1 * n as f32, 0.5, 0.1 * (n + 1) as f32, 0.6].map(place).as_flattened()));
+		Letters::read(&data).expect("长度对")
+	}
+
+	fn touch(phase: Phase, x: f32, y: f32) -> Touch {
+		Touch { phase, x, y, area: Area::new(0.0, 0.0, 627.0, 500.0), clicks: 1, shift: false, control: false }
+	}
+
+	#[test]
+	fn text_is_read_after_pictures_and_selected_by_dragging() {
+		let mut made = sheets(10);
+		assert_eq!(made.unread(), Some(0));
+		made.read(0, letters());
+		made.read(1, letters());
+		assert_eq!(made.unread(), None);
+		// 页面从 (8, 8) 起，第一行在 408 到 488。
+		made.touch(&touch(Phase::Down, 8.0 + 70.0, 450.0));
+		assert!(made.over_text(300.0, 300.0) && !made.dragging());
+		made.touch(&touch(Phase::Move, 8.0 + 170.0, 450.0));
+		assert_eq!(made.chosen(), Some(((0, 1), (0, 3))));
+		assert!(!made.crawling());
+		// 拖出下边就往下滚，选到下一页。
+		made.touch(&touch(Phase::Move, 8.0 + 130.0, 600.0));
+		assert!(made.crawling());
+		for _ in 0..30 {
+			made.crawl();
+		}
+		assert_eq!((made.pane.y.at, made.chosen()), (1200.0, Some(((0, 1), (1, 2)))));
+		made.touch(&touch(Phase::Up, 0.0, 600.0));
+		assert!(!made.crawling());
+		// 从空白处按下就撤掉，改成拖动页面。
+		made.touch(&touch(Phase::Down, 300.0, 100.0));
+		assert!(made.chosen().is_none() && made.dragging());
+	}
+
+	#[test]
+	fn whole_document_can_be_selected() {
+		let mut made = sheets(3);
+		(made.from, made.total) = (1000, 1003);
+		made.select_all();
+		assert_eq!(made.chosen(), Some(((0, 0), (1002, usize::MAX))));
+		assert_eq!(made.unread(), Some(1000));
+		made.layer.off = true;
+		assert!(!made.readable() && made.unread().is_none());
 	}
 
 	#[test]

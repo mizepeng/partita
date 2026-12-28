@@ -135,9 +135,6 @@ thread_local! {
 
 /// 画 PDF 的一页。系统的渲染器会按主屏的缩放比例放大，先除掉，画出来还大就再缩小。
 pub fn page(file: &File, length: u64, ask: &Ask) -> std::io::Result<Reply> {
-	if ask.words > 0 {
-		return Ok(Reply::info(Status::Unsupported));
-	}
 	let document = PdfDocument::LoadFromStreamAsync(&random(file, length)?)?.join()?;
 	let pages = document.PageCount()?;
 	if ask.page >= pages {

@@ -14,7 +14,7 @@ use windows::Win32::Globalization::{MB_ERR_INVALID_CHARS, MultiByteToWideChar};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use super::office::Package;
-use super::{Ask, Entry, Kind, LONGEST_NAME, MOST_ROWS, MOST_TEXT, Reply, Status, inflate, kind_of, picture, tar};
+use super::{Ask, Entry, Kind, LONGEST_NAME, MOST_ROWS, MOST_TEXT, Reply, Status, inflate, kind_of, pdf, picture, tar};
 
 /// 离线、重解析点、设备，和打开就要从云端取回来的。
 const UNSAFE: u32 = 0x1000 | 0x400 | 0x40 | 0x40000 | 0x400000;
@@ -114,6 +114,7 @@ fn content(file: &mut File, length: u64, ask: &Ask) -> std::io::Result<Reply> {
 		Kind::Video | Kind::Audio => media(file, &extension, kind),
 		Kind::Image if extension == "ico" => picture::icon(file, length),
 		Kind::Image => picture::image(file, length, ask.edge),
+		Kind::Pdf if ask.words > 0 => pdf::answer(file, ask),
 		Kind::Pdf => picture::page(file, length, ask),
 		Kind::Archive if !matches!(extension.as_str(), "zip" | "jar" | "apk" | "cbz") => system_list(file, length, &extension),
 		Kind::Archive | Kind::Document | Kind::Spreadsheet | Kind::Slides => Package::read(file, length, &extension, ask),

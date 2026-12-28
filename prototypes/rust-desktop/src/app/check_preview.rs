@@ -123,6 +123,15 @@ fn copied(app: &App, text: &str) -> bool {
 	app.replies.iter().any(|r| !r.contains("\n读取：") && r.contains(text))
 }
 
+/// PDF 当前页上的一个位置在窗口里哪里，左上角是 0，右下角是 1。
+fn on_page(app: &App, across: f32, down: f32) -> (f32, f32) {
+	let place: Vec<f32> = value(app, "这一页：").split(' ').filter_map(|p| p.parse().ok()).collect();
+	match place[..] {
+		[x, y, width, height] => (x + across * width, y + down * height),
+		_ => (0.0, 0.0),
+	}
+}
+
 fn draw(app: &mut App, name: &str) -> Result<()> {
 	match app.sketches.as_ref().map(|f| f.join(format!("预览-{name}.png"))) {
 		Some(file) => tell(app, Probe::Sketch(file)),
@@ -297,6 +306,43 @@ pub fn file_preview() -> VecDeque<Step> {
 		act("存图", |a| draw(a, "多页放大")),
 		act("按「适应」", |a| tap(a, "适应")),
 		check("回到 100%", |a| shows(a, &["文字：100%"]), 1.0),
+		// PDF 里的文字
+		act("看「带字.pdf」", |a| see(a, "带字.pdf")),
+		check("画面到齐以后读到前两页的文字", |a| shows(a, &["文字：第 1 / 60 页", "文字层：2 页有字"]), 5.0),
+		act("双击「some」", |a| {
+			let at = on_page(a, 0.355, 0.112);
+			tell(a, Probe::Tap(at, 2))
+		}),
+		check("选中这个词", |a| shows(a, &["选中：1 页 11 到 1 页 15"]), 1.0),
+		act("按 Ctrl+C", |a| control(a, VK_C)),
+		check("复制了这个词", |a| copied(a, "some") && line(a, "这一页："), 1.0),
+		act("三击第二行", |a| {
+			let at = on_page(a, 0.2, 0.16);
+			tell(a, Probe::Tap(at, 3))
+		}),
+		check("选中这一行", |a| shows(a, &["选中：1 页 22 到 1 页 39"]), 1.0),
+		act("从第一行拖到第二行", |a| {
+			let (from, to) = (on_page(a, 0.102, 0.112), on_page(a, 0.9, 0.16));
+			tell(a, Probe::Haul(from, to))
+		}),
+		check("选中两行，页面没有跟着动", |a| shows(a, &["选中：1 页 0 到 1 页 39", "内容：连续 1.000 第 1 页 0/0 0/"]), 1.0),
+		act("存图", |a| draw(a, "选中文字")),
+		act("按 Ctrl+C", |a| control(a, VK_C)),
+		check("行与行之间换行", |a| copied(a, "Page 1 has some words\r\nand a second line") && line(a, "这一页："), 1.0),
+		act("从空白处往上拖", |a| {
+			let (from, to) = (on_page(a, 0.5, 0.45), on_page(a, 0.5, 0.35));
+			tell(a, Probe::Haul(from, to))
+		}),
+		check("撤掉选区，页面跟着动", |a| !lines(a).iter().any(|l| l.starts_with("选中")) && line(a, "内容：连续 1.000") && !line(a, "内容：连续 1.000 第 1 页 0/0 0/"), 1.0),
+		act("按 Ctrl+A", |a| control(a, VK_A)),
+		check("选中全部页", |a| shows(a, &["选中：1 页 0 到 60 页 末尾"]), 1.0),
+		act("按 Ctrl+C", |a| control(a, VK_C)),
+		check("没读过的页补读以后一起复制", |a| {
+			let all: Vec<String> = (1..=60).map(|n| format!("Page {n} has some words\r\nand a second line")).collect();
+			copied(a, &all.join("\r\n"))
+		}, 5.0),
+		act("看「多页.pdf」", |a| see(a, "多页.pdf")),
+		check("没有字的 PDF 照常看", |a| shows(a, &["文字：第 1 / 12 页", "文字层：0 页有字"]), 5.0),
 		// 幻灯片和工作表
 		act("看「片.pptx」", |a| see(a, "片.pptx")),
 		check("画出第一张", |a| shows(a, &["文字：第 1 / 2 张", "目录：幻灯片 第 1 项，共 2 项", "内容：图片 1.000"]), 5.0),

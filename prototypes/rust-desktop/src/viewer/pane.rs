@@ -123,6 +123,11 @@ impl Pane {
 		}
 	}
 
+	/// 鼠标没有停在滚动条上，也没有拖着它。
+	pub fn free(&self) -> bool {
+		self.over.is_none() && self.grab.is_none()
+	}
+
 	/// 鼠标在滚动条上按、拖、松开，或者移过。返回真就不要再当成点了内容。
 	pub fn touch(&mut self, touch: &Touch) -> bool {
 		self.over = if touch.phase == Phase::Leave { None } else { self.bar_at(touch.x, touch.y) };

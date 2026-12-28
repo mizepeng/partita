@@ -14,6 +14,7 @@ use windows::core::{PCWSTR, Result};
 use super::cells::split;
 use super::code::language;
 use super::grid::Grid;
+use super::letters::{Copying, Letters};
 use super::list::List;
 use super::look::{Ink, Look};
 use super::media::{Heard, Movie, Signal, clock};
@@ -43,6 +44,8 @@ struct Arrived(u64, Reply);
 const PAUSE: f64 = 0.055;
 /// 过了这么久还没读完，就说正在读取。
 const SLOW: f64 = 0.15;
+/// 选字拖在外面时，隔多久滚一点。
+const CRAWL: f64 = 0.03;
 /// 播放时隔多久更新一次进度。
 const BEAT: f64 = 0.2;
 /// 平时没有底的按钮。
@@ -64,10 +67,12 @@ impl Flow {
 	}
 }
 
-/// 除了主要的内容，一次只读一样：连续阅读里的一页，或者目录里的一张缩略图。
+/// 除了主要的内容，一次只读一样：连续阅读里的一页、一页的文字，或者目录里的一张缩略图。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Want {
 	Sheet(usize),
+	/// 整份文档里的页码。
+	Letters(usize),
 	Tile(usize),
 }
 
@@ -99,6 +104,10 @@ pub struct Viewer {
 	stage: Rc<RefCell<Stage>>,
 	flow: Flow,
 	small: Option<(u64, Want)>,
+	/// 要复制的字还没读全。
+	copying: Option<Copying>,
+	/// 选字拖在外面，到这时再滚一点。
+	crawl: Option<f64>,
 	kind: Kind,
 	symbol: char,
 	title: String,
@@ -171,6 +180,8 @@ pub fn open(start: Start, started: impl FnOnce(Poster)) -> Result<()> {
 		reader,
 		flow: Flow::default(),
 		small: None,
+		copying: None,
+		crawl: None,
 		kind: Kind::Information,
 		symbol: symbol(Kind::Information),
 		title: String::new(),
@@ -287,6 +298,10 @@ impl Viewer {
 		if let Some(entering) = self.entering.take() {
 			self.forget(entering.number);
 		}
+		if let Some(copying) = self.copying.take() {
+			self.forget(copying.asked);
+		}
+		self.crawl = None;
 	}
 
 	fn begin(&mut self) {
@@ -359,20 +374,25 @@ impl Viewer {
 		let mut stage = self.stage.borrow_mut();
 		let shown = stage.side_shown();
 		let mut wanted = None;
-		if let Content::Sheets(sheets) = &mut stage.content
-			&& let Some((page, edge)) = sheets.wanted()
-		{
-			sheets.asked(page, edge);
-			wanted = Some((Want::Sheet(page), page, edge));
+		if let Content::Sheets(sheets) = &mut stage.content {
+			if let Some((page, edge)) = sheets.wanted() {
+				sheets.asked(page, edge);
+				wanted = Some((Want::Sheet(page), self.from + page, edge));
+			} else if let Some(page) = sheets.unread() {
+				// 画面都到齐了才轮到文字。
+				sheets.layer.ask(page);
+				wanted = Some((Want::Letters(page), page, 1));
+			}
 		}
 		if wanted.is_none()
 			&& shown && let Some(at) = stage.side.as_mut().and_then(Side::wanted)
 		{
-			wanted = Some((Want::Tile(at), at, TILE));
+			wanted = Some((Want::Tile(at), self.from + at, TILE));
 		}
 		drop(stage);
-		if let Some((want, at, edge)) = wanted {
-			let ask = Ask { path: self.show.thing.path.clone(), hidden: self.hidden, edge, page: (self.from + at) as u32, ..Default::default() };
+		if let Some((want, page, edge)) = wanted {
+			let words = u32::from(matches!(want, Want::Letters(_)));
+			let ask = Ask { path: self.show.thing.path.clone(), hidden: self.hidden, edge, page: page as u32, words, ..Default::default() };
 			self.small = Some((self.ask(ask), want));
 		}
 	}
@@ -380,7 +400,18 @@ impl Viewer {
 	fn arrived(&mut self, number: u64, mut reply: Reply) {
 		if let Some((_, want)) = self.small.take_if(|s| s.0 == number) {
 			let same = (reply.modified, reply.pages as usize, reply.kind) == (self.version, self.pages, self.kind);
-			if let Some(picture) = picture(&mut reply).filter(|_| same) {
+			if let Want::Letters(page) = want {
+				if let Content::Sheets(sheets) = &mut self.stage.borrow_mut().content {
+					match Letters::read(&reply.data).filter(|_| same && reply.words.1) {
+						Some(letters) => sheets.read(page, letters),
+						None => {
+							// 读不出来就不再为这份文档读，免得每页都白跑一趟、耽误画面。
+							log(format_args!("预览窗口：读不出 PDF 的文字（{:?}）", reply.status));
+							sheets.layer.off = true;
+						}
+					}
+				}
+			} else if let Some(picture) = picture(&mut reply).filter(|_| same) {
 				let mut stage = self.stage.borrow_mut();
 				match want {
 					Want::Sheet(page) => {
@@ -388,6 +419,7 @@ impl Viewer {
 							sheets.arrived(page, picture);
 						}
 					}
+					Want::Letters(_) => {}
 					Want::Tile(at) => {
 						if let Some(side) = &mut stage.side {
 							side.arrived(at, picture);
@@ -397,6 +429,14 @@ impl Viewer {
 			}
 		} else if let Some(entering) = self.entering.take_if(|e| e.number == number) {
 			self.entered(entering, reply);
+		} else if let Some((mut copying, (page, _))) = self.copying.take_if(|c| c.asked == number).and_then(|c| c.lacks().map(|l| (c, l))) {
+			let same = (reply.modified, reply.pages as usize, reply.kind) == (self.version, self.pages, self.kind);
+			if same && reply.words.0 > 0 {
+				copying.put(page, reply.words.0 as usize, &reply.data);
+				self.copy_on(copying);
+			} else {
+				log(format_args!("预览窗口：复制时读不出 PDF 的文字（{:?}）", reply.status));
+			}
 		} else if let Some((_, paging)) = self.flow.asked.take_if(|a| a.0 == number) {
 			self.flow = Flow::default();
 			self.stage.borrow_mut().notice = None;
@@ -478,7 +518,7 @@ impl Viewer {
 		if !slides && reply.sizes.len() == count && at < count {
 			// 各页连成一列，一直往下滚。拿不到各页的大小时一页一页看。
 			let zoom = if let (Content::Sheets(old), true) = (&stage.content, paging) { old.zoom } else { 1.0 };
-			stage.put(Content::Sheets(Sheets::new(std::mem::take(&mut reply.sizes), at, picture, zoom)));
+			stage.put(Content::Sheets(Sheets::new(std::mem::take(&mut reply.sizes), at, picture, zoom, (self.from, self.pages))));
 		} else if let Content::View(view) = &mut stage.content {
 			view.turn(picture);
 		} else {
@@ -780,12 +820,36 @@ impl Viewer {
 		true
 	}
 
-	fn copy(&self) {
+	fn copy(&mut self) {
+		let copying = match &self.stage.borrow().content {
+			Content::Sheets(sheets) => Copying::new(&sheets.layer),
+			_ => None,
+		};
+		if let Some(copying) = copying {
+			return self.copy_on(copying);
+		}
 		let copied = match &self.stage.borrow().content {
 			Content::Prose(prose) => prose.copied(),
 			Content::Grid(grid) => grid.copied(),
 			_ => None,
 		};
+		self.give(copied);
+	}
+
+	/// 接着读缺的页，齐了就复制。
+	fn copy_on(&mut self, mut copying: Copying) {
+		if let Some(before) = self.copying.take() {
+			self.forget(before.asked);
+		}
+		let Some((page, count)) = copying.lacks() else {
+			return self.give(Some(copying.text()));
+		};
+		let ask = Ask { path: self.show.thing.path.clone(), hidden: self.hidden, edge: 1, page: page as u32, words: count.max(2) as u32, ..Default::default() };
+		copying.asked = self.ask(ask);
+		self.copying = Some(copying);
+	}
+
+	fn give(&self, copied: Option<String>) {
 		let Some(copied) = copied.filter(|c| !c.is_empty()) else {
 			return;
 		};
@@ -800,8 +864,14 @@ impl Viewer {
 		match &mut self.stage.borrow_mut().content {
 			Content::Prose(prose) => prose.select_all(),
 			Content::Grid(grid) => grid.select_all(),
+			Content::Sheets(sheets) => sheets.select_all(),
 			_ => {}
 		}
+	}
+
+	/// 选字拖在外面，要接着滚。
+	fn crawling(&self) -> bool {
+		matches!(&self.stage.borrow().content, Content::Sheets(sheets) if sheets.crawling())
 	}
 
 	/// 收起来，`back` 是把前台还给原来的窗口。
@@ -1094,6 +1164,7 @@ impl Viewer {
 					Act::Section(at) => v.section(at),
 					Act::Enter => v.activate(),
 				}
+				v.crawl = v.crawling().then(|| v.crawl.unwrap_or(now() + CRAWL));
 				v.follow();
 				v.fetch();
 			})),
@@ -1219,7 +1290,7 @@ impl App for Viewer {
 	fn due(&self) -> Option<f64> {
 		let playing = self.stage.borrow().movie.as_ref().is_some_and(|m| m.playing || m.ready && m.time().is_none());
 		let beat = playing.then_some(self.beat + BEAT);
-		let times = [self.flow.begin.map(|b| b.0), self.flow.slow, self.entering.as_ref().and_then(|e| e.slow), self.settled, beat];
+		let times = [self.flow.begin.map(|b| b.0), self.flow.slow, self.entering.as_ref().and_then(|e| e.slow), self.settled, self.crawl, beat];
 		times.into_iter().flatten().min_by(f64::total_cmp).map(|at| (at - now()).max(0.0))
 	}
 
@@ -1236,6 +1307,14 @@ impl App for Viewer {
 		}
 		if self.settled.take_if(|s| *s <= time).is_some() && unsafe { GetForegroundWindow() } != window::handle() {
 			self.dismiss(false);
+		}
+		if self.crawl.take_if(|c| *c <= time).is_some() {
+			if let Content::Sheets(sheets) = &mut self.stage.borrow_mut().content {
+				sheets.crawl();
+			}
+			self.crawl = self.crawling().then_some(time + CRAWL);
+			self.follow();
+			self.fetch();
 		}
 		self.beat = self.beat.max(time - BEAT / 2.0);
 	}
@@ -1299,8 +1378,10 @@ impl App for Viewer {
 	}
 
 	fn menu(&mut self, _at: (f32, f32)) {
-		let Some(some) = (if let Content::Prose(prose) = &self.stage.borrow().content { Some(prose.copied().is_some()) } else { None }) else {
-			return;
+		let some = match &self.stage.borrow().content {
+			Content::Prose(prose) => prose.copied().is_some(),
+			Content::Sheets(sheets) if sheets.readable() => sheets.chosen().is_some(),
+			_ => return,
 		};
 		if self.sandbox {
 			return;
