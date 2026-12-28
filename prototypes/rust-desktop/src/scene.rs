@@ -7,6 +7,7 @@ use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 
 use crate::frame::Style;
+use crate::privacy::Mask;
 use crate::skin::Skin;
 use crate::text::{self, file_size};
 
@@ -111,12 +112,59 @@ pub struct Tab {
 	pub measured: i32,
 	/// 映射的文件夹不在了。
 	pub missing: bool,
+	/// 隐私模式要给它打什么码。
+	pub mask: Mask,
+	/// 设了密码锁。
+	pub guarded: bool,
+	/// 设了密码锁，还没有验证：全部项目都收起来，什么也不显示。
+	pub sealed: bool,
+	/// 验证通过了，什么时候重新锁上。
+	pub pass: Option<Pass>,
+}
+
+/// 验证通过以后什么时候重新锁上，时刻都是秒。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pass {
+	/// 刚验证完鼠标还没有回到分区里，先等到这个时刻。
+	pub grace: f64,
+	/// 下次什么时候看鼠标还在不在里面。
+	pub due: f64,
+}
+
+/// 刚解开时鼠标多半还在对话框上，最多等这么久让它回来，秒。
+const GRACE: f64 = 5.0;
+
+impl Pass {
+	/// 刚通过验证，每隔 `after` 秒看一次。
+	pub const fn new(at: f64, after: f64) -> Self {
+		Self { grace: at + GRACE, due: at + after }
+	}
+
+	/// 鼠标离开了，重新算时间。
+	pub const fn leave(&mut self, at: f64, after: f64) {
+		self.due = at + after;
+	}
+
+	/// 到点了就看一次，返回要不要锁上。鼠标回来过一次以后，再离开就按 `after` 算，不再等满宽限。
+	pub fn over(&mut self, at: f64, inside: bool, busy: bool, after: f64) -> bool {
+		if at < self.due {
+			return false;
+		}
+		if inside {
+			self.grace = 0.0;
+		}
+		let stay = inside || busy || at < self.grace;
+		if stay {
+			self.due = at + after;
+		}
+		!stay
+	}
 }
 
 impl Tab {
 	pub fn new(number: usize, group: Group, style: Style) -> Self {
 		let (root, typed, filter, rest) = (None, None, String::new(), Vec::new());
-		Self { number, group, root, typed, filter, rest, smart: false, listed: false, scroll: 0, style, skin: Skin::DEMO, measured: 0, missing: false }
+		Self { number, group, root, typed, filter, rest, smart: false, listed: false, scroll: 0, style, skin: Skin::DEMO, measured: 0, missing: false, mask: Mask::default(), guarded: false, sealed: false, pass: None }
 	}
 
 	/// 这些项目先不画，或者重新画出来。返回正显示着的里面变了的是第几个。
@@ -185,8 +233,26 @@ impl Tab {
 		all
 	}
 
-	/// 换上全部项目，按筛选藏起一些。藏起来的不留选中。
+	/// 按设置和有没有验证过，把内容锁起来或者露出来，返回有没有变。
+	pub fn guard(&mut self, guarded: bool) -> bool {
+		self.guarded = guarded;
+		self.pass = self.pass.filter(|_| guarded);
+		let sealed = guarded && self.pass.is_none();
+		if sealed == self.sealed {
+			return false;
+		}
+		let all = self.take();
+		self.sealed = sealed;
+		self.put(all);
+		true
+	}
+
+	/// 换上全部项目，按筛选藏起一些，锁着时全部藏起来。藏起来的不留选中。
 	pub fn put(&mut self, all: Vec<Item>) {
+		if self.sealed {
+			self.rest = all.into_iter().map(|item| Item { selected: false, editing: false, aimed: false, ..item }).enumerate().collect();
+			return;
+		}
 		if self.filter.is_empty() {
 			self.group.items = all;
 			return;
@@ -216,7 +282,7 @@ impl Tab {
 
 	/// 空着的时候写什么。还没读到内容，或者有内容时没有。
 	pub fn empty_text(&self) -> Option<String> {
-		if !self.listed || !self.group.items.is_empty() {
+		if !self.listed || self.sealed || !self.group.items.is_empty() {
 			return None;
 		}
 		Some(match &self.group.folder {
@@ -289,6 +355,43 @@ mod tests {
 		assert!(tab.sift(None));
 		assert_eq!(names(&tab.group.items), ["报价", "合同", "报告", "清单", "报表"]);
 		assert_eq!(tab.group.items.iter().map(|i| i.selected).collect::<Vec<_>>(), [false, false, true, false, false]);
+	}
+
+	#[test]
+	fn an_unlocked_zone_locks_itself_again() {
+		// 解开以后鼠标一直没有回来：等满宽限。
+		let mut pass = Pass::new(10.0, 3.0);
+		assert!(!pass.over(12.9, false, false, 3.0) && !pass.over(13.0, false, false, 3.0));
+		assert!(pass.due == 16.0 && pass.over(16.0, false, false, 3.0));
+		// 回来过，再离开就按设置的时间。
+		let mut pass = Pass::new(10.0, 1.0);
+		assert!(!pass.over(11.0, true, false, 1.0));
+		pass.leave(11.5, 1.0);
+		assert!(!pass.over(12.0, false, false, 1.0) && pass.over(12.5, false, false, 1.0));
+		// 正忙着的时候不锁。
+		let mut pass = Pass { grace: 0.0, due: 1.0 };
+		assert!(!pass.over(1.0, false, true, 1.0) && pass.over(2.0, false, false, 1.0));
+	}
+
+	#[test]
+	fn a_password_puts_everything_away() {
+		let mut tab = Tab::new(0, Group { desktop: true, ..Group::default() }, Style::default());
+		let named = |name: &str| Item { name: name.to_owned(), selected: true, ..Default::default() };
+		let names = |tab: &Tab| tab.group.items.iter().map(|i| (i.name.clone(), i.selected)).collect::<Vec<_>>();
+		(tab.listed, tab.filter) = (true, crate::pinyin::query("bao"));
+		tab.put(["报价", "合同", "报告"].map(named).to_vec());
+		assert!(tab.guard(true) && !tab.guard(true));
+		assert!(tab.sealed && tab.group.items.is_empty() && tab.all().count() == 3 && tab.empty_text().is_none());
+		// 锁着的时候内容变了也不露出来。
+		let mut all = tab.take();
+		all.push(named("报表"));
+		tab.put(all);
+		assert!(tab.group.items.is_empty() && tab.all().all(|i| !i.selected));
+		tab.pass = Some(Pass { grace: 0.0, due: 0.0 });
+		assert!(tab.guard(true) && !tab.sealed);
+		assert_eq!(names(&tab), ["报价", "报告", "报表"].map(|n| (n.to_owned(), false)));
+		// 取消了密码锁，下次再锁要重新验证。
+		assert!(!tab.guard(false) && tab.pass.is_none() && tab.guard(true));
 	}
 
 	#[test]

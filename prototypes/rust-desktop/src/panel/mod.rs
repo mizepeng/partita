@@ -5,6 +5,7 @@
 
 mod brand;
 mod dialogs;
+mod lock;
 mod parts;
 mod studio;
 mod sync;
@@ -12,14 +13,16 @@ mod window;
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, channel};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::hello::Hello;
 use crate::metrics::log;
 use crate::settings::glass::{GlassQuality, GlassStyle};
 use crate::settings::rules::SmartFilter;
-use crate::settings::{AppSettings, Pairs};
+use crate::settings::{AppSettings, FenceLockMethod, Pairs};
 use crate::text::settings::Page;
 use crate::text::{self, Language};
 use crate::ui::window::{Poster, Probe};
@@ -37,6 +40,27 @@ pub enum Which {
 	Smart { form: Conditions, new: bool, desktops: Vec<PathBuf> },
 	/// 调液态玻璃的材质，从 `style` 开始。`local` 是只调一个分区的，`quiet` 是不进任务栏。
 	Glass { style: GlassStyle, local: bool, quiet: bool },
+	/// 验证分区密码锁，或者换密码。`zone` 是分区的名称，取消密码锁时要说。
+	Lock { errand: Errand, zone: String },
+}
+
+/// 为什么要验证分区密码锁，或者改什么。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Errand {
+	/// 露出分区里的内容。
+	Unlock,
+	/// 取消一个分区的密码锁。
+	Remove,
+	/// 给分区上锁以前，看以后解得开解不开，还没有密码就先设一个。
+	Prepare,
+	/// 换一种解锁方式。
+	Method(FenceLockMethod),
+	/// 设置或者修改密码。
+	Change,
+	/// 清除密码。
+	Clear,
+	/// 允许速览搜索锁着的桌面分区。
+	Search,
 }
 
 /// 液态玻璃编辑器里改好的。
@@ -75,8 +99,12 @@ pub struct State {
 	pub hardware: bool,
 	/// 速览的快捷键被别的程序占用了。
 	pub peek_taken: bool,
+	/// 隐私模式的快捷键被别的程序占用了。
+	pub privacy_taken: bool,
 	/// 全局的液态玻璃编辑器开着，设置窗口里那几项先不能改。
 	pub editing: bool,
+	/// 开着隐私模式，或者正调着的分区锁着，不能在分区上预览玻璃。
+	pub covered: bool,
 	/// 自动检查：不动系统的设置，不打开别的程序，也不弹系统的对话框。
 	pub sandbox: bool,
 }
@@ -104,6 +132,8 @@ pub enum Sent {
 pub enum Reply {
 	Color([u8; 3]),
 	Path(PathBuf),
+	/// Windows Hello 能不能用，或者验证的结果。
+	Hello(Hello),
 }
 
 /// 窗口对主程序说的。
@@ -144,6 +174,10 @@ pub enum Deed {
 	Glass(Box<Recipe>),
 	/// 填好了智能分区的条件。
 	Smart(Box<Conditions>),
+	/// 打开验证分区密码锁的对话框。
+	Lock(Errand),
+	/// 验证通过了，或者密码设好了，后一种带着新密码的校验串。
+	Passed(Option<String>),
 	Restart,
 }
 
@@ -156,6 +190,24 @@ pub fn say(said: &Said) {
 
 /// 主程序不在了。
 struct Gone;
+
+/// 主程序说的话，断开就是它不在了。
+type Heard = Receiver<Sent>;
+
+/// 窗口开着的时候，把主程序说的话交给它。
+fn relay(heard: Heard) -> impl FnOnce(Poster) {
+	move |poster| {
+		std::thread::spawn(move || {
+			for sent in heard {
+				match sent {
+					Sent::Probe(probe) => poster.send(probe),
+					sent => poster.send(sent),
+				}
+			}
+			poster.send(Gone);
+		});
+	}
+}
 
 /// 子进程这一侧：看第一条说开哪个窗口，开到用户关掉为止。
 pub fn serve() -> windows::core::Result<()> {
@@ -171,22 +223,24 @@ pub fn serve() -> windows::core::Result<()> {
 		}
 	};
 	text::set_language(if state.english { Language::English } else { Language::Chinese });
-	let listen = move |poster: Poster| {
-		std::thread::spawn(move || {
-			for line in input.lines().map_while(Result::ok) {
-				match serde_json::from_str::<Sent>(&line) {
-					Ok(Sent::Probe(probe)) => poster.send(probe),
-					Ok(sent) => poster.send(sent),
-					Err(error) => log(format_args!("看不懂主程序的话：{error}")),
+	let (sender, heard) = channel();
+	std::thread::spawn(move || {
+		for line in input.lines().map_while(Result::ok) {
+			match serde_json::from_str::<Sent>(&line) {
+				Ok(sent) => {
+					if sender.send(sent).is_err() {
+						return;
+					}
 				}
+				Err(error) => log(format_args!("看不懂主程序的话：{error}")),
 			}
-			poster.send(Gone);
-		});
-	};
+		}
+	});
 	match which {
-		Which::Settings(page) => window::open(page, settings, state, listen),
-		Which::Glass { style, local, quiet } => studio::open(style, local, quiet, settings, state, listen),
-		Which::Opacity(start) => dialogs::opacity(start, listen),
-		Which::Smart { form, new, desktops } => dialogs::smart(form, new, desktops, state.sandbox, listen),
+		Which::Settings(page) => window::open(page, settings, state, relay(heard)),
+		Which::Glass { style, local, quiet } => studio::open(style, local, quiet, settings, state, relay(heard)),
+		Which::Opacity(start) => dialogs::opacity(start, relay(heard)),
+		Which::Smart { form, new, desktops } => dialogs::smart(form, new, desktops, state.sandbox, relay(heard)),
+		Which::Lock { errand, zone } => lock::open(errand, &zone, settings, state.sandbox, heard),
 	}
 }

@@ -22,7 +22,9 @@ mod check_settings;
 mod check_operations;
 mod check_organize;
 mod check_finder;
+mod check_locks;
 mod check_peek;
+mod check_privacy;
 mod check_studio;
 mod check_together;
 mod check_welcome;
@@ -41,6 +43,8 @@ mod keyboard;
 pub mod layers;
 mod looks;
 mod manage;
+mod locks;
+mod masking;
 mod marks;
 mod operations;
 mod organize;
@@ -51,6 +55,7 @@ mod restraint;
 mod script;
 mod search_box;
 mod studio;
+mod tips;
 mod together;
 mod tray;
 mod veil;
@@ -105,7 +110,7 @@ use crate::sorting;
 use crate::menu::Request;
 use crate::operate::Outcome;
 use crate::single::{self, Order};
-use crate::{demo, film, snapshot, text, wallpaper};
+use crate::{demo, film, privacy, snapshot, text, wallpaper};
 
 pub use check::{prepare, restored, settled, takeover};
 pub use check_browse::{browse, prepare_browse};
@@ -122,7 +127,9 @@ pub use check_drops::drops;
 pub use check_layers::layers;
 pub use check_together::together;
 pub use check_finder::{finder_search, prepare_finder};
+pub use check_locks::{locks, prepare_locks};
 pub use check_peek::{peek_and_search, prepare_peek};
+pub use check_privacy::{prepare_privacy, privacy};
 pub use check_welcome::{prepare_welcome, welcome};
 pub use welcome::elevated;
 pub use check_displays::displays;
@@ -289,6 +296,8 @@ pub struct App {
 	fake_engine: bool,
 	/// 速览的快捷键被别的程序占用了。
 	peek_taken: bool,
+	/// 隐私模式的快捷键被别的程序占用了。
+	privacy_taken: bool,
 	/// 正在设置里录入新的快捷键，速览的先停用。
 	recording: bool,
 	/// 鼠标最后的位置，滚动时底下的图标换了，要重新判断停在谁上面。
@@ -376,6 +385,10 @@ pub struct App {
 	invoked: Vec<(String, Vec<PathBuf>)>,
 	/// 正在打字的输入框，改名或者筛选用。
 	field: Option<Field>,
+	/// 在锁着的内容上按下了左键，松开时验证。
+	knock: Option<(HWND, usize)>,
+	/// 悬停提示。
+	tips: tips::Tips,
 	/// 单击了名称，可能要改名。
 	name_click: Option<NameClick>,
 	/// 等着出现以后开始改名的项目。
@@ -586,6 +599,7 @@ impl App {
 			engine_started: None,
 			fake_engine: false,
 			peek_taken: false,
+			privacy_taken: false,
 			recording: false,
 			pointer: None,
 			cursor: None,
@@ -641,6 +655,8 @@ impl App {
 			drawing: None,
 			notices: Vec::new(),
 			field: None,
+			knock: None,
+			tips: tips::Tips::default(),
 			name_click: None,
 			rename_soon: None,
 			cut: HashSet::new(),
@@ -688,6 +704,8 @@ impl App {
 		}
 		app.give_notices();
 		app.apply_peek_hotkey(true);
+		app.apply_privacy_hotkey(true);
+		app.front_moved(unsafe { GetForegroundWindow() });
 		if let Some(desk) = &app.desk {
 			app.veil = Veil::at_start(&desk.settings);
 			if app.veil.any() {
@@ -751,7 +769,7 @@ impl App {
 		}
 		self.tend_panels();
 		self.tend_welcome()?;
-		let tended = [self.tend_displays()?, self.tend_ambience()?, self.screens.iter_mut().filter_map(Screen::tend_acrylic).reduce(f64::min), self.tend_desk()?, self.tend_flights()?, self.tend_fences(), self.tend_smart(), self.tend_catching(), self.tend_rename()?, self.tend_layers(), self.tend_peek(), self.tend_marks(), self.tend_drawing()?, self.tray.as_mut().and_then(Tray::tend), transfer::tend()].into_iter().flatten().reduce(f64::min);
+		let tended = [self.tend_displays()?, self.tend_ambience()?, self.screens.iter_mut().filter_map(Screen::tend_acrylic).reduce(f64::min), self.tend_desk()?, self.tend_flights()?, self.tend_fences(), self.tend_locks(), self.tend_tips(), self.tend_smart(), self.tend_catching(), self.tend_rename()?, self.tend_layers(), self.tend_peek(), self.tend_marks(), self.tend_drawing()?, self.tray.as_mut().and_then(Tray::tend), transfer::tend()].into_iter().flatten().reduce(f64::min);
 		if !self.animating() {
 			self.commit()?;
 		}
@@ -796,7 +814,7 @@ impl App {
 
 	/// 动态壁纸有新画面就换上，停了就收拾。真正重画在提交的时候。
 	fn play(&mut self) -> Result<()> {
-		let capturing = self.auto_capture();
+		let capturing = self.may_capture();
 		let Some(live) = &mut self.live else {
 			return Ok(());
 		};
@@ -832,8 +850,14 @@ impl App {
 			let unused = !self.screens.iter().any(Screen::glazed);
 			let hidden = live::locked() || self.veil.fences || self.screens.iter().flat_map(|s| s.fences.iter()).all(|f| !f.lifted && covered(f.visible(), &covers));
 			self.hidden_since = hidden.then(|| self.hidden_since.unwrap_or(at));
-			let wanted = !unused && self.auto_capture() && self.hidden_since.is_none_or(|since| at - since < HIDDEN);
+			let capturing = self.may_capture();
+			let wanted = !unused && capturing && self.hidden_since.is_none_or(|since| at - since < HIDDEN);
 			live.want(wanted);
+			if !capturing && live.state == State::Paused && self.screens.iter().any(Screen::has_live) {
+				// 分区都看不见的时候留着的那一张也不能再用。
+				self.screens.iter_mut().for_each(|s| s.show_live(None));
+				self.dirty = true;
+			}
 			self.restrain(at);
 		}
 		Some(self.look_at)

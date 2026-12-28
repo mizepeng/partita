@@ -18,16 +18,16 @@ use crate::ui::window::{self, App, Options, Poster, Probe, Stroke};
 use crate::ui::*;
 
 /// 对话框的标题。
-fn heading<T>(words: &str) -> Node<T> {
+pub(super) fn heading<T>(words: &str) -> Node<T> {
 	text(words).size(18.0).bold().margin(0.0, 0.0, 0.0, 12.0)
 }
 
-fn framed<T>(children: Vec<Node<T>>) -> Node<T> {
+pub(super) fn framed<T>(children: Vec<Node<T>>) -> Node<T> {
 	column(children).padding(24.0, 20.0, 24.0, 20.0)
 }
 
 /// 高按内容来的窗口。
-fn sized(width: f32) -> Options {
+pub(super) fn sized(width: f32) -> Options {
 	Options { size: (width, 0.0), topmost: true, ..Default::default() }
 }
 
@@ -39,6 +39,8 @@ struct Message {
 	chosen: Option<usize>,
 	/// 上面的程序图标和五线谱，只有欢迎语有。
 	staff: Option<Staff>,
+	/// 由主程序的面板打开，自动检查问的结果写给它。问句的标准输出里只能有回答。
+	reports: bool,
 }
 
 impl Message {
@@ -50,7 +52,7 @@ impl Message {
 
 /// 弹出来等用户点，返回点了第几个，直接关掉是空的。`probe` 是自动测试，自己按一下回车。
 pub fn message(title: &str, words: &str, buttons: &[String], probe: bool) -> Result<Option<usize>> {
-	let app = Message { title: title.to_owned(), text: words.to_owned(), buttons: buttons.to_vec(), chosen: None, staff: None };
+	let app = Message { title: title.to_owned(), text: words.to_owned(), buttons: buttons.to_vec(), chosen: None, staff: None, reports: false };
 	let started = move |poster: Poster| {
 		if probe {
 			poster.send(Probe::Press(Stroke { code: VK_RETURN.0, ..Default::default() }));
@@ -59,9 +61,15 @@ pub fn message(title: &str, words: &str, buttons: &[String], probe: bool) -> Res
 	window::run(app, sized(480.0), started).map(|app| app.chosen)
 }
 
+/// 说一件事，主程序可以随时要它关掉。
+pub(super) fn tell(title: &str, words: &str, listen: impl FnOnce(Poster)) -> Result<()> {
+	let app = Message { title: title.to_owned(), text: words.to_owned(), buttons: vec![text::ok().to_owned()], chosen: None, staff: None, reports: true };
+	window::run(app, sized(480.0), listen).map(|_| ())
+}
+
 /// 第一次运行的欢迎语，直接关掉和点最后一个按钮一样。`sketch` 是自动检查，存一张画面再按 Esc。
 pub fn welcome(title: &str, words: &str, buttons: &[String], sketch: Option<PathBuf>) -> Result<usize> {
-	let app = Message { title: title.to_owned(), text: words.to_owned(), buttons: buttons.to_vec(), chosen: None, staff: Some(Staff::new()) };
+	let app = Message { title: title.to_owned(), text: words.to_owned(), buttons: buttons.to_vec(), chosen: None, staff: Some(Staff::new()), reports: false };
 	let started = move |poster: Poster| {
 		if let Some(path) = sketch {
 			std::thread::spawn(move || {
@@ -84,6 +92,16 @@ impl App for Message {
 
 	fn title(&self) -> String {
 		self.title.clone()
+	}
+
+	fn heard(&mut self, what: Box<dyn Any + Send>) {
+		follow(what.as_ref());
+	}
+
+	fn probed(&mut self, answer: String) {
+		if self.reports {
+			say(&Said::Probed(answer));
+		}
 	}
 
 	fn moving(&self) -> bool {
@@ -160,7 +178,7 @@ impl App for Opacity {
 }
 
 /// 主程序要它关，或者又打开一次。
-fn follow(what: &(dyn Any + Send)) {
+pub(super) fn follow(what: &(dyn Any + Send)) {
 	match what.downcast_ref::<Sent>() {
 		Some(Sent::Close) => window::close(),
 		Some(Sent::Open(_)) => window::come_forward(),

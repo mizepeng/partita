@@ -26,6 +26,7 @@ mod forward;
 mod frame;
 mod gpu;
 mod guard;
+mod hello;
 mod helper;
 mod hook;
 #[allow(dead_code)]
@@ -43,10 +44,12 @@ mod model;
 mod motion;
 mod operate;
 mod panel;
+mod password;
 #[allow(dead_code)]
 mod pinyin;
 mod placement;
 mod plans;
+mod privacy;
 mod registry;
 mod scene;
 mod score;
@@ -57,10 +60,12 @@ mod search;
 mod settings;
 mod single;
 mod skin;
+mod smear;
 mod snapshot;
 mod sorting;
 #[allow(dead_code)]
 mod text;
+mod tip;
 mod transfer;
 #[allow(dead_code)]
 mod ui;
@@ -194,6 +199,8 @@ fn main() -> ExitCode {
 			Suite::Welcome => app::prepare_welcome(&root),
 			Suite::Peek => app::prepare_peek(&root),
 			Suite::Finder => app::prepare_finder(&root),
+			Suite::Privacy => app::prepare_privacy(&root),
+			Suite::Locks => app::prepare_locks(&root),
 			Suite::Global => app::prepare_global(&root),
 			Suite::Browse => app::prepare_browse(&root),
 			Suite::Details => app::prepare_details(&root),
@@ -230,6 +237,8 @@ fn main() -> ExitCode {
 			Suite::Welcome => app::welcome(),
 			Suite::Peek => app::peek_and_search(),
 			Suite::Finder => app::finder_search(),
+			Suite::Privacy => app::privacy(),
+			Suite::Locks => app::locks(),
 			Suite::Badges => app::badges(),
 			Suite::Global => app::global(),
 		};
@@ -433,6 +442,10 @@ enum Suite {
 	/// 速览和搜索框。
 	Peek,
 	Finder,
+	/// 隐私模式和悬停提示。
+	Privacy,
+	/// 分区密码锁。
+	Locks,
 	Details,
 	Organize,
 	/// 键盘、框选和点选。
@@ -471,7 +484,7 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 			"--fences" => options.fences = value()?.parse::<usize>().map_err(|_| argument.clone())?.clamp(1, scene::FENCES.len()),
 			"--folder" => options.folder = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
 			"--make-folder" => made = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
-			"--check-takeover" | "--check-takeover-free" | "--check-fences" | "--check-commands" | "--check-browse" | "--check-displays" | "--check-details" | "--check-organize" | "--check-keyboard" | "--check-operations" | "--check-drops" | "--check-layers" | "--check-together" | "--check-cells" | "--check-marks" | "--check-badges" | "--check-global" | "--check-appearance" | "--check-effects" | "--check-settings" | "--check-dialogs" | "--check-studio" | "--check-welcome" | "--check-peek" | "--check-finder" => {
+			"--check-takeover" | "--check-takeover-free" | "--check-fences" | "--check-commands" | "--check-browse" | "--check-displays" | "--check-details" | "--check-organize" | "--check-keyboard" | "--check-operations" | "--check-drops" | "--check-layers" | "--check-together" | "--check-cells" | "--check-marks" | "--check-badges" | "--check-global" | "--check-appearance" | "--check-effects" | "--check-settings" | "--check-dialogs" | "--check-studio" | "--check-welcome" | "--check-peek" | "--check-finder" | "--check-privacy" | "--check-locks" => {
 				let suite = match argument.as_str() {
 					"--check-takeover" => Suite::Takeover,
 					"--check-takeover-free" => Suite::Free,
@@ -495,6 +508,8 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 					"--check-welcome" => Suite::Welcome,
 					"--check-peek" => Suite::Peek,
 					"--check-finder" => Suite::Finder,
+					"--check-privacy" => Suite::Privacy,
+					"--check-locks" => Suite::Locks,
 					"--check-badges" => Suite::Badges,
 					"--check-global" => Suite::Global,
 					_ => Suite::Organize,

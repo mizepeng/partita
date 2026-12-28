@@ -10,7 +10,7 @@ use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 use super::fences::{folder_title, known_folder, unique_title};
 use super::*;
 use crate::badges::Looks;
-use crate::panel::{self, Conditions, Deed, Said, Sent, State as Situation, Which};
+use crate::panel::{self, Conditions, Deed, Errand, Said, Sent, State as Situation, Which};
 use crate::settings::rules::SmartFilter;
 use crate::settings::{AppSettings, BackgroundEffect, FenceSettings};
 use crate::settings::store::{BackupReason, read_exported};
@@ -29,6 +29,8 @@ pub(super) enum Aim {
 	Smart(usize),
 	/// 调这个标签的玻璃材质，空的是全局的。
 	Glass(Option<usize>),
+	/// 验证分区密码锁或者换密码，通过以后对哪个标签做。
+	Lock(Errand, Option<usize>),
 }
 
 /// 开着的一个窗口。
@@ -36,6 +38,8 @@ pub(super) struct Panel {
 	number: u64,
 	pub(super) aim: Aim,
 	to: Sender<Sent>,
+	/// 它的进程号。
+	pub(super) process: u32,
 	/// 它手里的配置和情况，和现在的不一样时再发一份。
 	settings: AppSettings,
 	state: Situation,
@@ -49,18 +53,23 @@ pub(super) struct Panel {
 
 impl Panel {
 	pub(super) fn say(&self, sent: Sent) {
+		if let Sent::Open(_) = sent {
+			// 上次给的机会可能已经用掉了。
+			let _ = unsafe { AllowSetForegroundWindow(self.process) };
+		}
 		// 送不到是窗口已经关了，马上会收到它结束的消息。
 		let _ = self.to.send(sent);
 	}
 }
 
 /// 启动子进程，把话写给它，再把它说的话交给界面线程。
-fn start(number: u64, reporter: files::Reporter) -> std::io::Result<Sender<Sent>> {
+fn start(number: u64, reporter: files::Reporter) -> std::io::Result<(Sender<Sent>, u32)> {
 	let mut child = jobs::spawn(&["--panel"], true, true)?;
 	let mut input = child.stdin.take().expect("已要求建管道");
 	let output = BufReader::new(child.stdout.take().expect("已要求建管道"));
 	// 窗口打开以后要能到前台来。
-	let _ = unsafe { AllowSetForegroundWindow(child.id()) };
+	let process = child.id();
+	let _ = unsafe { AllowSetForegroundWindow(process) };
 	let (sender, receiver) = channel::<Sent>();
 	// 配置有几十 KB，管道装不下时会等，不能在界面线程里写。
 	std::thread::spawn(move || {
@@ -80,7 +89,7 @@ fn start(number: u64, reporter: files::Reporter) -> std::io::Result<Sender<Sent>
 		}
 		let _ = reporter.send(Update::Panel(number, None));
 	});
-	Ok(sender)
+	Ok((sender, process))
 }
 
 impl App {
@@ -89,7 +98,8 @@ impl App {
 		self.desk.as_ref().map_or_else(String::new, |d| format!("--data {}", crate::autostart::quote(&d.store_folder().to_string_lossy())))
 	}
 
-	fn situation(&self) -> Situation {
+	/// 窗口要知道的情况。`aim` 是给谁开的。
+	fn situation(&self, aim: Aim) -> Situation {
 		let capture = match self.live_state() {
 			State::Gone => words::glass_still(),
 			_ if !self.auto_capture() => words::glass_stopped(),
@@ -105,7 +115,9 @@ impl App {
 			arguments: self.startup_arguments(),
 			hardware: self.hardware,
 			peek_taken: self.peek_taken,
+			privacy_taken: self.privacy_taken,
 			editing: self.panels.iter().any(|p| p.aim == Aim::Glass(None)),
+			covered: self.private() || matches!(aim, Aim::Glass(Some(number)) if self.sealed(number)),
 			sandbox: self.isolated,
 		}
 	}
@@ -125,11 +137,11 @@ impl App {
 		};
 		self.opened_panels += 1;
 		let number = self.opened_panels;
-		let (settings, state) = (desk.settings.clone(), self.situation());
+		let (settings, state) = (desk.settings.clone(), self.situation(aim));
 		match start(number, watcher.reporter.clone()) {
-			Ok(to) => {
+			Ok((to, process)) => {
 				let _ = to.send(Sent::Start { which, settings: Box::new(settings.clone()), state: state.clone() });
-				self.panels.push(Panel { number, aim, to, settings, state, heard: 0, owing: false, drafting: false });
+				self.panels.push(Panel { number, aim, to, process, settings, state, heard: 0, owing: false, drafting: false });
 			}
 			Err(error) => log(format_args!("打不开设置窗口：{error}")),
 		}
@@ -147,11 +159,11 @@ impl App {
 		if self.panels.is_empty() {
 			return;
 		}
-		let state = self.situation();
+		let states: Vec<Situation> = self.panels.iter().map(|p| self.situation(p.aim)).collect();
 		let Some(desk) = &self.desk else {
 			return;
 		};
-		for panel in &mut self.panels {
+		for (panel, state) in self.panels.iter_mut().zip(states) {
 			if std::mem::take(&mut panel.owing) || panel.state != state || panel.settings != desk.settings {
 				(panel.settings, panel.state) = (desk.settings.clone(), state.clone());
 				panel.say(Sent::State { settings: Box::new(desk.settings.clone()), state: state.clone(), heard: panel.heard });
@@ -213,6 +225,12 @@ impl App {
 		}
 		if old.peek_hotkey != new.peek_hotkey {
 			self.apply_peek_hotkey(false);
+		}
+		if old.privacy_hotkey != new.privacy_hotkey {
+			self.apply_privacy_hotkey(false);
+		}
+		if old.privacy_mode != new.privacy_mode {
+			self.privacy_switched(new.privacy_mode);
 		}
 		if self.veil.on() && !new.double_click_to_hide {
 			// 关掉双击隐藏以后就没法用它恢复了，先露出来。
@@ -277,6 +295,7 @@ impl App {
 			Deed::Recording(on) => {
 				self.recording = on;
 				self.apply_peek_hotkey(false);
+				self.apply_privacy_hotkey(false);
 				Ok(())
 			}
 			Deed::Drafting(on) => {
@@ -291,6 +310,16 @@ impl App {
 			}
 			Deed::ResetAppearance => {
 				self.reset_appearance();
+				Ok(())
+			}
+			Deed::Lock(errand) => {
+				self.verify(errand, None);
+				Ok(())
+			}
+			Deed::Passed(fresh) => {
+				if let Aim::Lock(errand, number) = aim {
+					self.passed(errand, number, fresh);
+				}
 				Ok(())
 			}
 			Deed::Restore(file) => self.restore(&file),
@@ -316,7 +345,10 @@ impl App {
 	fn give_back(&mut self, aim: Aim) {
 		match aim {
 			// 录到一半关掉了窗口。
-			Aim::Settings if std::mem::take(&mut self.recording) => self.apply_peek_hotkey(false),
+			Aim::Settings if std::mem::take(&mut self.recording) => {
+				self.apply_peek_hotkey(false);
+				self.apply_privacy_hotkey(false);
+			}
 			Aim::Opacity(number, before) if self.preview_opacity(number, before) => {
 				self.restyle();
 				// 预览的时候别的改动可能已经带着它存过了。
@@ -348,7 +380,7 @@ impl App {
 
 	/// 这个标签要没了，关掉给它开的对话框。
 	pub(super) fn drop_panels(&mut self, number: usize) {
-		self.close_panels(|aim| matches!(aim, Aim::Opacity(n, _) | Aim::Smart(n) | Aim::Glass(Some(n)) if n == number));
+		self.close_panels(|aim| matches!(aim, Aim::Opacity(n, _) | Aim::Smart(n) | Aim::Glass(Some(n)) | Aim::Lock(_, Some(n)) if n == number));
 	}
 
 	/// 不等窗口回话就当作它已经关了，以后再说什么都不听。

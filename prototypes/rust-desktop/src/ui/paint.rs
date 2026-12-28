@@ -18,6 +18,7 @@ use super::layout::{Measure, Placed, Shape, thumb};
 use super::theme::{Color, Palette, Tone};
 use super::{Align, Area, Back, Face, Field, Mark, Words};
 use crate::clock::pretend_old;
+use crate::smear::{Line, Smears};
 
 /// 一张图，像素是预乘过透明度的 BGRA，从上往下排。
 pub struct Picture {
@@ -54,6 +55,10 @@ pub struct Canvas {
 	laid: RefCell<HashMap<u64, IDWriteTextLayout>>,
 	/// 现在画的东西整体有多不透明。
 	opacity: Cell<f32>,
+	/// 鼠标正指着现在画的这一个。
+	hover: Cell<bool>,
+	/// 隐私模式里的模糊文字和色团。
+	smears: RefCell<Smears>,
 }
 
 /// 排好的文字最多留多少段。
@@ -85,7 +90,7 @@ impl Canvas {
 			let brush = context.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)?;
 			let new = w!("Segoe Fluent Icons");
 			let symbols = HSTRING::from(if !pretend_old() && has_family(&write, new) { "Segoe Fluent Icons" } else { "Segoe MDL2 Assets" });
-			Ok(Self { context, write, palette, scale: Cell::new(scale), brush, symbols, laid: RefCell::default(), opacity: Cell::new(1.0) })
+			Ok(Self { context, write, palette, scale: Cell::new(scale), brush, symbols, laid: RefCell::default(), opacity: Cell::new(1.0), hover: Cell::new(false), smears: RefCell::default() })
 		}
 	}
 
@@ -98,6 +103,7 @@ impl Canvas {
 		self.palette = palette;
 		self.scale.set(scale);
 		self.laid.borrow_mut().clear();
+		self.smears.borrow_mut().clear();
 	}
 
 	/// 画满一张表面。
@@ -320,6 +326,37 @@ impl Canvas {
 		Ok(())
 	}
 
+	/// 同上，按隐私模式模糊到 `level`。
+	fn blur(&self, words: &Words, area: Area, tone: Color, level: u8) -> Result<()> {
+		let layout = self.layout(words, area.width)?;
+		let mut m = DWRITE_TEXT_METRICS::default();
+		unsafe {
+			layout.SetDrawingEffect(None, DWRITE_TEXT_RANGE { startPosition: 0, length: u32::MAX })?;
+			layout.GetMetrics(&mut m)?;
+		}
+		let place = D2D_RECT_F { left: m.left, top: m.top, right: m.left + m.width.min(area.width), bottom: m.top + m.height.min(area.height) };
+		// 字号就能认出是哪一种字体，界面里只有一种。
+		let line = Line { text: &words.text, layout: &layout, format: words.size.to_bits() as usize, room: (area.width.round() as i32, area.height.round() as i32), area: place, ink: [tone[0], tone[1], tone[2]], level, scale: 1.0 };
+		self.smears.borrow_mut().words(&self.context, &line, Vector2 { x: self.snap(area.x), y: self.snap(area.y) }, tone[3] * self.opacity.get())
+	}
+
+	/// 隐私模式里代替图标的色团，`tint` 是图标的主色。
+	pub fn blob(&self, tint: [f32; 3], area: Area) -> Result<()> {
+		let (sheet, from) = self.smears.borrow_mut().blob(&self.context, tint)?;
+		unsafe { self.context.DrawBitmap(&sheet, Some(&float(area)), self.opacity.get(), D2D1_INTERPOLATION_MODE_LINEAR, Some(&from), None) };
+		Ok(())
+	}
+
+	/// 鼠标正指着现在画的这一个。
+	pub fn hovered(&self) -> bool {
+		self.hover.get()
+	}
+
+	/// 不打码了，模糊图还回去。
+	pub fn forget_smears(&self) {
+		self.smears.borrow_mut().clear();
+	}
+
 	/// 一行文字，上下居中。
 	pub fn line(&self, words: &Words, area: Area, tone: Color) -> Result<()> {
 		let (_, height) = self.text(words, area.width);
@@ -344,6 +381,7 @@ impl Canvas {
 		let p = &self.palette;
 		let mine = item.owner != 0 && item.enabled;
 		let (hover, pressed) = (mine && at.hover == item.owner, mine && at.pressed == item.owner);
+		self.hover.set(hover);
 		match &item.shape {
 			Shape::None => {}
 			Shape::Back(back) => self.back(*back, item.area, item.corner, item.enabled, (hover, pressed)),
@@ -353,7 +391,10 @@ impl Canvas {
 					(true, _) => p.disabled,
 					(false, tone) => p.tone(tone),
 				};
-				self.words(words, item.area, tone)?;
+				match words.blurred.filter(|&(_, reveal)| !(reveal && hover)) {
+					Some((level, _)) => self.blur(words, item.area, tone, level)?,
+					None => self.words(words, item.area, tone)?,
+				}
 			}
 			Shape::Mark(Mark::Check(on)) => {
 				let area = item.area;

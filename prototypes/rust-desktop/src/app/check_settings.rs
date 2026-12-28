@@ -215,7 +215,7 @@ pub fn settings_window() -> VecDeque<Step> {
 		check("清掉了", |a| now(a).fences.iter().all(|f| f.color.is_none()), 2.0),
 		// 隐私。
 		act("隐私", |a| turn(a, Page::Privacy)),
-		check("到了", |a| on_page(a, Page::Privacy, &format!("{}：下拉 {}", t::lock_method_title(), t::lock_method_password())), 2.0),
+		check("到了", |a| on_page(a, Page::Privacy, &format!("{}：下拉 {}", t::lock_method_label(), t::lock_method_password())), 2.0),
 		act("往下看", |a| rest(a, "Privacy2")),
 		act("录一个快捷键", |a| {
 			tap(a, t::privacy_hotkey_label())?;

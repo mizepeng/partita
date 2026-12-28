@@ -48,6 +48,8 @@ pub struct Fence {
 	pub open: Option<(usize, u32)>,
 	/// 各个标签接收鼠标的范围，只有一个标签时是空的。
 	pub strips: Vec<Rect>,
+	/// 各个标签的密码锁按钮，没有设锁或者放不下的是空的。
+	pub locks: Vec<Option<Rect>>,
 	/// 进了子文件夹时代替标题的路径。
 	pub crumbs: Vec<Crumb>,
 	/// 当前标签的滚动动画，从哪里滚到哪里。
@@ -72,6 +74,8 @@ pub struct Fence {
 	/// 调整大小时中间的提示。
 	pub hint: Option<Hint>,
 	pub highlight: Option<Highlight>,
+	/// 鼠标在标题栏上，隐私模式里标题露出来。
+	pub bared: bool,
 	/// 被框选中了，拖动其中一个就一起移动。
 	pub chosen: bool,
 	/// 拖着图标时的插入标记，坐标相对分区左上角。
@@ -255,6 +259,7 @@ impl Fence {
 		let lead = painter.lead(&frame, &self.tabs[self.active], self.locked, self.tabs.len());
 		self.crumbs = if self.tabs.len() > 1 { Vec::new() } else { painter.crumbs(&frame, &self.tabs[0], lead) };
 		self.strips = if self.tabs.len() > 1 { frame.tabs(&self.tabs.iter().map(wanted).collect::<Vec<_>>()) } else { Vec::new() };
+		self.locks = painter.locks(&frame, &self.tabs, &self.strips, self.locked);
 	}
 
 	/// 当前标签。
@@ -298,6 +303,7 @@ impl Fence {
 			crumbs: &self.crumbs,
 			hover: self.hover,
 			highlight: self.highlight,
+			bared: self.bared,
 			chosen: self.chosen,
 			marker: self.marker,
 			collapsed: self.collapsed,
@@ -729,6 +735,11 @@ impl Screen {
 		self.renew(Skin::glass);
 	}
 
+	/// 现在画着动态壁纸。
+	pub const fn has_live(&self) -> bool {
+		self.live.is_some()
+	}
+
 	/// 分区都看不见了，把动态壁纸缩成一小张留着，不用重画。露出来以后、新画面来之前万一要画，不会闪回静态壁纸。
 	pub fn shrink_live(&mut self, gpu: &Gpu) -> Result<()> {
 		self.live = self.live.take().map(|paper| gpu.shrink(&paper)).transpose()?;
@@ -794,7 +805,8 @@ impl Screen {
 		}
 		for index in 0..self.fences.len() {
 			let mut scene = self.scene(painter, &areas, index, cursor, over == Some(index));
-			scene.manner.detail = pace.detail;
+			// 锁着的分区里没有要照亮的东西，也不给别的分区照出来。
+			scene.manner.detail = if self.fences[index].tab().sealed { Detail::Still } else { pace.detail };
 			let f = &mut self.fences[index];
 			// 动效都画在玻璃里，别的背景只要知道标题栏在哪里。
 			let (look, moving) = if f.skin().glass() { f.motion.look(&scene, at) } else { (Look { title: scene.title, ..Default::default() }, false) };
@@ -830,6 +842,7 @@ impl Screen {
 		if let Some(Spot::Item(item)) = f.hover
 			&& let Some(place) = f.items()[item].icon
 			&& style.glow > 0
+			&& !f.tab().mask.on
 		{
 			let picture = frame.picture(frame.cell(&f.flow, scroll, item));
 			if picture.intersect(frame.view()).is_some() {
@@ -852,7 +865,7 @@ impl Screen {
 			scroll: if most > 0 && style.scroll > 0 { [list[1], list[3], edge(scroll > 0), edge(scroll < most)] } else { Vec4::default() },
 			icon,
 			tint,
-			capsule: f.strips.get(f.active).map_or(Vec4::default(), |&strip| area(frame.tab_face(strip))),
+			capsule: f.strips.get(f.active).filter(|_| !f.tab().mask.on).map_or(Vec4::default(), |&strip| area(frame.tab_face(strip))),
 			vertical: frame.vertical(),
 			near: motion::neighbor(index, areas, scale),
 		}
@@ -1594,6 +1607,7 @@ fn create_fence(gpu: &Gpu, painter: &Painter, metrics: &Metrics, plan: Plan) -> 
 		flow: Flow::default(),
 		open: None,
 		strips: Vec::new(),
+		locks: Vec::new(),
 		crumbs: Vec::new(),
 		scrolling: None,
 		hover: None,
@@ -1607,6 +1621,7 @@ fn create_fence(gpu: &Gpu, painter: &Painter, metrics: &Metrics, plan: Plan) -> 
 		slide: None,
 		hint: None,
 		highlight: None,
+		bared: false,
 		marker: None,
 		chosen: false,
 		motion: Motion::default(),

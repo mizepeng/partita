@@ -130,7 +130,7 @@ impl Desk {
 			LanguagePreference::Chinese => Language::Chinese,
 			LanguagePreference::English => Language::English,
 		}));
-		let changed = settings.normalize_groups() | super::marks::prune(&mut settings.highlights, Path::exists) | categories::catch_up(&mut settings, &store, first);
+		let changed = settings.normalize_groups() | super::locks::drop_dead_locks(&mut settings) | super::marks::prune(&mut settings.highlights, Path::exists) | categories::catch_up(&mut settings, &store, first);
 		log(format_args!("配置在 {}{}，{} 个分区，{} 组标签", store.folder().display(), if first { "，第一次运行" } else { "" }, settings.fences.len(), settings.groups.len()));
 		let folders = match &takeover.source {
 			view::Source::Explorer => desktop_folders(),
@@ -535,7 +535,9 @@ impl App {
 		}
 		desk.cells = cells;
 		let mut wanted: Vec<(String, i32)> = Vec::new();
+		let covered = privacy::mask(&desk.settings, privacy::Area::DesktopIcons, desk.theme.active);
 		for ((screen, items), look) in self.screens.iter_mut().zip(each).zip(looks) {
+			screen.loose.set_mask(covered);
 			screen.loose.set(&self.painter, look, items);
 			wanted.extend(screen.loose.icons().iter().filter(|i| i.item.icon.is_none()).map(|i| (key_of(&i.item), look.icon)));
 		}
@@ -693,6 +695,7 @@ impl App {
 			}
 		}
 		self.kinds.insert(key, name);
+		self.tips.learn();
 		for (screen, fence) in changed {
 			self.refresh(screen, fence, None);
 		}

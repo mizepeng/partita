@@ -19,6 +19,8 @@ pub(super) struct Flying {
 	lands: f64,
 	/// 落在分区里看得见的地方时，怎么飞的、图标是什么颜色，照在玻璃上用。
 	lit: Option<(Flight, [f32; 3])>,
+	/// 画成了色团。
+	pub(super) hidden: bool,
 	/// 经过几个显示器就有几个，丢弃时从画面上拿走。
 	_sprites: Vec<Sprite>,
 }
@@ -72,21 +74,22 @@ impl App {
 		let scale = self.screens.iter().find(|s| s.area.intersect(flight.from).is_some()).map_or(1.0, |s| s.metrics.scale);
 		let pad = (SHADOW * scale).round() as i32;
 		let surface = self.gpu.create_surface(size + 2 * pad, size + 2 * pad)?;
-		self.painter.paint_flying(&surface, place, size, pad, scale)?;
+		let hidden = self.hides_flight(number);
+		self.painter.paint_flying(&surface, place, size, pad, scale, hidden)?;
 		let reach = flight.reach();
 		let mut sprites = Vec::new();
 		for screen in self.screens.iter().filter(|s| s.area.intersect(reach).is_some()) {
 			sprites.push(Sprite::new(&self.gpu, screen.sky()?, &surface, flight, size, pad)?);
 		}
 		let start = now() + flight.delay;
-		let lit = number.filter(|_| !flight.fade_out).map(|number| (number, glow_color(self.painter.icon_tint(size, place))));
+		let lit = number.filter(|_| !flight.fade_out && !self.private()).map(|number| (number, glow_color(self.painter.icon_tint(size, place))));
 		if let Some((number, color)) = lit
 			&& let Some((screen, fence, _)) = self.find_tab(number)
 		{
 			self.screens[screen].fences[fence].motion.fly(*flight, start, color);
 			self.lively = now() + LINGER;
 		}
-		self.flying.push(Flying { key, number, lands: start + DURATION + SETTLE, lit: lit.map(|(_, color)| (*flight, color)), _sprites: sprites });
+		self.flying.push(Flying { key, number, lands: start + DURATION + SETTLE, lit: lit.map(|(_, color)| (*flight, color)), hidden, _sprites: sprites });
 		self.dirty = true;
 		Ok(())
 	}

@@ -76,7 +76,9 @@ pub(super) fn style_of(theme: &Theme, settings: &AppSettings, fence: &FenceSetti
 /// 按设置定一个标签的样子。子文件夹里和筛选时不自由摆放，子文件夹里要不要按条件筛选也看设置。
 pub(super) fn fit(theme: &Theme, settings: &AppSettings, fence: &FenceSettings, tab: &mut Tab) {
 	let (style, inside) = (style_of(theme, settings, fence), tab.root.is_some());
-	tab.style = Style { back: inside, free: style.free && !inside && !tab.filtered(), ..style };
+	tab.mask = privacy::mask(settings, privacy::Area::of(fence), theme.active);
+	tab.guard(fence.password_locked);
+	tab.style = Style { back: inside, free: style.free && !inside && !tab.filtered(), filter: style.filter && !tab.sealed, ..style };
 	tab.skin = Skin::new(settings, fence, &theme.around);
 	tab.smart = fence.smart.as_ref().is_some_and(|s| !inside || s.filter_subfolders);
 }
@@ -347,6 +349,7 @@ impl App {
 					};
 					let group = group_of(wanted);
 					let (before, skin) = (tab.style, tab.skin);
+					let covers = (tab.mask, tab.guarded, tab.sealed);
 					if refaced {
 						tab.measured = 0;
 					}
@@ -368,7 +371,7 @@ impl App {
 					if tab.group.folder.is_some() && (resized || moved || tab.style.view != before.view) {
 						watch.push(i);
 					}
-					changed |= moved || tab.style != before || tab.skin != skin || group.title != tab.group.title;
+					changed |= moved || tab.style != before || tab.skin != skin || (tab.mask, tab.guarded, tab.sealed) != covers || group.title != tab.group.title;
 					(tab.group.title, tab.group.desktop) = (group.title, group.desktop);
 				}
 				if let Some(own) = settings.fence(&f.tab().group.id) {
@@ -387,6 +390,7 @@ impl App {
 		}
 		self.dirty = true;
 		self.lay_out();
+		self.masked();
 		self.update_hover();
 	}
 
@@ -405,6 +409,7 @@ impl App {
 			if f.rolled_up && !f.collapsed {
 				f.collapse_at = Some(at + habits.collapse_after);
 			}
+			self.leave_locks(screen, fence);
 		}
 		if let Some((screen, fence)) = found {
 			let s = &mut self.screens[screen];
@@ -466,6 +471,7 @@ impl App {
 		let fitted = f.fitted;
 		s.roll(&self.painter, fence, fitted, now());
 		self.clear_selection(screen, fence);
+		self.relock_fence(screen, fence);
 		self.dirty = true;
 	}
 
@@ -486,6 +492,7 @@ impl App {
 		s.roll(&self.painter, fence, fitted.filter(|_| closing), now());
 		if closing {
 			self.clear_selection(screen, fence);
+			self.relock_fence(screen, fence);
 		}
 		let raised = self.is_raised(screen, fence);
 		let s = &mut self.screens[screen];

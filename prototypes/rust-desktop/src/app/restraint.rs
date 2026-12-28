@@ -57,8 +57,9 @@ impl App {
 				r.saving = saving();
 			}
 		}
-		let quality = &self.gpu.quality;
-		r.paces = r.full.iter().map(|&full| Pace::new(quality, self.ambience.animations, full, r.saving)).collect();
+		// 隐私模式里光照和水波会带出图标的颜色和位置，全部停下。
+		let (quality, animated) = (&self.gpu.quality, self.ambience.animations && !self.desk.as_ref().is_some_and(|d| d.settings.privacy_mode));
+		r.paces = r.full.iter().map(|&full| Pace::new(quality, animated, full, r.saving)).collect();
 		if let Some(live) = &mut self.live {
 			live.pace(Pace::film(quality, r.full.iter().all(|&f| f), r.saving));
 		}

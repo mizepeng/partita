@@ -75,6 +75,8 @@ pub struct Theme {
 	pub columns: Option<[f32; 3]>,
 	/// 正在速览，隐藏的标题栏和藏着的分区都露出来。
 	pub revealed: bool,
+	/// 桌面或者本程序在前台，隐私模式可以设成这时露出来。
+	pub active: bool,
 }
 
 /// 悬停、选中这些底色有多明显，颜色是白的或者黑的。

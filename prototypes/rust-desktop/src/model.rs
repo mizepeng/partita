@@ -119,6 +119,8 @@ pub const fn tile(index: usize, columns: usize, size: i32) -> Rect {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spot {
 	Tab(usize),
+	/// 第几个标签上的密码锁按钮，没有合并时是标题前面的那个。
+	Lock(usize),
 	/// 子文件夹路径里的第几段。
 	Crumb(usize),
 	Button(Button),

@@ -10,6 +10,7 @@ use windows::core::Result;
 use crate::content::{LooseLook, Painter};
 use crate::gpu::Gpu;
 use crate::model::{Point, Rect};
+use crate::privacy::Mask;
 use crate::scene::{Item, last_chosen};
 use crate::text::fold;
 
@@ -49,6 +50,8 @@ pub struct Layer {
 	open: Option<(usize, u32)>,
 	/// 用户藏起了图标。
 	hidden: bool,
+	/// 隐私模式要打什么码。
+	mask: Mask,
 	area: Rect,
 	pub visual: IDCompositionVisual2,
 	/// 第一次有图标时才创建。
@@ -64,7 +67,7 @@ pub struct Layer {
 impl Layer {
 	pub fn new(gpu: &Gpu, area: Rect) -> Result<Self> {
 		let visual = unsafe { gpu.composition.CreateVisual()? };
-		Ok(Self { icons: Vec::new(), look: LooseLook::default(), hover: None, open: None, hidden: false, area, visual, surface: None, dirty: Vec::new(), moved: false, painted: 0 })
+		Ok(Self { icons: Vec::new(), look: LooseLook::default(), hover: None, open: None, hidden: false, mask: Mask::default(), area, visual, surface: None, dirty: Vec::new(), moved: false, painted: 0 })
 	}
 
 	pub fn icons(&self) -> &[Loose] {
@@ -82,6 +85,20 @@ impl Layer {
 
 	pub const fn hidden(&self) -> bool {
 		self.hidden
+	}
+
+	pub const fn mask(&self) -> &Mask {
+		&self.mask
+	}
+
+	/// 换一种打码的样子，返回要不要重画。
+	pub fn set_mask(&mut self, mask: Mask) -> bool {
+		let before = std::mem::replace(&mut self.mask, mask);
+		let changed = before != mask && (before.any() || mask.any());
+		if changed {
+			self.dirty.extend(self.icons.iter().map(Loose::painted));
+		}
+		changed
 	}
 
 	/// 换成这些图标。每项是内容和格子的屏幕位置，原来就在的图标沿用选中状态和图标，只重画变了的地方。

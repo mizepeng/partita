@@ -10,7 +10,7 @@ use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D_RECT_U, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT};
 use windows::Win32::Graphics::Direct2D::{
 	D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
-	D2D1_BRUSH_PROPERTIES, D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED, D2D1_COLOR_SPACE_SRGB, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+	D2D1_BRUSH_PROPERTIES, D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED, D2D1_COLOR_SPACE_SRGB, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
 	D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Bitmap1, ID2D1Brush, ID2D1Device,
 	ID2D1DeviceContext, ID2D1Factory1, ID2D1LinearGradientBrush, ID2D1SolidColorBrush,
 };
@@ -33,10 +33,12 @@ use crate::gpu::{Gpu, Halo};
 use crate::loose::Layer;
 use crate::model::{Button, Point, Rect, Spot, tile};
 use crate::motion::main_color;
+use crate::privacy::Mask;
 use crate::scene::{Item, Tab};
 use crate::score::{self, Score, Tones};
 use crate::settings::FenceView;
-use crate::skin::{Faces, Skin, halo, sheen};
+use crate::skin::{Faces, Skin, Wash, halo, sheen};
+use crate::smear::{Line, Smears};
 use crate::text;
 
 /// 图标大图每行放几个。
@@ -48,8 +50,12 @@ const ICON_CAPACITY: usize = 64;
 /// 音符的圆角是边长的几分之几，和标志一样。
 const NOTE_CORNER: f32 = 10.0 / 36.0;
 
-/// 标题栏上的小锁。
+/// 标题栏上的小锁，和打开的锁。
 const LOCK: char = '\u{E72E}';
+const UNLOCKED: char = '\u{E785}';
+/// 密码锁按钮的边长，和往左边伸出去多少，DIP。标题前面的和标签上的不一样。
+const LOCK_SIDE: f32 = 20.0;
+const LOCK_BACK: (f32, f32) = (3.0, 2.0);
 
 /// 演示用的系统通用图标。
 const STOCK: [SHSTOCKICONID; 12] = [
@@ -83,6 +89,8 @@ pub struct Content<'a> {
 	pub crumbs: &'a [Crumb],
 	pub hover: Option<Spot>,
 	pub highlight: Option<Highlight>,
+	/// 鼠标在标题栏上，隐私模式里标题露出来。
+	pub bared: bool,
 	/// 被框选中了，四周画一圈蓝色。
 	pub chosen: bool,
 	/// 松手时插到哪里。
@@ -160,6 +168,25 @@ pub struct Painter {
 	sheets: BTreeMap<i32, Icons>,
 	/// 各种边长的文件夹图标，在映射分区的标题前面。
 	folders: BTreeMap<i32, usize>,
+	/// 隐私模式里的模糊文字和色团。
+	smears: RefCell<Smears>,
+}
+
+/// 标题前面的小图标各在哪里，一共占多长。
+struct Lead {
+	folder: Option<Rect>,
+	/// 锁定位置的小锁。
+	pinned: Option<Rect>,
+	/// 密码锁按钮。
+	lock: Option<Rect>,
+	length: i32,
+}
+
+/// 一个标签里的文件夹图标、密码锁按钮和标题各在哪里。
+struct Parts {
+	folder: Option<Rect>,
+	lock: Option<Rect>,
+	title: Rect,
 }
 
 /// 正画的这个分区用什么颜色。
@@ -215,6 +242,8 @@ struct Formats {
 	big: IDWriteTextFormat,
 	/// 分区空着时的说明，居中，可以有好几行。
 	empty: IDWriteTextFormat,
+	/// 锁着的分区中间的大锁。
+	cover: IDWriteTextFormat,
 }
 
 /// 图标下面垫的一块圆角底色和它的边。
@@ -360,18 +389,19 @@ impl Formats {
 			let upright = format(heading, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
 			upright.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
 			upright.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-			let glyph = font(glyph_family(write), 11.0, DWRITE_FONT_WEIGHT_NORMAL)?;
-			glyph.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-			glyph.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-			let arrow = font(glyph_family(write), 8.0, DWRITE_FONT_WEIGHT_NORMAL)?;
-			arrow.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-			arrow.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+			let sign = |size: f32| -> Result<IDWriteTextFormat> {
+				let made = font(glyph_family(write), size, DWRITE_FONT_WEIGHT_NORMAL)?;
+				made.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+				made.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+				Ok(made)
+			};
+			let (glyph, arrow, cover) = (sign(11.0)?, sign(8.0)?, sign(28.0)?);
 			let open = format(normal, DWRITE_FONT_WEIGHT_NORMAL)?;
 			let big = format(22.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
 			let empty = format(normal, DWRITE_FONT_WEIGHT_NORMAL)?;
 			empty.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
 			empty.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-			Ok(Self { scale, loose, name, row, open, size, title, tab, upright, glyph, arrow, big, empty })
+			Ok(Self { scale, loose, name, row, open, size, title, tab, upright, glyph, arrow, big, empty, cover })
 		}
 	}
 
@@ -412,6 +442,7 @@ impl Painter {
 				spacing: [(0.0, 0.0); 2],
 				sheets: BTreeMap::new(),
 				folders: BTreeMap::new(),
+				smears: RefCell::default(),
 				formats: Vec::new(),
 				context,
 				write,
@@ -479,7 +510,20 @@ impl Painter {
 			});
 		}
 		self.formats = formats;
+		// 模糊图记着用的是哪种字体，换掉的可能和新建的重名。
+		self.smears.get_mut().clear();
 		Ok(())
+	}
+
+	/// 哪里都不打码了，模糊图全部还回去。
+	pub fn forget_smears(&mut self) {
+		self.smears.get_mut().clear();
+	}
+
+	/// 现在有没有占着模糊图，一共画过几张。
+	pub fn smears(&self) -> (bool, u64) {
+		let smears = self.smears.borrow();
+		(!smears.idle(), smears.made)
 	}
 
 	/// 这种缩放比例的字体，没有时用第一个显示器的。
@@ -621,7 +665,7 @@ impl Painter {
 	fn halos(&self, content: &Content, clip: Rect) -> Vec<Halo> {
 		let (frame, tab) = (&content.frame, &content.tabs[content.active]);
 		let (scale, material) = (frame.metrics.scale, &tab.skin.material);
-		if content.away.is_some() || content.collapsed && frame.extent() <= frame.strip() || !tab.skin.glass() {
+		if content.away.is_some() || content.collapsed && frame.extent() <= frame.strip() || !tab.skin.glass() || tab.mask.on {
 			return Vec::new();
 		}
 		let mut halos = Vec::new();
@@ -760,36 +804,31 @@ impl Painter {
 		} else if content.tabs.len() > 1 {
 			self.tabs(f, content)?;
 		} else {
-			let mut before = 0;
+			let lead = self.lead_parts(f, frame, tab, content.locked);
+			let (before, level) = (lead.length, tab.mask.blurred_title(content.bared));
 			let room = |before| frame.title_room(before, content.buttons > 0.0);
-			// 图标沿着标题栏排在标题前面，竖放时也是正的。
-			let mut slot = |size: f32, gap: f32| {
-				let (size, gap) = (f.px(size), f.px(gap));
-				let r = room(before);
-				before += size + gap;
-				if frame.vertical() { Rect::new((r.left + r.right - size) / 2, r.top, size, size) } else { Rect::new(r.left, (r.top + r.bottom - size) / 2, size, size) }
-			};
-			if tab.group.folder.is_some() {
-				let area = slot(16.0, 6.0);
+			if let Some(area) = lead.folder {
 				self.folder(area, 1.0);
 			}
-			if content.locked {
-				let area = slot(12.0, 6.0);
+			if let Some(area) = lead.pinned {
 				self.glyph(f, LOCK, area, 0.8)?;
+			}
+			if let Some(area) = lead.lock {
+				self.button(f, area, if tab.sealed { LOCK } else { UNLOCKED }, content.hover == Some(Spot::Lock(0)), 1.0, wash)?;
 			}
 			if tab.typed.is_some() {
 				// 标题让给筛选框。
 			} else if frame.vertical() {
 				let path: Vec<String> = tab.levels().into_iter().map(|l| l.0).collect();
 				let (title, room) = (if path.is_empty() { tab.group.title.clone() } else { path.join("›") }, room(before));
-				self.upright(f, &title, room, 1.0)?;
+				self.upright(f, &title, room, 1.0, level)?;
 				if tab.skin.staff.title {
 					let height = self.measure(&upright(&title), &f.upright, room.width(), i32::MAX / 2).height.ceil() as i32;
 					self.title_score(content, (room.top + height).min(room.bottom) + f.px(12.0), room.bottom - f.px(score::TITLE_END))?;
 				}
 			} else if content.crumbs.is_empty() {
 				let room = room(before);
-				self.text(&tab.group.title, &f.title, room, 1.0)?;
+				self.words(f, &tab.group.title, &f.title, room, 1.0, level)?;
 				if tab.skin.staff.title {
 					let width = self.measure(&tab.group.title, &f.title, room.width(), room.height()).width.ceil() as i32;
 					self.title_score(content, room.left + width + f.px(12.0), room.right - f.px(score::TITLE_END))?;
@@ -800,7 +839,7 @@ impl Painter {
 						self.block(crumb.area, 4.0 * f.scale, wash.hover);
 					}
 					let pad = if crumb.pressable() || index + 1 == content.crumbs.len() { f.px(CRUMB_PAD) } else { 0 };
-					self.text(&crumb.text, &f.title, Rect { left: crumb.area.left + pad, right: crumb.area.right - pad, ..crumb.area }, 1.0)?;
+					self.words(f, &crumb.text, &f.title, Rect { left: crumb.area.left + pad, right: crumb.area.right - pad, ..crumb.area }, 1.0, level)?;
 				}
 				if let Some(last) = content.crumbs.last().filter(|_| tab.skin.staff.title) {
 					self.title_score(content, last.area.right + f.px(12.0), room(before).right - f.px(score::TITLE_END))?;
@@ -811,11 +850,6 @@ impl Painter {
 			// 返回一直显示着。
 			let opacity = if button == Button::Back { 1.0 } else { content.buttons };
 			if opacity > 0.0 {
-				let face = frame.button_face(area);
-				if content.hover == Some(Spot::Button(button)) {
-					let (radius, shade) = if wash.sheen.is_some() { (10.0, wash.edge) } else { (4.0, wash.hover) };
-					self.block(face, radius * f.scale, shade * opacity);
-				}
 				let glyph = match button {
 					Button::Back => '\u{E72B}',
 					Button::Filter => '\u{E721}',
@@ -823,10 +857,19 @@ impl Painter {
 					Button::Roll => '\u{E70E}',
 					Button::Menu => '\u{E712}',
 				};
-				self.glyph(f, glyph, face, opacity)?;
+				self.button(f, frame.button_face(area), glyph, content.hover == Some(Spot::Button(button)), opacity, wash)?;
 			}
 		}
 		Ok(())
+	}
+
+	/// 标题栏上的一个按钮，鼠标指着时有底色。
+	fn button(&self, f: &Formats, face: Rect, glyph: char, hover: bool, opacity: f32, wash: &Wash) -> Result<()> {
+		if hover {
+			let (radius, shade) = if wash.sheen.is_some() { (10.0, wash.edge) } else { (4.0, wash.hover) };
+			self.block(face, radius * f.scale, shade * opacity);
+		}
+		self.glyph(f, glyph, face, opacity)
 	}
 
 	/// 标题栏以外的内容。
@@ -835,6 +878,9 @@ impl Painter {
 		let tab = &content.tabs[content.active];
 		let wash = &tab.skin.wash;
 		let list = frame.list();
+		if tab.sealed {
+			return self.text(LOCK.encode_utf8(&mut [0; 4]), &f.cover, frame.body(), 0.7);
+		}
 		if let Some(header) = frame.header()
 			&& header.intersect(clip).is_some()
 		{
@@ -852,7 +898,7 @@ impl Painter {
 			(0..tab.group.items.len()).filter(|&i| Some(i) != open).chain(open).try_for_each(|i| {
 				let (cell, lines) = (frame.cell(content.flow, tab.scroll, i), content.open.filter(|o| o.0 == i).map(|o| o.1));
 				let area = lines.map_or(cell, |lines| frame.open_face(cell, lines));
-				if area.intersect(shown).is_some() { self.item(f, frame, cell, &tab.group.items[i], &tab.skin, content.hover == Some(Spot::Item(i)), lines) } else { Ok(()) }
+				if area.intersect(shown).is_some() { self.item(f, frame, cell, &tab.group.items[i], &tab.skin, content.hover == Some(Spot::Item(i)), lines, &tab.mask) } else { Ok(()) }
 			})
 		});
 		unsafe { self.context.PopAxisAlignedClip() };
@@ -918,72 +964,72 @@ impl Painter {
 		Ok(())
 	}
 
-	/// 画散放图标里落在 `clip` 中的那些，坐标是屏幕像素，`clip` 的左上角落在表面的 `at`。
 	/// 画飞行的图标：边长是 `size` 的图标和它下面的阴影，四周各留 `pad`。
-	pub fn paint_flying(&self, surface: &IDCompositionSurface, place: usize, size: i32, pad: i32, scale: f32) -> Result<()> {
+	/// `hidden` 为真时换成它主色的色团。
+	pub fn paint_flying(&self, surface: &IDCompositionSurface, place: usize, size: i32, pad: i32, scale: f32, hidden: bool) -> Result<()> {
 		let mut origin = POINT::default();
 		unsafe {
 			let target: IDXGISurface = surface.BeginDraw(None, &mut origin)?;
-			let painted = self.paint_flying_on(&target, (origin.x, origin.y), place, size, pad, scale);
+			let painted = self.paint_flying_on(&target, (origin.x, origin.y), place, (size, pad), scale, hidden);
 			surface.EndDraw()?;
 			painted
 		}
 	}
 
-	pub fn paint_flying_on(&self, surface: &IDXGISurface, at: (i32, i32), place: usize, size: i32, pad: i32, scale: f32) -> Result<()> {
+	pub fn paint_flying_on(&self, surface: &IDXGISurface, at: (i32, i32), place: usize, (size, pad): (i32, i32), scale: f32, hidden: bool) -> Result<()> {
 		let whole = Rect::new(0, 0, size + 2 * pad, size + 2 * pad);
-		self.draw(surface, at, whole, true, || self.flying(Rect::new(pad, pad, size, size), place, scale))
+		self.draw(surface, at, whole, true, || self.flying(Rect::new(pad, pad, size, size), place, scale, hidden))
 	}
 
 	/// 阴影和 WPF 版的一样大：模糊 12、往下 4、不透明度 0.45。图标飞得快，用错开几像素的剪影叠出来就够了，不为它加载模糊特效。
-	fn flying(&self, area: Rect, place: usize, scale: f32) -> Result<()> {
+	fn flying(&self, area: Rect, place: usize, scale: f32, hidden: bool) -> Result<()> {
 		const RINGS: i32 = 3;
 		/// 全部叠在一起的地方有多黑。
 		const DARKNESS: f32 = 0.45;
 		let Some(icons) = self.sheets.get(&area.width()) else {
 			return Ok(());
 		};
+		let (shape, from) = if hidden { self.smears.borrow_mut().blob(&self.context, icons.tints[place])? } else { (icons.bitmap.clone(), float(tile(place, ICON_COLUMNS, area.width()))) };
 		let (step, spread) = ((8.0 * scale / RINGS as f32).round().max(1.0) as i32, 4.0 * scale);
 		let weight = |x: i32, y: i32| (-((x * x + y * y) as f32) / (2.0 * spread * spread)).exp();
 		let spots: Vec<(i32, i32, f32)> = (-RINGS..=RINGS).flat_map(|y| (-RINGS..=RINGS).map(move |x| (x * step, y * step))).map(|(x, y)| (x, y, weight(x, y))).collect();
 		let total: f32 = spots.iter().map(|s| s.2).sum();
-		let (down, from) = ((4.0 * scale).round() as i32, float(tile(place, ICON_COLUMNS, area.width())));
+		let down = (4.0 * scale).round() as i32;
 		unsafe {
 			self.tint.SetOpacity(1.0);
 			self.context.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
 			for (x, y, weight) in spots {
 				// 一层盖一层，全部叠完正好是这么黑。
 				self.tint.SetColor(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 - (1.0 - DARKNESS).powf(weight / total) });
-				self.context.FillOpacityMask(&icons.bitmap, &self.tint, Some(&float(area.offset(x, y + down))), Some(&from));
+				self.context.FillOpacityMask(&shape, &self.tint, Some(&float(area.offset(x, y + down))), Some(&from));
 			}
 			self.context.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 		}
-		self.picture(area, place);
-		Ok(())
+		self.image(area, place, 1.0, hidden)
 	}
 
 	/// 散放图标拖着走的样子，左上角是能点中的范围的左上角。`count` 是一共拖着几个。
-	pub fn paint_loose_dragged(&self, surface: &IDXGISurface, look: &LooseLook, item: &Item, count: usize) -> Result<()> {
+	pub fn paint_loose_dragged(&self, surface: &IDXGISurface, look: &LooseLook, item: &Item, count: usize, mask: &Mask) -> Result<()> {
 		let face = look.face(self.lines(&item.name, look));
 		let f = self.formats(look.scale);
 		self.dip(Pen::plain(look.scale));
 		self.draw(surface, (0, 0), face, true, || {
 			if let Some(place) = item.icon {
-				self.picture_at(look.picture(), place, opacity(item));
+				self.image(look.picture(), place, opacity(item), mask.icons)?;
 			}
-			self.text(&item.name, &f.loose, look.label(), 1.0)?;
+			self.words(f, &item.name, &f.loose, look.label(), 1.0, mask.blurred_name())?;
 			self.badge(f, face, look.picture(), count)
 		})
 	}
 
 	/// 分区里的图标拖着走的样子，左上角是能点中的范围的左上角。
-	pub fn paint_fence_dragged(&self, surface: &IDXGISurface, frame: &Frame, cell: Rect, item: &Item, count: usize) -> Result<()> {
+	pub fn paint_fence_dragged(&self, surface: &IDXGISurface, frame: &Frame, cell: Rect, item: &Item, count: usize, mask: &Mask) -> Result<()> {
 		let face = frame.face(cell);
 		let f = self.formats(frame.metrics.scale);
 		self.dip(Pen::plain(f.scale));
 		let plain = Item { selected: false, aimed: false, editing: false, mark: None, ..item.clone() };
 		self.draw(surface, (0, 0), face, true, || {
-			self.item(f, frame, cell, &plain, &Skin::DEMO, false, None)?;
+			self.item(f, frame, cell, &plain, &Skin::DEMO, false, None, mask)?;
 			self.badge(f, face, frame.picture(cell), count)
 		})
 	}
@@ -1013,6 +1059,7 @@ impl Painter {
 		Ok(())
 	}
 
+	/// 画散放图标里落在 `clip` 中的那些，坐标是屏幕像素，`clip` 的左上角落在表面的 `at`。
 	pub fn paint_loose(&self, surface: &IDXGISurface, at: (i32, i32), clip: Rect, clear: bool, layer: &Layer) -> Result<()> {
 		let look = layer.look();
 		let f = self.formats(look.scale);
@@ -1030,12 +1077,13 @@ impl Painter {
 				if let Some((fill, opacity, edge, edge_opacity)) = shade {
 					self.shade(&Shade { area: icon.bounds, radius: 5.0 * look.scale, fill: (fill, opacity), edge: Some((edge, edge_opacity)) });
 				}
+				let mask = layer.mask().item(layer.hover() == Some(i), icon.item.editing);
 				if let Some(place) = icon.item.icon {
-					self.picture_at(look.picture().offset(icon.cell.x, icon.cell.y), place, opacity(&icon.item));
+					self.image(look.picture().offset(icon.cell.x, icon.cell.y), place, opacity(&icon.item), mask.icons)?;
 				}
 				if !icon.item.editing {
 					let label = layer.open().filter(|o| o.0 == i).map_or_else(|| look.label(), |o| look.open_label(o.1));
-					self.text(&icon.item.name, &f.loose, label.offset(icon.cell.x, icon.cell.y), 1.0)?;
+					self.words(f, &icon.item.name, &f.loose, label.offset(icon.cell.x, icon.cell.y), 1.0, mask.blurred_name())?;
 				}
 			}
 			Ok(())
@@ -1065,11 +1113,47 @@ impl Painter {
 		(size.width.ceil() as i32, size.height.ceil() as i32)
 	}
 
-	/// 没有合并的标题前面，文件夹图标和锁占掉多长。合并以后它们在各自的标签上。
+	/// 没有合并的标题前面，文件夹图标、锁和密码锁按钮占掉多长。合并以后它们在各自的标签上。
 	pub fn lead(&self, frame: &Frame, tab: &Tab, locked: bool, tabs: usize) -> i32 {
+		if tabs == 1 { self.lead_parts(self.formats(frame.metrics.scale), frame, tab, locked).length } else { 0 }
+	}
+
+	/// 没有合并的标题前面的小图标，沿着标题栏排，竖放时也是正的。
+	fn lead_parts(&self, f: &Formats, frame: &Frame, tab: &Tab, pinned: bool) -> Lead {
+		let mut length = 0;
+		let mut slot = |shown: bool, size: i32, back: i32, gap: i32| {
+			shown.then(|| {
+				let r = frame.title_room(length, false);
+				length += size - back + gap;
+				if frame.vertical() { Rect::new((r.left + r.right - size) / 2, r.top - back, size, size) } else { Rect::new(r.left - back, (r.top + r.bottom - size) / 2, size, size) }
+			})
+		};
+		let folder = slot(tab.group.folder.is_some(), f.px(16.0), 0, f.px(6.0));
+		let pinned = slot(pinned, f.px(12.0), 0, f.px(6.0));
+		let back = f.px(LOCK_BACK.0);
+		let lock = slot(tab.guarded, f.px(LOCK_SIDE), back, back);
+		Lead { folder, pinned, lock, length }
+	}
+
+	/// 没有合并的标题的文字占哪里。
+	pub fn title_face(&self, frame: &Frame, tab: &Tab, pinned: bool) -> Rect {
 		let f = self.formats(frame.metrics.scale);
-		let slot = |shown: bool, size: f32| if shown && tabs == 1 { f.px(size) + f.px(6.0) } else { 0 };
-		slot(tab.group.folder.is_some(), 16.0) + slot(locked, 12.0)
+		let room = frame.title_room(self.lead_parts(f, frame, tab, pinned).length, true);
+		if frame.vertical() {
+			let height = self.measure(&upright(&tab.group.title), &f.upright, room.width(), i32::MAX / 2).height.ceil() as i32;
+			return Rect { bottom: (room.top + height).min(room.bottom), ..room };
+		}
+		let width = self.measure(&tab.group.title, &f.title, i32::MAX / 2, room.height()).width.ceil() as i32;
+		Rect { right: (room.left + width).min(room.right), ..room }
+	}
+
+	/// 各个标签的密码锁按钮在哪里，没有合并时是标题前面的那一个。
+	pub fn locks(&self, frame: &Frame, tabs: &[Tab], strips: &[Rect], pinned: bool) -> Vec<Option<Rect>> {
+		let f = self.formats(frame.metrics.scale);
+		if let [only] = tabs {
+			return vec![self.lead_parts(f, frame, only, pinned).lock];
+		}
+		tabs.iter().zip(strips).map(|(tab, &area)| if tab.guarded { self.tab_parts(f, frame, tab, area).lock } else { None }).collect()
 	}
 
 	/// 把子文件夹的路径排在标题的位置。放不下时从左边起收起前面几级，换成省略号，再放不下就截断当前这一级。
@@ -1110,7 +1194,7 @@ impl Painter {
 	pub fn tab_length(&self, frame: &Frame, tab: &Tab) -> i32 {
 		let f = self.formats(frame.metrics.scale);
 		let px = |dip: f32| f.px(dip);
-		let icon = if tab.group.folder.is_some() { px(16.0) + px(5.0) } else { 0 };
+		let icon = if tab.group.folder.is_some() { px(16.0) + px(5.0) } else { 0 } + if tab.guarded { px(LOCK_SIDE) } else { 0 };
 		let title = if frame.vertical() {
 			let size = self.measure(&upright(&tab.group.title), &f.upright, px(30.0), i32::MAX / 2);
 			px(12.0) + size.height.ceil() as i32
@@ -1149,9 +1233,15 @@ impl Painter {
 		}
 	}
 
-	/// 从对应边长的大图里取一个图标，画到 `area`。
-	fn picture(&self, area: Rect, place: usize) {
-		self.picture_at(area, place, 1.0);
+	/// 图标，`hidden` 为真时换成它主色的色团。
+	fn image(&self, area: Rect, place: usize, opacity: f32, hidden: bool) -> Result<()> {
+		if !hidden {
+			self.picture_at(area, place, opacity);
+			return Ok(());
+		}
+		let (blob, from) = self.smears.borrow_mut().blob(&self.context, self.icon_tint(area.width(), place))?;
+		unsafe { self.context.DrawBitmap(&blob, Some(&float(area)), opacity, D2D1_INTERPOLATION_MODE_LINEAR, Some(&from), None) };
+		Ok(())
 	}
 
 	/// 系统的文件夹图标，还没取到时空着。
@@ -1192,14 +1282,13 @@ impl Painter {
 		let frame = &content.frame;
 		let skin = &content.tabs[content.active].skin;
 		let wash = &skin.wash;
-		let px = |dip: f32| f.px(dip);
 		for (i, (tab, &area)) in content.tabs.iter().zip(content.strips).enumerate() {
 			let face = frame.tab_face(area);
 			let radius = (if wash.sheen.is_some() { 12.0 } else { 5.0 } * f.scale).min(face.width().min(face.height()) as f32 / 2.0);
-			let (active, hover, target) = (i == content.active, content.hover == Some(Spot::Tab(i)), content.highlight == Some(Highlight::Tab(i)));
+			let (active, hover, target) = (i == content.active, matches!(content.hover, Some(Spot::Tab(at) | Spot::Lock(at)) if at == i), content.highlight == Some(Highlight::Tab(i)));
 			if active {
-				// 玻璃里已经有一块鼓起来的胶囊。
-				if !skin.capsule {
+				// 玻璃里已经有一块鼓起来的胶囊，隐私模式开着时没有。
+				if !skin.capsule || tab.mask.on {
 					self.block(face, radius, wash.selected);
 				}
 			} else if hover {
@@ -1212,40 +1301,60 @@ impl Painter {
 				self.outline(face, radius, wash.edge);
 			}
 			let opacity = if active { 1.0 } else { 0.6 };
-			let folder = tab.group.folder.is_some();
-			let (icon, gap) = if folder { (px(16.0), px(5.0)) } else { (0, 0) };
+			let parts = self.tab_parts(f, frame, tab, area);
+			if let Some(area) = parts.folder {
+				self.folder(area, opacity);
+			}
+			if let Some(area) = parts.lock {
+				self.button(f, area, if tab.sealed { LOCK } else { UNLOCKED }, content.hover == Some(Spot::Lock(i)), opacity, wash)?;
+			}
+			let level = tab.mask.blurred_title(hover);
 			if frame.vertical() {
-				let inset = px(6.0).min(face.height() / 4);
-				let mut room = Rect { top: face.top + inset, bottom: face.bottom - inset, ..face };
-				let title = self.measure(&upright(&tab.group.title), &f.upright, room.width(), i32::MAX / 2).height.ceil() as i32;
-				if frame.style.fill {
-					room.top += ((room.height() - icon - gap - title) / 2).max(0);
-				}
-				if folder && room.height() >= icon {
-					self.folder(Rect::new((room.left + room.right - icon) / 2, room.top, icon, icon), opacity);
-				}
-				room.top += icon + gap;
-				self.upright(f, &tab.group.title, room, opacity)?;
-				continue;
+				self.upright(f, &tab.group.title, parts.title, opacity, level)?;
+			} else {
+				// 前面没有东西、占满整条时，标题在中间。
+				let alone = frame.style.fill && tab.group.folder.is_none() && !tab.guarded;
+				self.words(f, &tab.group.title, if alone { &f.tab } else { &f.title }, parts.title, opacity, level)?;
 			}
-			let inset = px(8.0).min(face.width() / 4);
-			let mut room = Rect { left: face.left + inset, right: face.right - inset, ..face };
-			if folder {
-				let title = self.measure(&tab.group.title, &f.tab, i32::MAX / 2, room.height()).width.ceil() as i32;
-				let wanted = (icon + gap + title).min(room.width());
-				if frame.style.fill {
-					room = Rect { left: (room.left + room.right - wanted) / 2, right: (room.left + room.right - wanted) / 2 + wanted, ..room };
-				}
-				if room.width() >= icon {
-					self.folder(Rect::new(room.left, (room.top + room.bottom - icon) / 2, icon, icon), opacity);
-				}
-				room.left = (room.left + icon + gap).min(room.right);
-				self.text(&tab.group.title, &f.title, room, opacity)?;
-				continue;
-			}
-			self.text(&tab.group.title, if frame.style.fill { &f.tab } else { &f.title }, room, opacity)?;
 		}
 		self.tab_scores(content)
+	}
+
+	/// 标签里从头到尾依次是文件夹图标、密码锁按钮和标题。放不下的不画。
+	fn tab_parts(&self, f: &Formats, frame: &Frame, tab: &Tab, area: Rect) -> Parts {
+		let (face, px) = (frame.tab_face(area), |dip: f32| f.px(dip));
+		let (icon, side, back) = (px(16.0), px(LOCK_SIDE), px(LOCK_BACK.1));
+		let folder = tab.group.folder.is_some();
+		let first = if folder { icon + px(5.0) } else { 0 };
+		let before = first + if tab.guarded { side } else { 0 };
+		if frame.vertical() {
+			let inset = px(6.0).min(face.height() / 4);
+			let mut room = Rect { top: face.top + inset, bottom: face.bottom - inset, ..face };
+			if frame.style.fill {
+				let title = self.measure(&upright(&tab.group.title), &f.upright, room.width(), i32::MAX / 2).height.ceil() as i32;
+				room.top += ((room.height() - before - title) / 2).max(0);
+			}
+			let middle = |size: i32| (room.left + room.right - size) / 2;
+			return Parts {
+				folder: (folder && room.height() >= icon).then(|| Rect::new(middle(icon), room.top, icon, icon)),
+				lock: (tab.guarded && room.height() >= before).then(|| Rect::new(middle(side), room.top + first - back, side, side)),
+				title: Rect { top: room.top + before, ..room },
+			};
+		}
+		let inset = px(8.0).min(face.width() / 4);
+		let mut room = Rect { left: face.left + inset, right: face.right - inset, ..face };
+		if before > 0 && frame.style.fill {
+			let title = self.measure(&tab.group.title, &f.tab, i32::MAX / 2, room.height()).width.ceil() as i32;
+			let wanted = (before + title).min(room.width());
+			let left = (room.left + room.right - wanted) / 2;
+			room = Rect { left, right: left + wanted, ..room };
+		}
+		let middle = |size: i32| (room.top + room.bottom - size) / 2;
+		Parts {
+			folder: (folder && room.width() >= icon).then(|| Rect::new(room.left, middle(icon), icon, icon)),
+			lock: (tab.guarded && room.width() >= before).then(|| Rect::new(room.left + first - back, middle(side), side, side)),
+			title: Rect { left: (room.left + before).min(room.right), ..room },
+		}
 	}
 
 	/// 标签之间的小节线，和标签条空出来的地方的谱线。标签占满整条时没有空地方。
@@ -1273,7 +1382,7 @@ impl Painter {
 	/// 一个图标：底色、图、名称。
 	/// `open` 有值时名称完整地排成这么多行。
 	#[allow(clippy::too_many_arguments)]
-	fn item(&self, f: &Formats, frame: &Frame, cell: Rect, item: &Item, skin: &Skin, hover: bool, open: Option<u32>) -> Result<()> {
+	fn item(&self, f: &Formats, frame: &Frame, cell: Rect, item: &Item, skin: &Skin, hover: bool, open: Option<u32>, mask: &Mask) -> Result<()> {
 		if item.away {
 			return Ok(());
 		}
@@ -1288,15 +1397,17 @@ impl Painter {
 				self.outline(area, radius, wash.edge);
 			}
 		}
+		let mask = mask.item(hover, item.editing);
+		let level = mask.blurred_name();
 		if let Some(icon) = item.icon {
-			self.picture_at(frame.picture(cell), icon, opacity(item));
+			self.image(frame.picture(cell), icon, opacity(item), mask.icons)?;
 		}
 		let name = open.map_or_else(|| frame.name(cell), |lines| frame.open_name(cell, lines));
 		if frame.style.view == FenceView::Icons {
-			return if frame.style.names && !item.editing { self.text(&item.name, &f.name, name, 1.0) } else { Ok(()) };
+			return if frame.style.names && !item.editing { self.words(f, &item.name, &f.name, name, 1.0, level) } else { Ok(()) };
 		}
 		if !item.editing {
-			self.text(&item.name, if open.is_some_and(|lines| lines > 1) { &f.open } else { &f.row }, name, 1.0)?;
+			self.words(f, &item.name, if open.is_some_and(|lines| lines > 1) { &f.open } else { &f.row }, name, 1.0, level)?;
 		}
 		if frame.style.view == FenceView::Details {
 			let inset = f.px(4.0);
@@ -1304,7 +1415,7 @@ impl Painter {
 			for (i, ((from, to), value)) in columns.into_iter().zip(item.details()).enumerate() {
 				let room = Rect { left: cell.left + from + 3 * inset, right: cell.left + to - inset, ..name };
 				if to > from && room.width() > 0 {
-					self.text(&value, if i == 2 { &f.size } else { &f.row }, room, 0.75)?;
+					self.words(f, &value, if i == 2 { &f.size } else { &f.row }, room, 0.75, level)?;
 				}
 			}
 		}
@@ -1359,12 +1470,12 @@ impl Painter {
 	}
 
 	/// 竖排的字，超出 `room` 的不画。
-	fn upright(&self, f: &Formats, title: &str, room: Rect, opacity: f32) -> Result<()> {
+	fn upright(&self, f: &Formats, title: &str, room: Rect, opacity: f32, level: Option<u8>) -> Result<()> {
 		if room.is_empty() {
 			return Ok(());
 		}
 		unsafe { self.context.PushAxisAlignedClip(&float(room), D2D1_ANTIALIAS_MODE_ALIASED) };
-		let painted = self.text(&upright(title), &f.upright, room, opacity);
+		let painted = self.words(f, &upright(title), &f.upright, room, opacity, level);
 		unsafe { self.context.PopAxisAlignedClip() };
 		painted
 	}
@@ -1450,6 +1561,25 @@ impl Painter {
 			self.wipe();
 		}
 		Ok(())
+	}
+
+	/// 可能要打码的文字。`level` 是模糊到什么程度，空的照常画。打码的没有影子。
+	fn words(&self, f: &Formats, text: &str, format: &IDWriteTextFormat, room: Rect, opacity: f32, level: Option<u8>) -> Result<()> {
+		let Some(level) = level else {
+			return self.text(text, format, room, opacity);
+		};
+		let wide: Vec<u16> = text.encode_utf16().collect();
+		unsafe {
+			let layout = self.write.CreateTextLayout(&wide, format, room.width() as f32, room.height() as f32)?;
+			let mut m = DWRITE_TEXT_METRICS::default();
+			layout.GetMetrics(&mut m)?;
+			// 图标下面的名称占着整格的宽度，其余的只有文字那么宽。
+			let whole = format.GetTextAlignment() == DWRITE_TEXT_ALIGNMENT_CENTER && format.GetWordWrapping() == DWRITE_WORD_WRAPPING_WRAP;
+			let (left, width) = if whole { (0.0, room.width() as f32) } else { (m.left, m.width.min(room.width() as f32)) };
+			let area = D2D_RECT_F { left, top: m.top, right: left + width, bottom: m.top + m.height.min(room.height() as f32) };
+			let line = Line { text, layout: &layout, format: format.as_raw() as usize, room: (room.width(), room.height()), area, ink: self.pen.get().ink, level, scale: f.scale };
+			self.smears.borrow_mut().words(&self.context, &line, Vector2 { x: room.left as f32, y: room.top as f32 }, opacity)
+		}
 	}
 
 	/// 文字，深色背景上还有一圈影子，浅色壁纸上也看得清。

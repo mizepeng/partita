@@ -433,6 +433,9 @@ impl Studio {
 			Sent::State { settings, state, .. } => {
 				let same = self.settings.corner_radius == settings.corner_radius && self.settings.hardware_acceleration == settings.hardware_acceleration;
 				(self.settings, self.state) = (*settings, state);
+				if self.state.covered && self.live {
+					self.did(|w| w.live = false);
+				}
 				if !same {
 					self.refresh();
 				}
@@ -508,7 +511,7 @@ impl Studio {
 			w.refresh();
 		});
 		let compare = check(self.compare, text(t::glass_original()), |w: &mut Self| w.did(|w| w.compare = !w.compare));
-		let live = check(self.live, text(t::glass_on_desktop()), |w: &mut Self| w.did(|w| w.live = !w.live));
+		let live = check(self.live, text(t::glass_on_desktop()), |w: &mut Self| w.did(|w| w.live = !w.live)).enabled(!self.state.covered);
 		let profiles = combo(names(&self.library, self.legacy), Some(self.profile), Self::choose).named(t::glass_profiles());
 		let name = field(Field { text: self.name.clone(), lines: 1, limit: NAME, ..Default::default() }, |w: &mut Self, name| w.did(|w| w.name = name));
 		let own = self.selected.is_some();

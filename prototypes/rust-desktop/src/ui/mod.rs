@@ -134,6 +134,8 @@ pub struct Words {
 	pub line: Option<f32>,
 	/// 中间划一道线。
 	pub crossed: bool,
+	/// 模糊到什么程度，后一项是鼠标指着所在的控件时露出来。
+	pub blurred: Option<(u8, bool)>,
 }
 
 impl Words {
@@ -151,6 +153,7 @@ impl Words {
 			trim: false,
 			line: None,
 			crossed: false,
+			blurred: None,
 		}
 	}
 }

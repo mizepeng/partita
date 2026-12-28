@@ -105,7 +105,7 @@ pub(super) fn cloaked(window: HWND) -> bool {
 	unsafe { DwmGetWindowAttribute(window, DWMWA_CLOAKED, (&raw mut cloaked).cast(), size_of_val(&cloaked) as u32) }.is_ok() && cloaked != 0
 }
 
-fn process_of(window: HWND) -> u32 {
+pub(super) fn process_of(window: HWND) -> u32 {
 	let mut process = 0;
 	unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
 	process
@@ -313,7 +313,7 @@ pub fn describe_place() -> String {
 }
 
 /// 是不是本程序的窗口，包括子进程弹出的菜单和对话框。
-fn is_ours(window: HWND) -> bool {
+pub(super) fn is_ours(window: HWND) -> bool {
 	let process = process_of(window);
 	process == std::process::id() || launch::image_of(process).is_some_and(|image| std::env::current_exe().is_ok_and(|own| crate::text::same(&own.to_string_lossy(), &image.to_string_lossy())))
 }
@@ -405,6 +405,7 @@ impl App {
 		};
 		self.look_again = Some(now() + AGAIN);
 		let window = HWND(window as *mut _);
+		self.front_moved(window);
 		// 排队的时候可能又换了。点击、框选时前台可能短暂地没有，不算离开桌面。
 		if window.is_invalid() || window != unsafe { GetForegroundWindow() } || is_ours(window) {
 			return;

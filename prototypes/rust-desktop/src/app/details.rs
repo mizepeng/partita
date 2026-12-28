@@ -40,6 +40,9 @@ impl App {
 	pub(super) fn part_under(&self, screen: usize, fence: usize, point: Point) -> Option<Spot> {
 		let s = &self.screens[screen];
 		let f = &s.fences[fence];
+		if f.tab().sealed {
+			return None;
+		}
 		let (frame, point) = (s.frame(fence), f.shape(&s.metrics).local(point));
 		let thumb = frame.thumb(&f.flow, f.tab().scroll).filter(|t| t.contains(point));
 		thumb.map(|_| Spot::Thumb).or_else(|| frame.header_at(&f.flow, point))

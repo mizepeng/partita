@@ -9,6 +9,7 @@ description = "格律的 Rust 最小原型，只用来测内存和拖动，不�
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 windows-core = "0.101"
+windows-future = "0.101"
 windows-numerics = "0.101"
 
 [dependencies.windows]
@@ -17,6 +18,7 @@ features = [
 	"Foundation",
 	"Graphics_Capture",
 	"Graphics_DirectX_Direct3D11",
+	"Security_Credentials_UI",
 	"System",
 	"UI_Composition",
 	"Win32_Foundation",
@@ -58,6 +60,7 @@ features = [
 	"Win32_System_SystemServices",
 	"Win32_System_TaskScheduler",
 	"Win32_System_Threading",
+	"Win32_System_WinRT",
 	"Win32_System_Time",
 	"Win32_System_WindowsProgramming",
 	"Win32_System_WinRT_Direct3D11",

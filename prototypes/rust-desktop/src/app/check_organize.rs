@@ -59,7 +59,7 @@ fn sketch_flying(app: &App) -> Result<()> {
 	let pad = (crate::flight::SHADOW * look.scale).round() as i32;
 	let size = look.icon + 2 * pad;
 	let layer = app.gpu.create_layer(size, size)?;
-	app.painter.paint_flying_on(&layer.texture.cast::<IDXGISurface>()?, (0, 0), place, look.icon, pad, look.scale)?;
+	app.painter.paint_flying_on(&layer.texture.cast::<IDXGISurface>()?, (0, 0), place, (look.icon, pad), look.scale, false)?;
 	snapshot::save(&app.gpu, &layer, &folder.join("飞行的图标.png"))
 }
 

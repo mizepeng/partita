@@ -230,7 +230,7 @@ pub fn clear_files(folder: &Path) -> bool {
 
 const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-fn encode(bytes: &[u8]) -> String {
+pub fn encode(bytes: &[u8]) -> String {
 	bytes
 		.chunks(3)
 		.flat_map(|c| {
@@ -240,7 +240,7 @@ fn encode(bytes: &[u8]) -> String {
 		.collect()
 }
 
-fn decode(text: &str) -> Option<Vec<u8>> {
+pub fn decode(text: &str) -> Option<Vec<u8>> {
 	let text = text.trim_end_matches('=');
 	let mut out = Vec::new();
 	for chunk in text.as_bytes().chunks(4) {

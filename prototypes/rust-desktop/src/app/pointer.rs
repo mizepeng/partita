@@ -256,9 +256,13 @@ impl App {
 		let held = self.drag.as_ref().map(|d| (d.screen, d.fence)).or_else(|| self.tab_drag.as_ref().map(|t| (t.screen, t.fence))).or(gripped);
 		let hit = self.pointer.and_then(|(window, point)| self.hit(window, point));
 		self.change_over(held.or_else(|| hit.and_then(|(screen, hit)| Some((screen, hit.fence()?)))));
+		if held.is_none() {
+			self.bare_title(hit.and_then(|(screen, hit)| if let Hit::Title(fence) | Hit::Button(fence, _) = hit { Some((screen, fence)) } else { None }));
+		}
 		if let Some((screen, hit)) = hit.filter(|_| held.is_none()) {
 			let cursor = match self.pointer.and_then(|(window, point)| self.under(window, point)) {
-				Some(Under::Part(_, _, Spot::Crumb(_))) => IDC_HAND,
+				Some(Under::Part(_, _, Spot::Crumb(_) | Spot::Lock(_))) => IDC_HAND,
+				None if self.pointer.is_some_and(|(window, point)| self.cover_under(window, point).is_some()) => IDC_HAND,
 				Some(Under::Part(_, _, Spot::Divider(_))) => IDC_SIZEWE,
 				_ => Self::cursor_at(&self.screens[screen].shapes(), hit),
 			};
@@ -287,7 +291,7 @@ impl App {
 			};
 			self.screens[screen].fences[fence].hover = on.then_some(spot);
 			let area = match spot {
-				Spot::Tab(_) | Spot::Crumb(_) | Spot::Button(_) => self.screens[screen].frame(fence).bar(),
+				Spot::Tab(_) | Spot::Lock(_) | Spot::Crumb(_) | Spot::Button(_) => self.screens[screen].frame(fence).bar(),
 				Spot::Column(_) | Spot::Divider(_) | Spot::Thumb => self.part_area(screen, fence, spot),
 				Spot::Item(index) => self.cell(screen, fence, index),
 			};
@@ -298,6 +302,7 @@ impl App {
 	/// 这个位置上的标签或图标。没有合并的分区，标题不算标签。
 	pub(super) fn under(&self, window: HWND, point: Point) -> Option<Under> {
 		match self.hit(window, point)? {
+			(screen, Hit::Title(fence)) if let Some(tab) = self.lock_under(screen, fence, point) => Some(Under::Part(screen, fence, Spot::Lock(tab))),
 			(screen, Hit::Title(fence)) => {
 				let crumb = || self.crumb_under(screen, fence, point).map(|index| Under::Part(screen, fence, Spot::Crumb(index)));
 				self.tab_under(screen, fence, point).map(|tab| Under::Part(screen, fence, Spot::Tab(tab))).or_else(crumb)
@@ -541,7 +546,7 @@ impl App {
 		// 第一下可能正好点在名称上，双击是要打开。
 		self.name_click = None;
 		match self.hit(window, point) {
-			Some((screen, Hit::Title(fence))) if self.crumb_under(screen, fence, point).is_none() => {
+			Some((screen, Hit::Title(fence))) if self.crumb_under(screen, fence, point).is_none() && self.lock_under(screen, fence, point).is_none() => {
 				self.toggle(screen, fence);
 				return Ok(());
 			}
@@ -565,6 +570,9 @@ impl App {
 
 	pub(super) fn handle_events(&mut self) -> Result<()> {
 		while let Some(event) = EVENTS.with_borrow_mut(VecDeque::pop_front) {
+			if let Event::Down(..) | Event::ContextDown(..) | Event::Context(..) | Event::DoubleClick(..) | Event::Key(_) = event {
+				self.hush();
+			}
 			match event {
 				Event::Move(window, point) => {
 					MOVE_PENDING.store(false, Ordering::Release);
@@ -661,7 +669,7 @@ impl App {
 	pub(super) fn press(&mut self, window: HWND, point: Point, keys: MODIFIERKEYS_FLAGS) -> Result<()> {
 		// 筛选框没写东西时，离开它就会收起，要先看它是不是开着。
 		let filtering = self.hit(window, point).and_then(|(s, hit)| self.screens[s].fences[hit.fence()?].tab().typed.as_ref()).is_some();
-		self.name_click = None;
+		(self.name_click, self.knock) = (None, None);
 		self.leave_field();
 		self.close_menus();
 		self.pressed_outside(point);
@@ -678,6 +686,12 @@ impl App {
 		s.bring_to_front(fence)?;
 		let local = s.local(fence, point);
 		s.fences[fence].motion.press(local, now(), s.metrics.scale);
+		if let Hit::Title(_) = hit
+			&& let Some(tab) = self.lock_under(screen, fence, point)
+		{
+			self.press_lock(screen, fence, tab);
+			return Ok(());
+		}
 		// 按住 Alt 在哪里都能拖动分区，没有标题栏的分区靠它。
 		let hit = if matches!(hit, Hit::Body(_)) && self.alt_down() && !self.screens[screen].fences[fence].locked { Hit::Title(fence) } else { hit };
 		match hit {
@@ -714,6 +728,8 @@ impl App {
 				let number = self.screens[screen].fences[fence].tab().number;
 				self.navigate_up(number);
 			}
+			// 松开的时候还在上面才验证。
+			Hit::Body(_) if let Some(number) = self.cover_under(window, point) => self.knock = Some((window, number)),
 			Hit::Body(fence) if self.press_part(window, screen, fence, point) => {}
 			Hit::Body(_) => self.press_item(window, point, keys),
 			Hit::Desktop => {}
@@ -761,6 +777,7 @@ impl App {
 		if let Some((screen, Hit::Body(fence))) = self.hit(window, point)
 			&& self.item_under(window, point).is_none()
 			&& self.part_under(screen, fence, point).is_none()
+			&& self.cover_under(window, point).is_none()
 		{
 			if !self.isolated {
 				unsafe { SetCapture(window) };
@@ -787,6 +804,11 @@ impl App {
 	pub(super) fn release(&mut self, point: Option<Point>) -> Result<()> {
 		if self.band.as_ref().is_some_and(Band::left) {
 			self.finish_band(point, false)?;
+		}
+		if let Some((window, number)) = self.knock.take()
+			&& point.is_some_and(|p| self.cover_under(window, p) == Some(number))
+		{
+			self.unlock(number);
 		}
 		// 按着的时候被别的窗口打断。松开以后也会来一次，那时已经在算时间了。
 		self.name_click.take_if(|c| point.is_none() && !c.released());

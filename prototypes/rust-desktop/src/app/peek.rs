@@ -14,6 +14,7 @@ use super::file_search::Quest;
 use super::*;
 use crate::hotkey::Hotkey;
 use crate::launch::Opening;
+use crate::privacy::Mask;
 use crate::search::Subject;
 use crate::text::same;
 use crate::ui::window::{Options as WindowOptions, Popup, Shared, Window, open};
@@ -81,7 +82,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
 fn digest(candidates: &[Candidate]) -> u64 {
 	let mut hash = DefaultHasher::new();
 	for c in candidates {
-		(&c.subject.key, &c.subject.name, &c.place, c.locked).hash(&mut hash);
+		(&c.subject.key, &c.subject.name, &c.place, c.locked, c.mask).hash(&mut hash);
 		c.icon.as_ref().map(|(sheet, from)| (sheet.as_raw() as usize, [from.left, from.top, from.right].map(f32::to_bits))).hash(&mut hash);
 	}
 	hash.finish()
@@ -206,24 +207,27 @@ impl App {
 		let Some(desk) = &self.desk else {
 			return Vec::new();
 		};
-		let candidate = |item: &Item, place: &str, locked: bool, size: i32| {
+		let candidate = |item: &Item, (place, mask): (&str, Mask), locked: bool, size: i32| {
 			let key = item.path.as_ref()?.to_string_lossy().into_owned();
 			let file = if item.file { item.path.as_ref()?.file_name()?.to_string_lossy().into_owned() } else { String::new() };
 			let score = desk.usage.score(&key);
 			let icon = item.icon.and_then(|i| self.painter.icon(size, i));
-			Some(Candidate { subject: Subject { name: item.name.clone(), file, key, folder: item.folder, score }, place: place.to_owned(), locked, icon })
+			let tint = item.icon.filter(|_| mask.icons).map(|i| self.painter.icon_tint(size, i)).unwrap_or_default();
+			Some(Candidate { subject: Subject { name: item.name.clone(), file, key, folder: item.folder, score }, place: place.to_owned(), locked, icon, mask, tint })
 		};
 		let mut found = Vec::new();
 		for own in desk.settings.fences.iter().filter(|f| !f.is_portal && (!f.password_locked || desk.settings.peek_search_locked_zones)) {
 			let place = text::search_source_fence(&own.title);
+			let place = (place.as_str(), Self::mask_of(&desk.settings, Some(own), desk.theme.active));
 			for (screen, tab) in self.screens.iter().flat_map(|s| s.fences.iter().flat_map(move |f| f.tabs.iter().map(move |t| (s, t)))).filter(|(_, t)| t.group.id == own.id) {
 				let size = Frame { size: (0, 0), style: tab.style, metrics: screen.metrics }.icon();
-				found.extend(tab.all().filter_map(|item| candidate(item, &place, own.password_locked, size)));
+				found.extend(tab.all().filter_map(|item| candidate(item, place, own.password_locked, size)));
 			}
 		}
+		let desktop = (text::search_source_desktop(), Self::mask_of(&desk.settings, None, desk.theme.active));
 		for screen in &self.screens {
 			let size = screen.loose.icon_size();
-			found.extend(screen.loose.icons().iter().filter_map(|l| candidate(&l.item, text::search_source_desktop(), false, size)));
+			found.extend(screen.loose.icons().iter().filter_map(|l| candidate(&l.item, desktop, false, size)));
 		}
 		distinct(found)
 	}

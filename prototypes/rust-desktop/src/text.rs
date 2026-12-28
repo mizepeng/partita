@@ -63,6 +63,7 @@ macro_rules! texts {
 /// 设置窗口和各个对话框的文字。
 #[allow(dead_code)]
 pub mod settings;
+pub mod lock;
 
 texts! {
 	product: "格律", "Partita";
@@ -89,6 +90,9 @@ texts! {
 	empty_smart_fence: "没有符合条件的文件", "No files match the conditions";
 	empty_folder_fence: "拖放文件到这里", "Drop files here";
 	list_separator: "、", ", ";
+	back_tip: "返回上一级（Backspace）", "Back (Backspace)";
+	filter_tip: "筛选（Ctrl+F）", "Filter (Ctrl+F)";
+	fence_menu_tip: "分区菜单", "Zone menu";
 	column_name: "名称", "Name";
 	column_modified: "修改日期", "Date modified";
 	column_type: "类型", "Type";
@@ -275,6 +279,34 @@ texts! {
 	// 智能分区的条件
 	smart_subfolders_too: "子文件夹里也筛选", "Subfolders filtered too";
 	smart_all_items: "全部项目", "All items";
+}
+
+/// 停在卷起按钮上的提示。
+pub fn roll_tip(rolled_up: bool) -> &'static str {
+	if rolled_up { choose("固定展开", "Keep expanded") } else { choose("卷起", "Roll up") }
+}
+
+/// 停在标签上的提示。
+pub fn tab_tip(title: &str) -> String {
+	pick!(
+		"{title}\n按住 Shift 拖动标签可以调整顺序，拖出标题栏就拆成独立分区",
+		"{title}\nHold Shift and drag a tab to reorder it; drag it off the title bar to make it a separate zone"
+	)
+}
+
+/// 停在文件上的提示。还不知道类型时不写，文件夹没有大小。
+pub fn item_tip(name: &str, kind: &str, size: &str, modified: &str) -> String {
+	let mut lines = vec![name.to_owned()];
+	if !kind.is_empty() {
+		lines.push(pick!("类型：{kind}", "Type: {kind}"));
+	}
+	if !size.is_empty() {
+		lines.push(pick!("大小：{size}", "Size: {size}"));
+	}
+	if !modified.is_empty() {
+		lines.push(pick!("修改日期：{modified}", "Date modified: {modified}"));
+	}
+	lines.join("\n")
 }
 
 pub fn empty_no_match(filter: &str) -> String {

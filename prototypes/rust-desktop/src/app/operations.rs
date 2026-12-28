@@ -149,6 +149,9 @@ impl App {
 	pub(super) fn target_folder(&self, number: usize) -> Option<PathBuf> {
 		let (screen, fence, tab) = self.find_tab(number)?;
 		let t = &self.screens[screen].fences[fence].tabs[tab];
+		if t.sealed {
+			return None;
+		}
 		if t.group.desktop { self.desk.as_ref()?.folders.first().cloned() } else { t.group.folder.clone().filter(|_| !t.missing) }
 	}
 
@@ -274,12 +277,17 @@ impl App {
 		Ok(click.into_iter().chain(self.rename_soon.as_ref().map(|s| s.until)).reduce(f64::min))
 	}
 
+	/// 隐私模式里这个名称打着码，点它不改名。
+	fn hides_name(&self, at: At) -> bool {
+		self.mask_at(at).item(self.hovered_item() == Some(at), false).names
+	}
+
 	/// 过了双击的时间，还是只选中它，按键也松开了，就开始改名。
 	fn name_clicked(&mut self, click: &NameClick) -> Result<()> {
 		let front = unsafe { GetForegroundWindow() };
 		let ready = self.isolated || (unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } >= 0 && (front == click.window || is_desktop(front)));
 		match self.chosen_items()[..] {
-			[at] if ready && self.item(at).path.as_ref() == Some(&click.path) => self.begin_rename(at),
+			[at] if ready && self.item(at).path.as_ref() == Some(&click.path) && !self.hides_name(at) => self.begin_rename(at),
 			_ => Ok(()),
 		}
 	}
@@ -287,7 +295,7 @@ impl App {
 	/// 按下了一个图标。它原来就是唯一选中的，又正好按在名称上，就可能是要改名。
 	pub(super) fn press_name(&mut self, window: HWND, at: At, point: Point) {
 		let sole = self.item(at).selected && self.chosen_items().len() == 1;
-		if let Some(path) = self.item(at).path.clone().filter(|_| sole && self.name_text(at).contains(point)) {
+		if let Some(path) = self.item(at).path.clone().filter(|_| sole && !self.hides_name(at) && self.name_text(at).contains(point)) {
 			self.name_click = Some(NameClick { window, path, due: None });
 		}
 	}

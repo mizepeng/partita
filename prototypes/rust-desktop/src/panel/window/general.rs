@@ -2,7 +2,9 @@
 
 use super::super::parts::*;
 use super::*;
+use crate::hello::Hello;
 use crate::hotkey::Hotkey;
+use crate::panel::Errand;
 use crate::settings::{FenceLockMethod, HideTarget, PrivacyContent, PrivacyReveal, StartupVisibility, TabAlignment, parse_color};
 
 const TARGETS: [HideTarget; 3] = [HideTarget::All, HideTarget::Icons, HideTarget::Fences];
@@ -97,6 +99,15 @@ impl Window {
 		])
 	}
 
+	/// 允许或者不允许速览搜索锁着的桌面分区。有锁着的时，打开前要先验证，不然能打开设置就能绕过密码锁。
+	fn search_locked(&mut self) {
+		if !self.settings.peek_search_locked_zones && self.settings.fences.iter().any(|f| !f.is_portal && f.password_locked) {
+			self.deed(Deed::Lock(Errand::Search));
+		} else {
+			self.change(|s| s.peek_search_locked_zones = !s.peek_search_locked_zones);
+		}
+	}
+
 	pub(super) fn general(&self) -> Vec<N> {
 		let s = &self.settings;
 		const LANGUAGES: [LanguagePreference; 3] = [LanguagePreference::FollowSystem, LanguagePreference::Chinese, LanguagePreference::English];
@@ -120,7 +131,7 @@ impl Window {
 				w.change(|s| s.peek_show_search = !s.peek_show_search);
 				if w.settings.peek_show_search { w.scan_search() } else { w.stop_search() }
 			}),
-			usable(switch(t::peek_search_locked_label(), t::peek_search_locked_hint(), s.peek_search_locked_zones, |s, on| s.peek_search_locked_zones = on), s.peek_show_search),
+			usable(tick(t::peek_search_locked_label(), t::peek_search_locked_hint(), s.peek_search_locked_zones, Self::search_locked), s.peek_show_search),
 			self.search_card(),
 			section(t::section_performance()),
 			switch(t::hardware_acceleration_label(), t::hardware_acceleration_hint(), s.hardware_acceleration, |s, on| s.hardware_acceleration = on),
@@ -242,7 +253,6 @@ impl Window {
 		let any = |a: PrivacyContent| a.icons || a.names;
 		let nothing_checked = !any(areas.desktop_icons) && [areas.desktop_fences, areas.portal_fences, areas.smart_fences].iter().all(|&a| !any(a) && !a.titles);
 		let blur = f64::from(s.privacy_blur_level);
-		let methods = options(&[FenceLockMethod::Password, FenceLockMethod::WindowsHello], |v| if v == FenceLockMethod::Password { t::lock_method_password().to_owned() } else { "Windows Hello".to_owned() }, s.fence_lock_method, |s, v| s.fence_lock_method = v);
 		// 配置里写了别的秒数，也列出来。
 		let mut delays = RELOCK.to_vec();
 		if !delays.contains(&s.fence_relock_seconds) {
@@ -265,11 +275,51 @@ impl Window {
 				words(t::privacy_reveal_label(), t::privacy_reveal_hint()),
 				options(&REVEAL, |v| t::privacy_reveal_name(v).to_owned(), s.privacy_reveal, |s, v| s.privacy_reveal = v).named(t::privacy_reveal_label()).fixed(220.0),
 			)),
-			self.hotkey_row(t::privacy_hotkey_label(), t::privacy_hotkey_hint(), (&s.privacy_hotkey, false), |s, key| s.privacy_hotkey = key),
-			card(beside(words(t::lock_method_title(), t::lock_method_hint()), methods.named(t::lock_method_title()).fixed(170.0))),
+			self.hotkey_row(t::privacy_hotkey_label(), t::privacy_hotkey_hint(), (&s.privacy_hotkey, self.state.privacy_taken), |s, key| s.privacy_hotkey = key),
+			self.method_row(),
+			self.password_row(),
 			card(beside(words(t::relock_delay_label(), t::relock_delay_hint()), relock.named(t::relock_delay_label()).fixed(170.0))),
 			self.restore_row(),
 		]
+	}
+}
+
+impl Window {
+	/// 分区密码锁的解锁方式。换的时候要当场验证或者设密码，没换成就还是原来的。
+	fn method_row(&self) -> N {
+		const METHODS: [FenceLockMethod; 2] = [FenceLockMethod::Password, FenceLockMethod::WindowsHello];
+		let s = &self.settings;
+		let (now, backup) = (s.fence_lock_method, s.fence_lock_password.is_some());
+		let by_hello = now == FenceLockMethod::WindowsHello;
+		let status = match &self.hello {
+			None | Some(Ok(Hello::Ready)) => None,
+			Some(Ok(state)) => Some(text::lock::hello_status(*state, by_hello, backup)),
+			Some(Err(error)) => Some(t::hello_check_failed(error)),
+		};
+		let item = |method: FenceLockMethod| match method {
+			FenceLockMethod::Password => Item { text: t::lock_method_password().to_owned(), ..Default::default() },
+			// 正选着它就不变灰，免得现在的选项成了选不了的。
+			FenceLockMethod::WindowsHello => Item { text: "Windows Hello".to_owned(), disabled: status.is_some() && !by_hello, ..Default::default() },
+		};
+		let choose = combo_of(METHODS.map(item).to_vec(), METHODS.iter().position(|&m| m == now), move |w: &mut Self, i| {
+			if METHODS[i] != now {
+				w.deed(Deed::Lock(Errand::Method(METHODS[i])));
+			}
+		});
+		let left = column(vec![words(t::lock_method_label(), t::lock_method_hint()), status.map_or_else(nothing, caution)]);
+		card(beside(left, choose.named(t::lock_method_label()).fixed(170.0)))
+	}
+
+	/// 设置、修改和清除分区密码锁的密码。
+	fn password_row(&self) -> N {
+		let s = &self.settings;
+		let (set, by_hello) = (s.fence_lock_password.is_some(), s.fence_lock_method == FenceLockMethod::WindowsHello);
+		let locked = s.fences.iter().filter(|f| f.password_locked).count();
+		let buttons = row(vec![
+			button(t::fence_lock_password_button(set, by_hello), |w: &mut Self| w.deed(Deed::Lock(Errand::Change))),
+			button(t::clear_password(), |w: &mut Self| w.deed(Deed::Lock(Errand::Clear))).enabled(set).margin(8.0, 0.0, 0.0, 0.0),
+		]);
+		card(beside(column(vec![words(t::password_lock_label(), t::password_lock_hint()), hint(t::fence_lock_status(by_hello, set, locked))]), buttons))
 	}
 }
 

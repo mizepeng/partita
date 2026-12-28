@@ -38,6 +38,8 @@ pub(super) enum Command {
 	MoveTab(usize, usize),
 	Detach(usize),
 	Roll(usize),
+	/// 上密码锁，或者取消。
+	Password(usize),
 	OpenFolder(usize),
 	CopyPath(usize),
 	ChangeFolder(usize),
@@ -59,6 +61,8 @@ pub(super) enum Command {
 	LockAll(bool),
 	/// 取不取动态壁纸的画面。
 	AutoCapture(bool),
+	/// 打开或者关掉隐私模式。
+	Privacy(bool),
 	ResetPositions,
 	/// 打开或者关掉开机启动。
 	Autostart,
@@ -177,7 +181,8 @@ impl App {
 		let f = &self.screens[screen].fences[fence];
 		let number = f.tab().number;
 		let (all, own) = (&self.desk.as_ref()?.settings, self.settings_of(number)?);
-		let (line, there) = (Entry::default, !f.tab().missing);
+		// 锁着时不能往里面放东西，也不能去资源管理器里看。
+		let (line, there) = (Entry::default, !f.tab().missing && !f.tab().sealed);
 		let set = |change: Change| Command::Set(number, change);
 		let mut offer = Offer::default();
 		let o = &mut offer;
@@ -251,7 +256,13 @@ impl App {
 				open(text::menu_title_bar(), bar),
 			],
 		));
-		entries.push(open(text::menu_lock(), vec![Entry { checked: own.locked, ..o.item(text::menu_lock_position(), set(Change::Lock(!own.locked))) }]));
+		entries.push(open(
+			text::menu_lock(),
+			vec![
+				Entry { checked: own.locked, ..o.item(text::menu_lock_position(), set(Change::Lock(!own.locked))) },
+				Entry { checked: own.password_locked, ..o.item(text::lock::menu_password_lock(), Command::Password(number)) },
+			],
+		));
 		if own.is_portal {
 			let mut folder = vec![when(there, o.item(text::menu_open_folder(), Command::OpenFolder(number))), o.item(text::menu_copy_path(), Command::CopyPath(number))];
 			folder.push(if own.smart.is_some() {
@@ -344,7 +355,7 @@ impl App {
 	/// 分区内容的背景菜单是关于什么的。文件夹不在了就没有。
 	pub(super) fn inside(&self, screen: usize, fence: usize) -> Subject {
 		let tab = self.screens[screen].fences[fence].tab();
-		tab.group.folder.clone().filter(|_| !tab.missing).map_or(Subject::Own, Subject::Inside)
+		tab.group.folder.clone().filter(|_| !tab.missing && !tab.sealed).map_or(Subject::Own, Subject::Inside)
 	}
 
 	/// 标题栏上的菜单按钮，菜单弹在它的左下角。
@@ -432,6 +443,7 @@ impl App {
 					self.toggle(screen, fence);
 				}
 			}
+			Command::Password(number) => self.toggle_password(number),
 			Command::OpenFolder(number) => {
 				let folder = self.find_tab(number).and_then(|(s, f, t)| self.screens[s].fences[f].tabs[t].group.folder.clone());
 				self.hand_over_to_explorer(folder.map(|path| Opening { name: path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned(), path, folder: true, searched: None }).into_iter().collect());
@@ -465,6 +477,7 @@ impl App {
 			Command::HideTarget(target) => self.set_hide_target(target),
 			Command::LockAll(on) => self.lock_all(on),
 			Command::AutoCapture(on) => self.set_auto_capture(on),
+			Command::Privacy(on) => self.set_privacy(on),
 			Command::ResetPositions => return self.reset_positions().map(|_| ()),
 			Command::Autostart => self.set_autostart(),
 			Command::Settings => self.open_settings(None),

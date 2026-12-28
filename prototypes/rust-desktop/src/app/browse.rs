@@ -131,7 +131,7 @@ impl App {
 
 	/// 返回上一级，并选中刚才所在的文件夹。
 	pub(super) fn navigate_up(&mut self, number: usize) {
-		let Some((screen, fence, tab)) = self.find_tab(number) else {
+		let Some((screen, fence, tab)) = self.find_tab(number).filter(|_| !self.sealed(number)) else {
 			return;
 		};
 		let t = &self.screens[screen].fences[fence].tabs[tab];
@@ -211,7 +211,7 @@ impl App {
 			return Ok(());
 		};
 		let t = &self.screens[screen].fences[fence].tabs[tab];
-		if t.group.folder.is_none() {
+		if t.group.folder.is_none() || t.sealed {
 			return Ok(());
 		}
 		let typed = t.typed.clone().unwrap_or_default();

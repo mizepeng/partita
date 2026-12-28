@@ -133,7 +133,7 @@ pub fn peek_and_search() -> VecDeque<Step> {
 		act("输入文字", |a| kind(a, "txt")),
 		check("没有输入的不再列出来", |a| rows(a).iter().all(|r| !r.starts_with('#')), 0.5),
 		act("输入锁着的分区里的名称", |a| {
-			let name = names(a, "后一个")[0].trim_end_matches(".txt").to_owned();
+			let name = Path::new(&settings(a, "后一个").members[0]).file_stem().unwrap().to_string_lossy().into_owned();
 			kind(a, &name)
 		}),
 		check("输入以后找得到它", |a| rows(a).iter().any(|r| r.contains("后一个")), 0.5),

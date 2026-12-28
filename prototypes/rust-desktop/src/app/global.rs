@@ -45,6 +45,7 @@ impl App {
 		entries.push(when(settings.double_click_to_hide, open(text::menu_double_click(), targets)));
 		entries.extend(capture.map(|status| o.item(format!("{status} · {}", text::glass_stop()), Command::AutoCapture(false))));
 		entries.extend([
+			Entry { checked: settings.privacy_mode, ..o.item(text::settings::menu_privacy_mode_label(), Command::Privacy(!settings.privacy_mode)) },
 			Entry { checked: locked, ..when(there, o.item(text::menu_lock_all(), Command::LockAll(!locked))) },
 			when(there, o.item(text::menu_reset_positions(), Command::ResetPositions)),
 			Entry::default(),
@@ -99,9 +100,8 @@ impl App {
 				self.open_settings(None);
 				Ok(())
 			}
-			// 隐私模式写好以后再接。
 			Order::Privacy => {
-				log(format_args!("还没有做：{order:?}"));
+				self.set_privacy(!self.private());
 				Ok(())
 			}
 		}
@@ -151,6 +151,7 @@ impl App {
 			QUIT_KEY => self.quit = true,
 			peek::PEEK_KEY => self.toggle_peek(),
 			peek::ESCAPE_KEY => self.end_peek(true),
+			masking::PRIVACY_KEY => self.set_privacy(!self.private()),
 			_ => {}
 		}
 	}

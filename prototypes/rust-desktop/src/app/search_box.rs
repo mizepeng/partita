@@ -12,6 +12,7 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_TAB, VK_UP};
 
 use super::*;
+use crate::privacy::Mask;
 use crate::search::{Found, Subject, desktop, highlights, short_folder, split};
 use crate::text::settings as t;
 use crate::ui::theme::{Palette, Tone, argb};
@@ -61,6 +62,9 @@ pub(super) struct Candidate {
 	pub(super) locked: bool,
 	/// 图标在大图里的哪一块。
 	pub(super) icon: Option<(ID2D1Bitmap1, D2D_RECT_F)>,
+	/// 隐私模式里怎么打码，和图标的主色。
+	pub(super) mask: Mask,
+	pub(super) tint: [f32; 3],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -346,11 +350,21 @@ impl SearchBox {
 	}
 
 	fn line(&self, at: usize) -> Node<Self> {
+		// 选中的那一行和指着的一样，按设置露出来。
+		let chosen = self.chosen == Some(at);
+		let (mut titled, mut named) = (None, None);
 		let (picture, name, stem, below, tail) = match &self.lines[at] {
 			Line::Head(group, more) => return self.head(*group, *more),
 			Line::Icon(_, i) => {
 				let c = &self.candidates[*i];
+				let mask = c.mask.item(chosen, false);
+				titled = c.mask.blurred_title(chosen).map(|level| (level, mask.reveal));
+				named = mask.blurred_name().map(|level| (level, mask.reveal));
 				let picture = match &c.icon {
+					Some((sheet, from)) if mask.icons => {
+						let (sheet, from, tint) = (sheet.clone(), *from, c.tint);
+						sketch(32.0, 32.0, Rc::new(move |c: &ui::Canvas, area| if mask.reveal && c.hovered() { c.tile(&sheet, &from, area) } else { c.blob(tint, area) }))
+					}
 					Some((sheet, from)) => {
 						let (sheet, from) = (sheet.clone(), *from);
 						sketch(32.0, 32.0, Rc::new(move |c: &ui::Canvas, area| c.tile(&sheet, &from, area)))
@@ -370,8 +384,10 @@ impl SearchBox {
 		};
 		let mut caption = Words { wrap: false, trim: true, ..Words::new(&*name, 14.0) };
 		caption.spans = marks(&name, &stem, self.text()).into_iter().map(|(start, end)| Span { start, end, tone: Some(Tone::Fixed(hit())), bold: true, underline: false }).collect();
+		caption.blurred = named;
 		let caption = Node { kind: Kind::Text(caption, Vec::new()), ..ui::nothing() };
-		let below = words(below).size(12.0).tone(Tone::Secondary).trimmed().margin(0.0, 1.0, 0.0, 0.0);
+		let below = Words { tone: Tone::Secondary, trim: true, blurred: titled, ..Words::new(below, 12.0) };
+		let below = Node { kind: Kind::Text(below, Vec::new()), ..ui::nothing() }.margin(0.0, 1.0, 0.0, 0.0);
 		let mut parts = vec![picture, column(vec![caption, below]).fill().margin(12.0, 0.0, if tail.is_some() { 10.0 } else { 0.0 }, 0.0)];
 		parts.extend(tail);
 		let mut hash = DefaultHasher::new();
@@ -380,7 +396,7 @@ impl SearchBox {
 			b.chosen = Some(at);
 			b.open(at, false);
 		};
-		press(row(parts), open).margin(6.0, 1.0, 6.0, 1.0).padding(12.0, 6.0, 12.0, 6.0).back(Back::Row(self.chosen == Some(at))).corner(6.0).aside().keyed(hash.finish()).named(self.label(at))
+		press(row(parts), open).margin(6.0, 1.0, 6.0, 1.0).padding(12.0, 6.0, 12.0, 6.0).back(Back::Row(chosen)).corner(6.0).aside().keyed(hash.finish()).named(self.label(at))
 	}
 }
 
@@ -482,7 +498,7 @@ mod tests {
 
 	fn candidate(name: &str, score: f64, locked: bool) -> Candidate {
 		let subject = Subject { name: name.trim_end_matches(".lnk").to_owned(), file: name.to_owned(), key: format!(r"C:\桌面\{name}"), folder: false, score };
-		Candidate { subject, place: "桌面".to_owned(), locked, icon: None }
+		Candidate { subject, place: "桌面".to_owned(), locked, icon: None, mask: Mask::default(), tint: [0.0; 3] }
 	}
 
 	fn many(count: usize) -> Vec<Candidate> {

@@ -25,6 +25,7 @@ use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 use super::parts::covering;
 use super::sync::Sync;
 use super::{Deed, Gone, Reply, Said, Sent, State, say};
+use crate::hello::{self, Hello};
 use crate::metrics::log;
 use crate::settings::store::{Backup, Store};
 use crate::settings::{AppSettings, LanguagePreference};
@@ -71,6 +72,8 @@ pub struct Window {
 	fonts: OnceCell<Vec<(Option<String>, String)>>,
 	/// 开机启动现在开着没有，还没查到时为空。
 	startup: Option<bool>,
+	/// Windows Hello 能不能用，或者没查成的原因，还没查到时为空。
+	hello: Option<std::result::Result<Hello, String>>,
 	backups: Vec<Backup>,
 	rules: rules::Table,
 	badges: badges::Survey,
@@ -82,6 +85,9 @@ pub struct Window {
 
 /// 后台线程查到的开机启动的状态，或者没能改成的原因。
 struct Startup(std::result::Result<bool, String>);
+
+/// 后台线程查到的 Windows Hello 能不能用，或者没查成的原因。
+struct Checked(std::result::Result<Hello, String>);
 
 /// 窗口多大，最小多大。
 const SIZE: (f32, f32) = (840.0, 620.0);
@@ -103,6 +109,7 @@ pub fn open(page: Page, settings: AppSettings, state: State, listen: impl FnOnce
 		icon: super::brand::icon().inspect_err(|error| log(format_args!("取不到程序图标：{error}"))).ok(),
 		fonts: OnceCell::new(),
 		startup: None,
+		hello: None,
 		backups: Vec::new(),
 		rules: rules::Table::default(),
 		badges: badges::Survey::default(),
@@ -289,6 +296,7 @@ impl Window {
 			Page::Backup => self.list_backups(),
 			Page::Rules => self.read_categories(),
 			Page::Overlays => self.look_for_handlers(),
+			Page::Privacy => self.ask_hello(),
 			_ => {}
 		}
 	}
@@ -319,6 +327,24 @@ impl Window {
 				None => Ok(()),
 			};
 			poster.send(Startup(changed.map(|()| autostart::is_on()).map_err(|e| e.message())));
+		});
+	}
+
+	/// 去后台查 Windows Hello 能不能用，不弹任何界面。
+	fn ask_hello(&mut self) {
+		let Some(poster) = self.poster else {
+			return;
+		};
+		if self.state.sandbox {
+			// 自动检查没有交代的，当作能用。
+			let next = self.replies.iter().position(|r| matches!(r, Some(Reply::Hello(_)))).and_then(|i| self.replies.remove(i));
+			self.hello = Some(Ok(if let Some(Reply::Hello(state)) = next { state } else { Hello::Ready }));
+			return;
+		}
+		std::thread::spawn(move || {
+			use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+			let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+			poster.send(Checked(hello::check().map_err(|e| e.message())));
 		});
 	}
 
@@ -415,6 +441,15 @@ impl App for Window {
 					}
 				}
 				return;
+			}
+			Err(what) => what,
+		};
+		let what = match what.downcast::<Checked>() {
+			Ok(checked) => {
+				if let Err(error) = &checked.0 {
+					log(format_args!("检查 Windows Hello 能不能用失败：{error}"));
+				}
+				return self.hello = Some(checked.0);
 			}
 			Err(what) => what,
 		};

@@ -103,6 +103,9 @@ impl App {
 		let f = &s.fences[fence];
 		let label = if let Hit::Title(_) = hit { self.tab_under(screen, fence, point) } else { None };
 		let tab = &f.tabs[label.unwrap_or(f.active)];
+		if tab.sealed {
+			return None;
+		}
 		let (number, group) = (tab.number, &tab.group);
 		let settings = self.desk.as_ref().and_then(|d| d.settings.fence(&group.id));
 		// 只有停在展开着的内容上才看得出插到哪里。
@@ -433,7 +436,7 @@ impl App {
 			Home::Desktop => {
 				let bounds = s.loose.icons()[at.index].closed;
 				let layer = layer(bounds)?;
-				self.painter.paint_loose_dragged(&layer.texture.cast()?, s.loose.look(), item, count)?;
+				self.painter.paint_loose_dragged(&layer.texture.cast()?, s.loose.look(), item, count, &s.loose.mask().item(true, false))?;
 				(bounds, layer)
 			}
 			Home::Fence(fence) => {
@@ -441,7 +444,7 @@ impl App {
 				let cell = frame.cell(&f.flow, f.tab().scroll, at.index);
 				let face = frame.face(cell);
 				let layer = layer(face)?;
-				self.painter.paint_fence_dragged(&layer.texture.cast()?, &frame, cell, item, count)?;
+				self.painter.paint_fence_dragged(&layer.texture.cast()?, &frame, cell, item, count, &f.tab().mask.item(true, false))?;
 				(face.offset(f.whole().left, f.whole().top), layer)
 			}
 		};
