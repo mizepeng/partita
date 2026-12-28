@@ -15,10 +15,13 @@ windows-numerics = "0.101"
 [dependencies.windows]
 version = "0.101"
 features = [
+	"Data_Pdf",
 	"Foundation",
 	"Graphics_Capture",
 	"Graphics_DirectX_Direct3D11",
+	"Graphics_Imaging",
 	"Security_Credentials_UI",
+	"Storage_Streams",
 	"System",
 	"UI_Composition",
 	"Win32_Foundation",
@@ -47,6 +50,7 @@ features = [
 	"Win32_System_Variant",
 	"Win32_System_Environment",
 	"Win32_System_IO",
+	"Win32_System_JobObjects",
 	"Win32_System_LibraryLoader",
 	"Win32_System_Memory",
 	"Win32_System_Ole",

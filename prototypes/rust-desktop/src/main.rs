@@ -49,6 +49,8 @@ mod password;
 mod pinyin;
 mod placement;
 mod plans;
+#[allow(dead_code)]
+mod preview;
 mod privacy;
 mod registry;
 mod scene;
@@ -80,7 +82,7 @@ use std::time::Duration;
 use app::{Act, Expect, Options, Step, Takeover};
 use plans::*;
 use live::{Source, State};
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 
 /// 在隔离桌面上运行时最长等多久。
@@ -116,7 +118,7 @@ fn main() -> ExitCode {
 	if let Some("--shell-helper") = arguments.first().map(String::as_str) {
 		return serve();
 	}
-	if let Some(mode @ ("--menu" | "--operate" | "--ask" | "--open" | "--panel" | "--search" | "--fake-search" | "--forward" | "--switch-autostart")) = arguments.first().map(String::as_str) {
+	if let Some(mode @ ("--menu" | "--operate" | "--ask" | "--open" | "--panel" | "--search" | "--fake-search" | "--forward" | "--switch-autostart" | "--decode")) = arguments.first().map(String::as_str) {
 		return serve_job(mode, &arguments[1..]);
 	}
 	if let Some(mode @ ("--desktop" | "--stand-in" | "--hold-desktop")) = arguments.first().map(String::as_str) {
@@ -309,6 +311,9 @@ fn serve_job(mode: &str, arguments: &[String]) -> ExitCode {
 	}
 	if mode == "--panel" {
 		return report(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.ok().and_then(|()| panel::serve()));
+	}
+	if mode == "--decode" {
+		return report(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok().and_then(|()| preview::worker::serve()));
 	}
 	// 剪贴板要用到 OLE。
 	report(unsafe { windows::Win32::System::Ole::OleInitialize(None) }.and_then(|()| operate::serve()))
