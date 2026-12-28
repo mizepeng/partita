@@ -58,7 +58,7 @@ pub struct View {
 }
 
 /// 交出系统分配的字符串。
-fn take(text: PWSTR) -> String {
+pub fn take(text: PWSTR) -> String {
 	let result = unsafe { String::from_utf16_lossy(text.as_wide()) };
 	unsafe { CoTaskMemFree(Some(text.0.cast_const().cast())) };
 	result

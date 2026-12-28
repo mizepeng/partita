@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 
-use crate::settings::{BackgroundEffect, IconSizeMode, RollEdge, SortField};
+use crate::settings::{BackgroundEffect, HideTarget, IconSizeMode, RollEdge, SortField};
 
 /// 启动时定一次，之后不变，改语言要重启。
 static ENGLISH: AtomicBool = AtomicBool::new(false);
@@ -141,6 +141,9 @@ texts! {
 
 	// 托盘、框选和开机启动
 	menu_tidy_up: "一键整理桌面…", "Tidy up desktop…";
+	menu_new_smart_zone: "新建智能分区…", "New smart zone…";
+	menu_toggle_privacy: "开关隐私模式", "Toggle privacy mode";
+	menu_smart_from_folder: "用这个文件夹新建智能分区", "New smart zone from this folder";
 	menu_double_click: "双击桌面隐藏", "Double-click to hide";
 	hide_all: "图标和分区", "Icons and zones";
 	hide_icons: "只有桌面图标", "Desktop icons only";
@@ -344,6 +347,21 @@ pub fn backup_failed_stopped(error: &str, folder: &str) -> String {
 pub fn follow_global_confirm(title: &str, names: &[&str]) -> String {
 	let list = names.iter().map(|name| format!("• {name}")).collect::<Vec<_>>().join("\n");
 	pick!("「{title}」单独改过这些设置：\n\n{list}\n\n都改回跟随全局设置吗？", "\"{title}\" has its own values for these settings:\n\n{list}\n\nSwitch them all back to the global settings?")
+}
+
+/// 「双击桌面隐藏」「启动时隐藏」的对象。
+pub fn hide_target(target: HideTarget) -> &'static str {
+	match target {
+		HideTarget::All => hide_all(),
+		HideTarget::Icons => hide_icons(),
+		HideTarget::Fences => hide_fences(),
+	}
+}
+
+/// 新版右键菜单不显示第二级子菜单，「双击桌面隐藏」的几项直接展开时各带上前缀。
+pub fn menu_double_click_choice(target: HideTarget) -> String {
+	let name = hide_target(target);
+	pick!("双击桌面隐藏：{name}", "Double-click to hide: {name}")
 }
 
 pub fn menu_follow_global_all(customized: usize) -> String {

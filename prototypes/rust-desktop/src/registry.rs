@@ -1,9 +1,9 @@
-//! 读注册表里的数字和文字，和等某个键里的值变化。
+//! 读写注册表里的数字和文字，和等某个键里的值变化。
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::Registry::{
-	HKEY, KEY_ENUMERATE_SUB_KEYS, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET, REG_OPTION_NON_VOLATILE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW, RegEnumKeyExW, RegGetValueW,
-	RegNotifyChangeKeyValue, RegOpenKeyExW,
+	HKEY, KEY_ENUMERATE_SUB_KEYS, KEY_NOTIFY, REG_DWORD, REG_NOTIFY_CHANGE_LAST_SET, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegEnumKeyExW, RegGetValueW,
+	RegNotifyChangeKeyValue, RegOpenKeyExW, RegSetKeyValueW,
 };
 use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
 use windows::core::{HSTRING, PCWSTR, PWSTR, Result};
@@ -45,6 +45,22 @@ pub fn children(root: HKEY, path: &str) -> Vec<String> {
 		let _ = RegCloseKey(key);
 	}
 	names
+}
+
+/// 写一个文字类型的值，没有这个键就建。名称为空时写默认值。
+pub fn write_text(root: HKEY, path: &str, name: &str, value: &str) -> std::io::Result<()> {
+	let value: Vec<u16> = value.encode_utf16().chain([0]).collect();
+	Ok(unsafe { RegSetKeyValueW(root, &HSTRING::from(path), &HSTRING::from(name), REG_SZ.0, Some(value.as_ptr().cast()), size_of_val(&*value) as u32) }.ok()?)
+}
+
+/// 写一个数字类型的值，没有这个键就建。
+pub fn write_number(root: HKEY, path: &str, name: &str, value: u32) -> std::io::Result<()> {
+	Ok(unsafe { RegSetKeyValueW(root, &HSTRING::from(path), &HSTRING::from(name), REG_DWORD.0, Some((&raw const value).cast()), size_of::<u32>() as u32) }.ok()?)
+}
+
+/// 删掉一个键和下面的全部，本来就没有也算成了。
+pub fn remove(root: HKEY, path: &str) {
+	let _ = unsafe { RegDeleteTreeW(root, &HSTRING::from(path)) };
 }
 
 /// 盯着一个注册表键里的值。

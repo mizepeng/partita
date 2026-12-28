@@ -33,9 +33,28 @@ pub fn open_log(path: &Path) -> std::io::Result<()> {
 	Ok(())
 }
 
+/// 正式的日志每次启动时超过 1 MB 就换一份新的，旧的留一份。
+pub fn turn_log(path: &Path) {
+	const MOST: u64 = 1024 * 1024;
+	if std::fs::metadata(path).is_ok_and(|m| m.len() > MOST) {
+		let _ = std::fs::rename(path, path.with_extension("log.1"));
+	}
+}
+
 /// 日志的完整路径，子进程也写进同一个文件。
 pub fn log_path() -> &'static Path {
 	LOG_PATH.get().map(PathBuf::as_path).unwrap_or(Path::new("NUL"))
+}
+
+fn local_stamp() -> String {
+	let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+	format!("{}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds)
+}
+
+/// 正式的日志和 WPF 版写在同一个文件里，写日期和时间；测量用的写从启动起多少秒。
+fn dated() -> bool {
+	static DATED: OnceLock<bool> = OnceLock::new();
+	*DATED.get_or_init(|| log_path().file_name().is_some_and(|name| name == crate::single::LOG))
 }
 
 pub fn log(text: impl fmt::Display) {
@@ -43,7 +62,8 @@ pub fn log(text: impl fmt::Display) {
 		&& let Ok(mut file) = file.lock()
 	{
 		// 几个进程写同一个文件，一行要一次写完才不会互相插进去。
-		let _ = file.write_all(format!("[{:>8.2}s] {text}\n", process_age()).as_bytes());
+		let line = if dated() { format!("{} [INFO] {text}\n", local_stamp()) } else { format!("[{:>8.2}s] {text}\n", process_age()) };
+		let _ = file.write_all(line.as_bytes());
 	}
 }
 

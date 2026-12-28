@@ -11,7 +11,7 @@ use std::time::Duration;
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, WAIT_ABANDONED, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
-use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, FindWindowW, RegisterWindowMessageW, SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW, WM_COPYDATA};
+use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, FindWindowW, GetWindowTextW, PostMessageW, RegisterWindowMessageW, SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW, WM_COPYDATA};
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use crate::metrics::now;
@@ -44,6 +44,22 @@ pub enum Order {
 	Privacy,
 }
 
+/// 安装好的程序叫这个名字，默认用 `%APPDATA%\\MyDesktop` 里的数据。
+/// 编译出来的原型叫别的，不读写那份数据，也不往系统里登记东西。
+const INSTALLED: &str = "MyDesktop.exe";
+
+/// 正式的日志在数据文件夹里叫这个名字。
+pub const LOG: &str = "app.log";
+
+pub fn installed() -> bool {
+	std::env::current_exe().is_ok_and(|exe| exe.file_name().is_some_and(|name| name.eq_ignore_ascii_case(INSTALLED)))
+}
+
+/// 默认的数据文件夹，不是安装好的程序就没有。
+pub fn home() -> Option<PathBuf> {
+	std::env::var_os("APPDATA").filter(|_| installed()).map(|folder| Path::new(&folder).join("MyDesktop"))
+}
+
 /// 编号、命令行里的写法和对应的事。
 const ORDERS: [(&str, Order); 11] = [
 	("settings", Order::Settings),
@@ -62,6 +78,11 @@ const ORDERS: [(&str, Order); 11] = [
 impl Order {
 	pub fn parse(text: &str) -> Option<Self> {
 		ORDERS.iter().find(|o| o.0.eq_ignore_ascii_case(text)).map(|o| o.1)
+	}
+
+	/// 命令行里的写法。
+	pub fn name(self) -> &'static str {
+		ORDERS[self.number()].0
 	}
 
 	pub fn from_number(number: usize) -> Option<Self> {
@@ -99,6 +120,12 @@ pub fn title(data: &Path) -> HSTRING {
 pub fn message() -> u32 {
 	static MESSAGE: OnceLock<u32> = OnceLock::new();
 	*MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(w!("PartitaRust.Command")) })
+}
+
+/// 问情况的消息，回答见 `explorer_menu::Standing`。
+pub fn state_message() -> u32 {
+	static MESSAGE: OnceLock<u32> = OnceLock::new();
+	*MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(w!("PartitaRust.State")) })
 }
 
 /// 占着这份数据，丢弃时让出来。
@@ -146,7 +173,38 @@ fn host(data: &Path) -> Option<HWND> {
 	unsafe { FindWindowW(CLASS, &title(data)) }.ok().filter(|w| !w.is_invalid())
 }
 
-fn deliver(window: HWND, data: &Path, task: &Task) -> bool {
+/// 不管用的是哪份数据，正在运行的实例的窗口。右键菜单的服务进程用它，它不知道数据在哪里。
+pub fn running() -> Option<HWND> {
+	unsafe { FindWindowW(CLASS, None) }.ok().filter(|w| !w.is_invalid())
+}
+
+/// 问一个实例现在的情况，右键菜单按它来写。很久没回答就是空的。
+pub fn state(window: HWND) -> Option<usize> {
+	let mut answer = 0;
+	let sent = unsafe { SendMessageTimeoutW(window, state_message(), WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 300, Some(&mut answer)) };
+	(sent.0 != 0).then_some(answer)
+}
+
+/// 交给一个实例去做，不等它。返回送出去没有。
+pub fn post(window: HWND, order: Order) -> bool {
+	unsafe {
+		let _ = AllowSetForegroundWindow(ASFW_ANY);
+		PostMessageW(Some(window), message(), WPARAM(order.number()), LPARAM(0)).is_ok()
+	}
+}
+
+/// 交给一个实例去做，等它收下。返回它收下没有。
+pub fn pass(window: HWND, task: &Task) -> bool {
+	let mut title = [0; 64];
+	let length = unsafe {
+		let _ = AllowSetForegroundWindow(ASFW_ANY);
+		GetWindowTextW(window, &mut title)
+	};
+	deliver(window, &String::from_utf16_lossy(&title[..length.max(0) as usize]), task)
+}
+
+/// `to` 是对方用的那份数据的标识，它核对过才收文件夹。
+fn deliver(window: HWND, to: &str, task: &Task) -> bool {
 	let send = |message, first, second| {
 		let mut answer = 0;
 		let sent = unsafe { SendMessageTimeoutW(window, message, first, second, SMTO_ABORTIFHUNG | SMTO_BLOCK, 5000, Some(&mut answer)) };
@@ -155,7 +213,7 @@ fn deliver(window: HWND, data: &Path, task: &Task) -> bool {
 	match task {
 		Task::Order(order) => send(message(), WPARAM(order.number()), LPARAM(0)),
 		Task::Folders(smart, folders) => {
-			let mut content = pack(data, folders);
+			let mut content = pack(to, folders);
 			let packet = COPYDATASTRUCT { dwData: if *smart { SMART } else { MAP }, cbData: (content.len() * 2) as u32, lpData: content.as_mut_ptr().cast() };
 			send(WM_COPYDATA, WPARAM(0), LPARAM(&raw const packet as isize))
 		}
@@ -168,7 +226,7 @@ pub fn hand_over(data: &Path, task: &Task) -> bool {
 	let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
 	let start = now();
 	loop {
-		if host(data).is_some_and(|window| deliver(window, data, task)) {
+		if host(data).is_some_and(|window| deliver(window, &mark(data), task)) {
 			return true;
 		}
 		if now() - start >= PATIENCE || !is_running(data) {
@@ -178,15 +236,14 @@ pub fn hand_over(data: &Path, task: &Task) -> bool {
 	}
 }
 
-/// 数据文件夹和各个文件夹，中间用空字符隔开。
-fn pack(data: &Path, folders: &[PathBuf]) -> Vec<u16> {
-	std::iter::once(data).chain(folders.iter().map(PathBuf::as_path)).flat_map(|p| p.as_os_str().encode_wide().chain([0])).collect()
+/// 数据的标识和各个文件夹，中间用空字符隔开。
+fn pack(to: &str, folders: &[PathBuf]) -> Vec<u16> {
+	std::iter::once(Path::new(to)).chain(folders.iter().map(PathBuf::as_path)).flat_map(|p| p.as_os_str().encode_wide().chain([0])).collect()
 }
 
 fn unpack(content: &[u16], data: &Path) -> Option<Vec<PathBuf>> {
 	let mut parts = content.split(|&c| c == 0).filter(|p| !p.is_empty()).map(|p| PathBuf::from(OsString::from_wide(p)));
-	let same = |p: &Path| text::same(&p.to_string_lossy(), &data.to_string_lossy());
-	parts.next().filter(|p| same(p)).map(|_| parts.collect()).filter(|all: &Vec<PathBuf>| !all.is_empty())
+	parts.next().filter(|to| *to == Path::new(&mark(data))).map(|_| parts.collect()).filter(|all: &Vec<PathBuf>| !all.is_empty())
 }
 
 /// 读出别的进程用 `WM_COPYDATA` 送来的文件夹，不是给这份数据的不要。
@@ -220,10 +277,10 @@ mod tests {
 	#[test]
 	fn folders_survive_the_trip() {
 		let (data, folders) = (Path::new("C:\\数据"), vec![PathBuf::from("D:\\一 个"), PathBuf::from("E:\\")]);
-		let content = pack(data, &folders);
+		let content = pack(&mark(data), &folders);
 		assert_eq!(unpack(&content, Path::new("c:\\数据")), Some(folders));
 		assert_eq!(unpack(&content, Path::new("C:\\别的")), None);
-		assert_eq!(unpack(&pack(data, &[]), data), None);
+		assert_eq!(unpack(&pack(&mark(data), &[]), data), None);
 	}
 
 	#[test]

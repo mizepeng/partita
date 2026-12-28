@@ -7,6 +7,7 @@ use windows::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegister
 use windows::Win32::UI::Shell::{NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFY_ICON_DATA_FLAGS, NOTIFYICONDATAW, Shell_NotifyIconW};
 
 use super::*;
+use crate::explorer_menu::Standing;
 use crate::hotkey::{self, Hotkey};
 use crate::single;
 
@@ -27,8 +28,15 @@ pub(super) const fn callback(message: u32) -> (u32, WPARAM, LPARAM) {
 thread_local! {
 	/// 这个实例用的是哪份数据，别的实例交来的文件夹要对得上。
 	static DATA: OnceCell<PathBuf> = const { OnceCell::new() };
+	/// 右键菜单的服务进程来问时回答什么，见 `explorer_menu::Standing`。
+	static STATE: Cell<usize> = const { Cell::new(0) };
 	/// 资源管理器重新建了任务栏。
 	static TASKBAR: Cell<u32> = const { Cell::new(0) };
+}
+
+/// 换掉给右键菜单的回答。
+pub(super) fn stand(standing: Standing) {
+	STATE.set(standing.encode());
 }
 
 pub(super) struct Tray {
@@ -60,7 +68,7 @@ impl Tray {
 			// 只收消息的窗口收不到广播，要用普通的顶层窗口，一直不显示。
 			let window = CreateWindowExW(WS_EX_TOOLWINDOW, single::CLASS, &single::title(data), WINDOW_STYLE(0), 0, 0, 0, 0, None, None, Some(instance), None)?;
 			// 以管理员身份运行时，普通权限的程序发来的也要收。
-			for message in [TASKBAR.get(), single::message(), WM_COPYDATA] {
+			for message in [TASKBAR.get(), single::message(), single::state_message(), WM_COPYDATA] {
 				let _ = ChangeWindowMessageFilterEx(window, message, MSGFLT_ALLOW, None);
 			}
 			// 锁屏时要退出速览。
@@ -228,6 +236,8 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
 			push(Event::Order(order));
 			return LRESULT(1);
 		}
+		// 右键菜单的服务进程等着回答，不能放到主循环里再说。
+		m if m == single::state_message() => return LRESULT(STATE.get() as isize),
 		m if m != 0 && m == TASKBAR.get() => push(Event::Taskbar),
 		_ => return unsafe { DefWindowProcW(window, message, wparam, lparam) },
 	}

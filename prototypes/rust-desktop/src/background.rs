@@ -19,8 +19,7 @@ pub fn menu(owner: HWND, folder: &Path) -> Result<IContextMenu> {
 	unsafe {
 		let shell: IShellFolder = item(folder)?.BindToHandler(None, &BHID_SFObject)?;
 		let menu: IContextMenu = shell.CreateViewObject(owner)?;
-		let site: IServiceProvider = Site(folder.to_owned()).into();
-		menu.cast::<IObjectWithSite>()?.SetSite(&site)?;
+		menu.cast::<IObjectWithSite>()?.SetSite(&site(folder))?;
 		Ok(menu)
 	}
 }
@@ -32,8 +31,13 @@ pub fn release(menu: &IContextMenu) {
 	}
 }
 
-fn item(folder: &Path) -> Result<IShellItem> {
+pub fn item(folder: &Path) -> Result<IShellItem> {
 	unsafe { SHCreateItemFromParsingName(&HSTRING::from(folder.as_os_str()), None) }
+}
+
+/// 当前文件夹是 `folder` 的站点。
+pub fn site(folder: &Path) -> IServiceProvider {
+	Site(folder.to_owned()).into()
 }
 
 /// 代替资源管理器的文件夹视图，告诉扩展当前是哪个文件夹。只做扩展真正会问的几样。

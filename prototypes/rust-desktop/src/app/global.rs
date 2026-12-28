@@ -4,6 +4,7 @@ use super::command::{Manner, open, when};
 use super::fences::Fresh;
 use super::*;
 use crate::entries::Entry;
+use crate::explorer_menu::{self, Standing};
 use crate::launch::Opening;
 use crate::menu::Subject;
 use crate::placement::{nearest_display, pull_inside};
@@ -21,6 +22,28 @@ const FRESH: (f32, f32) = (340.0, 240.0);
 pub(super) type Clicked = Box<dyn FnOnce(&mut App) -> Result<()>>;
 
 impl App {
+	/// 把桌面和文件夹的右键菜单登记到系统里，设置里关掉了就撤掉。只有安装好的程序才做。
+	pub(super) fn apply_explorer_menu(&mut self) {
+		let Some(desk) = &self.desk else {
+			return;
+		};
+		let (enabled, data) = (desk.settings.desktop_context_menu, desk.store_folder().to_owned());
+		if self.isolated {
+			self.invoked.push((format!("explorer-menu {enabled}"), Vec::new()));
+		} else if single::installed() {
+			explorer_menu::register::apply(enabled, Some(data).filter(|data| single::home().as_ref() != Some(data)));
+		}
+	}
+
+	/// 右键菜单的服务进程随时会来问，先把回答备好。
+	pub(super) fn stand(&self) {
+		if let Some(desk) = &self.desk {
+			let s = &desk.settings;
+			let standing = Standing { target: s.double_click_target, double_click: s.double_click_to_hide, shown: s.desktop_context_menu, privacy: s.privacy_mode, language: text::language() };
+			tray::stand(standing);
+		}
+	}
+
 	/// 托盘的右键菜单。
 	pub(super) fn tray_entries(&self) -> Option<(Vec<Entry>, Vec<Command>)> {
 		let settings = &self.desk.as_ref()?.settings;

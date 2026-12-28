@@ -215,6 +215,9 @@ impl App {
 		let followers: Vec<usize> = self.screens.iter().flat_map(|s| &s.fences).flat_map(|f| &f.tabs).map(|t| t.number).filter(|&n| left && self.settings_of(n).is_some_and(|own| own.effect().is_none())).collect();
 		self.close_glass(|number| shared || number.map_or(old.glass_material != new.glass_material, |n| followers.contains(&n)));
 		self.restyle();
+		if old.desktop_context_menu != new.desktop_context_menu {
+			self.apply_explorer_menu();
+		}
 		if old.show_hidden_files != new.show_hidden_files {
 			self.watch_portals();
 		}

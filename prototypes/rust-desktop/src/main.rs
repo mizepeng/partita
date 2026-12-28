@@ -18,6 +18,7 @@ mod desktop;
 mod digest;
 mod entries;
 mod everything;
+mod explorer_menu;
 mod files;
 mod film;
 mod finder;
@@ -122,6 +123,9 @@ fn main() -> ExitCode {
 			Ok(())
 		}));
 	}
+	if arguments.first().is_some_and(|a| a == explorer_menu::ARGUMENT) {
+		return serve_explorer_menu(&arguments[1..]);
+	}
 	if let Some("--shell-helper") = arguments.first().map(String::as_str) {
 		return serve();
 	}
@@ -139,7 +143,11 @@ fn main() -> ExitCode {
 			return ExitCode::FAILURE;
 		}
 	};
-	if metrics::open_log(&log_path).is_err() {
+	if log_path.ends_with(single::LOG) {
+		metrics::turn_log(&log_path);
+	}
+	// 测量和检查没有日志就没有意义，安装好的程序照常启动。
+	if metrics::open_log(&log_path).is_err() && !single::installed() {
 		return ExitCode::FAILURE;
 	}
 	// 日志里没有的话，意外退出时什么也查不到。
@@ -213,6 +221,7 @@ fn main() -> ExitCode {
 			Suite::Preview => app::prepare_preview(&root),
 			Suite::Tools => app::prepare_tools(&root),
 			Suite::About => app::prepare_about(&root),
+			Suite::Explorer => app::prepare_explorer(&root),
 			Suite::Global => app::prepare_global(&root),
 			Suite::Browse => app::prepare_browse(&root),
 			Suite::Details => app::prepare_details(&root),
@@ -254,6 +263,7 @@ fn main() -> ExitCode {
 			Suite::Preview => app::file_preview(),
 			Suite::Tools => app::third_party(),
 			Suite::About => app::about_page(),
+			Suite::Explorer => app::explorer(),
 			Suite::Badges => app::badges(),
 			Suite::Global => app::global(),
 		};
@@ -277,8 +287,21 @@ fn report(result: windows::core::Result<()>) -> ExitCode {
 	}
 }
 
+/// 没有指明日志时写在哪里。安装好的程序写在数据文件夹里，它自己的文件夹不能写。
 fn default_log() -> PathBuf {
-	std::env::current_exe().unwrap_or_default().with_file_name("rust-desktop.log")
+	single::home().map_or_else(|| std::env::current_exe().unwrap_or_default().with_file_name("rust-desktop.log"), |home| home.join(single::LOG))
+}
+
+/// 右键菜单的服务进程的入口，由 Windows 按扩展包的清单启动。
+fn serve_explorer_menu(arguments: &[String]) -> ExitCode {
+	if arguments.first().is_some_and(|a| a == "--offer") {
+		if let Some(path) = arguments.get(2) {
+			let _ = metrics::open_log(path.as_ref());
+		}
+		return report(explorer_menu::offer());
+	}
+	let _ = metrics::open_log(&default_log());
+	report(explorer_menu::serve())
 }
 
 /// 辅助进程的入口。结果都从管道或退出码交回去，不写日志。
@@ -498,6 +521,8 @@ enum Suite {
 	Global,
 	/// 「关于」页：赞助版和更新。
 	About,
+	/// 资源管理器右键菜单里的子菜单。
+	Explorer,
 }
 
 impl Suite {
@@ -534,6 +559,7 @@ impl Suite {
 			"--check-global" => Self::Global,
 			"--check-organize" => Self::Organize,
 			"--check-about" => Self::About,
+			"--check-explorer" => Self::Explorer,
 			_ => return None,
 		})
 	}
@@ -541,7 +567,7 @@ impl Suite {
 
 fn parse(arguments: &[String]) -> Result<Parsed, String> {
 	let mut options = Options { fences: scene::FENCES.len(), ..Default::default() };
-	let mut log = default_log();
+	let mut log = None;
 	let mut made = None;
 	let mut check_desktop = None;
 	let mut check_takeover = None;
@@ -577,7 +603,7 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 			autostart::LAUNCHER => start = Start::Launcher,
 			"--restart" => start = Start::Again,
 			"--check-desktop" => check_desktop = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
-			"--log" => log = value()?.into(),
+			"--log" => log = Some(value()?.into()),
 			"--sketches" => options.sketches = Some(value()?.into()),
 			"--frames" => options.frame_file = Some(value()?.into()),
 			"--drag" => options.steps.extend([Step::Wait(1.0), Step::Drag(0, 8.0, 250.0), Step::Quit]),
@@ -677,6 +703,23 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 			}
 			_ => return Err(argument.clone()),
 		}
+	}
+	// 安装好的程序不带参数就用默认位置的数据。
+	if options.takeover.is_none()
+		&& check_desktop.is_none()
+		&& check_takeover.is_none()
+		&& made.is_none()
+		&& let Some(data) = single::home()
+	{
+		options.takeover = Some(Takeover { data, source: desktop::view::Source::Explorer, language: None });
+	}
+	// 换了数据文件夹，日志也跟着去。
+	let own = || options.takeover.as_ref().filter(|_| single::installed()).map(|t| t.data.join(single::LOG));
+	let log = log.or_else(own).unwrap_or_else(default_log);
+	if single::installed()
+		&& let Some(folder) = log.parent()
+	{
+		let _ = std::fs::create_dir_all(folder);
 	}
 	Ok(Parsed { options, log, made, check_desktop, check_takeover, start, language })
 }

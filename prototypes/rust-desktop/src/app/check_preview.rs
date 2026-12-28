@@ -182,7 +182,7 @@ fn centered(app: &App) -> bool {
 	(a.x - b.x).abs() <= 1 && (a.y - b.y).abs() <= 1 && top && unsafe { GetWindow(window, GW_OWNER) }.is_err()
 }
 
-fn change(app: &mut App, edit: impl FnOnce(&mut crate::settings::AppSettings)) -> Result<()> {
+pub(super) fn change(app: &mut App, edit: impl FnOnce(&mut crate::settings::AppSettings)) -> Result<()> {
 	let old = desk(app).settings.clone();
 	edit(&mut app.desk.as_mut().expect("接管着桌面").settings);
 	app.settings_changed(&old);

@@ -13,6 +13,7 @@ mod check_details;
 mod check_dialogs;
 mod check_displays;
 mod check_drops;
+mod check_explorer;
 mod check_fences;
 mod check_global;
 mod check_keyboard;
@@ -144,6 +145,7 @@ pub use welcome::elevated;
 pub use check_displays::displays;
 pub use check_commands::commands;
 pub use check_global::{global, prepare_global};
+pub use check_explorer::{explorer, prepare_explorer};
 pub use check_fences::{fences, prepare_fences};
 pub use check_keyboard::{keyboard, prepare_keyboard};
 pub use check_operations::operations;
@@ -726,6 +728,7 @@ impl App {
 			layers::watch(app.watcher.as_ref().expect("刚放进去").reporter.clone());
 		}
 		app.give_notices();
+		app.apply_explorer_menu();
 		app.apply_peek_hotkey(true);
 		app.apply_privacy_hotkey(true);
 		app.front_moved(unsafe { GetForegroundWindow() });
@@ -796,6 +799,7 @@ impl App {
 		if !self.animating() {
 			self.commit()?;
 		}
+		self.stand();
 		let deadline = self.advance()?;
 		if self.quit {
 			self.leave_desk();
