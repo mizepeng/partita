@@ -114,8 +114,6 @@ pub(super) struct SearchBox {
 	room: f32,
 }
 
-// 搜文件的部分下一步接上。
-#[allow(dead_code)]
 impl SearchBox {
 	pub(super) fn new(candidates: Vec<Candidate>, room: f32) -> Self {
 		let mut new = Self {
@@ -132,7 +130,7 @@ impl SearchBox {
 			more: 0,
 			room,
 		};
-		new.arrange(false, false);
+		new.arrange(false);
 		new
 	}
 
@@ -151,7 +149,7 @@ impl SearchBox {
 		let chosen = self.chosen_key();
 		self.candidates = candidates;
 		self.forget();
-		self.arrange(true, false);
+		self.arrange(true);
 		self.choose_key(chosen.as_ref());
 	}
 
@@ -163,16 +161,16 @@ impl SearchBox {
 				self.opened[0] = true;
 			}
 			self.state = state;
-			self.arrange(true, false);
+			self.arrange(true);
 		}
 	}
 
-	/// 文件搜到了。
-	/// `served` 是真的问过，不是用不了。
+	/// 文件搜到了。`served` 是真的问过，不是用不了。
 	pub(super) fn arrive(&mut self, files: Vec<Found>, truncated: bool, served: bool) {
+		let before = self.chosen_key();
 		self.truncated = truncated && !files.is_empty();
 		(self.files, self.state) = (files, if served { Files::Ready } else { Files::Off });
-		self.arrange(true, true);
+		self.lay(before, true, true);
 	}
 
 	pub(super) fn finds(&self, path: &str) -> bool {
@@ -181,6 +179,8 @@ impl SearchBox {
 
 	/// 上一次输入的结果都不要了。
 	fn forget(&mut self) {
+		// 各行按序号指着这些结果，要一起去掉。
+		self.lines.clear();
 		(self.matched, self.files, self.truncated, self.opened, self.last) = (Vec::new(), Vec::new(), false, [false; 2], [None, None]);
 		if self.state == Files::Waiting {
 			self.state = Files::Ready;
@@ -190,7 +190,7 @@ impl SearchBox {
 	fn typed(&mut self, query: String) {
 		self.query = query;
 		self.forget();
-		self.arrange(false, false);
+		self.arrange(false);
 		tell(Told::Typed);
 	}
 
@@ -214,9 +214,13 @@ impl SearchBox {
 		});
 	}
 
-	/// 重新排一遍各行。`keep` 是输入没有变，留着原来选中的。`arriving` 是文件刚搜到。
-	fn arrange(&mut self, keep: bool, arriving: bool) {
-		let before = self.chosen_key();
+	/// 结果没有变，重新排一遍各行。`keep` 是留着原来选中的。
+	fn arrange(&mut self, keep: bool) {
+		self.lay(self.chosen_key(), keep, false);
+	}
+
+	/// 重新排一遍各行。`before` 是原来选中的，`keep` 是输入没有变，留着它。`arriving` 是文件刚搜到。
+	fn lay(&mut self, before: Option<(Group, String)>, keep: bool, arriving: bool) {
 		self.more = 0;
 		let mut lines = Vec::new();
 		if self.text().is_empty() {
@@ -293,7 +297,7 @@ impl SearchBox {
 	fn unfold(&mut self, group: Group) {
 		let which = usize::from(group == Group::Files);
 		self.opened[which] = !self.opened[which];
-		self.arrange(true, false);
+		self.arrange(true);
 		if self.chosen.is_none() {
 			self.chosen = self.lines.iter().position(|l| self.key_of(l).is_some_and(|(g, _)| (g == Group::Files) == (group == Group::Files)));
 		}
@@ -563,6 +567,23 @@ mod tests {
 		b.arrive(vec![file("别处.txt")], false, true);
 		assert_eq!(b.rows(), ["#文件", r"D:\资料\别处.txt"]);
 		assert_eq!(b.chosen, Some(1));
+	}
+
+	/// 列着文件时接着输入、结果又来一次，或者搜不了了。
+	#[test]
+	fn listed_files_can_be_replaced_at_any_time() {
+		let mut b = SearchBox::new(many(1), 500.0);
+		b.set_state(Files::Ready);
+		b.typed("别处".to_owned());
+		b.arrive(vec![file("别处 1.txt"), file("别处 2.txt")], false, true);
+		b.step(false);
+		b.arrive(vec![file("别处 2.txt"), file("别处 3.txt"), file("别处 1.txt")], false, true);
+		assert_eq!(b.chosen_row().unwrap(), r"D:\资料\别处 2.txt");
+		b.typed("别处 3".to_owned());
+		assert_eq!((b.rows().len(), b.chosen), (0, None));
+		b.arrive(vec![file("别处 3.txt")], false, true);
+		b.arrive(Vec::new(), false, false);
+		assert_eq!((b.rows().len(), b.chosen), (0, None));
 	}
 
 	#[test]

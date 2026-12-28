@@ -15,9 +15,16 @@ pub fn prepare_settings(root: &Path) -> Result<Takeover> {
 	prepare_with(root, false, |settings| settings.fences[3].members.clear())
 }
 
+thread_local! {
+	/// 上次再看一次时是第几个窗口、有几条回答。
+	static ASKED: Cell<Option<(u64, usize)>> = const { Cell::new(None) };
+}
+
 /// 让窗口做一件事，结果在 `replies` 里。
 pub(super) fn probe(app: &mut App, probe: Probe) -> Result<()> {
 	app.replies.clear();
+	// 回答从头数起，条数可能和上次一样。
+	ASKED.set(None);
 	app.tell_panel(Sent::Probe(probe));
 	Ok(())
 }
@@ -47,11 +54,8 @@ pub(super) fn look(app: &mut App) -> Result<()> {
 
 /// 窗口里有合要求的一行。没有就再看一次，等它变。
 pub(super) fn finds(app: &App, wanted: impl Fn(&str) -> bool) -> bool {
-	thread_local! {
-		static ASKED: Cell<(u64, usize)> = const { Cell::new((0, 0)) };
-	}
 	let found = app.replies.iter().rev().find(|r| r.contains('\n')).is_some_and(|r| r.lines().any(wanted));
-	let asked = (app.opened_panels, app.replies.len());
+	let asked = Some((app.opened_panels, app.replies.len()));
 	if !found && ASKED.replace(asked) != asked {
 		app.tell_panel(Sent::Probe(Probe::Look));
 	}
@@ -86,7 +90,7 @@ fn handlers(app: &App) -> &[OverlayHandler] {
 }
 
 /// 把往下滚一屏的画面也存一张。
-fn rest(app: &mut App, name: &str) -> Result<()> {
+pub(super) fn rest(app: &mut App, name: &str) -> Result<()> {
 	if let Some(folder) = app.sketches.clone() {
 		app.tell_panel(Sent::Probe(Probe::Roll(540.0)));
 		app.tell_panel(Sent::Probe(Probe::Sketch(folder.join(format!("设置-{name}.png")))));

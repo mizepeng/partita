@@ -21,6 +21,7 @@ mod check_marks;
 mod check_settings;
 mod check_operations;
 mod check_organize;
+mod check_finder;
 mod check_peek;
 mod check_studio;
 mod check_together;
@@ -33,6 +34,7 @@ mod draw;
 mod drop;
 mod edit;
 mod fences;
+mod file_search;
 mod flights;
 mod global;
 mod keyboard;
@@ -119,8 +121,10 @@ pub use check_marks::{marks, prepare_marks};
 pub use check_drops::drops;
 pub use check_layers::layers;
 pub use check_together::together;
+pub use check_finder::{finder_search, prepare_finder};
 pub use check_peek::{peek_and_search, prepare_peek};
 pub use check_welcome::{prepare_welcome, welcome};
+pub use welcome::elevated;
 pub use check_displays::displays;
 pub use check_commands::commands;
 pub use check_global::{global, prepare_global};
@@ -279,6 +283,10 @@ pub struct App {
 	dragging_out: bool,
 	/// 正在速览。
 	peeking: Option<peek::Peek>,
+	/// 上次启动内置 Everything 的时刻，过一会儿才会再启动。
+	engine_started: Option<std::time::Instant>,
+	/// 自动检查：由本程序冒充 Everything。
+	fake_engine: bool,
 	/// 速览的快捷键被别的程序占用了。
 	peek_taken: bool,
 	/// 正在设置里录入新的快捷键，速览的先停用。
@@ -575,6 +583,8 @@ impl App {
 			settle_loose: None,
 			dragging_out: false,
 			peeking: None,
+			engine_started: None,
+			fake_engine: false,
 			peek_taken: false,
 			recording: false,
 			pointer: None,
@@ -968,7 +978,13 @@ impl App {
 				Update::Desktop(turn, event) => self.told(turn, event),
 				Update::Seen(seen) => self.seen(seen)?,
 				Update::Shifted(shift) => self.shifted(shift),
-				Update::Unopened { name, error } => {
+				Update::Searched(turn, said) => self.found(turn, said),
+				Update::Unopened { error, searched: true, .. } => {
+					// 不把搜到的是哪个文件写进日志。
+					log(format_args!("打开搜到的文件失败：{error}"));
+					self.notify(text::settings::file_search_title(), text::settings::search_file_failed().to_owned(), None);
+				}
+				Update::Unopened { name, error, searched: false } => {
 					log(format_args!("打开失败：{error}"));
 					self.tell(text::open_failed_title(), text::open_failed(&name, error.trim()))?;
 				}

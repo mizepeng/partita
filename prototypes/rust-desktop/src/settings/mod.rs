@@ -692,6 +692,12 @@ impl AppSettings {
 	}
 
 	/// 去掉标签组里已经不存在的和重复的分区，不足两个的组解散，同组的位置和大小以当前标签为准。返回有没有变。
+	/// 加锁分区里的文件夹和图标，在速览里搜文件时不能露出来。
+	pub fn locked_paths(&self) -> Vec<String> {
+		let inside = |f: &FenceSettings| if f.is_portal { vec![f.folder_path.clone()] } else { f.members.iter().filter(|m| !m.starts_with("::{")).cloned().collect() };
+		self.fences.iter().filter(|f| f.password_locked).flat_map(inside).collect()
+	}
+
 	pub fn normalize_groups(&mut self) -> bool {
 		let mut changed = false;
 		let mut taken: Vec<String> = Vec::new();

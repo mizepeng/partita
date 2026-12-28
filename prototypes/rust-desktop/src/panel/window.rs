@@ -8,6 +8,7 @@ mod backup;
 mod badges;
 mod general;
 mod rules;
+mod search;
 
 use std::any::Any;
 use std::cell::OnceCell;
@@ -73,6 +74,7 @@ pub struct Window {
 	backups: Vec<Backup>,
 	rules: rules::Table,
 	badges: badges::Survey,
+	search: search::Search,
 	credits: OnceCell<std::result::Result<Vec<about::Person>, String>>,
 	/// 已经问过要不要重启的几条原因。
 	reasons: Vec<&'static str>,
@@ -104,6 +106,7 @@ pub fn open(page: Page, settings: AppSettings, state: State, listen: impl FnOnce
 		backups: Vec::new(),
 		rules: rules::Table::default(),
 		badges: badges::Survey::default(),
+		search: search::Search::default(),
 		credits: OnceCell::new(),
 		reasons: Vec::new(),
 	};
@@ -282,6 +285,7 @@ impl Window {
 	/// 到了一页，或者又切回窗口：这一页要看的情况重新读一遍。
 	fn arrive(&mut self) {
 		match self.page {
+			Page::General => self.scan_search(),
 			Page::Backup => self.list_backups(),
 			Page::Rules => self.read_categories(),
 			Page::Overlays => self.look_for_handlers(),
@@ -414,8 +418,18 @@ impl App for Window {
 			}
 			Err(what) => what,
 		};
-		if let Ok(found) = what.downcast::<Vec<crate::badges::Installed>>() {
-			self.found_handlers(*found);
+		let what = match what.downcast::<Vec<crate::badges::Installed>>() {
+			Ok(found) => return self.found_handlers(*found),
+			Err(what) => what,
+		};
+		let what = match what.downcast::<search::Scanned>() {
+			Ok(scanned) => return self.scanned(*scanned),
+			Err(what) => what,
+		};
+		match what.downcast::<search::Acted>() {
+			Ok(acted) => self.acted(*acted),
+			Err(what) if what.is::<search::Indexed>() => self.indexed(),
+			Err(_) => {}
 		}
 	}
 

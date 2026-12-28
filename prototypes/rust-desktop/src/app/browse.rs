@@ -40,7 +40,7 @@ impl App {
 		let Some(path) = item.path.clone() else {
 			return Ok(());
 		};
-		let opening = Opening { name: item.name.clone(), path: path.clone(), folder: item.folder && item.file };
+		let opening = Opening { name: item.name.clone(), path: path.clone(), folder: item.folder && item.file, searched: None };
 		if let Home::Fence(fence) = at.home
 			&& item.folder
 			&& item.file
@@ -90,7 +90,7 @@ impl App {
 		}
 		let item = |&at: &At| {
 			let item = self.item(at);
-			Some(Opening { name: item.name.clone(), path: item.path.clone()?, folder: item.folder && item.file })
+			Some(Opening { name: item.name.clone(), path: item.path.clone()?, folder: item.folder && item.file, searched: None })
 		};
 		let opening = all.iter().filter_map(item).collect();
 		self.note_usage(all);

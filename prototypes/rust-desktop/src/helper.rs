@@ -211,7 +211,7 @@ fn display_name(path: &Path) -> Result<String> {
 }
 
 /// 快捷方式指向哪个文件，不去找挪走了的。
-fn link_target(path: &Path) -> Result<String> {
+pub fn link_target(path: &Path) -> Result<String> {
 	unsafe {
 		let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
 		link.cast::<IPersistFile>()?.Load(&HSTRING::from(path), STGM_READ)?;

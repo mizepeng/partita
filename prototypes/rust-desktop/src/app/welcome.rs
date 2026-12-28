@@ -17,7 +17,7 @@ fn upgraded(last: Option<&str>, now: &str, first: bool) -> bool {
 }
 
 /// 以管理员身份运行着。
-pub(super) fn elevated() -> bool {
+pub fn elevated() -> bool {
 	unsafe {
 		let mut token = HANDLE::default();
 		if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {

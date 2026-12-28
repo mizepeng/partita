@@ -18,7 +18,8 @@ use windows::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetWind
 use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Shell::{
-	ILFree, IShellDispatch2, IShellFolderViewDual, IShellLinkW, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SHGetNameFromIDList, SIGDN_PARENTRELATIVEPARSING, SVGIO_BACKGROUND, ShellExecuteExW, ShellLink,
+	ILFree, IShellDispatch2, IShellFolderViewDual, IShellLinkW, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SHGetNameFromIDList, SHOpenFolderAndSelectItems, SHParseDisplayName, SIGDN_PARENTRELATIVEPARSING,
+	SVGIO_BACKGROUND, ShellExecuteExW, ShellLink,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
 	ASFW_ANY, AllowSetForegroundWindow, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
@@ -27,8 +28,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, BSTR, HSTRING, Interface, PCWSTR, PWSTR, Result};
 
 use crate::files::{Reporter, Update};
+use crate::digest::{keyed, random};
 use crate::jobs::spawn;
 use crate::metrics::{log, now};
+use crate::usage::FileUsage;
 
 /// 慢的程序冷启动要十来秒。
 const LIMIT: f64 = 15.0;
@@ -50,6 +53,18 @@ pub struct Opening {
 	/// 文件是完整路径，系统图标是 `::{CLSID}`。
 	pub path: PathBuf,
 	pub folder: bool,
+	/// 是在速览里搜到的文件。
+	#[serde(default)]
+	pub searched: Option<Searched>,
+}
+
+/// 速览里搜到的文件打开时另外要做的。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Searched {
+	/// 格律的数据目录，打开成功以后在里面记一次。
+	pub store: PathBuf,
+	/// 不打开，只在资源管理器里选中它。
+	pub locate: bool,
 }
 
 impl Opening {
@@ -72,7 +87,7 @@ impl Opening {
 enum Reply {
 	/// 打开的是哪些程序，要在真的打开之前说。
 	Targets(Vec<Target>),
-	Failed { name: String, error: String },
+	Failed { name: String, error: String, searched: bool },
 }
 
 /// 从打开的路径推出来的程序。
@@ -178,15 +193,31 @@ pub fn serve() -> Result<()> {
 		let _ = writeln!(output, "{}", serde_json::to_string(&reply).expect("只有文字"));
 		let _ = output.flush();
 	};
-	say(Reply::Targets(all.iter().map(|o| resolve(&o.path)).collect()));
+	say(Reply::Targets(all.iter().filter(|o| !o.searched.as_ref().is_some_and(|s| s.locate)).map(|o| resolve(&o.path)).collect()));
 	for one in all {
-		if let Err(error) = open_one(&one)
+		let done = match &one.searched {
+			Some(searched) if searched.locate => locate(&one.path),
+			Some(searched) => open_one(&one).inspect(|()| FileUsage::load(&searched.store, keyed, random).add(&one.path.to_string_lossy())),
+			None => open_one(&one),
+		};
+		if let Err(error) = done
 			&& error.code() != ERROR_CANCELLED.to_hresult()
 		{
-			say(Reply::Failed { name: one.name, error: error.message() });
+			say(Reply::Failed { name: one.name, error: error.message(), searched: one.searched.is_some() });
 		}
 	}
 	Ok(())
+}
+
+/// 在资源管理器里打开它所在的文件夹，选中它。
+fn locate(path: &Path) -> Result<()> {
+	unsafe {
+		let mut item = std::ptr::null_mut();
+		SHParseDisplayName(&HSTRING::from(path), None, &mut item, 0, None)?;
+		let shown = SHOpenFolderAndSelectItems(item, None, 0);
+		ILFree(Some(item));
+		shown
+	}
 }
 
 /// 资源管理器桌面的接口，由它启动的程序不继承本进程的环境。
@@ -247,7 +278,7 @@ pub fn open(all: Vec<Opening>, reporter: Reporter) {
 							std::thread::spawn(move || watch.run(&targets, || TURN.load(Ordering::Relaxed) == turn));
 						}
 					}
-					Reply::Failed { name, error } => _ = reporter.send(Update::Unopened { name, error }),
+					Reply::Failed { name, error, searched } => _ = reporter.send(Update::Unopened { name, error, searched }),
 				}
 			}
 			child.wait().map(|_| ())
@@ -420,7 +451,7 @@ mod tests {
 
 	#[test]
 	fn explorer_gets_the_right_wording() {
-		let wording = |path: &str, folder| Opening { name: String::new(), path: path.into(), folder }.wording();
+		let wording = |path: &str, folder| Opening { name: String::new(), path: path.into(), folder, searched: None }.wording();
 		assert_eq!(wording("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", true), "shell:::{20D04FE0-3AEA-1069-A2D8-08002B30309D}");
 		assert_eq!(wording(r"C:\桌面\资料", true), r"C:\桌面\资料\");
 		assert_eq!(wording(r"C:\", true), r"C:\");

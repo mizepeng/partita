@@ -10,6 +10,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::core::Interface;
 
 use super::search_box::{Candidate, EDGE, SearchBox, Told, WIDTH, distinct};
+use super::file_search::Quest;
 use super::*;
 use crate::hotkey::Hotkey;
 use crate::launch::Opening;
@@ -92,6 +93,8 @@ pub(super) struct Peek {
 	before: HWND,
 	shade: Option<Backdrop>,
 	pub(super) finder: Option<Window<SearchBox>>,
+	/// 开着文件搜索时才有。
+	pub(super) quest: Option<Quest>,
 	/// 盖在搜索框上面的分区，其中一个标签的编号。
 	over: Option<usize>,
 	/// 搜索框弹出来或者打字的时候，鼠标停在哪里。
@@ -149,7 +152,7 @@ impl App {
 			// 没有搜索框时由遮罩接过前台，键盘输入才不会落到被盖住的程序里。激活会把它提到最上面，要在分区之前。
 			let _ = unsafe { SetForegroundWindow(shade.0) };
 		}
-		self.peeking = Some(Peek { before, shade, finder: None, over: None, still: pointer::Hand::Real.at(0.0), leave: None, dragging: false, seen: self.received, digest: 0 });
+		self.peeking = Some(Peek { before, shade, finder: None, quest: None, over: None, still: pointer::Hand::Real.at(0.0), leave: None, dragging: false, seen: self.received, digest: 0 });
 		self.reveal_all(true);
 		layers::lift_all(&self.screens);
 		if let Some(Err(error)) = self.tray.as_ref().map(|t| t.set_hotkey(ESCAPE_KEY, Some(Hotkey { key: VK_ESCAPE.0, ..Default::default() }))) {
@@ -249,6 +252,7 @@ impl App {
 		if let Some(peek) = &mut self.peeking {
 			(peek.finder, peek.still, peek.digest) = (Some(finder), point, digest);
 		}
+		self.renew_quest();
 		Ok(())
 	}
 
@@ -256,7 +260,7 @@ impl App {
 	fn close_finder(&mut self) {
 		self.raise_finder();
 		if let Some(peek) = &mut self.peeking {
-			peek.finder = None;
+			(peek.finder, peek.quest) = (None, None);
 		}
 	}
 
@@ -275,6 +279,7 @@ impl App {
 			&& let Some(finder) = &peek.finder
 		{
 			finder.change(|b| b.replace(fresh));
+			self.seek();
 		}
 	}
 
@@ -292,17 +297,22 @@ impl App {
 						if let Some(desk) = &mut self.desk {
 							desk.usage.add(&s.key);
 						}
-						self.hand_over_to_explorer(vec![Opening { name: s.name, path: s.key.into(), folder: s.folder && !s.file.is_empty() }]);
+						self.hand_over_to_explorer(vec![Opening { name: s.name, path: s.key.into(), folder: s.folder && !s.file.is_empty(), searched: None }]);
 					}
 					None => self.end_peek(true),
 				}
 			}
-			Told::File { .. } | Told::Typed => {}
+			Told::File { path, locate } => self.open_found(path, locate),
+			Told::Typed => self.seek(),
 			Told::Used => self.raise_finder(),
-			Told::Closed => self.close_finder(),
+			Told::Closed => {
+				log("速览：在搜索框里按了 Esc");
+				self.close_finder();
+			}
 			// 点分区时系统还在切换前台，等切完再看是不是真的离开了。
 			Told::Left => {
 				if unsafe { GetForegroundWindow() } != finder.handle() {
+					log("速览：离开了搜索框");
 					self.close_finder();
 				}
 			}
@@ -364,6 +374,7 @@ impl App {
 		// 图标、改名、设置都从后台结果里来，来过就看一眼。
 		if self.peeking.as_ref().is_some_and(|p| p.seen != self.received) {
 			self.refresh_finder();
+			self.renew_quest();
 		}
 		// 鼠标没有进出分区，但是挪开了弹出时的位置，这时才算到了分区上。
 		if self.over.is_some() && self.peeking.as_ref().is_some_and(|p| p.over.is_none()) {
@@ -383,7 +394,7 @@ impl App {
 		let Some(peek) = &mut self.peeking else {
 			return;
 		};
-		(peek.dragging, peek.shade, peek.finder, peek.over, peek.leave) = (true, None, None, None, None);
+		(peek.dragging, peek.shade, peek.finder, peek.quest, peek.over, peek.leave) = (true, None, None, None, None, None);
 		// 拖的时候按 Esc 是取消拖动。
 		if let Some(tray) = &self.tray {
 			let _ = tray.set_hotkey(ESCAPE_KEY, None);

@@ -9,18 +9,23 @@ mod autostart;
 mod background;
 mod badges;
 mod bc7;
+mod bundled;
 mod clock;
 mod content;
 mod demo;
 #[allow(dead_code)]
 mod desktop;
+mod digest;
 mod entries;
+mod everything;
 mod files;
 mod film;
+mod finder;
 mod flight;
 mod forward;
 mod frame;
 mod gpu;
+mod guard;
 mod helper;
 mod hook;
 #[allow(dead_code)]
@@ -46,8 +51,6 @@ mod registry;
 mod scene;
 mod score;
 mod screen;
-// 搜文件的部分下一步接上。
-#[allow(dead_code)]
 mod search;
 // 写好了还没有全部接上，接完再去掉。
 #[allow(dead_code)]
@@ -61,7 +64,6 @@ mod text;
 mod transfer;
 #[allow(dead_code)]
 mod ui;
-#[allow(dead_code)]
 mod usage;
 mod wallpaper;
 mod wisp;
@@ -109,7 +111,7 @@ fn main() -> ExitCode {
 	if let Some("--shell-helper") = arguments.first().map(String::as_str) {
 		return serve();
 	}
-	if let Some(mode @ ("--menu" | "--operate" | "--ask" | "--open" | "--panel" | "--forward" | "--switch-autostart")) = arguments.first().map(String::as_str) {
+	if let Some(mode @ ("--menu" | "--operate" | "--ask" | "--open" | "--panel" | "--search" | "--fake-search" | "--forward" | "--switch-autostart")) = arguments.first().map(String::as_str) {
 		return serve_job(mode, &arguments[1..]);
 	}
 	if let Some(mode @ ("--desktop" | "--stand-in" | "--hold-desktop")) = arguments.first().map(String::as_str) {
@@ -191,6 +193,7 @@ fn main() -> ExitCode {
 			Suite::Studio => app::prepare_studio(&root),
 			Suite::Welcome => app::prepare_welcome(&root),
 			Suite::Peek => app::prepare_peek(&root),
+			Suite::Finder => app::prepare_finder(&root),
 			Suite::Global => app::prepare_global(&root),
 			Suite::Browse => app::prepare_browse(&root),
 			Suite::Details => app::prepare_details(&root),
@@ -226,6 +229,7 @@ fn main() -> ExitCode {
 			Suite::Studio => app::studio(),
 			Suite::Welcome => app::welcome(),
 			Suite::Peek => app::peek_and_search(),
+			Suite::Finder => app::finder_search(),
 			Suite::Badges => app::badges(),
 			Suite::Global => app::global(),
 		};
@@ -281,6 +285,12 @@ fn serve_job(mode: &str, arguments: &[String]) -> ExitCode {
 	}
 	if mode == "--forward" {
 		return report(forward::serve());
+	}
+	if mode == "--search" {
+		return report(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.ok().and_then(|()| finder::serve()));
+	}
+	if mode == "--fake-search" {
+		return report(finder::serve_stand_in(arguments));
 	}
 	if mode == "--open" {
 		return report(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.ok().and_then(|()| launch::serve()));
@@ -422,6 +432,7 @@ enum Suite {
 	Welcome,
 	/// 速览和搜索框。
 	Peek,
+	Finder,
 	Details,
 	Organize,
 	/// 键盘、框选和点选。
@@ -460,7 +471,7 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 			"--fences" => options.fences = value()?.parse::<usize>().map_err(|_| argument.clone())?.clamp(1, scene::FENCES.len()),
 			"--folder" => options.folder = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
 			"--make-folder" => made = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
-			"--check-takeover" | "--check-takeover-free" | "--check-fences" | "--check-commands" | "--check-browse" | "--check-displays" | "--check-details" | "--check-organize" | "--check-keyboard" | "--check-operations" | "--check-drops" | "--check-layers" | "--check-together" | "--check-cells" | "--check-marks" | "--check-badges" | "--check-global" | "--check-appearance" | "--check-effects" | "--check-settings" | "--check-dialogs" | "--check-studio" | "--check-welcome" | "--check-peek" => {
+			"--check-takeover" | "--check-takeover-free" | "--check-fences" | "--check-commands" | "--check-browse" | "--check-displays" | "--check-details" | "--check-organize" | "--check-keyboard" | "--check-operations" | "--check-drops" | "--check-layers" | "--check-together" | "--check-cells" | "--check-marks" | "--check-badges" | "--check-global" | "--check-appearance" | "--check-effects" | "--check-settings" | "--check-dialogs" | "--check-studio" | "--check-welcome" | "--check-peek" | "--check-finder" => {
 				let suite = match argument.as_str() {
 					"--check-takeover" => Suite::Takeover,
 					"--check-takeover-free" => Suite::Free,
@@ -483,6 +494,7 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 					"--check-studio" => Suite::Studio,
 					"--check-welcome" => Suite::Welcome,
 					"--check-peek" => Suite::Peek,
+					"--check-finder" => Suite::Finder,
 					"--check-badges" => Suite::Badges,
 					"--check-global" => Suite::Global,
 					_ => Suite::Organize,

@@ -60,6 +60,7 @@ impl Window {
 		if page == Page::General {
 			self.startup = Some(true);
 			self.ask_startup(Some(true));
+			self.stop_search();
 		}
 		self.change(|s| reset(s, page));
 	}
@@ -115,8 +116,12 @@ impl Window {
 			),
 			section(t::section_search()),
 			self.hotkey_row(t::peek_hotkey_label(), t::peek_hotkey_hint(), (&s.peek_hotkey, self.state.peek_taken), |s, key| s.peek_hotkey = key),
-			switch(t::peek_search_label(), t::peek_search_hint(), s.peek_show_search, |s, on| s.peek_show_search = on),
+			tick(t::peek_search_label(), t::peek_search_hint(), s.peek_show_search, |w: &mut Self| {
+				w.change(|s| s.peek_show_search = !s.peek_show_search);
+				if w.settings.peek_show_search { w.scan_search() } else { w.stop_search() }
+			}),
 			usable(switch(t::peek_search_locked_label(), t::peek_search_locked_hint(), s.peek_search_locked_zones, |s, on| s.peek_search_locked_zones = on), s.peek_show_search),
+			self.search_card(),
 			section(t::section_performance()),
 			switch(t::hardware_acceleration_label(), t::hardware_acceleration_hint(), s.hardware_acceleration, |s, on| s.hardware_acceleration = on),
 			self.restore_row(),

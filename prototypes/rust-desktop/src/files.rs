@@ -175,7 +175,9 @@ pub enum Update {
 	/// 没能改开机启动，原因是这个。
 	Autostart(String),
 	/// 打不开这个项目。
-	Unopened { name: String, error: String },
+	Unopened { name: String, error: String, searched: bool },
+	/// 文件搜索的子进程说的，前面是第几次启动的。
+	Searched(u64, crate::finder::Said),
 	/// 桌面助手说的话，空的是它没了。前一项是第几次启动的助手。
 	Desktop(usize, Option<Event>),
 }

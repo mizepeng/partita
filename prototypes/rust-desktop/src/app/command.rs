@@ -434,7 +434,7 @@ impl App {
 			}
 			Command::OpenFolder(number) => {
 				let folder = self.find_tab(number).and_then(|(s, f, t)| self.screens[s].fences[f].tabs[t].group.folder.clone());
-				self.hand_over_to_explorer(folder.map(|path| Opening { name: path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned(), path, folder: true }).into_iter().collect());
+				self.hand_over_to_explorer(folder.map(|path| Opening { name: path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned(), path, folder: true, searched: None }).into_iter().collect());
 			}
 			Command::CopyPath(number) => {
 				let folder = self.find_tab(number).and_then(|(s, f, t)| self.screens[s].fences[f].tabs[t].group.folder.clone());

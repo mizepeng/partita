@@ -996,6 +996,9 @@ impl App {
 				desk.save();
 			}
 			desk.link = None;
+			if self.engine_started.is_some() || desk.settings.file_search_enabled {
+				crate::finder::stop(desk.store_folder(), self.fake_engine);
+			}
 		}
 	}
 

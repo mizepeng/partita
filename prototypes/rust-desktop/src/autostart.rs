@@ -52,9 +52,14 @@ impl Drop for Owned {
 
 /// 当前用户的安全标识，写成文字。
 fn user() -> Result<String> {
+	owner(unsafe { GetCurrentProcess() })
+}
+
+/// 一个进程是哪个用户的，写成文字。
+pub fn owner(process: HANDLE) -> Result<String> {
 	unsafe {
 		let mut token = HANDLE::default();
-		OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)?;
+		OpenProcessToken(process, TOKEN_QUERY, &mut token)?;
 		let token = Owned(token);
 		let mut size = 0;
 		let _ = GetTokenInformation(token.0, TokenUser, None, 0, &mut size);
