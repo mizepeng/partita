@@ -63,7 +63,7 @@ pub fn last_chosen<'a>(items: impl Iterator<Item = &'a Item>) -> Option<usize> {
 }
 
 /// 按本地时间写成「2026/1/2 03:04」。
-fn local_time(time: SystemTime) -> String {
+pub fn local_time(time: SystemTime) -> String {
 	// 1601 年起的 100 纳秒数，和文件系统的时间一样。
 	const EPOCH: u64 = 116_444_736_000_000_000;
 	let ticks = time.duration_since(SystemTime::UNIX_EPOCH).map_or(EPOCH, |d| EPOCH + (d.as_nanos() / 100) as u64);

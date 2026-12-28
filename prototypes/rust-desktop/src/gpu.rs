@@ -47,6 +47,8 @@ pub struct DeviceOptions {
 	pub driver_threads: bool,
 	/// 改用系统自带的软件渲染，不加载显卡驱动。
 	pub warp: bool,
+	/// 要用来解码视频。
+	pub video: bool,
 	/// 用 WPF 版原样的完整玻璃着色器，用来核对画面和内存。
 	pub full_glass: bool,
 	/// 换成这个文件里编译好的玻璃着色器，用来试哪种效果占多少内存。
@@ -137,6 +139,9 @@ pub fn create_device(options: &DeviceOptions) -> Result<(ID3D11Device, ID3D11Dev
 	let mut flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
 	if !options.driver_threads {
 		flags |= D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
+	}
+	if options.video {
+		flags |= D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
 	}
 	let levels = [D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0];
 	let mut device = None;

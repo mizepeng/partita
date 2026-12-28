@@ -24,6 +24,8 @@ pub enum Tone {
 	Success,
 	/// 写死的颜色。
 	Fixed(Color),
+	/// 平时的颜色，和鼠标停在所在的按钮上时的。
+	Flip(Color, Color),
 }
 
 /// 系统的强调色和它深浅不同的几种，从浅到深，正中间是本来的颜色。
@@ -101,7 +103,7 @@ fn accents() -> Shades {
 }
 
 /// 应用用不用深色。
-fn is_dark() -> bool {
+pub fn is_dark() -> bool {
 	registry::number(HKEY_CURRENT_USER, w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"), w!("AppsUseLightTheme")) == Some(0)
 }
 
@@ -242,7 +244,7 @@ impl Palette {
 			Tone::Caution => self.caution,
 			Tone::Critical => self.critical,
 			Tone::Success => self.success,
-			Tone::Fixed(color) => color,
+			Tone::Fixed(color) | Tone::Flip(color, _) => color,
 		}
 	}
 }

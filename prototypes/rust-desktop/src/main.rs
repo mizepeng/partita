@@ -72,6 +72,8 @@ mod transfer;
 #[allow(dead_code)]
 mod ui;
 mod usage;
+#[allow(dead_code)]
+mod viewer;
 mod wallpaper;
 mod wisp;
 
@@ -118,7 +120,7 @@ fn main() -> ExitCode {
 	if let Some("--shell-helper") = arguments.first().map(String::as_str) {
 		return serve();
 	}
-	if let Some(mode @ ("--menu" | "--operate" | "--ask" | "--open" | "--panel" | "--search" | "--fake-search" | "--forward" | "--switch-autostart" | "--decode")) = arguments.first().map(String::as_str) {
+	if let Some(mode @ ("--menu" | "--operate" | "--ask" | "--open" | "--panel" | "--search" | "--fake-search" | "--forward" | "--switch-autostart" | "--decode" | "--preview")) = arguments.first().map(String::as_str) {
 		return serve_job(mode, &arguments[1..]);
 	}
 	if let Some(mode @ ("--desktop" | "--stand-in" | "--hold-desktop")) = arguments.first().map(String::as_str) {
@@ -203,6 +205,7 @@ fn main() -> ExitCode {
 			Suite::Finder => app::prepare_finder(&root),
 			Suite::Privacy => app::prepare_privacy(&root),
 			Suite::Locks => app::prepare_locks(&root),
+			Suite::Preview => app::prepare_preview(&root),
 			Suite::Global => app::prepare_global(&root),
 			Suite::Browse => app::prepare_browse(&root),
 			Suite::Details => app::prepare_details(&root),
@@ -241,6 +244,7 @@ fn main() -> ExitCode {
 			Suite::Finder => app::finder_search(),
 			Suite::Privacy => app::privacy(),
 			Suite::Locks => app::locks(),
+			Suite::Preview => app::file_preview(),
 			Suite::Badges => app::badges(),
 			Suite::Global => app::global(),
 		};
@@ -311,6 +315,9 @@ fn serve_job(mode: &str, arguments: &[String]) -> ExitCode {
 	}
 	if mode == "--panel" {
 		return report(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.ok().and_then(|()| panel::serve()));
+	}
+	if mode == "--preview" {
+		return report(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.ok().and_then(|()| viewer::serve()));
 	}
 	if mode == "--decode" {
 		return report(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok().and_then(|()| preview::worker::serve()));
@@ -451,6 +458,7 @@ enum Suite {
 	Privacy,
 	/// 分区密码锁。
 	Locks,
+	Preview,
 	Details,
 	Organize,
 	/// 键盘、框选和点选。
@@ -489,7 +497,7 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 			"--fences" => options.fences = value()?.parse::<usize>().map_err(|_| argument.clone())?.clamp(1, scene::FENCES.len()),
 			"--folder" => options.folder = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
 			"--make-folder" => made = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
-			"--check-takeover" | "--check-takeover-free" | "--check-fences" | "--check-commands" | "--check-browse" | "--check-displays" | "--check-details" | "--check-organize" | "--check-keyboard" | "--check-operations" | "--check-drops" | "--check-layers" | "--check-together" | "--check-cells" | "--check-marks" | "--check-badges" | "--check-global" | "--check-appearance" | "--check-effects" | "--check-settings" | "--check-dialogs" | "--check-studio" | "--check-welcome" | "--check-peek" | "--check-finder" | "--check-privacy" | "--check-locks" => {
+			"--check-takeover" | "--check-takeover-free" | "--check-fences" | "--check-commands" | "--check-browse" | "--check-displays" | "--check-details" | "--check-organize" | "--check-keyboard" | "--check-operations" | "--check-drops" | "--check-layers" | "--check-together" | "--check-cells" | "--check-marks" | "--check-badges" | "--check-global" | "--check-appearance" | "--check-effects" | "--check-settings" | "--check-dialogs" | "--check-studio" | "--check-welcome" | "--check-peek" | "--check-finder" | "--check-privacy" | "--check-locks" | "--check-preview" => {
 				let suite = match argument.as_str() {
 					"--check-takeover" => Suite::Takeover,
 					"--check-takeover-free" => Suite::Free,
@@ -515,6 +523,7 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 					"--check-finder" => Suite::Finder,
 					"--check-privacy" => Suite::Privacy,
 					"--check-locks" => Suite::Locks,
+					"--check-preview" => Suite::Preview,
 					"--check-badges" => Suite::Badges,
 					"--check-global" => Suite::Global,
 					_ => Suite::Organize,

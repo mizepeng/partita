@@ -256,7 +256,7 @@ fn stain(color: [f32; 3], tint: i16, hue: i16) -> [f32; 3] {
 }
 
 /// 系统的设置不许用玻璃。
-fn suppressed(all: &AppSettings, around: &Surroundings) -> bool {
+pub fn suppressed(all: &AppSettings, around: &Surroundings) -> bool {
 	around.contrast || all.glass_quality.follow_transparency && !around.transparency
 }
 
@@ -274,28 +274,28 @@ fn backdrop(effect: BackgroundEffect, all: &AppSettings, around: &Surroundings) 
 }
 
 /// 深浅，0 到 1。
-fn luminance([r, g, b]: [f32; 3]) -> f32 {
+pub fn luminance([r, g, b]: [f32; 3]) -> f32 {
 	0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
 /// 全透明时也留一点点，和 WPF 版取整的办法一样。
-fn surface([r, g, b]: [f32; 3], opacity: f32) -> [f32; 4] {
+pub fn surface([r, g, b]: [f32; 3], opacity: f32) -> [f32; 4] {
 	[r, g, b, (opacity * 255.0).round_ties_even().clamp(1.0, 255.0) / 255.0]
 }
 
-fn rim(light: bool) -> [f32; 4] {
+pub fn rim(light: bool) -> [f32; 4] {
 	if light { [0.0, 0.0, 0.0, 48.0 / 255.0] } else { [1.0, 1.0, 1.0, 56.0 / 255.0] }
 }
 
 /// 背景越透明，标题栏压得越浅。玻璃本身已经有明暗，只要四分之一。
-fn title_shade(light: bool, opacity: f32, glass: bool) -> f32 {
+pub fn title_shade(light: bool, opacity: f32, glass: bool) -> f32 {
 	let full = if light { 18.0 } else { 48.0 };
 	let alpha = (full * (opacity / 0.45).min(1.0)).round_ties_even().max(1.0) as i32;
 	(if glass { (alpha / 4).max(1) } else { alpha }) as f32 / 255.0
 }
 
 /// 材质自己定了圆角就用它。系统亚克力只有直角、4 和 8 三档。
-fn radius(wanted: f32, acrylic: bool, material: i16) -> f32 {
+pub fn radius(wanted: f32, acrylic: bool, material: i16) -> f32 {
 	match material {
 		0.. => f32::from(material),
 		_ if !acrylic => wanted,

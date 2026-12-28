@@ -23,6 +23,7 @@ mod check_operations;
 mod check_organize;
 mod check_finder;
 mod check_locks;
+mod check_preview;
 mod check_peek;
 mod check_privacy;
 mod check_studio;
@@ -49,6 +50,7 @@ mod marks;
 mod operations;
 mod organize;
 mod panels;
+mod preview;
 mod peek;
 mod pointer;
 mod restraint;
@@ -128,6 +130,7 @@ pub use check_layers::layers;
 pub use check_together::together;
 pub use check_finder::{finder_search, prepare_finder};
 pub use check_locks::{locks, prepare_locks};
+pub use check_preview::{file_preview, prepare_preview};
 pub use check_peek::{peek_and_search, prepare_peek};
 pub use check_privacy::{prepare_privacy, privacy};
 pub use check_welcome::{prepare_welcome, welcome};
@@ -422,6 +425,9 @@ pub struct App {
 	/// 还要逐个问条件的文件夹，和不是文件夹、最后一起说的。
 	smart_ahead: (std::collections::VecDeque<PathBuf>, Vec<PathBuf>),
 	opened_panels: u64,
+	/// 开着的文件预览，一共开过几次。
+	preview: Option<preview::Preview>,
+	previews: u64,
 	/// 液态玻璃编辑器正在分区上预览的。
 	trial: Option<studio::Trial>,
 	/// 自动测试时窗口报告的结果。
@@ -675,6 +681,8 @@ impl App {
 			smart_ahead: Default::default(),
 			trial: None,
 			opened_panels: 0,
+			preview: None,
+			previews: 0,
 			replies: Vec::new(),
 			strange: Vec::new(),
 			numbers,
@@ -769,7 +777,7 @@ impl App {
 		}
 		self.tend_panels();
 		self.tend_welcome()?;
-		let tended = [self.tend_displays()?, self.tend_ambience()?, self.screens.iter_mut().filter_map(Screen::tend_acrylic).reduce(f64::min), self.tend_desk()?, self.tend_flights()?, self.tend_fences(), self.tend_locks(), self.tend_tips(), self.tend_smart(), self.tend_catching(), self.tend_rename()?, self.tend_layers(), self.tend_peek(), self.tend_marks(), self.tend_drawing()?, self.tray.as_mut().and_then(Tray::tend), transfer::tend()].into_iter().flatten().reduce(f64::min);
+		let tended = [self.tend_displays()?, self.tend_ambience()?, self.screens.iter_mut().filter_map(Screen::tend_acrylic).reduce(f64::min), self.tend_desk()?, self.tend_flights()?, self.tend_fences(), self.tend_locks(), self.tend_tips(), self.tend_smart(), self.tend_catching(), self.tend_rename()?, self.tend_layers(), self.tend_peek(), self.tend_preview(), self.tend_marks(), self.tend_drawing()?, self.tray.as_mut().and_then(Tray::tend), transfer::tend()].into_iter().flatten().reduce(f64::min);
 		if !self.animating() {
 			self.commit()?;
 		}
@@ -967,6 +975,7 @@ impl App {
 					}
 				}
 				Update::Panel(number, said) => self.panel_said(number, said)?,
+				Update::Preview(number, said) => self.preview_said(number, said)?,
 				Update::Listing { group, folder, entries, missing } => self.listed(group, &folder, entries, missing),
 				Update::Icon { owner, path, size, key, pixels, tint } => {
 					let place = self.painter.add_icon(size, key, &pixels, tint)?;

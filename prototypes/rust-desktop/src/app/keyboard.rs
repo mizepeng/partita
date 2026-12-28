@@ -95,8 +95,7 @@ impl App {
 				}
 			}
 			Key::Menu => self.key_menu(),
-			// 预览在后面的阶段接上。
-			Key::Preview => {}
+			Key::Preview => self.toggle_preview(),
 			Key::Properties => self.properties(),
 			Key::Delete => self.delete(false)?,
 			Key::Erase => self.delete(true)?,

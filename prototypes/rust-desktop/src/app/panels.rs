@@ -1,7 +1,6 @@
 //! 设置窗口这些另开进程的窗口：打开它们，把它们改的设置用上，再把主程序这边的变化告诉它们。
 
-use std::io::{BufRead, BufReader, Write};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::Sender;
 
 use serde_json::{Map, Value};
 use windows::Win32::UI::Shell::FOLDERID_Downloads;
@@ -62,36 +61,6 @@ impl Panel {
 	}
 }
 
-/// 启动子进程，把话写给它，再把它说的话交给界面线程。
-fn start(number: u64, reporter: files::Reporter) -> std::io::Result<(Sender<Sent>, u32)> {
-	let mut child = jobs::spawn(&["--panel"], true, true)?;
-	let mut input = child.stdin.take().expect("已要求建管道");
-	let output = BufReader::new(child.stdout.take().expect("已要求建管道"));
-	// 窗口打开以后要能到前台来。
-	let process = child.id();
-	let _ = unsafe { AllowSetForegroundWindow(process) };
-	let (sender, receiver) = channel::<Sent>();
-	// 配置有几十 KB，管道装不下时会等，不能在界面线程里写。
-	std::thread::spawn(move || {
-		for sent in receiver {
-			let line = serde_json::to_string(&sent).expect("只有文字和数");
-			if writeln!(input, "{line}").and_then(|()| input.flush()).is_err() {
-				return;
-			}
-		}
-	});
-	std::thread::spawn(move || {
-		for said in output.lines().map_while(std::result::Result::ok).filter_map(|line| serde_json::from_str::<Said>(&line).ok()) {
-			let _ = reporter.send(Update::Panel(number, Some(said)));
-		}
-		if !child.wait().is_ok_and(|status| status.success()) {
-			log("设置窗口的进程异常结束");
-		}
-		let _ = reporter.send(Update::Panel(number, None));
-	});
-	Ok((sender, process))
-}
-
 impl App {
 	/// 开机启动时带上的参数。
 	pub(super) fn startup_arguments(&self) -> String {
@@ -138,8 +107,10 @@ impl App {
 		self.opened_panels += 1;
 		let number = self.opened_panels;
 		let (settings, state) = (desk.settings.clone(), self.situation(aim));
-		match start(number, watcher.reporter.clone()) {
+		match jobs::converse("--panel", watcher.reporter.clone(), move |said| Update::Panel(number, said)) {
 			Ok((to, process)) => {
+				// 窗口打开以后要能到前台来。
+				let _ = unsafe { AllowSetForegroundWindow(process) };
 				let _ = to.send(Sent::Start { which, settings: Box::new(settings.clone()), state: state.clone() });
 				self.panels.push(Panel { number, aim, to, process, settings, state, heard: 0, owing: false, drafting: false });
 			}

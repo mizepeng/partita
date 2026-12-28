@@ -644,7 +644,10 @@ impl App {
 				Event::NoticeClicked => self.notice_clicked()?,
 				Event::Hotkey(id) => self.hotkey(id),
 				Event::PeekOver => self.end_peek(true),
-				Event::Interrupted => self.end_peek(false),
+				Event::Interrupted => {
+					self.end_peek(false);
+					self.close_preview(false);
+				}
 				Event::Searched(told) => self.searched(told),
 				Event::Taskbar => {
 					if let Some(tray) = &mut self.tray {

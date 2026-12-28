@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Language, choose, language};
 use crate::badges::State as OverlayState;
+use crate::preview::Status as PreviewStatus;
 use crate::settings::store::BackupReason;
 use crate::settings::{BackgroundEffect, LanguagePreference, OverlayMode, PrivacyReveal, StartupVisibility, TabAlignment};
 
@@ -1227,4 +1228,21 @@ pub fn glass_source_about() -> &'static str {
 		"只取桌面上壁纸的画面，不包含分区和其他应用的窗口。画面只在本机的显存里处理，不保存、不上传。壁纸静止时不需要取景。",
 		"Only the wallpaper itself is captured, never zones or other app windows. Frames stay in this PC's video memory and are never saved or uploaded. A still wallpaper needs no capture.",
 	)
+}
+
+/// 预览读得怎么样，读全了是空的。
+pub fn file_preview_message(status: PreviewStatus) -> &'static str {
+	match status {
+		PreviewStatus::Complete => "",
+		PreviewStatus::Partial => choose("仅显示部分内容", "Partial preview"),
+		PreviewStatus::Unsupported => choose("此类型仅显示文件信息", "Only file details are available for this type"),
+		PreviewStatus::Unavailable => choose("文件已更改、移除或无法访问", "The item changed or is unavailable"),
+		PreviewStatus::NotLocal => choose("已跳过远程、离线或链接目标", "Remote, offline and linked items are skipped"),
+		PreviewStatus::TooLarge => choose("内容超出预览限制", "Content exceeds preview limits"),
+		PreviewStatus::UnknownEncoding => choose("无法识别文本编码", "Unrecognized text encoding"),
+		PreviewStatus::Invalid => choose("文件损坏或系统无法解码", "The file is damaged or cannot be decoded"),
+		PreviewStatus::Timeout => choose("读取超时，请稍后重试", "Timed out. Try again later"),
+		PreviewStatus::WorkerFailed => choose("预览进程不可用，请重新打开预览", "Preview worker unavailable. Reopen the preview"),
+		PreviewStatus::Protected => choose("文件受密码保护", "Password-protected file"),
+	}
 }

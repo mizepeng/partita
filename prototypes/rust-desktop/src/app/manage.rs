@@ -616,8 +616,9 @@ impl App {
 			self.peek(screen, fence);
 		}
 		for (screen, fence) in collapse {
-			// 正拖着、菜单开着、拖着文件经过时保持展开，过一会儿再看。
+			// 正拖着、菜单开着、拖着文件经过、预览着它的文件时保持展开，过一会儿再看。
 			let busy = self.still_over(screen, fence)
+				|| self.previewing(screen, fence)
 				|| self.drag.as_ref().is_some_and(|d| (d.screen, d.fence) == (screen, fence))
 				|| self.popped.is_some()
 				|| self.field.is_some()

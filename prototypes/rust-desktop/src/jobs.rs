@@ -2,7 +2,7 @@
 //!
 //! 第三方扩展加载在子进程里，占的内存跟着它一起释放，崩溃也不影响界面。
 
-use std::io::{BufRead, BufReader, Read, Result};
+use std::io::{BufRead, BufReader, Read, Result, Write};
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -10,6 +10,8 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, INFINITE, NORMAL_PRIORITY_CLASS, SetPriorityClass, TerminateProcess, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
@@ -249,6 +251,39 @@ pub fn spawn(arguments: &[&str], urgent: bool, answers: bool) -> Result<Child> {
 	let mut command = Command::new(std::env::current_exe()?);
 	command.args(arguments).arg("--log").arg(log_path()).stdin(Stdio::piped()).stdout(if answers { Stdio::piped() } else { Stdio::null() }).stderr(Stdio::null());
 	command.creation_flags(if urgent { NORMAL_PRIORITY_CLASS } else { BELOW_NORMAL_PRIORITY_CLASS }.0).spawn()
+}
+
+/// 启动一个一直用 JSON 交谈的子进程，每行一条。要对它说的话放进返回的通道，丢掉通道它就知道没有话了。
+/// 它说的话经 `heard` 交给界面线程，它结束时说的是空的。
+pub fn converse<S, R>(mode: &'static str, reporter: Reporter, heard: impl Fn(Option<R>) -> Update + Send + 'static) -> Result<(Sender<S>, u32)>
+where
+	S: Serialize + Send + 'static,
+	R: DeserializeOwned,
+{
+	let mut child = spawn(&[mode], true, true)?;
+	let mut input = child.stdin.take().expect("已要求建管道");
+	let output = BufReader::new(child.stdout.take().expect("已要求建管道"));
+	let process = child.id();
+	let (sender, receiver) = channel::<S>();
+	// 配置有几十 KB，管道装不下时会等，不能在界面线程里写。
+	std::thread::spawn(move || {
+		for sent in receiver {
+			let line = serde_json::to_string(&sent).expect("只有文字和数");
+			if writeln!(input, "{line}").and_then(|()| input.flush()).is_err() {
+				return;
+			}
+		}
+	});
+	std::thread::spawn(move || {
+		for said in output.lines().map_while(Result::ok).filter_map(|line| serde_json::from_str::<R>(&line).ok()) {
+			let _ = reporter.send(heard(Some(said)));
+		}
+		if !child.wait().is_ok_and(|status| status.success()) {
+			log(format_args!("{mode} 进程异常结束"));
+		}
+		let _ = reporter.send(heard(None));
+	});
+	Ok((sender, process))
 }
 
 fn report(kind: Kind, result: Result<bool>, start: Option<f64>, reporter: &Reporter) {

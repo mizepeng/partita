@@ -1,0 +1,397 @@
+//! 在隔离桌面和替身桌面上检查文件预览。文件是 `tools/Make-PreviewFiles.py` 生成的，放在自己的测试文件夹里。
+//! 不出声、不动剪贴板，打开文件只记次数。
+
+use std::cell::Cell;
+
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::GW_OWNER;
+
+use super::check::*;
+use super::*;
+use crate::ui::window::{Probe, Stroke};
+use crate::viewer::Sent;
+
+/// 生成好的测试文件在这个环境变量说的目录里。
+const FILES: &str = "PARTITA_PREVIEW_FILES";
+
+fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+	std::fs::create_dir_all(to)?;
+	for entry in std::fs::read_dir(from)? {
+		let entry = entry?;
+		let to = to.join(entry.file_name());
+		if entry.file_type()?.is_dir() {
+			copy(&entry.path(), &to)?;
+		} else {
+			std::fs::copy(entry.path(), to)?;
+		}
+	}
+	Ok(())
+}
+
+pub fn prepare_preview(root: &Path) -> Result<Takeover> {
+	let takeover = prepare_with(root, false, |_| {})?;
+	let from = std::env::var_os(FILES).ok_or_else(|| failed(std::io::Error::other(format!("没有设环境变量 {FILES}"))))?;
+	copy(Path::new(&from), &root.join("映射")).map_err(failed)?;
+	Ok(takeover)
+}
+
+/// 映射分区里的一个文件。扩展名显不显示跟着这台电脑的设置，所以按路径找。
+fn file(app: &App, name: &str) -> At {
+	let fence = super::check_fences::index(app, "映射");
+	let index = fence_items(app).position(|n| n == name).expect("测试文件在分区里");
+	At { screen: 0, home: Home::Fence(fence), index }
+}
+
+/// 用键盘选中它。
+fn choose(app: &mut App, name: &str) -> Result<()> {
+	let at = file(app, name);
+	app.focus = Some(tab(app, "映射").number);
+	app.land_on(at, false);
+	Ok(())
+}
+
+fn fence_items(app: &App) -> impl Iterator<Item = String> {
+	fence(app, "映射").items().iter().map(|i| i.path.as_ref().and_then(|p| p.file_name()).unwrap_or_default().to_string_lossy().into_owned())
+}
+
+thread_local! {
+	/// 什么时候问过一遍。一直问的话，它忙着回答，轮不到画面和定时器。
+	static ASKED: Cell<f64> = const { Cell::new(0.0) };
+}
+
+fn tell(app: &mut App, probe: Probe) -> Result<()> {
+	app.replies.clear();
+	ASKED.set(0.0);
+	app.tell_preview(Sent::Probe(probe));
+	Ok(())
+}
+
+fn stroke(app: &mut App, stroke: Stroke) -> Result<()> {
+	tell(app, Probe::Press(stroke))
+}
+
+fn press(app: &mut App, code: VIRTUAL_KEY) -> Result<()> {
+	stroke(app, Stroke { code: code.0, ..Default::default() })
+}
+
+fn control(app: &mut App, code: VIRTUAL_KEY) -> Result<()> {
+	stroke(app, Stroke { code: code.0, control: true, ..Default::default() })
+}
+
+fn tap(app: &mut App, name: &str) -> Result<()> {
+	tell(app, Probe::Click(name.to_owned()))
+}
+
+/// 预览窗口现在的控件和内容，每行一个。
+fn lines(app: &App) -> Vec<String> {
+	app.replies.iter().rev().find(|r| r.contains("\n读取：")).map(|r| r.lines().map(str::to_owned).collect()).unwrap_or_default()
+}
+
+/// 有没有这样的一行。没有就过一会儿再问一次。
+fn says(app: &App, wanted: impl Fn(&str) -> bool) -> bool {
+	let found = lines(app).iter().any(|line| wanted(line));
+	if !found && now() >= ASKED.get() + 0.06 {
+		ASKED.set(now());
+		app.tell_preview(Sent::Probe(Probe::Look));
+	}
+	found
+}
+
+fn line(app: &App, start: &str) -> bool {
+	says(app, |line| line.starts_with(start))
+}
+
+/// 读完了，每样都有一行以它开头。
+fn shows(app: &App, all: &[&str]) -> bool {
+	line(app, "读取：读完了") && {
+		let lines = lines(app);
+		let whole = all.iter().all(|start| lines.iter().any(|l| l.starts_with(start)));
+		whole || says(app, |_| false)
+	}
+}
+
+fn value(app: &App, start: &str) -> String {
+	lines(app).iter().find_map(|l| l.strip_prefix(start)).unwrap_or_default().to_owned()
+}
+
+/// 「甲/乙」这样写的滚动位置里，上下滚到了哪里。
+fn scrolled(app: &App) -> f32 {
+	value(app, "内容：").split(' ').rev().find_map(|part| part.split_once('/').and_then(|(at, _)| at.parse().ok())).unwrap_or(-1.0)
+}
+
+fn copied(app: &App, text: &str) -> bool {
+	app.replies.iter().any(|r| !r.contains("\n读取：") && r.contains(text))
+}
+
+fn draw(app: &mut App, name: &str) -> Result<()> {
+	match app.sketches.as_ref().map(|f| f.join(format!("预览-{name}.png"))) {
+		Some(file) => tell(app, Probe::Sketch(file)),
+		None => Ok(()),
+	}
+}
+
+fn space(app: &mut App) -> Result<()> {
+	ASKED.set(0.0);
+	app.replies.clear();
+	app.key(crate::keys::Key::Preview, Mods::default())
+}
+
+/// 收起正开着的，看另一个文件。
+fn see(app: &mut App, name: &str) -> Result<()> {
+	app.close_preview(false);
+	choose(app, name)?;
+	space(app)
+}
+
+/// 预览窗口的位置，用窗口类和进程认。
+fn window(app: &App) -> Option<HWND> {
+	unsafe extern "system" fn each(window: HWND, into: LPARAM) -> BOOL {
+		let into = unsafe { &mut *(into.0 as *mut (u32, Option<HWND>)) };
+		if layers::process_of(window) == into.0 && unsafe { IsWindowVisible(window) }.as_bool() {
+			into.1 = Some(window);
+		}
+		true.into()
+	}
+	let mut found = (app.preview.as_ref()?.process, None);
+	let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut found as isize)) };
+	found.1
+}
+
+fn bounds(app: &App) -> Option<Rect> {
+	let mut r = RECT::default();
+	unsafe { GetWindowRect(window(app)?, &mut r) }.ok()?;
+	Some(Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom })
+}
+
+/// 在工作区正中间，置顶，没有上级窗口。
+fn centered(app: &App) -> bool {
+	let (Some(window), Some(bounds)) = (window(app), bounds(app)) else {
+		return false;
+	};
+	let (a, b) = (middle(bounds), middle(app.screens[0].work));
+	let top = WINDOW_EX_STYLE(unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } as u32).contains(WS_EX_TOPMOST);
+	(a.x - b.x).abs() <= 1 && (a.y - b.y).abs() <= 1 && top && unsafe { GetWindow(window, GW_OWNER) }.is_err()
+}
+
+fn change(app: &mut App, edit: impl FnOnce(&mut crate::settings::AppSettings)) -> Result<()> {
+	let old = desk(app).settings.clone();
+	edit(&mut app.desk.as_mut().expect("接管着桌面").settings);
+	app.settings_changed(&old);
+	Ok(())
+}
+
+/// 挨个看一遍全部文件，存图。
+pub fn preview_tour() -> VecDeque<Step> {
+	let mut steps = VecDeque::from(settled());
+	steps.extend([Step::Check("映射里列出了测试文件", |a| names(a, "映射").len() > 40, 3.0), Step::Do("看「夹」", |a| see(a, "夹"))]);
+	for _ in 0..44 {
+		steps.extend([
+			Step::Check("读完了", |a| line(a, "读取：读完了"), 5.0),
+			Step::Do("存图", |a| {
+				log(format_args!("看到\n{}", lines(a).join("\n")));
+				let name = value(a, "文字：");
+				draw(a, &name)
+			}),
+			Step::Wait(0.1),
+			Step::Do("下一个", |a| press(a, VK_RIGHT)),
+			Step::Wait(0.25),
+		]);
+	}
+	steps.push_back(Step::Quit);
+	steps
+}
+
+pub fn file_preview() -> VecDeque<Step> {
+	if std::env::var_os("PARTITA_PREVIEW_TOUR").is_some() {
+		return preview_tour();
+	}
+	let check = Step::Check;
+	let act = Step::Do;
+	let mut steps = VecDeque::from(settled());
+	steps.extend([
+		check("映射里列出了测试文件", |a| names(a, "映射").len() > 40, 3.0),
+		act("没有选中时按空格", |a| {
+			a.select(None, false);
+			space(a)
+		}),
+		check("什么也不开", |a| a.preview.is_none() && a.previews == 0, 0.5),
+		// 正文
+		act("看「文章.md」", |a| see(a, "文章.md")),
+		check("排好了，有目录，能换前后的文件", |a| shows(a, &["文字：文章.md", "文字：utf-8    ·    ", "目录：目录 第 1 项，共 13 项", "内容：文字", "打开：按钮", "显示或隐藏目录：按钮", "上一项：按钮", "下一项：按钮"]), 5.0),
+		check("窗口在屏幕正中间，置顶，没有上级窗口", centered, 1.0),
+		act("按「源码」", |a| tap(a, "源码")),
+		check("看源码时没有目录", |a| shows(a, &["内容：文字"]) && !lines(a).iter().any(|l| l.starts_with("目录")), 1.0),
+		act("按「阅读」", |a| tap(a, "阅读")),
+		check("目录回来了", |a| shows(a, &["目录：目录 第 1 项"]), 1.0),
+		act("按 End", |a| press(a, VK_END)),
+		check("滚到底，目录跟到最后一节", |a| shows(a, &["目录：目录 第 13 项"]) && scrolled(a) > 1000.0, 1.0),
+		act("存图", |a| draw(a, "文章的末尾")),
+		act("按 Home", |a| press(a, VK_HOME)),
+		check("回到开头", |a| shows(a, &["目录：目录 第 1 项"]) && scrolled(a) == 0.0, 1.0),
+		act("按下", |a| press(a, VK_DOWN)),
+		check("滚一行", |a| scrolled(a) == 16.0 || says(a, |_| false), 1.0),
+		act("点目录里的第三项", |a| tell(a, Probe::Tap((60.0, 201.0), 1))),
+		check("滚到那一节", |a| shows(a, &["目录：目录 第 3 项"]) && scrolled(a) > 100.0, 1.0),
+		act("收起目录", |a| tap(a, "显示或隐藏目录")),
+		check("目录收起了，正文变宽", |a| shows(a, &["内容：文字"]) && !lines(a).iter().any(|l| l.starts_with("目录各项")), 1.0),
+		act("全选", |a| control(a, VK_A)),
+		act("复制", |a| control(a, VK_C)),
+		check("复制到全文", |a| copied(a, "第 12 节") && copied(a, "return a + b"), 1.0),
+		act("换到下一个", |a| press(a, VK_RIGHT)),
+		check("换到了旁边的文件", |a| shows(a, &["文字："]) && (value(a, "文字：") != "文章.md" || says(a, |_| false)), 3.0),
+		// 表格
+		act("看「大表.csv」", |a| see(a, "大表.csv")),
+		check("按表格显示", |a| shows(a, &["文字：大表.csv", "文字：400 行 × 4 列", "内容：表格 0/0 0/", "表格：按钮", "源码：按钮"]), 5.0),
+		act("点一格，再往右下选", |a| tell(a, Probe::Tap((60.0, 130.0), 1))),
+		act("按住 Shift 往下", |a| stroke(a, Stroke { code: VK_DOWN.0, shift: true, ..Default::default() })),
+		act("按住 Shift 往右", |a| stroke(a, Stroke { code: VK_RIGHT.0, shift: true, ..Default::default() })),
+		act("复制", |a| control(a, VK_C)),
+		check("复制到选中的几格", |a| copied(a, "\t第 ") && copied(a, "\n"), 1.0),
+		act("滚到最后一行", |a| {
+			tell(a, Probe::Press(Stroke { code: VK_NEXT.0, ..Default::default() }))?;
+			(0..45).try_for_each(|_| press(a, VK_NEXT))
+		}),
+		check("表格滚到底", |a| line(a, "内容：表格") && scrolled(a) > 5000.0 || says(a, |_| false), 2.0),
+		act("存图", |a| draw(a, "大表的末尾")),
+		// 文件夹
+		act("看「夹」", |a| see(a, "夹")),
+		check("列出里面的东西，文件夹在前", |a| shows(a, &["文字：夹", "文字：已列出 4 项", "清单各行：子、甲.txt、乙2.txt、乙10.txt", "文字：名称 ↑"]), 5.0),
+		act("按「名称」倒过来", |a| tap(a, "名称")),
+		check("倒过来了，文件夹还在前", |a| shows(a, &["清单各行：子、乙10.txt、乙2.txt、甲.txt", "文字：名称 ↓"]), 1.0),
+		act("按 Home", |a| press(a, VK_HOME)),
+		check("选中第一项", |a| shows(a, &["内容：清单 选中 子"]), 1.0),
+		act("按回车进去", |a| press(a, VK_RETURN)),
+		check("进了子文件夹，次序接着用", |a| shows(a, &["文字：子", "文字：已列出 30 项", "清单各行：第 30 个.txt", "返回「夹」（Backspace）：按钮"]), 3.0),
+		act("存图", |a| draw(a, "子文件夹")),
+		act("按 End 再按回车", |a| {
+			press(a, VK_END)?;
+			press(a, VK_RETURN)
+		}),
+		check("打开选中的文件，预览收起", |a| a.opened == 1 && a.preview.is_none(), 2.0),
+		act("再看「夹」", |a| see(a, "夹")),
+		check("从名称升序开始", |a| shows(a, &["文字：名称 ↑"]), 3.0),
+		act("双击第一行进去", |a| tell(a, Probe::Tap((120.0, 98.0), 2))),
+		check("进去了", |a| shows(a, &["文字：子", "返回「夹」（Backspace）：按钮"]), 3.0),
+		act("按退格", |a| press(a, VK_BACK)),
+		check("回到外面，原来的那一行还选着", |a| shows(a, &["文字：夹", "内容：清单 选中 子"]) && !lines(a).iter().any(|l| l.starts_with("返回")), 2.0),
+		// 压缩包
+		act("看「包.zip」", |a| see(a, "包.zip")),
+		check("列出压缩包里的东西", |a| shows(a, &["清单各行：文件夹、甲.txt、乙.txt"]), 5.0),
+		act("收起里面的文件夹", |a| {
+			press(a, VK_HOME)?;
+			press(a, VK_RETURN)
+		}),
+		check("收起了", |a| shows(a, &["清单各行：文件夹、乙.txt"]), 1.0),
+		// 连续阅读
+		act("看「多页.pdf」", |a| see(a, "多页.pdf")),
+		check("各页连成一列，有页码和缩放", |a| shows(a, &["文字：第 1 / 12 页", "目录：页面 第 1 项，共 12 项", "内容：连续 1.000 第 1 页", "×上一页：按钮", "文字：100%"]), 5.0),
+		Step::Wait(0.8),
+		act("存图", |a| draw(a, "多页")),
+		act("按 PageDown", |a| press(a, VK_NEXT)),
+		check("到第二页，目录跟着", |a| shows(a, &["文字：第 2 / 12 页", "目录：页面 第 2 项", "内容：连续 1.000 第 2 页"]), 1.0),
+		act("按 End", |a| press(a, VK_END)),
+		check("到最后一页", |a| shows(a, &["文字：第 12 / 12 页", "×下一页：按钮"]), 1.0),
+		act("按加号", |a| press(a, VK_ADD)),
+		check("放大到 125%", |a| shows(a, &["文字：125%", "内容：连续 1.250 第 12 页"]), 1.0),
+		Step::Wait(0.8),
+		act("存图", |a| draw(a, "多页放大")),
+		act("按「适应」", |a| tap(a, "适应")),
+		check("回到 100%", |a| shows(a, &["文字：100%"]), 1.0),
+		// 幻灯片和工作表
+		act("看「片.pptx」", |a| see(a, "片.pptx")),
+		check("画出第一张", |a| shows(a, &["文字：第 1 / 2 张", "目录：幻灯片 第 1 项，共 2 项", "内容：图片 1.000"]), 5.0),
+		act("按下", |a| press(a, VK_DOWN)),
+		check("已经到边，翻到第二张", |a| shows(a, &["文字：第 2 / 2 张", "目录：幻灯片 第 2 项"]), 3.0),
+		act("看「表.xlsx」", |a| see(a, "表.xlsx")),
+		check("列出工作表", |a| shows(a, &["文字：表 1 / 2", "目录：工作表 第 1 项，共 2 项", "目录各项：第一张、第二张", "内容：表格"]), 5.0),
+		act("按「下一页」", |a| tap(a, "下一页")),
+		check("看第二张工作表", |a| shows(a, &["文字：表 2 / 2", "目录：工作表 第 2 项"]), 3.0),
+		// 图片
+		act("看「大.jpg」", |a| see(a, "大.jpg")),
+		check("缩小了显示", |a| shows(a, &["文字：4000 × 3000", "内容：图片 1.000"]) && lines(a).iter().any(|l| l.contains("已缩小预览")), 5.0),
+		act("放大两次", |a| {
+			press(a, VK_OEM_PLUS)?;
+			press(a, VK_OEM_PLUS)
+		}),
+		check("放大了", |a| shows(a, &["内容：图片 1.562"]), 1.0),
+		act("按住拖动", |a| tell(a, Probe::Haul((400.0, 300.0), (300.0, 240.0)))),
+		check("跟着拖过去", |a| {
+			let at = value(a, "内容：图片 1.562 ");
+			let mut parts = at.split([' ', '/']).filter_map(|p| p.parse::<f32>().ok());
+			let (x, whole_x, y) = (parts.next().unwrap_or(0.0), parts.next().unwrap_or(0.0), parts.next().unwrap_or(0.0));
+			x > whole_x / 2.0 + 50.0 && y > 50.0 || says(a, |_| false)
+		}, 1.0),
+	]);
+	steps.extend([
+		// 播放
+		act("看「曲.wav」", |a| see(a, "曲.wav")),
+		check("能播放，写着名称和大小", |a| shows(a, &["播放：按钮", "说明：曲.wav|258.4 KB", "播放：停着 0.0/6.0", "音量：滑块 50"]), 5.0),
+		act("按「播放」", |a| tap(a, "播放")),
+		check("往前走", |a| line(a, "播放：在播 0.") && *value(a, "播放：在播 ") > *"0.4" || says(a, |_| false), 3.0),
+		act("拖到第四秒", |a| tell(a, Probe::Slide("播放进度".to_owned(), 4.0))),
+		check("从第四秒接着播", |a| line(a, "播放：在播 4."), 2.0),
+		act("静音", |a| tap(a, "静音")),
+		check("音量变成 0", |a| shows(a, &["音量：滑块 0", "取消静音：按钮"]), 1.0),
+		act("取消静音", |a| tap(a, "取消静音")),
+		check("回到原来的音量", |a| shows(a, &["音量：滑块 50"]), 1.0),
+		check("播完停在开头", |a| line(a, "播放：停着 0.0/6.0"), 4.0),
+		act("看「片子.avi」", |a| see(a, "片子.avi")),
+		check("有画面", |a| shows(a, &["播放：停着 0.0/3.0"]) && !lines(a).iter().any(|l| l.starts_with("说明")), 5.0),
+		act("按「播放」", |a| tap(a, "播放")),
+		check("往前走", |a| line(a, "播放：在播 1."), 3.0),
+		act("暂停", |a| tap(a, "暂停")),
+		check("停在中间", |a| line(a, "播放：停着 1.") || line(a, "播放：停着 2."), 1.0),
+		act("存图", |a| draw(a, "放到一半")),
+		// 收起和失效
+		act("在预览里按空格", |a| press(a, VK_SPACE)),
+		check("收起了", |a| a.preview.is_none(), 1.0),
+		act("看「文.txt」", |a| see(a, "文.txt")),
+		check("看到内容", |a| shows(a, &["文字：文.txt", "内容：文字"]), 5.0),
+		act("改这个文件", |a| {
+			let path = a.item(file(a, "文.txt")).path.clone().expect("真的文件");
+			std::fs::write(path, "换过的内容，比原来长一些".repeat(200)).map_err(failed)
+		}),
+		check("跟着重新读", |a| shows(a, &["文字：utf-8    ·    7"]), 4.0),
+		act("删掉这个文件", |a| {
+			let path = a.item(file(a, "文.txt")).path.clone().expect("真的文件");
+			std::fs::remove_file(path).map_err(failed)
+		}),
+		check("没有了就收起", |a| a.preview.is_none(), 4.0),
+		act("选两个文件", |a| {
+			choose(a, "图.png")?;
+			let more = file(a, "图.jpg");
+			a.set_selected(more, true);
+			space(a)
+		}),
+		check("只在选中的两个里换", |a| shows(a, &["文字：1  /  2"]) || shows(a, &["文字：2  /  2"]), 5.0),
+		act("再按一次空格", space),
+		check("收起了", |a| a.preview.is_none(), 1.0),
+		act("看「说明.md」", |a| see(a, "说明.md")),
+		check("开着", |a| shows(a, &["文字：说明.md"]), 5.0),
+		act("换成浅色的分区", |a| change(a, |s| s.default_color = "#FFF4F6FA".to_owned())),
+		Step::Wait(0.3),
+		act("存图", |a| draw(a, "浅色")),
+		check("还开着", |a| shows(a, &["文字：说明.md"]), 1.0),
+		act("按「打开」", |a| tap(a, "打开")),
+		check("交给默认程序，预览收起", |a| a.opened == 2 && a.preview.is_none(), 2.0),
+		act("再看「说明.md」", |a| see(a, "说明.md")),
+		check("开着", |a| shows(a, &["文字：说明.md"]), 5.0),
+		act("开隐私模式", |a| change(a, |s| s.privacy_mode = true)),
+		check("马上收起", |a| a.preview.is_none(), 1.0),
+		act("打着码按空格", space),
+		check("不开", |a| a.preview.is_none(), 0.5),
+		act("关隐私模式", |a| change(a, |s| s.privacy_mode = false)),
+		// 桌面上的
+		act("看桌面上的文件", |a| {
+			let at = a.places().into_iter().find(|&at| at.home == Home::Desktop && a.item(at).file && !a.item(at).folder).expect("有散放的文件");
+			a.focus = None;
+			a.land_on(at, false);
+			space(a)
+		}),
+		check("大小和日期另外查到", |a| shows(a, &["读取："]) && a.preview.is_some(), 5.0),
+		act("关掉预览功能", |a| change(a, |s| s.set_preview(crate::settings::PreviewProvider::None))),
+		check("跟着收起", |a| a.preview.is_none(), 1.0),
+		Step::Quit,
+	]);
+	steps
+}

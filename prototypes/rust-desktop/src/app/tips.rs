@@ -149,7 +149,7 @@ impl App {
 	}
 
 	/// 文件类型的名称，还没问过的先去问，问到以后提示跟着换。
-	fn kind_of(&mut self, path: &Path, folder: bool) -> String {
+	pub(super) fn kind_of(&mut self, path: &Path, folder: bool) -> String {
 		let key = kind_key(path, folder);
 		if let Some(name) = self.kinds.get(&key) {
 			return name.clone();

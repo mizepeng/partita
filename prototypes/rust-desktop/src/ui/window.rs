@@ -11,7 +11,9 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1Device;
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice2, IDCompositionDesktopDevice, IDCompositionTarget};
-use windows::Win32::Graphics::Dwm::{DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{
+	DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWINDOWATTRIBUTE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+};
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MONITOR_DEFAULTTONEAREST, MonitorFromPoint, MonitorFromWindow, ScreenToClient, ValidateRect};
@@ -69,6 +71,11 @@ pub trait App: Sized + 'static {
 		false
 	}
 
+	/// 一直在动的时候，这次刷新要不要重画。
+	fn fresh(&mut self) -> Fresh {
+		Fresh::Draw
+	}
+
 	/// 切回这个窗口，或者刚打开。
 	fn activated(&mut self) {}
 
@@ -89,6 +96,88 @@ pub trait App: Sized + 'static {
 	fn palette(&self) -> Palette {
 		Palette::read()
 	}
+
+	/// 滚轮。返回真就不再滚界面里的滚动区。
+	fn wheel(&mut self, _turn: &Turn) -> bool {
+		false
+	}
+
+	/// 在自己处理鼠标的控件上按了右键。
+	fn menu(&mut self, _at: (f32, f32)) {}
+
+	/// 鼠标换成什么形状，`over` 是它下面的控件。空的是按控件来。
+	fn cursor(&self, _at: (f32, f32), _over: Option<Sort>) -> Option<PCWSTR> {
+		None
+	}
+
+	/// 上面多高的一条能拖着窗口走，没有系统标题栏的窗口才用。
+	fn caption(&self) -> f32 {
+		0.0
+	}
+
+	/// 没有系统标题栏的窗口底下垫什么。
+	fn under(&self) -> Under {
+		Under::default()
+	}
+
+	/// 用户在拖窗口，或者拖它的边。
+	fn sizing(&mut self, _step: Sizing) {}
+
+	/// 自动检查列出控件时，再说说自己画的那些。
+	fn describe(&self) -> String {
+		String::new()
+	}
+}
+
+/// 一直在动的窗口这次刷新要做什么。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fresh {
+	/// 和上次一样，先不画。
+	Same,
+	Draw,
+	/// 连界面一起重新搭。
+	Layout,
+}
+
+/// 没有系统标题栏的窗口底下垫什么。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Under {
+	/// 系统的亚克力。不要的话，没画到的地方直接透出后面。
+	pub acrylic: bool,
+	/// 圆角多大，系统只有直角、4 和 8 三档。
+	pub corner: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sizing {
+	Start,
+	/// 拖的是边，不是整个窗口。
+	Edge,
+	End,
+}
+
+/// 滚了一下滚轮。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Turn {
+	/// 鼠标在窗口里的位置。
+	pub at: (f32, f32),
+	/// 滚了几格，往上和往右是正的。触摸板一次不到一格。
+	pub notches: f32,
+	/// 左右滚。
+	pub across: bool,
+	pub control: bool,
+	pub shift: bool,
+	/// 什么时候，毫秒。
+	pub time: i32,
+}
+
+impl Turn {
+	/// 一格滚多远，`page` 是一屏多高。系统可以设成一次滚一屏。
+	pub fn step(page: f32) -> f32 {
+		let mut lines = 3u32;
+		let _ = unsafe { SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, Some((&raw mut lines).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
+		if lines == u32::MAX { page } else { lines as f32 * 16.0 }
+	}
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -102,6 +191,10 @@ pub struct Options {
 	pub quiet: bool,
 	/// 没有标题栏、浮在最前面的一块，和主程序共用消息循环。`size` 不用填。
 	pub popup: Option<Popup>,
+	/// 没有系统标题栏、四边能拉大小、一直在最前面的窗口，放在屏幕上的这里。`size` 不用填。
+	pub frame: Option<Rect>,
+	/// 显卡设备要能解码视频。
+	pub video: bool,
 }
 
 /// 浮在最前面的一块放在哪里。窗口的大小一直不变，内容多高就画多高，画不到的地方是透明的，鼠标能穿过去。
@@ -163,6 +256,13 @@ pub enum Probe {
 	Press(Stroke),
 	/// 往下滚多少 DIP。
 	Roll(f32),
+	Turn(Turn),
+	/// 在窗口里的一个位置连着点几下。
+	Tap((f32, f32), u32),
+	/// 从一个位置按住拖到另一个位置。
+	Haul((f32, f32), (f32, f32)),
+	/// 鼠标移到一个位置。
+	Move((f32, f32)),
 	/// 把画面存成图片。
 	Sketch(PathBuf),
 	/// 列出全部控件。
@@ -176,6 +276,11 @@ thread_local! {
 	/// 正在拖的时候，各个有名字的控件在哪。
 	static PLACES: RefCell<Vec<(String, Area)>> = const { RefCell::new(Vec::new()) };
 	static WISHES: RefCell<Vec<Wish>> = const { RefCell::new(Vec::new()) };
+	/// 客户区多大，DIP。
+	static SIZE: Cell<(f32, f32)> = const { Cell::new((0.0, 0.0)) };
+	static DEVICE: RefCell<Option<ID3D11Device>> = const { RefCell::new(None) };
+	/// 正在处理的按键是按住不放重复来的。
+	static REPEATED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// 控件的动作里想对窗口做的事，做完动作再办。
@@ -186,6 +291,12 @@ enum Wish {
 	Top,
 	/// 滚到这个名字的控件或者文字。
 	Reveal(String),
+	/// 颜色和底变了。
+	Restyle,
+	/// 放到屏幕上的这里。
+	Put(Rect),
+	/// 把前台交给别的窗口，然后关掉。
+	Leave(isize),
 }
 
 /// 当前窗口，系统对话框用它当主人。
@@ -205,6 +316,74 @@ pub fn place(name: &str) -> Option<Area> {
 /// 关掉窗口，不再问 [`App::closing`]。
 pub fn close() {
 	wish(Wish::Close);
+}
+
+/// 重新问一遍 [`App::palette`] 和 [`App::under`]。
+pub fn restyle() {
+	wish(Wish::Restyle);
+}
+
+/// 窗口挪到屏幕上的这里。
+pub fn put(area: Rect) {
+	wish(Wish::Put(area));
+}
+
+/// 窗口画画用的显卡设备。
+pub fn device() -> Option<ID3D11Device> {
+	DEVICE.with_borrow(Clone::clone)
+}
+
+/// 正在处理的按键是按住不放重复来的。
+pub fn repeated() -> bool {
+	REPEATED.get()
+}
+
+/// 关掉窗口，先把前台交给 `to`，0 是不管。现在在最前面才交得出去，关掉以后就晚了。
+pub fn leave(to: isize) {
+	wish(Wish::Leave(to));
+}
+
+/// 客户区多大，DIP。
+pub fn size() -> (f32, f32) {
+	SIZE.get()
+}
+
+/// 窗口在屏幕上哪里。
+pub fn area() -> Rect {
+	let mut area = RECT::default();
+	let _ = unsafe { GetWindowRect(handle(), &mut area) };
+	Rect { left: area.left, top: area.top, right: area.right, bottom: area.bottom }
+}
+
+/// 窗口所在屏幕的工作区和缩放比例。
+pub fn screen() -> (Rect, f32) {
+	unsafe {
+		let monitor = MonitorFromWindow(handle(), MONITOR_DEFAULTTONEAREST);
+		let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+		let _ = GetMonitorInfoW(monitor, &mut info);
+		let work = info.rcWork;
+		(Rect { left: work.left, top: work.top, right: work.right, bottom: work.bottom }, GetDpiForWindow(handle()) as f32 / 96.0)
+	}
+}
+
+/// 最大化着。
+pub fn maximized() -> bool {
+	unsafe { IsZoomed(handle()).as_bool() }
+}
+
+/// 在鼠标的位置弹出菜单，返回选了第几项。后一项是能不能选。
+pub fn menu(items: &[(&str, bool)]) -> Option<usize> {
+	unsafe {
+		let menu = CreatePopupMenu().ok()?;
+		for (i, &(text, on)) in items.iter().enumerate() {
+			let _ = AppendMenuW(menu, if on { MF_STRING } else { MF_STRING | MF_GRAYED }, i + 1, &HSTRING::from(text));
+		}
+		let mut point = POINT::default();
+		let _ = GetCursorPos(&mut point);
+		let picked = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, None, handle(), None).0;
+		let _ = DestroyMenu(menu);
+		(picked as usize).checked_sub(1)
+	}
 }
 
 /// 到前面来，最小化了就还原。
@@ -240,12 +419,16 @@ struct Surface {
 }
 
 impl Surface {
-	fn new(window: HWND, size: (u32, u32), shared: Option<&Shared>) -> Result<Self> {
+	fn new(window: HWND, size: (u32, u32), shared: Option<&Shared>, video: bool) -> Result<Self> {
 		// 显卡用不了时换系统自带的软件渲染。
 		let device = match shared {
 			Some(shared) => shared.device.clone(),
-			None => create_device(&DeviceOptions::default()).or_else(|_| create_device(&DeviceOptions { warp: true, ..Default::default() }))?.0,
+			None => {
+				let full = create_device(&DeviceOptions { video, ..Default::default() });
+				full.or_else(|_| create_device(&DeviceOptions::default())).or_else(|_| create_device(&DeviceOptions { warp: true, ..Default::default() }))?.0
+			}
 		};
+		DEVICE.set(Some(device.clone()));
 		unsafe {
 			let dxgi: IDXGIDevice = device.cast()?;
 			let factory: IDXGIFactory2 = dxgi.GetAdapter()?.GetParent()?;
@@ -355,6 +538,8 @@ struct Host<T: App> {
 	editing: Option<Editing>,
 	open: Option<Open>,
 	tip: Option<(String, (f32, f32))>,
+	/// 自己画的一块现在的提示。
+	hint: Option<String>,
 	title: String,
 	/// 滚轮不满一格的部分。
 	wheel: f32,
@@ -457,25 +642,31 @@ pub fn open<T: App>(app: T, options: Options, shared: Option<Shared>) -> Result<
 		let (mut dpi, mut other) = (96, 96);
 		let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut other);
 		let scale = dpi as f32 / 96.0;
-		let fitted = options.size.1 == 0.0;
+		let fitted = options.size.1 == 0.0 && options.frame.is_none();
 		let px = |v: f32| (v * scale).round() as i32;
 		let (width, height) = (px(options.size.0).min(info.rcWork.right - info.rcWork.left), px(if fitted { 200.0 } else { options.size.1 }).min(info.rcWork.bottom - info.rcWork.top));
 		let (x, y) = ((info.rcWork.left + info.rcWork.right - width) / 2, (info.rcWork.top + info.rcWork.bottom - height) / 2);
-		let (x, y, width, height) = options.popup.map_or((x, y, width, height), |p| (p.area.left, p.area.top, p.area.width(), p.area.height()));
+		let (x, y, width, height) = options.popup.map(|p| p.area).or(options.frame).map_or((x, y, width, height), |a| (a.left, a.top, a.width(), a.height()));
 		let style = match options.popup {
 			Some(_) => WS_POPUP,
+			None if options.frame.is_some() => WS_POPUP | WS_THICKFRAME | WS_MAXIMIZEBOX,
 			None if fitted => WS_CAPTION | WS_SYSMENU | WS_POPUP,
 			None => WS_OVERLAPPEDWINDOW,
 		};
-		let extended = WS_EX_NOREDIRECTIONBITMAP | if options.popup.is_some() { WS_EX_TOPMOST | WS_EX_TOOLWINDOW } else if options.topmost { WS_EX_TOPMOST } else { WINDOW_EX_STYLE(0) };
+		let extended = WS_EX_NOREDIRECTIONBITMAP | if options.popup.is_some() || options.frame.is_some() { WS_EX_TOPMOST | WS_EX_TOOLWINDOW } else if options.topmost { WS_EX_TOPMOST } else { WINDOW_EX_STYLE(0) };
 		let title = app.title();
 		// 有主人的窗口不出现在任务栏里。主人是自己的、看不见的窗口。
 		let owner = if options.quiet { Some(CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), None, WS_POPUP, 0, 0, 0, 0, None, None, Some(instance.into()), None)?) } else { None };
 		let window = CreateWindowExW(extended, w!("PartitaRustWindow"), &HSTRING::from(&title), style, x, y, width, height, owner, None, Some(instance.into()), None)?;
 		WINDOW.set(window.0 as isize);
 		let scale = options.popup.map_or_else(|| GetDpiForWindow(window) as f32 / 96.0, |p| p.scale);
+		if options.frame.is_some() {
+			// 边框是建窗口的时候算进去的，再算一遍才去掉。
+			SetWindowPos(window, None, x, y, width, height, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE)?;
+		}
 		let client = client(window);
-		let surface = Surface::new(window, client, shared.as_ref())?;
+		SIZE.set((client.0 as f32 / scale, client.1 as f32 / scale));
+		let surface = Surface::new(window, client, shared.as_ref(), options.video)?;
 		let canvas = canvas_on(&surface, shared.as_ref(), app.palette(), scale)?;
 		let host = Host {
 			app,
@@ -498,6 +689,7 @@ pub fn open<T: App>(app: T, options: Options, shared: Option<Shared>) -> Result<
 			editing: None,
 			open: None,
 			tip: None,
+			hint: None,
 			title,
 			wheel: 0.0,
 			clicks: (0, (0.0, 0.0), 0),
@@ -582,6 +774,18 @@ impl<T: App> Host<T> {
 		let place = |(x, y): (i32, i32)| (x as f32 / scale, y as f32 / scale);
 		match message {
 			WM_PAINT => {
+				if self.ready && !self.stale && self.app.moving() {
+					match self.app.fresh() {
+						Fresh::Same => {
+							let _ = unsafe { ValidateRect(Some(self.window), None) };
+							crate::clock::wait();
+							self.redraw();
+							return Some(0);
+						}
+						Fresh::Draw => {}
+						Fresh::Layout => self.stale = true,
+					}
+				}
 				let start = now();
 				self.paint();
 				let _ = unsafe { ValidateRect(Some(self.window), None) };
@@ -597,10 +801,13 @@ impl<T: App> Host<T> {
 			WM_ERASEBKGND => return Some(1),
 			WM_SIZE if wparam.0 != SIZE_MINIMIZED as usize => {
 				self.resized();
+				if self.options.frame.is_some() && self.ready {
+					self.changed();
+				}
 				self.paint();
 			}
 			WM_GETMINMAXINFO => {
-				if self.options.size.1 > 0.0 {
+				if self.options.size.1 > 0.0 || self.options.frame.is_some() {
 					let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
 					let px = |v: f32| (v * scale).round() as i32;
 					info.ptMinTrackSize = POINT { x: px(self.options.least.0), y: px(self.options.least.1) };
@@ -614,6 +821,38 @@ impl<T: App> Host<T> {
 				self.resized();
 				self.fit(false);
 				self.redraw();
+			}
+			// 整个窗口都是客户区，边和标题栏自己画。
+			WM_NCCALCSIZE if self.options.frame.is_some() && wparam.0 != 0 => {
+				if maximized() {
+					// 最大化时系统给的范围比屏幕大一圈。
+					let to = unsafe { &mut *(lparam.0 as *mut RECT) };
+					let (work, _) = screen();
+					*to = RECT { left: work.left, top: work.top, right: work.right, bottom: work.bottom };
+				}
+			}
+			WM_NCHITTEST if self.options.frame.is_some() => {
+				let (x, y) = spot(lparam);
+				let mut point = POINT { x, y };
+				let _ = unsafe { ScreenToClient(self.window, &mut point) };
+				let at = place((point.x, point.y));
+				if !maximized()
+					&& let Some(edge) = edge(at, self.size)
+				{
+					return Some(edge as isize);
+				}
+				self.settle();
+				let free = !self.under(at).is_some_and(|i| !matches!(self.layout.items[i].role, Role::None));
+				return Some(if at.1 < self.app.caption() && free { HTCAPTION } else { HTCLIENT } as isize);
+			}
+			WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE | WM_SIZING => {
+				self.app.sizing(match message {
+					WM_ENTERSIZEMOVE => Sizing::Start,
+					WM_SIZING => Sizing::Edge,
+					_ => Sizing::End,
+				});
+				self.changed();
+				return None;
 			}
 			WM_NCHITTEST if self.options.popup.is_some() => {
 				let (x, y) = spot(lparam);
@@ -660,18 +899,31 @@ impl<T: App> Host<T> {
 				let _ = unsafe { ReleaseCapture() };
 			}
 			WM_CAPTURECHANGED => self.let_go(),
-			WM_RBUTTONUP => self.edit_menu(place(spot(lparam))),
-			WM_MOUSEWHEEL => {
+			WM_RBUTTONUP => {
+				let at = place(spot(lparam));
+				if self.under(at).is_some_and(|i| matches!(self.layout.items[i].role, Role::Touch(_))) {
+					self.app.menu(at);
+					self.changed();
+				} else {
+					self.edit_menu(at);
+				}
+			}
+			WM_XBUTTONUP => {
+				let button = if (wparam.0 >> 16) & 0xFFFF == 1 { VK_XBUTTON1 } else { VK_XBUTTON2 };
+				self.key(Stroke::now(button.0));
+				return Some(1);
+			}
+			WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
 				let (x, y) = spot(lparam);
 				let mut point = POINT { x, y };
 				let _ = unsafe { ScreenToClient(self.window, &mut point) };
-				let mut lines = 3u32;
-				let _ = unsafe { SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, Some((&raw mut lines).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
-				let turns = f32::from((wparam.0 >> 16) as i16) / WHEEL_DELTA as f32;
-				self.roll(place((point.x, point.y)), -turns * lines.min(20) as f32 * 16.0);
+				let notches = f32::from((wparam.0 >> 16) as i16) / WHEEL_DELTA as f32;
+				self.turn(&Turn { at: place((point.x, point.y)), notches, across: message == WM_MOUSEHWHEEL, control: down(VK_CONTROL), shift: down(VK_SHIFT), time: unsafe { GetMessageTime() } });
 			}
 			WM_KEYDOWN | WM_SYSKEYDOWN => {
+				REPEATED.set(lparam.0 >> 30 & 1 == 1);
 				let used = self.key(Stroke::now(wparam.0 as u16));
+				REPEATED.set(false);
 				// Alt+F4 这类没有用上的要交给系统。
 				return used.then_some(0);
 			}
@@ -706,11 +958,13 @@ impl<T: App> Host<T> {
 				self.redraw();
 			}
 			WM_SETCURSOR if lparam.0 & 0xFFFF == HTCLIENT as isize => {
-				let shape = match self.mouse.and_then(|m| self.under(m)).map(|i| (&self.layout.items[i].shape, self.layout.items[i].sort)) {
+				let over = self.mouse.and_then(|m| self.under(m));
+				let wanted = self.mouse.and_then(|m| self.app.cursor(m, over.map(|i| &self.layout.items[i]).filter(|i| i.enabled).map(|i| i.sort)));
+				let shape = wanted.unwrap_or_else(|| match over.map(|i| (&self.layout.items[i].shape, self.layout.items[i].sort)) {
 					Some((Shape::Edit(_), _)) => IDC_IBEAM,
 					Some((_, Sort::Link)) => IDC_HAND,
 					_ => IDC_ARROW,
-				};
+				});
 				let _ = unsafe { SetCursor(LoadCursorW(None, shape).ok()) };
 				return Some(1);
 			}
@@ -776,6 +1030,16 @@ impl<T: App> Host<T> {
 					let _ = unsafe { DestroyWindow(self.window) };
 					return;
 				}
+				Wish::Leave(to) => {
+					let to = HWND(to as *mut c_void);
+					unsafe {
+						if IsWindow(Some(to)).as_bool() {
+							let _ = SetForegroundWindow(to);
+						}
+						let _ = DestroyWindow(self.window);
+					}
+					return;
+				}
 				Wish::Focus(name) => {
 					self.settle();
 					if let Some(id) = self.layout.items.iter().find(|i| i.name == name && i.focusable()).map(|i| i.id) {
@@ -791,6 +1055,18 @@ impl<T: App> Host<T> {
 						self.offsets.insert(id, 0.0);
 						self.stale = true;
 					}
+				}
+				Wish::Restyle => {
+					let palette = self.app.palette();
+					if palette != self.canvas.palette {
+						self.canvas.renew(palette, self.canvas.scale());
+					}
+					self.dress();
+					self.stale = true;
+				}
+				Wish::Put(area) => {
+					let _ = unsafe { SetWindowPos(self.window, None, area.left, area.top, area.width(), area.height(), SWP_NOZORDER | SWP_NOACTIVATE) };
+					self.resized();
 				}
 				Wish::Reveal(name) => {
 					self.settle();
@@ -850,7 +1126,7 @@ impl<T: App> Host<T> {
 
 	/// 高度按内容来的窗口，内容变了跟着变。`center` 是放到屏幕中间。
 	fn fit(&mut self, center: bool) {
-		if self.options.size.1 > 0.0 || self.options.popup.is_some() {
+		if self.options.size.1 > 0.0 || self.options.popup.is_some() || self.options.frame.is_some() {
 			return;
 		}
 		let (_, height) = natural(&self.app.view(), self.size.0, &self.canvas);
@@ -880,6 +1156,7 @@ impl<T: App> Host<T> {
 		}
 		let scale = self.canvas.scale();
 		self.size = (size.0 as f32 / scale, size.1 as f32 / scale);
+		SIZE.set(self.size);
 		self.open = None;
 		self.stale = true;
 	}
@@ -891,6 +1168,18 @@ impl<T: App> Host<T> {
 		}
 		let set = |what: DWMWINDOWATTRIBUTE, value: i32| unsafe { DwmSetWindowAttribute(self.window, what, (&raw const value).cast(), 4) }.is_ok();
 		set(DWMWA_USE_IMMERSIVE_DARK_MODE, i32::from(self.canvas.palette.dark));
+		if self.options.frame.is_some() {
+			let under = self.app.under();
+			// 1 是直角，2 是大圆角，3 是小圆角。边线自己画。
+			set(DWMWA_WINDOW_CORNER_PREFERENCE, if under.corner <= 0.0 { 1 } else if under.corner <= 4.0 { 3 } else { 2 });
+			set(DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE as i32);
+			// 3 是亚克力。没有这个接口的系统上，透过自己画的半透明底色直接看到后面。
+			let set = !pretend_old() && set(DWMWA_SYSTEMBACKDROP_TYPE, if under.acrylic { 3 } else { 1 });
+			let edge = if under.acrylic && set { -1 } else { 0 };
+			let _ = unsafe { DwmExtendFrameIntoClientArea(self.window, &MARGINS { cxLeftWidth: edge, cxRightWidth: edge, cyTopHeight: edge, cyBottomHeight: edge }) };
+			self.mica = true;
+			return;
+		}
 		// 2 是云母，1 是不要背景。
 		let wanted = !self.canvas.palette.contrast;
 		// Windows 10 没有云母，画普通的底色。
@@ -912,7 +1201,7 @@ impl<T: App> Host<T> {
 		if let Err(error) = result {
 			log(format_args!("画窗口失败，重新建一遍：{error}"));
 			let shared = self.shared.as_ref();
-			let made = Surface::new(self.window, client(self.window), shared).and_then(|s| Ok((canvas_on(&s, shared, self.canvas.palette.clone(), self.canvas.scale())?, s)));
+			let made = Surface::new(self.window, client(self.window), shared, self.options.video).and_then(|s| Ok((canvas_on(&s, shared, self.canvas.palette.clone(), self.canvas.scale())?, s)));
 			if let Ok((canvas, surface)) = made {
 				(self.canvas, self.surface) = (canvas, surface);
 				self.stale = true;
@@ -1026,6 +1315,18 @@ impl<T: App> Host<T> {
 		}
 		let touched = if self.grab == Grab::None && self.index(found).is_some_and(|i| matches!(self.layout.items[i].role, Role::Touch(_))) { found } else { 0 };
 		self.pass_over(touched, to);
+		if touched != 0 {
+			// 自己画的一块里，鼠标下面的东西换了，提示也跟着换。
+			self.settle();
+			let tip = self.index(touched).and_then(|i| self.layout.items[i].tip.clone());
+			if tip != self.hint {
+				self.hide_tip();
+				if tip.is_some() {
+					unsafe { SetTimer(Some(self.window), TIP, TIP_DELAY, None) };
+				}
+				self.hint = tip;
+			}
+		}
 		// 滚动条在鼠标靠近时变宽。
 		if self.layout.scrolls.iter().any(|s| s.furthest() > 0.0 && (to.0 - s.view.right() + BAR).abs() < 2.0 * BAR) {
 			self.redraw();
@@ -1071,13 +1372,12 @@ impl<T: App> Host<T> {
 			}
 			Role::Touch(_) => {
 				self.grab = Grab::Touch(id);
+				self.count_click(at);
 				self.touch(id, at, Phase::Down);
 			}
 			Role::Write { .. } => {
 				self.grab = Grab::Select(id);
-				let time = unsafe { GetMessageTime() };
-				let near = (self.clicks.1.0 - at.0).abs() < 4.0 && (self.clicks.1.1 - at.1).abs() < 4.0 && time.wrapping_sub(self.clicks.2) < unsafe { GetDoubleClickTime() } as i32;
-				self.clicks = (if near { self.clicks.0 % 3 + 1 } else { 1 }, at, time);
+				self.count_click(at);
 				let (count, place) = (self.clicks.0, self.edit_place(id, at));
 				if let (Some(editing), Some(place)) = (&mut self.editing, place) {
 					match count {
@@ -1092,6 +1392,13 @@ impl<T: App> Host<T> {
 		}
 		self.at.pressed = id;
 		self.redraw();
+	}
+
+	/// 数一数连着点了几下。
+	fn count_click(&mut self, at: (f32, f32)) {
+		let time = unsafe { GetMessageTime() };
+		let near = (self.clicks.1.0 - at.0).abs() < 4.0 && (self.clicks.1.1 - at.1).abs() < 4.0 && time.wrapping_sub(self.clicks.2) < unsafe { GetDoubleClickTime() } as i32;
+		self.clicks = (if near { self.clicks.0 % 3 + 1 } else { 1 }, at, time);
 	}
 
 	fn released(&mut self, at: (f32, f32)) {
@@ -1219,8 +1526,18 @@ impl<T: App> Host<T> {
 			&& let Role::Touch(act) = item.role.clone()
 		{
 			let area = item.area;
-			act(&mut self.app, Touch { phase, x: x - area.x, y: y - area.y, area });
+			act(&mut self.app, Touch { phase, x: x - area.x, y: y - area.y, area, clicks: self.clicks.0, shift: down(VK_SHIFT), control: down(VK_CONTROL) });
 			self.changed();
+		}
+	}
+
+	fn turn(&mut self, turn: &Turn) {
+		self.settle();
+		self.hide_tip();
+		if self.open.is_none() && self.app.wheel(turn) {
+			self.changed();
+		} else if !turn.across {
+			self.roll(turn.at, -turn.notches * Turn::step(320.0).min(320.0));
 		}
 	}
 
@@ -1838,25 +2155,12 @@ impl<T: App> Host<T> {
 		self.focus(self.layout.items[found].id, false);
 		let (writable, chosen) = (self.writable(), self.editing.as_ref().is_some_and(|e| e.editor.selection().0 != e.editor.selection().1));
 		let secret = self.field(self.at.focus).is_some_and(|f| f.0.secret);
-		let picked = unsafe {
-			let Ok(menu) = CreatePopupMenu() else {
-				return;
-			};
-			let state = |on: bool| if on { MF_STRING } else { MF_STRING | MF_GRAYED };
-			let entries = [(1, crate::text::menu_cut(), chosen && writable && !secret), (2, crate::text::menu_copy(), chosen && !secret), (3, crate::text::menu_paste().split('\t').next().unwrap_or_default(), writable), (4, crate::text::menu_select_all(), true)];
-			for (id, text, on) in entries {
-				let _ = AppendMenuW(menu, state(on), id, &HSTRING::from(text));
-			}
-			let mut point = POINT::default();
-			let _ = GetCursorPos(&mut point);
-			let picked = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, None, self.window, None).0;
-			let _ = DestroyMenu(menu);
-			picked
-		};
-		match picked {
-			1 | 2 => self.copy(picked == 1),
-			3 => self.paste(),
-			4 => {
+		let paste = crate::text::menu_paste().split('\t').next().unwrap_or_default();
+		let entries = [(crate::text::menu_cut(), chosen && writable && !secret), (crate::text::menu_copy(), chosen && !secret), (paste, writable), (crate::text::menu_select_all(), true)];
+		match menu(&entries) {
+			Some(picked @ (0 | 1)) => self.copy(picked == 0),
+			Some(2) => self.paste(),
+			Some(3) => {
 				if let Some(editing) = &mut self.editing {
 					editing.editor.select_all();
 				}
@@ -1959,6 +2263,35 @@ impl<T: App> Host<T> {
 				}
 				Ok(())
 			}
+			Probe::Turn(turn) => {
+				self.turn(turn);
+				Ok(())
+			}
+			Probe::Tap(at, times) => {
+				self.moved(*at);
+				self.clicks = Default::default();
+				for i in 0..*times {
+					self.pressed(*at, false);
+					self.clicks.0 = i + 1;
+					self.released(*at);
+				}
+				Ok(())
+			}
+			Probe::Haul(from, to) => {
+				self.moved(*from);
+				self.clicks = Default::default();
+				self.pressed(*from, false);
+				for i in 1..=4 {
+					let part = i as f32 / 4.0;
+					self.moved((from.0 + (to.0 - from.0) * part, from.1 + (to.1 - from.1) * part));
+				}
+				self.released(*to);
+				Ok(())
+			}
+			Probe::Move(to) => {
+				self.moved(*to);
+				Ok(())
+			}
 			Probe::Sketch(path) => self.sketch(path).map_err(|e| e.to_string()),
 			Probe::Look => return self.describe(),
 		};
@@ -1984,6 +2317,10 @@ impl<T: App> Host<T> {
 				_ => continue,
 			};
 			lines.push(format!("{}{}：{value}", if i.enabled { "" } else { "×" }, i.name));
+		}
+		let more = self.app.describe();
+		if !more.is_empty() {
+			lines.push(more);
 		}
 		lines.join("\n")
 	}
@@ -2024,6 +2361,17 @@ impl<T: App> Host<T> {
 		}
 		crate::snapshot::encode(&pixels, width, height, path)
 	}
+}
+
+/// 四边多宽能拖着改大小。
+const GRIP: f32 = 6.0;
+
+/// 鼠标在窗口的哪条边、哪个角上。
+fn edge((x, y): (f32, f32), (width, height): (f32, f32)) -> Option<u32> {
+	let across = if x < GRIP { 0 } else if x >= width - GRIP { 2 } else { 1 };
+	let down = if y < GRIP { 0 } else if y >= height - GRIP { 2 } else { 1 };
+	let all = [[HTTOPLEFT, HTTOP, HTTOPRIGHT], [HTLEFT, HTCLIENT, HTRIGHT], [HTBOTTOMLEFT, HTBOTTOM, HTBOTTOMRIGHT]];
+	Some(all[down][across]).filter(|&e| e != HTCLIENT)
 }
 
 impl Open {
@@ -2097,5 +2445,18 @@ fn take_text() -> Option<String> {
 		});
 		let _ = CloseClipboard();
 		text
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn edges_and_corners_resize() {
+		let at = |x: f32, y: f32| edge((x, y), (400.0, 300.0));
+		assert_eq!([at(2.0, 2.0), at(200.0, 2.0), at(398.0, 5.0)], [Some(HTTOPLEFT), Some(HTTOP), Some(HTTOPRIGHT)]);
+		assert_eq!([at(2.0, 150.0), at(6.0, 6.0), at(394.0, 150.0)], [Some(HTLEFT), None, Some(HTRIGHT)]);
+		assert_eq!([at(5.0, 296.0), at(200.0, 296.0), at(399.0, 299.0)], [Some(HTBOTTOMLEFT), Some(HTBOTTOM), Some(HTBOTTOMRIGHT)]);
 	}
 }

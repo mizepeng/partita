@@ -51,6 +51,8 @@ pub struct Canvas {
 	brush: ID2D1SolidColorBrush,
 	/// 图标字体，Windows 10 上没有新的。
 	symbols: HSTRING,
+	/// 等宽字体。
+	mono: HSTRING,
 	/// 排好的文字，重新搭界面时大多数没有变。
 	laid: RefCell<HashMap<u64, IDWriteTextLayout>>,
 	/// 现在画的东西整体有多不透明。
@@ -90,7 +92,8 @@ impl Canvas {
 			let brush = context.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)?;
 			let new = w!("Segoe Fluent Icons");
 			let symbols = HSTRING::from(if !pretend_old() && has_family(&write, new) { "Segoe Fluent Icons" } else { "Segoe MDL2 Assets" });
-			Ok(Self { context, write, palette, scale: Cell::new(scale), brush, symbols, laid: RefCell::default(), opacity: Cell::new(1.0), hover: Cell::new(false), smears: RefCell::default() })
+			let mono = HSTRING::from(if has_family(&write, w!("Cascadia Mono")) { "Cascadia Mono" } else { "Consolas" });
+			Ok(Self { context, write, palette, scale: Cell::new(scale), brush, symbols, mono, laid: RefCell::default(), opacity: Cell::new(1.0), hover: Cell::new(false), smears: RefCell::default() })
 		}
 	}
 
@@ -163,6 +166,31 @@ impl Canvas {
 	}
 
 	/// 整体变淡以后画。
+	/// 只画在圆角的一块里。
+	pub fn rounded(&self, clip: Area, corner: f32, draw: impl FnOnce() -> Result<()>) -> Result<()> {
+		let clip = self.snapped(clip);
+		if corner <= 0.0 {
+			return self.clipped(clip, draw);
+		}
+		unsafe {
+			let shape = self.context.GetFactory()?.CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT { rect: float(clip), radiusX: corner, radiusY: corner })?;
+			let parameters = D2D1_LAYER_PARAMETERS1 {
+				contentBounds: float(clip),
+				geometricMask: ManuallyDrop::new(Some(shape.cast()?)),
+				maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+				maskTransform: Matrix3x2::identity(),
+				opacity: 1.0,
+				opacityBrush: ManuallyDrop::new(None),
+				layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+			};
+			self.context.PushLayer(&parameters, None);
+			let result = draw();
+			self.context.PopLayer();
+			drop(ManuallyDrop::into_inner(parameters.geometricMask));
+			result
+		}
+	}
+
 	pub fn faded(&self, opacity: f32, draw: impl FnOnce() -> Result<()>) -> Result<()> {
 		let before = self.opacity.replace(self.opacity.get() * opacity);
 		let result = draw();
@@ -219,26 +247,42 @@ impl Canvas {
 		Ok(())
 	}
 
-	/// 按比例缩放到正好放得下，居中。
-	pub fn picture(&self, picture: &Picture, area: Area) -> Result<()> {
+	/// 图片传到显卡上，传过的直接用。
+	fn upload(&self, picture: &Picture) -> Result<ID2D1Bitmap1> {
 		let device = self.context.as_raw() as usize;
 		let kept = picture.bitmap.borrow().as_ref().filter(|b| b.0 == device).map(|b| b.1.clone());
-		let bitmap = match kept {
-			Some(bitmap) => bitmap,
-			None => {
-				let properties = D2D1_BITMAP_PROPERTIES1 {
-					pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
-					dpiX: 96.0,
-					dpiY: 96.0,
-					bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
-					colorContext: ManuallyDrop::new(None),
-				};
-				let size = D2D_SIZE_U { width: picture.width, height: picture.height };
-				let bitmap = unsafe { self.context.CreateBitmap(size, Some(picture.pixels.as_ptr().cast()), picture.width * 4, &properties)? };
-				*picture.bitmap.borrow_mut() = Some((device, bitmap.clone()));
-				bitmap
-			}
+		if let Some(bitmap) = kept {
+			return Ok(bitmap);
+		}
+		let properties = D2D1_BITMAP_PROPERTIES1 {
+			pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+			dpiX: 96.0,
+			dpiY: 96.0,
+			bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+			colorContext: ManuallyDrop::new(None),
 		};
+		let size = D2D_SIZE_U { width: picture.width, height: picture.height };
+		let bitmap = unsafe { self.context.CreateBitmap(size, Some(picture.pixels.as_ptr().cast()), picture.width * 4, &properties)? };
+		*picture.bitmap.borrow_mut() = Some((device, bitmap.clone()));
+		Ok(bitmap)
+	}
+
+	/// 把图片里的一块拉到正好占满 `area`，空的是整张。
+	pub fn stretch(&self, picture: &Picture, from: Option<Area>, area: Area) -> Result<()> {
+		let bitmap = self.upload(picture)?;
+		let from = from.map(float);
+		unsafe { self.context.DrawBitmap(&bitmap, Some(&float(self.snapped(area))), self.opacity.get(), D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, from.as_ref().map(|f| f as *const _), None) };
+		Ok(())
+	}
+
+	/// 把显卡上的一张画面拉到占满 `area`。
+	pub fn bitmap(&self, bitmap: &ID2D1Bitmap1, area: Area) {
+		unsafe { self.context.DrawBitmap(bitmap, Some(&float(self.snapped(area))), self.opacity.get(), D2D1_INTERPOLATION_MODE_LINEAR, None, None) };
+	}
+
+	/// 按比例缩放到正好放得下，居中。
+	pub fn picture(&self, picture: &Picture, area: Area) -> Result<()> {
+		let bitmap = self.upload(picture)?;
 		let (width, height) = (picture.width as f32, picture.height as f32);
 		let ratio = (area.width / width).min(area.height / height);
 		let (x, y) = area.middle();
@@ -253,7 +297,7 @@ impl Canvas {
 		let mut hash = DefaultHasher::new();
 		(&words.text, words.size.to_bits(), words.weight, words.face, &words.family, words.align as u8, words.wrap, words.trim, words.line.map(f32::to_bits), words.crossed, width.to_bits()).hash(&mut hash);
 		for span in &words.spans {
-			(span.start, span.end, span.bold, span.underline).hash(&mut hash);
+			(span.start, span.end, span.bold, span.italic, span.underline, span.mono).hash(&mut hash);
 		}
 		let key = hash.finish();
 		if let Some(layout) = self.laid.borrow().get(&key) {
@@ -273,7 +317,7 @@ impl Canvas {
 			(Some(family), _) => HSTRING::from(family.as_str()),
 			(None, Face::Interface) => HSTRING::from(self.palette.font.as_str()),
 			(None, Face::Symbol) => self.symbols.clone(),
-			(None, Face::Mono) => HSTRING::from("Consolas"),
+			(None, Face::Mono) => self.mono.clone(),
 		};
 		let units: Vec<u16> = words.text.encode_utf16().collect();
 		unsafe {
@@ -292,6 +336,12 @@ impl Canvas {
 				let sign = self.write.CreateEllipsisTrimmingSign(&format)?;
 				layout.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() }, &sign)?;
 			}
+			if words.face == Face::Mono && words.text.contains('\t') {
+				// 代码里的制表符按四个字宽，系统默认的太宽。
+				let mut metrics = DWRITE_TEXT_METRICS::default();
+				self.write.CreateTextLayout(&[u16::from(b'0'); 4], &format, 1e5, 1e5)?.GetMetrics(&mut metrics)?;
+				layout.SetIncrementalTabStop(metrics.width)?;
+			}
 			let all = DWRITE_TEXT_RANGE { startPosition: 0, length: units.len() as u32 };
 			if words.crossed {
 				layout.SetStrikethrough(true, all)?;
@@ -301,8 +351,14 @@ impl Canvas {
 				if span.bold {
 					layout.SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, range)?;
 				}
+				if span.italic {
+					layout.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, range)?;
+				}
 				if span.underline {
 					layout.SetUnderline(true, range)?;
+				}
+				if span.mono {
+					layout.SetFontFamilyName(&self.mono, range)?;
 				}
 			}
 			Ok(layout)
@@ -316,6 +372,11 @@ impl Canvas {
 			let all = DWRITE_TEXT_RANGE { startPosition: 0, length: u32::MAX };
 			layout.SetDrawingEffect(None, all)?;
 			for span in &words.spans {
+				if let Some(shade) = span.shade {
+					for part in boxes(&layout, span.start, span.end) {
+						self.fill(Area { x: area.x + part.x, y: area.y + part.y, ..part }, 0.0, self.palette.tone(shade));
+					}
+				}
 				if let Some(tone) = span.tone {
 					let brush = self.context.CreateSolidColorBrush(&color(self.palette.tone(tone), self.opacity.get()), None)?;
 					layout.SetDrawingEffect(&brush, DWRITE_TEXT_RANGE { startPosition: span.start, length: span.end - span.start })?;
@@ -387,6 +448,8 @@ impl Canvas {
 			Shape::Back(back) => self.back(*back, item.area, item.corner, item.enabled, (hover, pressed)),
 			Shape::Text(words) => {
 				let tone = match (item.owner != 0 && !item.enabled, words.tone) {
+					(false, Tone::Flip(_, over)) if hover => over,
+					(true, Tone::Flip(..)) => p.tone(words.tone),
 					(true, Tone::OnAccent) => p.on_accent_disabled,
 					(true, _) => p.disabled,
 					(false, tone) => p.tone(tone),
@@ -535,6 +598,7 @@ impl Canvas {
 					self.outline(area, corner, p.divider, self.hair());
 				}
 			}
+			Back::Shade(tones) => self.fill(area, corner, tones[if !enabled { 0 } else if pressed { 2 } else { usize::from(hover) }]),
 			Back::Frame(tone) => self.outline(area, corner, p.tone(tone), self.hair()),
 			Back::Line => self.fill(Area { height: self.hair(), ..self.snapped(area) }, 0.0, p.divider),
 		}

@@ -12,7 +12,7 @@ pub mod window;
 use std::rc::Rc;
 
 use crate::hotkey::Hotkey;
-pub use paint::{Canvas, Picture};
+pub use paint::{Canvas, Picture, boxes};
 pub use theme::Tone;
 
 /// 点了以后做什么。
@@ -105,13 +105,18 @@ pub enum Face {
 }
 
 /// 文字里的一段用别的样子，位置按 UTF-16 算。
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Span {
 	pub start: u32,
 	pub end: u32,
 	pub tone: Option<Tone>,
 	pub bold: bool,
+	pub italic: bool,
 	pub underline: bool,
+	/// 用等宽字体。
+	pub mono: bool,
+	/// 字的后面垫一块颜色。
+	pub shade: Option<Tone>,
 }
 
 /// 一段要画的文字。
@@ -190,6 +195,8 @@ pub enum Back {
 	Smoke,
 	/// 一块颜色，有没有边框。
 	Fill(Tone, bool),
+	/// 自己配色的按钮，依次是平时、鼠标停在上面、按着。
+	Shade([theme::Color; 3]),
 	/// 只有边框。
 	Frame(Tone),
 	/// 一条细线。
@@ -276,6 +283,10 @@ pub struct Touch {
 	pub x: f32,
 	pub y: f32,
 	pub area: Area,
+	/// 连着按了几下，从 1 到 3 循环。
+	pub clicks: u32,
+	pub shift: bool,
+	pub control: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -509,7 +520,7 @@ pub fn linked<T>(parts: Vec<(String, Option<Act<T>>)>) -> Node<T> {
 	for (part, act) in parts {
 		let end = at + part.encode_utf16().count() as u32;
 		if let Some(act) = act {
-			words.spans.push(Span { start: at, end, tone: Some(Tone::Link), bold: false, underline: true });
+			words.spans.push(Span { start: at, end, tone: Some(Tone::Link), underline: true, ..Default::default() });
 			links.push((at..end, act));
 		}
 		words.text.push_str(&part);

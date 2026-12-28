@@ -164,6 +164,8 @@ pub enum Update {
 	Overlay(i32, PathBuf),
 	/// 第几个窗口说的话，空的是它关掉了。
 	Panel(u64, Option<Said>),
+	/// 预览窗口说的话，前一项是第几次预览。空的是它已经结束。
+	Preview(u64, Option<crate::viewer::Said>),
 	/// 用户在第几个菜单里选了什么。
 	Chosen { menu: u64, choice: Choice },
 	/// 用户回答了第几个问题，没有回答是取消了。

@@ -583,7 +583,7 @@ impl App {
 		}
 		if let Some((screen, fence)) = self.raised_fence() {
 			let inside = self.screens[screen].fences[fence].visible().contains(pointer::Hand::Real.at(0.0));
-			let operating = self.operating();
+			let operating = self.operating() || self.previewing(screen, fence);
 			let raised = self.raised.as_mut().expect("刚找到");
 			if at >= raised.due {
 				let left = if inside && !raised.release { None } else { Some(raised.left.unwrap_or(at)) };

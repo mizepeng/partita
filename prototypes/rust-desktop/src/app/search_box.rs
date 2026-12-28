@@ -383,7 +383,7 @@ impl SearchBox {
 			}
 		};
 		let mut caption = Words { wrap: false, trim: true, ..Words::new(&*name, 14.0) };
-		caption.spans = marks(&name, &stem, self.text()).into_iter().map(|(start, end)| Span { start, end, tone: Some(Tone::Fixed(hit())), bold: true, underline: false }).collect();
+		caption.spans = marks(&name, &stem, self.text()).into_iter().map(|(start, end)| Span { start, end, tone: Some(Tone::Fixed(hit())), bold: true, ..Default::default() }).collect();
 		caption.blurred = named;
 		let caption = Node { kind: Kind::Text(caption, Vec::new()), ..ui::nothing() };
 		let below = Words { tone: Tone::Secondary, trim: true, blurred: titled, ..Words::new(below, 12.0) };
