@@ -500,7 +500,7 @@ impl App {
 				let first = std::fs::read_dir(&folders[0]).ok().and_then(|f| f.flatten().next()).map(|f| f.path());
 				if let (Some(path), Some(watcher)) = (first, &self.watcher) {
 					self.menus += times;
-					let request = move || Request { point: Point { x: 40, y: 1400 }, extended: false, started: now(), probe: "close".to_owned(), verb: String::new(), entries: Vec::new(), subject: crate::menu::Subject::Items(vec![path.clone()]) };
+					let request = move || Request { point: Point { x: 40, y: 1400 }, above: false, extended: false, started: now(), probe: "close".to_owned(), verb: String::new(), entries: Vec::new(), subject: crate::menu::Subject::Items(vec![path.clone()]) };
 					jobs::repeat_menu(times, request, watcher.reporter.clone());
 				}
 			}

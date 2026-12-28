@@ -30,7 +30,7 @@ pub(super) fn number(app: &App, title: &str) -> usize {
 	tab(app, title).number
 }
 
-fn exists(app: &App, title: &str) -> bool {
+pub(super) fn exists(app: &App, title: &str) -> bool {
 	app.tabs().any(|t| t.group.title == title)
 }
 

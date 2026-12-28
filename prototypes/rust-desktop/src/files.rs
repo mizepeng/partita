@@ -166,6 +166,8 @@ pub enum Update {
 	Seen(Seen),
 	/// 前台或者窗口的层级变了。
 	Shifted(Shift),
+	/// 没能改开机启动，原因是这个。
+	Autostart(String),
 	/// 打不开这个项目。
 	Unopened { name: String, error: String },
 	/// 桌面助手说的话，空的是它没了。前一项是第几次启动的助手。

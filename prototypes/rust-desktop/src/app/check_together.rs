@@ -21,7 +21,7 @@ fn frame_with(app: &App, area: Rect, alt: bool) -> Result<()> {
 	let reporter = &app.watcher.as_ref().expect("接管时一定有").reporter;
 	let (from, to) = (Point { x: area.left, y: area.top }, Point { x: area.right, y: area.bottom });
 	pointer::HELD.set(Some(to));
-	for seen in [Seen::Pressed { right: false, at: from, add: false }, Seen::Banding { right: false }, Seen::Released { right: false, at: to, alt }] {
+	for seen in [Seen::Pressed { right: false, at: from, add: false, twice: false }, Seen::Banding { right: false }, Seen::Released { right: false, at: to, alt }] {
 		let _ = reporter.send(Update::Seen(seen));
 	}
 	Ok(())

@@ -273,6 +273,32 @@ impl App {
 		}
 	}
 
+	/// 放进智能分区的文件不符合筛选条件时不会显示，看上去像拖丢了，所以说一声放到了哪里。
+	fn report_filtered(&mut self, number: usize, made: &[(PathBuf, PathBuf)]) {
+		let Some(tab) = self.tabs().find(|t| t.number == number && t.smart) else {
+			return;
+		};
+		let group = &tab.group;
+		let smart = self.desk.as_ref().and_then(|d| d.settings.fence(&group.id)).and_then(|f| f.smart.as_ref());
+		let (Some(smart), Some(folder)) = (smart, &group.folder) else {
+			return;
+		};
+		let current = std::time::SystemTime::now();
+		let misses = |path: &&PathBuf| {
+			let Ok(facts) = path.metadata() else {
+				return false;
+			};
+			!smart.matches(path, (!facts.is_dir()).then_some(facts.len()), facts.modified().unwrap_or(current), current)
+		};
+		let hidden: Vec<String> = made.iter().map(|m| &m.1).filter(misses).filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
+		if hidden.is_empty() {
+			return;
+		}
+		let (title, text) = (text::smart_drop_title(&folder.to_string_lossy()), text::smart_drop_text(&hidden, &group.title));
+		log(format_args!("拖进智能分区「{}」的 {} 项不符合筛选条件", group.title, hidden.len()));
+		self.notify(&title, text, None);
+	}
+
 	/// 松手了。返回这是第几件文件操作，不动文件就没有。
 	pub fn finish_drop(&mut self, window: HWND, point: Point, drop: Drop) -> Option<u64> {
 		self.ripple(window, point);
@@ -292,7 +318,11 @@ impl App {
 					Action::Copy => Task::Copy { paths, folder },
 					Action::Link => Task::Link { paths, folder },
 				};
+				let into = self.hit(window, point).and_then(|(s, hit)| hit.fence().map(|f| self.screens[s].fences[f].tabs[self.screens[s].fences[f].active].number));
 				let begun = self.start_task(task, move |app, outcome| {
+					if let Some(number) = into {
+						app.report_filtered(number, &outcome.made);
+					}
 					// 重名时换了名称的，做完才知道叫什么。
 					let renamed: Vec<PathBuf> = outcome.made.iter().map(|m| m.1.clone()).filter(|to| !known.contains(to)).collect();
 					match then {

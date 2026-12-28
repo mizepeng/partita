@@ -22,13 +22,13 @@ pub(super) fn key(app: &App, code: u16) -> Result<()> {
 }
 
 /// 当作钩子看到了这些，和真的一样从后台线程那边过来。
-fn see(app: &App, all: &[Seen]) -> Result<()> {
+pub(super) fn see(app: &App, all: &[Seen]) -> Result<()> {
 	let reporter = &app.watcher.as_ref().expect("接管时一定有").reporter;
 	all.iter().for_each(|&seen| _ = reporter.send(Update::Seen(seen)));
 	Ok(())
 }
 
-fn hold(point: Point) {
+pub(super) fn hold(point: Point) {
 	pointer::HELD.set(Some(point));
 }
 
@@ -93,13 +93,13 @@ pub fn keyboard() -> VecDeque<Step> {
 		// 桌面空白处。
 		act("选中一个散放图标，再点桌面空白处", |a| {
 			click(a, At { screen: 0, home: Home::Desktop, index: 0 }, false)?;
-			see(a, &[Seen::Pressed { right: false, at: blank(a), add: false }, Seen::Released { right: false, at: blank(a), alt: false }])
+			see(a, &[Seen::Pressed { right: false, at: blank(a), add: false, twice: false }, Seen::Released { right: false, at: blank(a), alt: false }])
 		}),
 		check("取消选中", |a| selected(a) == 0 && a.band.is_none(), 1.0),
 		act("从左上角拖出选框", |a| {
 			let r = spread(a);
 			hold(Point { x: r.left + r.width() / 3, y: r.top + r.height() / 2 });
-			see(a, &[Seen::Pressed { right: false, at: corner(a), add: false }, Seen::Banding { right: false }])
+			see(a, &[Seen::Pressed { right: false, at: corner(a), add: false, twice: false }, Seen::Banding { right: false }])
 		}),
 		check("碰到的都选中，选框在画面上", |a| banded(a) && a.screens[0].marquee().is_some(), 1.0),
 		act("选框缩小", |a| {
@@ -117,7 +117,7 @@ pub fn keyboard() -> VecDeque<Step> {
 		act("按着 Ctrl 再框一处", |a| {
 			let r = spread(a);
 			hold(Point { x: r.right + 3, y: r.bottom + 3 });
-			see(a, &[Seen::Pressed { right: false, at: Point { x: r.right + 9, y: r.bottom - 200 }, add: true }, Seen::Banding { right: false }])
+			see(a, &[Seen::Pressed { right: false, at: Point { x: r.right + 9, y: r.bottom - 200 }, add: true, twice: false }, Seen::Banding { right: false }])
 		}),
 		check("还没碰到新的，原来的留着", |a| a.banding() && loose_selected(a) as u64 == NOTED.get(), 1.0),
 		act("往左扩大", |a| {
@@ -130,7 +130,7 @@ pub fn keyboard() -> VecDeque<Step> {
 		act("按着右键框选", |a| {
 			let r = spread(a);
 			hold(Point { x: r.left + r.width() / 3, y: r.top + r.height() / 2 });
-			see(a, &[Seen::Pressed { right: true, at: corner(a), add: false }, Seen::Banding { right: true }])
+			see(a, &[Seen::Pressed { right: true, at: corner(a), add: false, twice: false }, Seen::Banding { right: true }])
 		}),
 		check("整个屏幕的鼠标都由本程序接住", |a| banded(a) && covered_by_front(a, blank(a)), 1.0),
 		act("松开，窗口和钩子都看到了", |a| {

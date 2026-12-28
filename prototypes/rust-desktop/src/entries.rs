@@ -16,6 +16,10 @@ pub struct Entry {
 	/// 打勾画成圆点，几项里选一项。
 	pub radio: bool,
 	pub disabled: bool,
+	/// 默认的一条，用粗体。
+	pub main: bool,
+	/// 勾不勾由菜单进程弹出前去问开没开开机启动，主程序不为它加载任务计划程序的接口。
+	pub startup: bool,
 	/// 前面的颜色方块。
 	pub swatch: Option<[u8; 3]>,
 	pub kind: What,
@@ -32,6 +36,18 @@ pub enum What {
 }
 
 impl Entry {
+	/// 弹出之前填上还不知道的勾选状态。
+	pub fn settle(entries: &mut [Self], startup: &dyn Fn() -> bool) {
+		for entry in entries {
+			if entry.startup {
+				entry.checked = startup();
+			}
+			if let What::Open(inner) = &mut entry.kind {
+				Self::settle(inner, startup);
+			}
+		}
+	}
+
 	/// 选中 `text` 时交回去的编号。自动测试用。
 	pub fn find(entries: &[Self], text: &str) -> Option<u32> {
 		entries.iter().find_map(|e| match &e.kind {
@@ -86,7 +102,7 @@ fn add(popup: HMENU, entries: &[Entry], mut at: u32, swatches: &mut Swatches) ->
 			cbSize: size_of::<MENUITEMINFOW>() as u32,
 			fMask: MIIM_FTYPE | MIIM_STATE | MIIM_STRING,
 			fType: if entry.radio { MFT_RADIOCHECK } else { MFT_STRING },
-			fState: when(entry.checked, MFS_CHECKED) | when(entry.disabled, MFS_DISABLED),
+			fState: when(entry.checked, MFS_CHECKED) | when(entry.disabled, MFS_DISABLED) | when(entry.main, MFS_DEFAULT),
 			dwTypeData: PWSTR(text.as_mut_ptr()),
 			..Default::default()
 		};

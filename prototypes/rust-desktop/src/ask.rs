@@ -52,6 +52,18 @@ pub fn serve() -> Result<()> {
 	Ok(())
 }
 
+/// 直接在本进程里问要不要再试，没有主程序时用。
+pub fn retry(title: &str, text: &str) -> bool {
+	let buttons = [crate::text::retry(), crate::text::close()].map(str::to_owned);
+	message(crate::text::product(), title, text, &buttons, false).is_ok_and(|b| b == Some(0))
+}
+
+/// 直接在本进程里说一件事。
+pub fn say(text: &str) {
+	let product = crate::text::product();
+	let _ = message(product, product, text, &[crate::text::ok().to_owned()], false);
+}
+
 /// 按钮的编号从这里起，避开系统自带的「取消」等。
 const FIRST: i32 = 100;
 

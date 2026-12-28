@@ -14,7 +14,7 @@ use super::*;
 /// 鼠标离开窗口。常量在 `Win32_UI_Controls` 里，为它一个不值得多开一项。
 pub(super) const WM_MOUSELEAVE: u32 = 0x02A3;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum Event {
 	Move(HWND, Point),
 	Leave(HWND),
@@ -38,6 +38,16 @@ pub(super) enum Event {
 	Wallpaper,
 	/// 剪贴板的内容变了。
 	Clipboard,
+	/// 命令行、托盘或者别的实例要求的事。
+	Order(Order),
+	Task(crate::single::Task),
+	/// 在托盘图标上点了右键。
+	TrayMenu(Point),
+	NoticeClicked,
+	/// 按下了编号是这个的全局快捷键。
+	Hotkey(i32),
+	/// 资源管理器重新建了任务栏。
+	Taskbar,
 	Quit,
 }
 

@@ -192,6 +192,11 @@ fn with_app<T>(act: impl FnOnce(&mut App) -> T) -> Option<T> {
 	Some(act(&mut app))
 }
 
+/// 马上收拾好：存下配置，把桌面还给系统。正忙着没法收拾时返回假。
+pub fn leave() -> bool {
+	with_app(App::leave).is_some()
+}
+
 /// 系统占着消息循环的时候，界面在这里更新。
 pub fn tick() {
 	if let Some(Err(error)) = with_app(App::tick) {

@@ -3,7 +3,7 @@
 //! 画面是一张和显示器一样大的虚拟表面，只有画过的地方才占显存，图标挪走以后让出来。
 
 use windows::Win32::Foundation::{POINT, RECT};
-use windows::Win32::Graphics::DirectComposition::{IDCompositionEffectGroup, IDCompositionVirtualSurface, IDCompositionVisual2};
+use windows::Win32::Graphics::DirectComposition::{IDCompositionEffectGroup, IDCompositionVirtualSurface, IDCompositionVisual, IDCompositionVisual2};
 use windows::Win32::Graphics::Dxgi::IDXGISurface;
 use windows::core::Result;
 
@@ -277,23 +277,28 @@ impl Layer {
 			return Ok(false);
 		}
 		self.hidden = hidden;
-		let to = if hidden { 0.0 } else { 1.0 };
 		// 还没画过就不用淡出，免得刚建好的画面闪一下。
-		let from = if self.surface.is_some() { 1.0 - to } else { to };
-		unsafe {
-			let group: IDCompositionEffectGroup = gpu.composition.CreateEffectGroup()?;
-			let animation = gpu.composition.CreateAnimation()?;
-			animation.AddCubic(0.0, from, (to - from) / FADE as f32, 0.0, 0.0)?;
-			animation.End(FADE, to)?;
-			group.SetOpacity(&animation)?;
-			self.visual.SetEffect(&group)?;
-		}
+		fade(gpu, &self.visual, hidden, self.surface.is_some())?;
 		Ok(true)
 	}
 
 	/// 完全显示出来以后去掉淡入的效果，不然合成器要一直多留一张中间画面。
 	pub fn settle(&self) -> Result<()> {
 		if self.hidden { Ok(()) } else { unsafe { self.visual.SetEffect(None) } }
+	}
+}
+
+/// 让一个视觉对象淡入或者淡出，`slowly` 为假时马上到位。
+pub fn fade(gpu: &Gpu, visual: &IDCompositionVisual, hidden: bool, slowly: bool) -> Result<()> {
+	let to = if hidden { 0.0 } else { 1.0 };
+	let from = if slowly { 1.0 - to } else { to };
+	unsafe {
+		let group: IDCompositionEffectGroup = gpu.composition.CreateEffectGroup()?;
+		let animation = gpu.composition.CreateAnimation()?;
+		animation.AddCubic(0.0, from, (to - from) / FADE as f32, 0.0, 0.0)?;
+		animation.End(FADE, to)?;
+		group.SetOpacity(&animation)?;
+		visual.SetEffect(&group)
 	}
 }
 

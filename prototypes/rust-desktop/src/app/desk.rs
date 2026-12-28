@@ -857,7 +857,7 @@ impl App {
 
 	/// 按系统的「显示桌面图标」藏起或者露出散放图标。
 	pub(super) fn show_loose(&mut self) {
-		let hidden = self.desk.as_ref().is_some_and(|d| d.icons_off || d.relaying);
+		let hidden = self.veil.icons || self.desk.as_ref().is_some_and(|d| d.icons_off || d.relaying);
 		for screen in &mut self.screens {
 			match screen.loose.fade(&self.gpu, hidden) {
 				Ok(changed) => self.dirty |= changed,
@@ -873,7 +873,7 @@ impl App {
 	pub(super) fn tend_desk(&mut self) -> Result<Option<f64>> {
 		let at = now();
 		if self.settle_loose.take_if(|t| at >= *t).is_some() {
-			self.screens.iter().try_for_each(|s| s.loose.settle())?;
+			self.screens.iter().try_for_each(Screen::settle)?;
 			self.dirty = true;
 		}
 		let monitors = self.monitors();

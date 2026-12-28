@@ -8,7 +8,7 @@ use crate::jobs::Menu;
 use crate::launch::Opening;
 use crate::menu::{Choice, Request, Subject};
 use crate::operate::{Task, clipboard_has_files};
-use crate::settings::{FenceSettings, FenceView, IconSizeMode, RollEdge, SortField};
+use crate::settings::{FenceSettings, FenceView, HideTarget, IconSizeMode, RollEdge, SortField};
 use crate::sorting::order_key;
 use crate::text;
 
@@ -41,6 +41,27 @@ pub(super) enum Command {
 	PickHighlight(Vec<PathBuf>, String),
 	/// 以后把这类文件都放到第几个分区。
 	AddRule(usize, Vec<PathBuf>),
+	/// 在框好的地方新建分区，收进这些图标。
+	Draw(usize, Rect, Vec<String>),
+	Organize,
+	/// 双击桌面时藏哪些。
+	HideTarget(HideTarget),
+	LockAll(bool),
+	ResetPositions,
+	/// 打开或者关掉开机启动。
+	Autostart,
+	Exit,
+}
+
+/// 菜单怎么弹出。
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Manner {
+	/// 按着 Shift 点的，要显示扩展的命令。
+	pub(super) extended: bool,
+	/// 松开右键的时刻，没有就是现在。
+	pub(super) started: Option<f64>,
+	/// 弹在这个位置的上面。
+	pub(super) above: bool,
 }
 
 /// 改分区的哪一项设置。
@@ -65,6 +86,11 @@ pub(super) enum Change {
 pub(super) struct Offer(Vec<Command>);
 
 impl Offer {
+	/// 排好了，条目和命令一起交出去。
+	pub(super) fn finish(self, entries: Vec<Entry>) -> (Vec<Entry>, Vec<Command>) {
+		(entries, self.0)
+	}
+
 	pub(super) fn item(&mut self, text: impl Into<String>, command: Command) -> Entry {
 		self.0.push(command);
 		Entry { text: text.into(), kind: What::Choice(self.0.len() as u32 - 1), ..Default::default() }
@@ -277,13 +303,13 @@ impl App {
 		let paths = self.gather(at);
 		if !paths.is_empty() {
 			let offer = self.item_entries(at, &paths);
-			self.show_menu(Subject::Items(paths), offer, point, extended, started);
+			self.show_menu(Subject::Items(paths), offer, point, Manner { extended, started: Some(started), above: false });
 		}
 	}
 
 	pub(super) fn fence_menu(&mut self, screen: usize, fence: usize, subject: Subject, point: Point, extended: bool, started: f64) {
 		if let Some(offer) = self.fence_entries(screen, fence, subject == Subject::Own) {
-			self.show_menu(subject, offer, point, extended, started);
+			self.show_menu(subject, offer, point, Manner { extended, started: Some(started), above: false });
 		}
 	}
 
@@ -299,7 +325,7 @@ impl App {
 		let (whole, frame) = (s.fences[fence].whole(), s.frame(fence));
 		let area = frame.buttons().into_iter().find(|b| b.0 == Button::Menu).map_or_else(Rect::default, |b| frame.button_face(b.1)).offset(whole.left, whole.top);
 		if let Some(offer) = self.fence_entries(screen, fence, true) {
-			self.show_menu(Subject::Own, offer, Point { x: area.left, y: area.bottom }, false, now());
+			self.show_menu(Subject::Own, offer, Point { x: area.left, y: area.bottom }, Manner::default());
 		}
 	}
 
@@ -314,9 +340,10 @@ impl App {
 		}
 	}
 
-	fn show_menu(&mut self, subject: Subject, (entries, commands): (Vec<Entry>, Vec<Command>), point: Point, extended: bool, started: f64) {
+	pub(super) fn show_menu(&mut self, subject: Subject, (entries, commands): (Vec<Entry>, Vec<Command>), point: Point, Manner { extended, started, above }: Manner) {
 		/// 菜单关掉以后，选中的编号可能晚一点才到，前几个菜单的命令还留着。
 		const KEEP: usize = 4;
+		let started = started.unwrap_or_else(now);
 		let probe = std::mem::take(&mut self.probe).to_owned();
 		self.prepare_menu(subject.clone(), true);
 		if let Some(menu) = self.ready_menu.take() {
@@ -327,7 +354,7 @@ impl App {
 			if self.offered.len() > KEEP {
 				self.offered.pop_front();
 			}
-			menu.show(Request { point, extended, started, probe, entries, subject, ..Default::default() });
+			menu.show(Request { point, above, extended, started, probe, entries, subject, ..Default::default() });
 			self.open_menus.push(menu);
 			// 接着准备下一个，连着点也不用等。
 			(self.prepare_at, self.prepared, self.moved) = (Some(started + AFTER_SHOW), false, started);
@@ -339,7 +366,7 @@ impl App {
 		match choice {
 			Choice::Closed => {
 				self.popped.take_if(|p| *p == menu);
-				Ok(())
+				self.drawing_closed(menu)
 			}
 			Choice::Own(index) => {
 				let command = self.offered.iter().find(|o| o.0 == menu).and_then(|o| o.1.get(index as usize)).cloned();
@@ -400,6 +427,13 @@ impl App {
 			Command::Highlight(paths, color) => self.set_highlight(&paths, color.as_deref()),
 			Command::PickHighlight(paths, start) => self.pick_highlight(paths, &start)?,
 			Command::AddRule(number, paths) => self.add_rule(number, paths),
+			Command::Draw(screen, at, keys) => return self.create_drawn(screen, at, &keys),
+			Command::Organize => self.organize(),
+			Command::HideTarget(target) => self.set_hide_target(target),
+			Command::LockAll(on) => self.lock_all(on),
+			Command::ResetPositions => return self.reset_positions().map(|_| ()),
+			Command::Autostart => self.set_autostart(),
+			Command::Exit => self.quit = true,
 			Command::Pin(number, keys, on) => {
 				self.change_settings(number, false, |own| {
 					own.pinned.retain(|p| !keys.iter().any(|k| text::same(k, p)));

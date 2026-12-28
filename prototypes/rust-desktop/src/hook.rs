@@ -9,10 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_SPACE};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetDoubleClickTime, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_SPACE};
 use windows::Win32::UI::WindowsAndMessaging::{
 	CallNextHookEx, DispatchMessageW, GA_ROOT, GUI_INMENUMODE, GUI_POPUPMENUMODE, GUITHREADINFO, GetAncestor, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetSystemMetrics,
-	GetWindowThreadProcessId, HHOOK, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SM_CXDRAG, SM_CYDRAG, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN,
+	GetWindowThreadProcessId, HHOOK, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SM_CXDOUBLECLK, SM_CXDRAG, SM_CYDOUBLECLK, SM_CYDRAG, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN,
 	WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WindowFromPoint,
 };
 use windows::core::Result;
@@ -25,8 +25,8 @@ use crate::model::Point;
 /// 钩子看到的事，交给界面线程处理。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Seen {
-	/// 在桌面空白处按下，`add` 是按着 Ctrl 或 Shift。
-	Pressed { right: bool, at: Point, add: bool },
+	/// 在桌面空白处按下，`add` 是按着 Ctrl 或 Shift，`twice` 是双击的第二下。
+	Pressed { right: bool, at: Point, add: bool, twice: bool },
 	/// 按着挪开了，开始框选。
 	Banding { right: bool },
 	/// 松开了。
@@ -45,25 +45,61 @@ pub static OUTSIDE: AtomicBool = AtomicBool::new(false);
 struct Watch {
 	/// 按着右键没有、按下的位置、挪开了没有。
 	held: Option<(bool, Point, bool)>,
+	/// 上一次在桌面空白处按下左键的时刻和位置。双击以后重新算起。
+	last: Option<(u32, Point)>,
+}
+
+/// 系统设置里的几个限度。
+#[derive(Clone, Copy)]
+struct Limits {
+	/// 按着挪开这么远才算拖动。
+	drag: (i32, i32),
+	/// 双击的两下最多隔多少毫秒、离多远。
+	time: u32,
+	double: (i32, i32),
+}
+
+impl Limits {
+	fn read() -> Self {
+		unsafe {
+			Self {
+				drag: (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG)),
+				time: GetDoubleClickTime(),
+				// 系统给的是整个范围，按下的位置在正中间。
+				double: (GetSystemMetrics(SM_CXDOUBLECLK) / 2, GetSystemMetrics(SM_CYDOUBLECLK) / 2),
+			}
+		}
+	}
+}
+
+/// 一条鼠标消息在哪里、什么时候。
+#[derive(Clone, Copy)]
+struct Moment {
+	at: Point,
+	time: u32,
 }
 
 impl Watch {
 	/// 来了一条鼠标消息。`blank` 判断露着的是不是桌面空白处，只在按下时才问。
-	fn mouse(&mut self, message: u32, at: Point, threshold: (i32, i32), mods: impl FnOnce() -> Mods, blank: impl FnOnce() -> bool) -> Option<Seen> {
+	fn mouse(&mut self, message: u32, Moment { at, time }: Moment, limits: Limits, mods: impl FnOnce() -> Mods, blank: impl FnOnce() -> bool) -> Option<Seen> {
 		let right = matches!(message, WM_RBUTTONDOWN | WM_RBUTTONUP);
 		match message {
 			WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
 				// 按着一个键又按另一个，不再算框选。
 				self.held = None;
+				let last = self.last.take();
 				if !blank() {
 					return None;
 				}
 				self.held = Some((right, at, false));
-				Some(Seen::Pressed { right, at, add: !right && mods().adds() })
+				let near = |(since, from): (u32, Point)| time.wrapping_sub(since) <= limits.time && (at.x - from.x).abs() <= limits.double.0 && (at.y - from.y).abs() <= limits.double.1;
+				let twice = !right && last.is_some_and(near);
+				self.last = (!right && !twice).then_some((time, at));
+				Some(Seen::Pressed { right, at, add: !right && mods().adds(), twice })
 			}
 			WM_MOUSEMOVE => {
 				let (right, from, moved) = self.held.as_mut()?;
-				if *moved || ((at.x - from.x).abs() < threshold.0 && (at.y - from.y).abs() < threshold.1) {
+				if *moved || ((at.x - from.x).abs() < limits.drag.0 && (at.y - from.y).abs() < limits.drag.1) {
 					return None;
 				}
 				*moved = true;
@@ -157,13 +193,12 @@ unsafe extern "system" fn on_mouse(code: i32, message: WPARAM, data: LPARAM) -> 
 			if !pressed && !matches!(message, WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP) {
 				return;
 			}
-			let at = unsafe { (*(data.0 as *const MSLLHOOKSTRUCT)).pt };
+			let MSLLHOOKSTRUCT { pt: at, time, .. } = unsafe { *(data.0 as *const MSLLHOOKSTRUCT) };
 			// 按在本程序的窗口上的，界面线程自己收得到。
 			if pressed && !is_own(unsafe { WindowFromPoint(at) }) {
 				let _ = hooked.reporter.send(Update::Seen(Seen::Outside(Point { x: at.x, y: at.y })));
 			}
-			let threshold = unsafe { (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG)) };
-			if let Some(seen) = hooked.watch.mouse(message, Point { x: at.x, y: at.y }, threshold, mods, || is_desktop(unsafe { WindowFromPoint(at) })) {
+			if let Some(seen) = hooked.watch.mouse(message, Moment { at: Point { x: at.x, y: at.y }, time }, Limits::read(), mods, || is_desktop(unsafe { WindowFromPoint(at) })) {
 				let _ = hooked.reporter.send(Update::Seen(seen));
 			}
 		});
@@ -243,14 +278,47 @@ mod tests {
 
 	const NONE: Mods = Mods { control: false, shift: false, alt: false };
 
+	const LIMITS: Limits = Limits { drag: (4, 4), time: 500, double: (2, 2) };
+
+	fn at(watch: &mut Watch, message: u32, x: i32, time: u32, blank: bool) -> Option<Seen> {
+		watch.mouse(message, Moment { at: Point { x, y: 0 }, time }, LIMITS, || NONE, || blank)
+	}
+
 	fn send(watch: &mut Watch, message: u32, x: i32, mods: Mods, blank: bool) -> Option<Seen> {
-		watch.mouse(message, Point { x, y: 0 }, (4, 4), || mods, || blank)
+		watch.mouse(message, Moment { at: Point { x, y: 0 }, time: 0 }, LIMITS, || mods, || blank)
+	}
+
+	fn twice(watch: &mut Watch, x: i32, time: u32) -> bool {
+		let seen = at(watch, WM_LBUTTONDOWN, x, time, true);
+		at(watch, WM_LBUTTONUP, x, time, true);
+		matches!(seen, Some(Seen::Pressed { twice: true, .. }))
+	}
+
+	#[test]
+	fn two_quick_presses_make_a_double_click() {
+		let mut watch = Watch::default();
+		assert_eq!([(10, 1000), (11, 1400), (11, 1500), (11, 1900)].map(|(x, time)| twice(&mut watch, x, time)), [false, true, false, true]);
+		// 太慢、太远都不算。
+		assert_eq!([(10, 5000), (10, 5600), (14, 5700), (14, 5800)].map(|(x, time)| twice(&mut watch, x, time)), [false, false, false, true]);
+	}
+
+	#[test]
+	fn presses_in_between_break_a_double_click() {
+		let mut watch = Watch::default();
+		assert!(!twice(&mut watch, 10, 1000));
+		at(&mut watch, WM_LBUTTONDOWN, 10, 1100, false);
+		assert!(!twice(&mut watch, 10, 1200));
+		at(&mut watch, WM_RBUTTONDOWN, 10, 1300, true);
+		assert!(!twice(&mut watch, 10, 1400));
+		// 毫秒数每 49 天回到零。
+		assert!(!twice(&mut watch, 50, u32::MAX - 100));
+		assert!(twice(&mut watch, 50, 100));
 	}
 
 	#[test]
 	fn dragging_from_a_blank_spot_selects() {
 		let mut watch = Watch::default();
-		assert_eq!(send(&mut watch, WM_LBUTTONDOWN, 10, Mods { control: true, ..NONE }, true), Some(Seen::Pressed { right: false, at: Point { x: 10, y: 0 }, add: true }));
+		assert_eq!(send(&mut watch, WM_LBUTTONDOWN, 10, Mods { control: true, ..NONE }, true), Some(Seen::Pressed { right: false, at: Point { x: 10, y: 0 }, add: true, twice: false }));
 		assert_eq!(send(&mut watch, WM_MOUSEMOVE, 12, NONE, true), None);
 		assert_eq!(send(&mut watch, WM_MOUSEMOVE, 14, NONE, true), Some(Seen::Banding { right: false }));
 		// 后面的移动由界面线程自己读鼠标。
@@ -271,7 +339,7 @@ mod tests {
 	fn buttons_do_not_mix() {
 		let mut watch = Watch::default();
 		// 右键不追加选择，松开的必须是同一个键。
-		assert_eq!(send(&mut watch, WM_RBUTTONDOWN, 10, Mods { shift: true, ..NONE }, true), Some(Seen::Pressed { right: true, at: Point { x: 10, y: 0 }, add: false }));
+		assert_eq!(send(&mut watch, WM_RBUTTONDOWN, 10, Mods { shift: true, ..NONE }, true), Some(Seen::Pressed { right: true, at: Point { x: 10, y: 0 }, add: false, twice: false }));
 		assert_eq!(send(&mut watch, WM_LBUTTONUP, 10, NONE, true), None);
 		assert_eq!(send(&mut watch, WM_MOUSEMOVE, 30, NONE, true), Some(Seen::Banding { right: true }));
 		assert!(matches!(send(&mut watch, WM_RBUTTONUP, 30, NONE, true), Some(Seen::Released { right: true, .. })));

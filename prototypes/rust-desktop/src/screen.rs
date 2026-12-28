@@ -10,7 +10,7 @@ use windows::core::{IUnknown, Interface, Result};
 
 use crate::app::exactly;
 use crate::content::{Content, Crumb, Highlight, Hint, Painter, Region};
-use crate::frame::{Flow, Frame, Shape, Style, reveal};
+use crate::frame::{Flow, Frame, Hit, Shape, Style, hit_test, reveal};
 use crate::gpu::{self, Gpu, Stack, Wallpaper};
 use crate::loose::Layer;
 use crate::marquee::Marquee;
@@ -326,6 +326,10 @@ pub struct Screen {
 	scratch: gpu::Layer,
 	below: Option<Below>,
 	root: IDCompositionVisual,
+	/// 贴着桌面的分区都在这里，在散放图标上面，藏起来时一起淡出。
+	zones: IDCompositionVisual,
+	/// 分区都藏着。
+	veiled: bool,
 	/// 飞行的图标都在这里，里面用屏幕坐标。
 	sky: IDCompositionVisual2,
 	_target: IDCompositionTarget,
@@ -388,8 +392,10 @@ impl Screen {
 		};
 		let fences = plans.into_iter().map(|plan| create_fence(gpu, painter, &metrics, plan)).collect::<Result<Vec<_>>>()?;
 		let loose = Layer::new(gpu, area)?;
+		let zones: IDCompositionVisual = unsafe { gpu.composition.CreateVisual()?.cast()? };
 		let sky = unsafe {
 			root.AddVisual(&loose.visual, true, None)?;
+			root.AddVisual(&zones, true, None)?;
 			let sky = gpu.composition.CreateVisual()?;
 			sky.SetOffsetX2(-area.left as f32)?;
 			sky.SetOffsetY2(-area.top as f32)?;
@@ -421,6 +427,8 @@ impl Screen {
 			live: None,
 			contents: 0,
 			root,
+			zones,
+			veiled: false,
 			sky,
 			_target: target,
 			front: Front { canvas: front.0, input: front.1, root: None, region: Default::default(), shown: false },
@@ -927,6 +935,38 @@ impl Screen {
 		self.marquee.as_ref().map(Marquee::placed)
 	}
 
+	/// 这个位置是什么。分区都藏着时只有桌面。
+	pub fn hit(&self, point: Point) -> Hit {
+		if self.veiled { Hit::Desktop } else { hit_test(&self.order, &self.shapes(), self.area, point) }
+	}
+
+	/// 全部分区一起淡入或者淡出，藏着时不接鼠标。`slowly` 为假时马上到位。返回有没有变。
+	pub fn veil(&mut self, gpu: &Gpu, hidden: bool, slowly: bool) -> Result<bool> {
+		if self.veiled == hidden {
+			return Ok(false);
+		}
+		self.veiled = hidden;
+		for root in std::iter::once(&self.zones).chain(self.front.root.as_ref().map(|r| &r.1)) {
+			crate::loose::fade(gpu, root, hidden, slowly)?;
+		}
+		self.update_region();
+		Ok(true)
+	}
+
+	pub const fn veiled(&self) -> bool {
+		self.veiled
+	}
+
+	/// 完全显示出来以后去掉淡入的效果，不然合成器要一直多留一张中间画面。
+	pub fn settle(&self) -> Result<()> {
+		if !self.veiled {
+			for root in std::iter::once(&self.zones).chain(self.front.root.as_ref().map(|r| &r.1)) {
+				unsafe { root.SetEffect(None)? };
+			}
+		}
+		self.loose.settle()
+	}
+
 	/// 临时用置顶的窗口接住整个显示器上的鼠标。
 	pub fn catch(&mut self, on: bool) {
 		if std::mem::replace(&mut self.catching, on) == on {
@@ -1049,7 +1089,7 @@ impl Screen {
 			// 编号变了，叠好的画面不能再按编号对。
 			below.parts.clear();
 		}
-		let root = self.front.root.as_ref().filter(|_| fence.lifted).map_or(&self.root, |r| &r.1);
+		let root = self.front.root.as_ref().filter(|_| fence.lifted).map_or(&self.zones, |r| &r.1);
 		unsafe { root.RemoveVisual(&fence.visual)? };
 		Ok(fence)
 	}
@@ -1123,16 +1163,15 @@ impl Screen {
 
 	/// 分区的视觉对象放在哪个窗口里。
 	fn root_of(&self, index: usize) -> &IDCompositionVisual {
-		self.front.root.as_ref().filter(|_| self.fences[index].lifted).map_or(&self.root, |r| &r.1)
+		self.front.root.as_ref().filter(|_| self.fences[index].lifted).map_or(&self.zones, |r| &r.1)
 	}
 
-	/// 按叠放顺序把视觉对象加在下面那个分区的正上方，最下面的分区也压在散放图标上面。
+	/// 按叠放顺序把视觉对象加在下面那个分区的正上方。
 	fn attach(&self, index: usize) -> Result<()> {
 		let (visual, lifted, root) = (&self.fences[index].visual, self.fences[index].lifted, self.root_of(index));
 		match self.order.iter().copied().take_while(|&i| i != index).filter(|&i| self.fences[i].lifted == lifted).last() {
 			Some(below) => unsafe { root.AddVisual(visual, true, &self.fences[below].visual) },
-			None if lifted => unsafe { root.AddVisual(visual, false, None) },
-			None => unsafe { root.AddVisual(visual, true, &self.loose.visual) },
+			None => unsafe { root.AddVisual(visual, false, None) },
 		}
 	}
 
@@ -1163,6 +1202,9 @@ impl Screen {
 
 	/// 分区能接鼠标的范围。正在展开的先按展开以后算，鼠标追着边走时不会漏到桌面上。
 	fn reach(&self, lifted: bool) -> Vec<Rect> {
+		if self.veiled {
+			return Vec::new();
+		}
 		let reach = |f: &Fence| f.roll.map_or(f.extent, |r| r.to.max(f.extent));
 		self.fences.iter().filter(|f| f.lifted == lifted).map(|f| reveal(f.whole(), f.style().edge, reach(f))).collect()
 	}

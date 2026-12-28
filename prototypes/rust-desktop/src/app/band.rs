@@ -154,8 +154,9 @@ impl App {
 	/// 钩子看到桌面空白处的鼠标，或者桌面在前台时的按键。
 	pub(super) fn seen(&mut self, seen: Seen) -> Result<()> {
 		match seen {
-			Seen::Pressed { right, at, add } => {
+			Seen::Pressed { right, at, add, twice } => {
 				self.leave_field();
+				self.stop_drawing()?;
 				self.close_menus();
 				if let Some(desk) = &mut self.desk {
 					// 图标列表藏着，里面的选中状态还在，留着会被快捷键用到。
@@ -163,6 +164,9 @@ impl App {
 				}
 				self.bring_desktop_forward();
 				self.start_band(right, None, at, add);
+				if twice && self.desk.as_ref().is_some_and(|d| d.settings.double_click_to_hide) {
+					self.toggle_veil();
+				}
 			}
 			Seen::Banding { right } => {
 				if let Some(band) = self.band.as_mut().filter(|b| b.right == right && b.number.is_none()) {
@@ -175,11 +179,10 @@ impl App {
 			}
 			Seen::Released { right, at, alt } => {
 				if let Some(band) = self.band.as_ref().filter(|b| b.right == right && b.number.is_none()) {
-					// 按着 Alt 是要在框出来的地方新建分区。
-					let framed = (!right && band.shown && !alt).then(|| between(band.from, at));
+					let framed = (!right && band.shown).then(|| between(band.from, at));
 					self.finish_band(Some(at), false)?;
 					if let Some(framed) = framed {
-						self.choose_in(framed);
+						self.drawn(framed, alt)?;
 					}
 				}
 				if self.catching.is_some() {

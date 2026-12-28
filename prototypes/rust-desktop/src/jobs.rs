@@ -225,6 +225,25 @@ pub fn operate(number: u64, task: Task, reporter: Reporter) {
 	});
 }
 
+/// 开着开机启动就关掉，关着就打开，`arguments` 是启动时要带上的参数。改不了时收到 [`Update::Autostart`]。
+pub fn switch_autostart(arguments: String, reporter: Reporter) {
+	std::thread::spawn(move || {
+		let answer = (|| {
+			let mut child = spawn(&["--switch-autostart"], true, true)?;
+			serde_json::to_writer(child.stdin.take().expect("已要求建管道"), &arguments)?;
+			let mut text = String::new();
+			child.stdout.take().expect("已要求建管道").read_to_string(&mut text)?;
+			child.wait()?;
+			Ok::<_, std::io::Error>(text)
+		})();
+		let error = answer.unwrap_or_else(|error| error.to_string());
+		if !error.trim().is_empty() {
+			log(format_args!("没能改开机启动：{}", error.trim()));
+			let _ = reporter.send(Update::Autostart(error.trim().to_owned()));
+		}
+	});
+}
+
 /// `answers` 是要不要读它的标准输出。
 pub fn spawn(arguments: &[&str], urgent: bool, answers: bool) -> Result<Child> {
 	let mut command = Command::new(std::env::current_exe()?);

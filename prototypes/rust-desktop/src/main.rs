@@ -3,6 +3,7 @@
 
 mod app;
 mod ask;
+mod autostart;
 mod background;
 mod badges;
 mod bc7;
@@ -19,6 +20,8 @@ mod frame;
 mod gpu;
 mod helper;
 mod hook;
+#[allow(dead_code)]
+mod hotkey;
 mod isolate;
 mod jobs;
 mod keys;
@@ -40,6 +43,7 @@ mod screen;
 // 写好了还没有全部接上，接完再去掉。
 #[allow(dead_code)]
 mod settings;
+mod single;
 mod snapshot;
 mod sorting;
 #[allow(dead_code)]
@@ -90,13 +94,13 @@ fn main() -> ExitCode {
 	if let Some("--shell-helper") = arguments.first().map(String::as_str) {
 		return serve();
 	}
-	if let Some(mode @ ("--menu" | "--operate" | "--ask" | "--open" | "--forward")) = arguments.first().map(String::as_str) {
+	if let Some(mode @ ("--menu" | "--operate" | "--ask" | "--open" | "--forward" | "--switch-autostart")) = arguments.first().map(String::as_str) {
 		return serve_job(mode, &arguments[1..]);
 	}
 	if let Some(mode @ ("--desktop" | "--stand-in" | "--hold-desktop")) = arguments.first().map(String::as_str) {
 		return serve_desktop(mode);
 	}
-	let Parsed { mut options, log: log_path, made, check_desktop, check_takeover } = match parse(&arguments) {
+	let Parsed { mut options, log: log_path, made, check_desktop, check_takeover, start } = match parse(&arguments) {
 		Ok(parsed) => parsed,
 		Err(unknown) => {
 			let _ = metrics::open_log(&default_log());
@@ -116,6 +120,14 @@ fn main() -> ExitCode {
 			return ExitCode::FAILURE;
 		}
 	}
+	// 占着这份数据，到退出为止。
+	let _claim = match options.takeover.as_ref().map(|t| t.data.clone()) {
+		None => None,
+		Some(data) => match start_alone(&data, start, &arguments, &mut options.tasks) {
+			Ok(claim) => Some(claim),
+			Err(code) => return code,
+		},
+	};
 	if let Some(folder) = made {
 		return match demo::create(&folder) {
 			Ok(()) => {
@@ -152,6 +164,7 @@ fn main() -> ExitCode {
 			Suite::Takeover | Suite::Free => app::prepare(&root, suite == Suite::Free),
 			Suite::Fences | Suite::Commands | Suite::Displays | Suite::Operations | Suite::Drops | Suite::Layers | Suite::Together | Suite::Cells | Suite::Badges => app::prepare_fences(&root),
 			Suite::Marks => app::prepare_marks(&root),
+			Suite::Global => app::prepare_global(&root),
 			Suite::Browse => app::prepare_browse(&root),
 			Suite::Details => app::prepare_details(&root),
 			Suite::Organize => app::prepare_organize(&root),
@@ -180,6 +193,7 @@ fn main() -> ExitCode {
 			Suite::Cells => app::free_cells(),
 			Suite::Marks => app::marks(),
 			Suite::Badges => app::badges(),
+			Suite::Global => app::global(),
 		};
 		let result = report(app::run(options));
 		return if app::restored() { result } else { ExitCode::FAILURE };
@@ -228,6 +242,9 @@ fn serve_job(mode: &str, arguments: &[String]) -> ExitCode {
 	if mode == "--menu" {
 		return report(menu::serve());
 	}
+	if mode == "--switch-autostart" {
+		return report(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.ok().and_then(|()| autostart::serve()));
+	}
 	if mode == "--forward" {
 		return report(forward::serve());
 	}
@@ -271,6 +288,67 @@ fn serve_desktop(mode: &str) -> ExitCode {
 	})
 }
 
+/// 用真的数据启动时怎么启动。
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Start {
+	#[default]
+	Plain,
+	/// 开机时由跳板启动的，已经有实例在运行就什么也不做。
+	Automatic,
+	/// 计划任务启动的跳板。
+	Launcher,
+	/// 等上一个实例退出以后接着开。
+	Again,
+}
+
+/// 等上一个实例退出最多这么多秒。
+const HANDOVER: f64 = 20.0;
+
+/// 占住这份数据。已经有实例在用时把要做的事交给它，返回本进程的退出码。
+fn start_alone(data: &std::path::Path, start: Start, arguments: &[String], tasks: &mut Vec<single::Task>) -> Result<single::Claim, ExitCode> {
+	if start == Start::Launcher {
+		let rest: Vec<String> = arguments.iter().map(|a| if a == autostart::LAUNCHER { autostart::STARTED.to_owned() } else { autostart::quote(a) }).collect();
+		autostart::launch(&rest.join(" "), || single::is_running(data));
+		return Err(ExitCode::SUCCESS);
+	}
+	let exit = tasks.contains(&single::Task::Order(single::Order::Exit));
+	let claimed = single::claim(data, if start == Start::Again { HANDOVER } else { 0.0 }).map_err(|error| report(Err(error)))?;
+	if let Some(claim) = claimed {
+		if exit {
+			metrics::log("没有实例在运行，不用退出");
+			return Err(ExitCode::SUCCESS);
+		}
+		// 替身桌面只有检查用得到，隔离桌面上不能去接管。
+		if !desktop::host::on_real_desktop() {
+			metrics::log("接管桌面只能在真实桌面上做，隔离桌面上请用各项检查");
+			return Err(ExitCode::FAILURE);
+		}
+		return Ok(claim);
+	}
+	if start == Start::Automatic {
+		metrics::log("已经在运行，开机启动不用再做什么");
+		return Err(ExitCode::SUCCESS);
+	}
+	if tasks.is_empty() {
+		tasks.push(single::Task::Order(single::Order::Settings));
+	}
+	for task in tasks.iter() {
+		if !single::hand_over(data, task) {
+			metrics::log(format_args!("已经在运行的实例没有接下这件事：{task:?}"));
+			if desktop::host::on_real_desktop() {
+				ask::say(text::not_responding());
+			}
+			return Err(ExitCode::FAILURE);
+		}
+	}
+	metrics::log("已经交给正在运行的实例");
+	if exit && single::claim(data, HANDOVER).ok().flatten().is_none() {
+		metrics::log("等了很久，正在运行的实例还没有退出");
+		return Err(ExitCode::FAILURE);
+	}
+	Err(ExitCode::SUCCESS)
+}
+
 struct Parsed {
 	options: Options,
 	log: PathBuf,
@@ -280,6 +358,7 @@ struct Parsed {
 	check_desktop: Option<PathBuf>,
 	/// 在隔离桌面和替身桌面上检查什么，在哪个文件夹里。
 	check_takeover: Option<(PathBuf, Suite)>,
+	start: Start,
 }
 
 /// 接管桌面以后的几套检查。
@@ -313,6 +392,8 @@ enum Suite {
 	/// 高亮、展开完整名称、从图标添加规则。
 	Marks,
 	Badges,
+	/// 双击隐藏、框选新建、托盘、命令行和通知。
+	Global,
 }
 
 fn parse(arguments: &[String]) -> Result<Parsed, String> {
@@ -321,6 +402,7 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 	let mut made = None;
 	let mut check_desktop = None;
 	let mut check_takeover = None;
+	let mut start = Start::default();
 	let mut rest = arguments.iter();
 	while let Some(argument) = rest.next() {
 		let mut value = || rest.next().ok_or_else(|| argument.clone());
@@ -329,7 +411,7 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 			"--fences" => options.fences = value()?.parse::<usize>().map_err(|_| argument.clone())?.clamp(1, scene::FENCES.len()),
 			"--folder" => options.folder = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
 			"--make-folder" => made = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
-			"--check-takeover" | "--check-takeover-free" | "--check-fences" | "--check-commands" | "--check-browse" | "--check-displays" | "--check-details" | "--check-organize" | "--check-keyboard" | "--check-operations" | "--check-drops" | "--check-layers" | "--check-together" | "--check-cells" | "--check-marks" | "--check-badges" => {
+			"--check-takeover" | "--check-takeover-free" | "--check-fences" | "--check-commands" | "--check-browse" | "--check-displays" | "--check-details" | "--check-organize" | "--check-keyboard" | "--check-operations" | "--check-drops" | "--check-layers" | "--check-together" | "--check-cells" | "--check-marks" | "--check-badges" | "--check-global" => {
 				let suite = match argument.as_str() {
 					"--check-takeover" => Suite::Takeover,
 					"--check-takeover-free" => Suite::Free,
@@ -346,11 +428,21 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 					"--check-cells" => Suite::Cells,
 					"--check-marks" => Suite::Marks,
 					"--check-badges" => Suite::Badges,
+					"--check-global" => Suite::Global,
 					_ => Suite::Organize,
 				};
 				check_takeover = Some((std::path::absolute(value()?).map_err(|_| argument.clone())?, suite));
 			}
 			"--data" => options.takeover = Some(Takeover { data: std::path::absolute(value()?).map_err(|_| argument.clone())?, source: desktop::view::Source::Explorer }),
+			"--command" => options.tasks.push(single::Task::Order(single::Order::parse(value()?).ok_or_else(|| argument.clone())?)),
+			// 后面的都是文件夹。
+			"--map-folder" | "--smart-folder" => {
+				let folders = rest.by_ref().map(|f| std::path::absolute(f).map_err(|_| argument.clone())).collect::<Result<Vec<_>, _>>()?;
+				options.tasks.push(single::Task::Folders(argument == "--smart-folder", folders));
+			}
+			autostart::STARTED => start = Start::Automatic,
+			autostart::LAUNCHER => start = Start::Launcher,
+			"--restart" => start = Start::Again,
 			"--check-desktop" => check_desktop = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
 			"--log" => log = value()?.into(),
 			"--sketches" => options.sketches = Some(value()?.into()),
@@ -453,5 +545,5 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 			_ => return Err(argument.clone()),
 		}
 	}
-	Ok(Parsed { options, log, made, check_desktop, check_takeover })
+	Ok(Parsed { options, log, made, check_desktop, check_takeover, start })
 }

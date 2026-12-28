@@ -213,7 +213,7 @@ impl App {
 		}
 		self.titled = false;
 		self.watch_clipboard();
-		self.show_loose();
+		self.show_veil(false);
 		self.lay_out();
 		self.dirty = true;
 		self.commit()?;

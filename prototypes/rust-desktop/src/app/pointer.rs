@@ -140,7 +140,7 @@ impl App {
 
 	/// 这个位置近得能让哪个分区先亮起来，并且露着的是桌面，不是盖在上面的窗口。
 	pub(super) fn nearby(&self, point: Point) -> bool {
-		self.screens.iter().any(|s| s.visible().iter().any(|&r| approach(r, point, s.metrics.scale) > 0.0)) && over_desktop(point)
+		!self.veil.fences && self.screens.iter().any(|s| s.visible().iter().any(|&r| approach(r, point, s.metrics.scale) > 0.0)) && over_desktop(point)
 	}
 
 	/// 按住 Shift 拖着标签：在标题栏里就换顺序，离开得够远就拆出来，接着当普通分区拖。
@@ -606,6 +606,16 @@ impl App {
 				Event::Displays => self.displays_changed(),
 				Event::Wallpaper => self.wallpaper_changed(),
 				Event::Clipboard => self.clipboard_changed(),
+				Event::Order(order) => self.task(crate::single::Task::Order(order))?,
+				Event::Task(task) => self.task(task)?,
+				Event::TrayMenu(point) => self.tray_menu(point),
+				Event::NoticeClicked => self.notice_clicked()?,
+				Event::Hotkey(id) => self.hotkey(id),
+				Event::Taskbar => {
+					if let Some(tray) = &mut self.tray {
+						tray.add();
+					}
+				}
 				Event::Quit => self.quit = true,
 			}
 		}
@@ -618,8 +628,7 @@ impl App {
 
 	pub(super) fn hit(&self, window: HWND, point: Point) -> Option<(usize, Hit)> {
 		let index = self.screens.iter().position(|s| s.owns(window))?;
-		let screen = &self.screens[index];
-		Some((index, hit_test(&screen.order, &screen.shapes(), screen.area, point)))
+		Some((index, self.screens[index].hit(point)))
 	}
 
 	pub(super) fn press(&mut self, window: HWND, point: Point, keys: MODIFIERKEYS_FLAGS) -> Result<()> {

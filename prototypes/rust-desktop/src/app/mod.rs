@@ -10,6 +10,7 @@ mod check_details;
 mod check_displays;
 mod check_drops;
 mod check_fences;
+mod check_global;
 mod check_keyboard;
 mod check_layers;
 mod check_badges;
@@ -21,10 +22,12 @@ mod command;
 mod desk;
 mod displays;
 mod details;
+mod draw;
 mod drop;
 mod edit;
 mod fences;
 mod flights;
+mod global;
 mod keyboard;
 mod layers;
 mod manage;
@@ -34,6 +37,8 @@ mod organize;
 mod pointer;
 mod script;
 mod together;
+mod tray;
+mod veil;
 mod window;
 
 use std::cell::RefCell;
@@ -81,6 +86,7 @@ use crate::transfer;
 use crate::sorting;
 use crate::menu::Request;
 use crate::operate::Outcome;
+use crate::single::{self, Order};
 use crate::{demo, film, snapshot, text, wallpaper};
 
 pub use check::{prepare, restored, settled, takeover};
@@ -94,6 +100,7 @@ pub use check_layers::layers;
 pub use check_together::together;
 pub use check_displays::displays;
 pub use check_commands::commands;
+pub use check_global::{global, prepare_global};
 pub use check_fences::{fences, prepare_fences};
 pub use check_keyboard::{keyboard, prepare_keyboard};
 pub use check_operations::operations;
@@ -107,6 +114,7 @@ use browse::Arrival;
 use command::Command;
 use desk::Desk;
 use details::Grip;
+use draw::Drawing;
 use drop::Target;
 use edit::Field;
 use flights::{Boarding, Flying};
@@ -114,9 +122,9 @@ use operations::{After, NameClick, RenameSoon};
 use organize::Organizer;
 use pointer::*;
 use script::*;
+use tray::Tray;
+use veil::Veil;
 use window::*;
-
-const HOTKEY: i32 = 1;
 
 /// 动画期间每次刷新最多处理几条后台结果，剩下的留给后面的帧。
 const UPDATES_PER_FRAME: usize = 2;
@@ -154,6 +162,8 @@ pub struct Options {
 	/// 检查时把分区的内容画成图片存在这个文件夹里，不带壁纸。
 	pub sketches: Option<PathBuf>,
 	pub steps: VecDeque<Step>,
+	/// 接管桌面以后马上做的事，从命令行来。
+	pub tasks: Vec<single::Task>,
 	/// 接管桌面。不给时显示演示内容或者测试文件夹。
 	pub takeover: Option<Takeover>,
 }
@@ -220,6 +230,16 @@ pub struct App {
 	/// 下次看分区有没有被盖住的时刻，和从什么时候起全都盖住了。
 	look_at: f64,
 	hidden_since: Option<f64>,
+	/// 双击桌面以后藏着什么。
+	veil: Veil,
+	/// 托盘图标，和它那个收消息的窗口。接管桌面时才有。
+	tray: Option<Tray>,
+	/// 等接管以后再做的事。
+	tasks: Vec<single::Task>,
+	/// 框好了要新建分区，正弹着菜单。
+	drawing: Option<Drawing>,
+	/// 自动测试时弹出过的通知。
+	notices: Vec<(String, String)>,
 	/// 自动测试时盖在上面的窗口。
 	cover: Option<HWND>,
 	/// 后台线程做完了几个要求。
@@ -376,8 +396,9 @@ fn run_loop(app: &RefCell<App>) -> Result<()> {
 	loop {
 		let mut message = MSG::default();
 		while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
-			if message.message == WM_HOTKEY {
-				app.borrow_mut().quit = true;
+			// 演示内容没有收消息的窗口，快捷键直接到这里来。
+			if message.message == WM_HOTKEY && message.hwnd.is_invalid() {
+				app.borrow_mut().hotkey(message.wParam.0 as i32);
 			}
 			unsafe {
 				let _ = TranslateMessage(&message);
@@ -446,9 +467,11 @@ impl App {
 			stage("壁纸和分区");
 		}
 		unsafe { gpu.composition.Commit()? };
+		let tray = desk.as_ref().map(|d| Tray::new(d.store_folder(), options.isolated)).transpose()?;
 		if !options.isolated {
 			let modifiers = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
-			if let Err(error) = unsafe { RegisterHotKey(None, HOTKEY, modifiers, u32::from(VK_Q.0)) } {
+			// 系统占着消息循环的时候，只有交给窗口的才收得到。
+			if let Err(error) = unsafe { RegisterHotKey(tray.as_ref().map(|t| t.window), global::QUIT_KEY, modifiers, u32::from(VK_Q.0)) } {
 				// 没有退出办法就不能留在桌面上。
 				log(format_args!("退出快捷键 Ctrl+Alt+Q 注册失败，程序退出：{error}"));
 				return Err(error);
@@ -539,6 +562,11 @@ impl App {
 			performed: Vec::new(),
 			outcomes: VecDeque::new(),
 			invoked: Vec::new(),
+			veil: Veil::default(),
+			tray,
+			tasks: options.tasks,
+			drawing: None,
+			notices: Vec::new(),
 			field: None,
 			name_click: None,
 			rename_soon: None,
@@ -573,6 +601,12 @@ impl App {
 			// 要在显示窗口之前装好：启动的那一阵子桌面可能正好被提到最前，没人纠正就一直盖着。
 			layers::watch(app.watcher.as_ref().expect("刚放进去").reporter.clone());
 		}
+		if let Some(desk) = &app.desk {
+			app.veil = Veil::at_start(&desk.settings);
+			if app.veil.any() {
+				app.show_veil(false);
+			}
+		}
 		if !remapped.is_empty() {
 			app.part(&remapped);
 			app.keep_layout();
@@ -599,6 +633,12 @@ impl App {
 		self.listing || self.watcher.as_ref().is_some_and(|w| w.waiting(self.answered)) || self.desk.as_ref().is_some_and(|d| d.snapshot.is_none())
 	}
 
+	/// 系统要结束本程序，马上收拾好。
+	pub fn leave(&mut self) {
+		self.leave_desk();
+		self.quit = true;
+	}
+
 	/// 系统占着消息循环的时候照常更新界面。
 	pub fn tick(&mut self) -> Result<()> {
 		self.handle_events()?;
@@ -615,12 +655,13 @@ impl App {
 
 	/// 走一步：处理后台结果、测量步骤和一帧动画，返回接着做什么。
 	fn step(&mut self) -> Result<Next> {
+		self.tend_tasks()?;
 		// 没有动画时先收后台结果，测量步骤才看得到最新的状态。动画期间由每一帧来收。
 		if !self.animating() {
 			self.receive(usize::MAX)?;
 			self.play()?;
 		}
-		let tended = [self.tend_displays()?, self.tend_desk()?, self.tend_flights()?, self.tend_fences(), self.tend_smart(), self.tend_catching(), self.tend_rename()?, self.tend_layers(), self.tend_marks(), transfer::tend()].into_iter().flatten().reduce(f64::min);
+		let tended = [self.tend_displays()?, self.tend_desk()?, self.tend_flights()?, self.tend_fences(), self.tend_smart(), self.tend_catching(), self.tend_rename()?, self.tend_layers(), self.tend_marks(), self.tend_drawing()?, self.tray.as_mut().and_then(Tray::tend), transfer::tend()].into_iter().flatten().reduce(f64::min);
 		if !self.animating() {
 			self.commit()?;
 		}
@@ -697,7 +738,7 @@ impl App {
 			// 置顶的那一对平时藏着，也排在别的窗口上面，不能拿来当终点。
 			let own: Vec<HWND> = self.screens.iter().flat_map(|s| [s.canvas, s.input]).collect();
 			let covers = windows_above(&own);
-			let hidden = live::locked() || self.screens.iter().flat_map(|s| s.fences.iter()).all(|f| !f.lifted && covered(f.visible(), &covers));
+			let hidden = live::locked() || self.veil.fences || self.screens.iter().flat_map(|s| s.fences.iter()).all(|f| !f.lifted && covered(f.visible(), &covers));
 			self.hidden_since = hidden.then(|| self.hidden_since.unwrap_or(at));
 			live.want(self.hidden_since.is_none_or(|since| at - since < HIDDEN));
 		}
@@ -830,6 +871,7 @@ impl App {
 						self.refresh(screen, fence, Some(&[cell]));
 					}
 				}
+				Update::Autostart(error) => self.tell(text::menu_autostart(), text::autostart_failed(&error))?,
 				Update::Survey { facts, purpose } => self.surveyed(&facts, purpose)?,
 				Update::Moved(renamed) => renamed.iter().for_each(|(from, to)| self.rename_highlight(&from.to_string_lossy(), &to.to_string_lossy())),
 				Update::Desktop(turn, event) => self.told(turn, event),

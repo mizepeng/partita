@@ -102,6 +102,30 @@ texts! {
 	follow_global_title: "全部跟随全局设置", "Use global settings";
 	follow_global_button: "跟随全局", "Use global";
 
+	// 托盘、框选和开机启动
+	menu_tidy_up: "一键整理桌面…", "Tidy up desktop…";
+	menu_double_click: "双击桌面隐藏", "Double-click to hide";
+	hide_all: "图标和分区", "Icons and zones";
+	hide_icons: "只有桌面图标", "Desktop icons only";
+	hide_fences: "只有分区", "Zones only";
+	menu_lock_all: "锁定所有分区", "Lock all zones";
+	menu_reset_positions: "重置分区位置", "Reset zone positions";
+	menu_autostart: "开机自动启动", "Start with Windows";
+	menu_exit: "退出", "Exit";
+	tray_new_fence: "新建分区", "New zone";
+	tray_new_portal_fence: "新建文件夹映射分区…", "New folder zone…";
+	tray_new_smart_fence: "新建智能分区", "New smart zone";
+	draw_fence: "创建分区", "Create zone";
+	draw_portal_fence: "创建映射分区…", "Create folder zone…";
+	draw_smart_fence: "创建智能分区", "Create smart zone";
+	retry: "重试", "Retry";
+	close: "关闭", "Close";
+	autostart_title: "格律开机启动", "Partita startup";
+	autostart_description: "登录 Windows 时启动格律（等资源管理器的桌面就绪后由它启动主程序）", "Starts Partita when you sign in to Windows (it starts the main program once the File Explorer desktop is ready)";
+	autostart_too_long: "开机自启命令超过 Windows Run 项的 260 字符限制，请缩短程序路径或数据目录", "The startup command is longer than the 260-character limit of the Windows Run key. Use a shorter program path or data folder.";
+	no_desktop_window: "资源管理器的桌面窗口还没出现", "The File Explorer desktop window hasn't appeared yet";
+	not_responding: "格律正在运行，但没有响应。请稍后再试。", "Partita is running but isn't responding. Try again later.";
+
 	// 智能分区的模板
 	template_recent_downloads: "最近 7 天的下载", "Downloads from the last 7 days";
 	template_large_downloads: "下载里大于 1 GB 的文件", "Downloads larger than 1 GB";
@@ -474,6 +498,39 @@ pub fn same(a: &str, b: &str) -> bool {
 /// 统一大小写，用来当查找的键。
 pub fn fold(text: &str) -> String {
 	text.to_uppercase()
+}
+
+pub fn autostart_failed(reason: &str) -> String {
+	pick!("设置失败：{reason}", "Couldn't change this setting: {reason}")
+}
+
+/// 开机跳板等了这么久，桌面还没就绪，`detail` 是最后一次的错误。
+pub fn desktop_not_ready(seconds: u32, detail: &str) -> String {
+	let unit = if seconds == 1 { "second" } else { "seconds" };
+	pick!(
+		"等了 {seconds} 秒，资源管理器的桌面还没就绪，格律没有启动。\n\n{detail}",
+		"Waited {seconds} {unit}, but the File Explorer desktop still isn't ready, so Partita didn't start.\n\n{detail}"
+	)
+}
+
+pub fn smart_drop_title(folder: &str) -> String {
+	pick!("已放入 {folder}", "Added to {folder}")
+}
+
+/// 放进智能分区的文件不符合条件，看不到。
+pub fn smart_drop_text(hidden: &[String], title: &str) -> String {
+	let (count, names) = (hidden.len(), hidden.iter().take(3).cloned().collect::<Vec<_>>().join(list_separator()));
+	match language() {
+		Language::Chinese => {
+			let more = if count > 3 { format!(" 等 {count} 项") } else { String::new() };
+			format!("{names}{more} 不符合「{title}」的筛选条件，不在分区里显示。")
+		}
+		Language::English => {
+			let more = if count > 3 { format!(" and {} more", count - 3) } else { String::new() };
+			let (verb, they) = if count == 1 { ("doesn't", "it isn't") } else { ("don't", "they aren't") };
+			format!("{names}{more} {verb} match the conditions of \"{title}\", so {they} shown in the zone.")
+		}
+	}
 }
 
 #[cfg(test)]

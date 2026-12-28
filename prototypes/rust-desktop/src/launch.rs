@@ -189,13 +189,23 @@ pub fn serve() -> Result<()> {
 	Ok(())
 }
 
+/// 资源管理器桌面的接口，由它启动的程序不继承本进程的环境。
+fn explorer() -> Result<IShellDispatch2> {
+	unsafe {
+		let view: IDispatch = crate::desktop::view::explorer_view()?.GetItemObject(SVGIO_BACKGROUND)?;
+		view.cast::<IShellFolderViewDual>()?.Application()?.cast()
+	}
+}
+
+/// 让资源管理器启动一个程序。它没在运行时出错，不自己启动。
+pub fn through_explorer(program: &str, arguments: &str, folder: &str) -> Result<()> {
+	let text = |t: &str| VARIANT::from(BSTR::from(t));
+	unsafe { explorer()?.ShellExecute(&BSTR::from(program), &text(arguments), &text(folder), &VARIANT::default(), &VARIANT::from(SW_SHOWNORMAL.0)) }
+}
+
 fn open_one(one: &Opening) -> Result<()> {
 	let path = one.wording();
 	let folder = if path.starts_with("shell:") { String::new() } else { one.path.parent().map_or(String::new(), |p| p.to_string_lossy().into_owned()) };
-	let explorer = || unsafe {
-		let view: IDispatch = crate::desktop::view::explorer_view()?.GetItemObject(SVGIO_BACKGROUND)?;
-		view.cast::<IShellFolderViewDual>()?.Application()?.cast::<IShellDispatch2>()
-	};
 	match explorer() {
 		Ok(shell) => {
 			let missing = VARIANT::default();

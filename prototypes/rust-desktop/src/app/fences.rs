@@ -117,6 +117,8 @@ impl App {
 	/// 建一个分区，放在第 `near` 个显示器的空地上，指定了位置就放在那里，压住别的分区时挪到旁边。返回标签的编号。
 	pub(super) fn create_fence(&mut self, mut settings: FenceSettings, near: usize, at: Option<Rect>) -> Result<usize> {
 		self.forget_pointer();
+		// 新建的分区要让用户看到。
+		self.unveil_fences();
 		let s = &self.screens[near];
 		let others: Vec<Rect> = s.fences.iter().map(|f| f.settled(&s.metrics)).collect();
 		let bounds = match at {
@@ -183,6 +185,7 @@ impl App {
 
 	/// 让用户看到这个标签：没在显示的切过去，再提到别的分区上面。
 	pub(super) fn locate_fence(&mut self, number: usize) -> Result<()> {
+		self.unveil_fences();
 		if let Some((screen, fence, tab)) = self.find_tab(number) {
 			self.switch_tab(screen, fence, tab);
 			self.screens[screen].bring_to_front(fence)?;

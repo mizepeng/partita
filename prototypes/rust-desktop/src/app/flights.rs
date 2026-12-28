@@ -62,7 +62,7 @@ impl App {
 
 	/// 能不能播放飞行动画。
 	pub(super) fn can_fly(&self) -> bool {
-		self.desk.as_ref().is_some_and(|d| d.settings.flight_animation && d.shown && !d.icons_off && !d.relaying)
+		self.desk.as_ref().is_some_and(|d| d.settings.flight_animation && d.shown && !d.icons_off && !d.relaying) && !self.veil.any()
 	}
 
 	/// 一个图标起飞。画面上先有它，再藏起真正的那个，中间不会空着。
@@ -224,7 +224,7 @@ impl App {
 	/// 接管桌面的那一刻，图标从资源管理器排的原处飞到自己的位置，散放的换了格子也一起飞。
 	pub(super) fn fly_in(&mut self) -> Result<()> {
 		let monitors = self.monitors();
-		let Some((desk, snapshot)) = self.desk.as_ref().filter(|d| d.settings.flight_animation && !d.icons_off).and_then(|d| Some((d, d.snapshot.as_ref()?))) else {
+		let Some((desk, snapshot)) = self.desk.as_ref().filter(|d| d.settings.flight_animation && !d.icons_off && !self.veil.any()).and_then(|d| Some((d, d.snapshot.as_ref()?))) else {
 			return Ok(());
 		};
 		// 资源管理器把每个图标画在哪里。

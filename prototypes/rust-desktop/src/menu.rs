@@ -120,6 +120,8 @@ pub struct Request {
 	pub point: Point,
 	/// 按住 Shift 点的右键，要显示扩展的命令。
 	pub extended: bool,
+	/// 菜单的下边对齐 `point`，不是上边。
+	pub above: bool,
 	/// 松开右键的时刻。
 	pub started: f64,
 	/// 只给自动测试用，空的就是正常弹出：close 显示一会儿就关，hold 一直开着，properties 打开属性窗口，rename 当作选了「重命名」，crash 中途崩溃，
@@ -356,7 +358,9 @@ fn show(window: HWND, Loaded { menu, popup, subject, .. }: &Loaded, request: &Re
 	}
 	let point = POINT { x: request.point.x, y: request.point.y };
 	let mut swatches = Swatches::default();
-	if let Err(error) = insert(*popup, menu.as_ref(), &request.entries, &mut swatches) {
+	let mut entries = request.entries.clone();
+	Entry::settle(&mut entries, &crate::autostart::is_on);
+	if let Err(error) = insert(*popup, menu.as_ref(), &entries, &mut swatches) {
 		log(format_args!("〔菜单〕加不进本程序的条目：{error}"));
 	}
 	SHOWING.set(Some((request.started, request.probe.clone())));
@@ -367,7 +371,7 @@ fn show(window: HWND, Loaded { menu, popup, subject, .. }: &Loaded, request: &Re
 		if request.probe.is_empty() {
 			let _ = SetForegroundWindow(window);
 		}
-		let command = TrackPopupMenuEx(*popup, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, point.x, point.y, window, None).0 as u32;
+		let command = TrackPopupMenuEx(*popup, (TPM_RETURNCMD | TPM_RIGHTBUTTON | if request.above { TPM_BOTTOMALIGN } else { TPM_TOPALIGN }).0, point.x, point.y, window, None).0 as u32;
 		ACTIVE.set(None);
 		answer(Choice::Closed);
 		let command = request.probe.strip_prefix("choose:").and_then(|text| Entry::find(&request.entries, text)).map_or(command, |number| OWN + number);
@@ -582,7 +586,7 @@ mod tests {
 	fn a_request_survives_the_pipe() {
 		let subject = Subject::Items(vec!["C:\\甲 乙.txt".into(), "D:\\丙".into()]);
 		let entries = vec![Entry { text: "丁".to_owned(), ..Default::default() }];
-		let request = Request { point: Point { x: -1920, y: 40 }, extended: true, started: 12.5, probe: String::new(), verb: "delete".to_owned(), entries, subject };
+		let request = Request { point: Point { x: -1920, y: 40 }, above: true, extended: true, started: 12.5, probe: String::new(), verb: "delete".to_owned(), entries, subject };
 		let inside = Subject::Inside("C:\\甲 乙".into());
 		let mut pipe = Vec::new();
 		write_load(&mut pipe, &inside).unwrap();
