@@ -86,7 +86,7 @@ impl Window {
 		};
 		let mut table = Categories::new(store);
 		match table.load(&self.settings.rules) {
-			Ok(()) => self.open_with("notepad.exe", &format!("\"{}\"", table.file.display())),
+			Ok(()) => _ = self.open_with("notepad.exe", &format!("\"{}\"", table.file.display())),
 			Err(error) => self.tell(t::edit_categories_title(), t::edit_categories_failed(&text::reason(&error))),
 		}
 		self.read_categories();

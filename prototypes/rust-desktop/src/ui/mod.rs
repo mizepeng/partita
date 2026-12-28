@@ -5,7 +5,7 @@
 
 pub mod edit;
 pub mod layout;
-mod paint;
+pub mod paint;
 pub mod theme;
 pub mod window;
 
@@ -141,6 +141,10 @@ pub struct Words {
 	pub crossed: bool,
 	/// 模糊到什么程度，后一项是鼠标指着所在的控件时露出来。
 	pub blurred: Option<(u8, bool)>,
+	/// 字和字之间另外空多少。
+	pub spacing: f32,
+	/// 斜着铺一层香槟金的渐变，写明铺多大。高对比度主题下不铺。
+	pub gilded: Option<(f32, f32)>,
 }
 
 impl Words {
@@ -159,6 +163,8 @@ impl Words {
 			line: None,
 			crossed: false,
 			blurred: None,
+			spacing: 0.0,
+			gilded: None,
 		}
 	}
 }
@@ -274,6 +280,10 @@ pub struct Field {
 	pub limit: usize,
 	/// 没有底和边，字大一些，自己就是一整行。
 	pub bare: bool,
+	/// 等宽字体。
+	pub mono: bool,
+	/// 能写几行，但是回车直接用上，Shift+回车才换行。
+	pub submits: bool,
 }
 
 /// 一次按下、移动或者松开，也可能只是鼠标移过，位置相对这一块的左上角。
@@ -668,6 +678,19 @@ impl<T> Node<T> {
 
 	pub fn aligned(self, align: Align) -> Self {
 		self.words(|w| w.align = align)
+	}
+
+	pub fn spaced(self, spacing: f32) -> Self {
+		self.words(|w| w.spacing = spacing)
+	}
+
+	pub fn gilded(self, size: (f32, f32)) -> Self {
+		self.words(|w| w.gilded = Some(size))
+	}
+
+	/// 里面的链接用这种颜色，鼠标指着才有下划线。
+	pub fn quiet_links(self, tone: Tone) -> Self {
+		self.words(|w| w.spans.iter_mut().for_each(|s| (s.tone, s.underline) = (Some(tone), false)))
 	}
 
 	/// 划掉。

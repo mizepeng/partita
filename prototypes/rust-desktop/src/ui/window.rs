@@ -2043,7 +2043,7 @@ impl<T: App> Host<T> {
 	fn edit_key(&mut self, stroke: Stroke, enter: Option<super::Act<T>>) -> bool {
 		let code = VIRTUAL_KEY(stroke.code);
 		let writable = self.writable();
-		let multi = self.editing.as_ref().and_then(|e| self.field(e.id)).is_some_and(|(f, _)| f.lines > 1);
+		let (multi, submits) = self.editing.as_ref().and_then(|e| self.field(e.id)).map_or((false, false), |(f, _)| (f.lines > 1, f.submits));
 		if stroke.alt || stroke.win {
 			return false;
 		}
@@ -2083,7 +2083,7 @@ impl<T: App> Host<T> {
 				}
 				return true;
 			}
-			VK_RETURN if multi && writable => {
+			VK_RETURN if multi && writable && (stroke.shift || !submits) => {
 				if editor.insert("\n", true) {
 					self.wrote();
 				}

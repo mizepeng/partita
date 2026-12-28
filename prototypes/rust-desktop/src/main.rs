@@ -65,6 +65,7 @@ mod skin;
 mod smear;
 mod snapshot;
 mod sorting;
+mod sponsor;
 #[allow(dead_code)]
 mod text;
 mod tip;
@@ -211,6 +212,7 @@ fn main() -> ExitCode {
 			Suite::Locks => app::prepare_locks(&root),
 			Suite::Preview => app::prepare_preview(&root),
 			Suite::Tools => app::prepare_tools(&root),
+			Suite::About => app::prepare_about(&root),
 			Suite::Global => app::prepare_global(&root),
 			Suite::Browse => app::prepare_browse(&root),
 			Suite::Details => app::prepare_details(&root),
@@ -218,7 +220,7 @@ fn main() -> ExitCode {
 			Suite::Keyboard => app::prepare_keyboard(&root),
 		};
 		match prepared {
-			Ok(takeover) => options.takeover = Some(takeover),
+			Ok(takeover) => options.takeover = Some(Takeover { language: language.or(takeover.language), ..takeover }),
 			Err(error) => return report(Err(error)),
 		}
 		// 给了别的步骤就只在接管以后做那些。
@@ -251,6 +253,7 @@ fn main() -> ExitCode {
 			Suite::Locks => app::locks(),
 			Suite::Preview => app::file_preview(),
 			Suite::Tools => app::third_party(),
+			Suite::About => app::about_page(),
 			Suite::Badges => app::badges(),
 			Suite::Global => app::global(),
 		};
@@ -493,6 +496,47 @@ enum Suite {
 	Badges,
 	/// 双击隐藏、框选新建、托盘、命令行和通知。
 	Global,
+	/// 「关于」页：赞助版和更新。
+	About,
+}
+
+impl Suite {
+	/// 命令行里的写法对应哪一套检查。
+	fn named(argument: &str) -> Option<Self> {
+		Some(match argument {
+			"--check-takeover" => Self::Takeover,
+			"--check-takeover-free" => Self::Free,
+			"--check-fences" => Self::Fences,
+			"--check-commands" => Self::Commands,
+			"--check-browse" => Self::Browse,
+			"--check-displays" => Self::Displays,
+			"--check-details" => Self::Details,
+			"--check-keyboard" => Self::Keyboard,
+			"--check-operations" => Self::Operations,
+			"--check-drops" => Self::Drops,
+			"--check-layers" => Self::Layers,
+			"--check-together" => Self::Together,
+			"--check-cells" => Self::Cells,
+			"--check-marks" => Self::Marks,
+			"--check-appearance" => Self::Appearance,
+			"--check-effects" => Self::Effects,
+			"--check-settings" => Self::Settings,
+			"--check-dialogs" => Self::Dialogs,
+			"--check-studio" => Self::Studio,
+			"--check-welcome" => Self::Welcome,
+			"--check-peek" => Self::Peek,
+			"--check-finder" => Self::Finder,
+			"--check-privacy" => Self::Privacy,
+			"--check-locks" => Self::Locks,
+			"--check-preview" => Self::Preview,
+			"--check-tools" => Self::Tools,
+			"--check-badges" => Self::Badges,
+			"--check-global" => Self::Global,
+			"--check-organize" => Self::Organize,
+			"--check-about" => Self::About,
+			_ => return None,
+		})
+	}
 }
 
 fn parse(arguments: &[String]) -> Result<Parsed, String> {
@@ -511,38 +555,8 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 			"--fences" => options.fences = value()?.parse::<usize>().map_err(|_| argument.clone())?.clamp(1, scene::FENCES.len()),
 			"--folder" => options.folder = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
 			"--make-folder" => made = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
-			"--check-takeover" | "--check-takeover-free" | "--check-fences" | "--check-commands" | "--check-browse" | "--check-displays" | "--check-details" | "--check-organize" | "--check-keyboard" | "--check-operations" | "--check-drops" | "--check-layers" | "--check-together" | "--check-cells" | "--check-marks" | "--check-badges" | "--check-global" | "--check-appearance" | "--check-effects" | "--check-settings" | "--check-dialogs" | "--check-studio" | "--check-welcome" | "--check-peek" | "--check-finder" | "--check-privacy" | "--check-locks" | "--check-preview" | "--check-tools" => {
-				let suite = match argument.as_str() {
-					"--check-takeover" => Suite::Takeover,
-					"--check-takeover-free" => Suite::Free,
-					"--check-fences" => Suite::Fences,
-					"--check-commands" => Suite::Commands,
-					"--check-browse" => Suite::Browse,
-					"--check-displays" => Suite::Displays,
-					"--check-details" => Suite::Details,
-					"--check-keyboard" => Suite::Keyboard,
-					"--check-operations" => Suite::Operations,
-					"--check-drops" => Suite::Drops,
-					"--check-layers" => Suite::Layers,
-					"--check-together" => Suite::Together,
-					"--check-cells" => Suite::Cells,
-					"--check-marks" => Suite::Marks,
-					"--check-appearance" => Suite::Appearance,
-					"--check-effects" => Suite::Effects,
-					"--check-settings" => Suite::Settings,
-					"--check-dialogs" => Suite::Dialogs,
-					"--check-studio" => Suite::Studio,
-					"--check-welcome" => Suite::Welcome,
-					"--check-peek" => Suite::Peek,
-					"--check-finder" => Suite::Finder,
-					"--check-privacy" => Suite::Privacy,
-					"--check-locks" => Suite::Locks,
-					"--check-preview" => Suite::Preview,
-					"--check-tools" => Suite::Tools,
-					"--check-badges" => Suite::Badges,
-					"--check-global" => Suite::Global,
-					_ => Suite::Organize,
-				};
+			name if Suite::named(name).is_some() => {
+				let suite = Suite::named(name).expect("刚看过");
 				check_takeover = Some((std::path::absolute(value()?).map_err(|_| argument.clone())?, suite));
 			}
 			"--data" => options.takeover = Some(Takeover { data: std::path::absolute(value()?).map_err(|_| argument.clone())?, source: desktop::view::Source::Explorer, language: None }),

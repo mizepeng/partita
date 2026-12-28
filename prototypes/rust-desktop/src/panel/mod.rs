@@ -8,6 +8,7 @@ mod dialogs;
 mod lock;
 mod parts;
 mod studio;
+mod supporter;
 mod sync;
 mod window;
 
@@ -178,6 +179,8 @@ pub enum Deed {
 	Lock(Errand),
 	/// 验证通过了，或者密码设好了，后一种带着新密码的校验串。
 	Passed(Option<String>),
+	/// 激活了赞助版。
+	Activated,
 	Restart,
 }
 

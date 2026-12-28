@@ -20,6 +20,7 @@ use crate::skin::Theme;
 use crate::settings::{AppSettings, FenceGroup, FenceSettings, FenceView, LanguagePreference, SortField};
 use crate::sorting::{self, Order};
 use crate::usage::Usage;
+use crate::sponsor::{self, Supporter};
 use crate::text::{self, Language, fold};
 
 /// 连着改几次设置只写一次文件。
@@ -93,6 +94,8 @@ pub(super) struct Desk {
 	/// 第一次运行，还没有打过招呼。
 	pub(super) first: bool,
 	pub(super) language: Option<Language>,
+	/// 赞助版的编号，没有激活过就没有。
+	pub(super) supporter: Option<Supporter>,
 	phase: Phase,
 	pub(super) shown: bool,
 	missing: Missing,
@@ -137,6 +140,7 @@ impl Desk {
 			view::Source::StandIn(bridge) => vec![bridge.with_extension("")],
 		};
 		let usage = Usage::load(store.folder());
+		let supporter = sponsor::current(store.folder(), matches!(takeover.source, view::Source::StandIn(_)));
 		Ok(Self {
 			link: None,
 			source: takeover.source.clone(),
@@ -154,6 +158,7 @@ impl Desk {
 			fresh: true,
 			first,
 			language: takeover.language,
+			supporter,
 			usage,
 			phase: Phase::Waiting,
 			shown: false,
@@ -214,6 +219,14 @@ impl Desk {
 	/// 快捷方式分类表，和配置放在一起。
 	pub(super) fn categories(&self) -> Categories {
 		Categories::new(&self.store)
+	}
+
+	/// 重新看激活过没有。`test` 是在隔离桌面上。
+	pub(super) fn read_supporter(&mut self, test: bool) {
+		self.supporter = sponsor::current(self.store.folder(), test);
+		if let Some(s) = self.supporter {
+			log(format_args!("赞助版：密钥 {}，批次 {}，第 {} 号", s.key, s.batch, s.serial));
+		}
 	}
 
 	pub(super) fn save_soon(&mut self) {

@@ -27,6 +27,8 @@ pub enum Shape {
 	Progress(Option<f32>),
 	Picture(Rc<Picture>),
 	Sketch(Sketch),
+	/// 鼠标指着才有的下划线。
+	Underline(super::Tone),
 }
 
 /// 放好的一块。
@@ -119,7 +121,11 @@ pub fn natural<T>(root: &Node<T>, room: f32, measure: &dyn Measure) -> (f32, f32
 /// 第几个孩子的编号。
 fn child(parent: u64, key: Option<u64>, index: usize) -> u64 {
 	let salt = key.map_or(index as u64 + 1, |k| k.wrapping_mul(0x9E37_79B9) | 1 << 63);
-	(parent ^ salt).wrapping_mul(0x100_0000_01B3).rotate_left(23) | 1
+	// SplitMix64 的混合。混得不够的话，层数和序号不同的两块会撞成一个编号，滚一边另一边也跟着动。
+	let mut mixed = parent.rotate_left(17).wrapping_add(salt.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+	mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+	mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+	(mixed ^ (mixed >> 31)) | 1
 }
 
 /// 连外边距一起多大。
@@ -341,14 +347,16 @@ impl<T> Flow<'_, T> {
 					.enumerate()
 					.map(|(i, (range, act))| {
 						let name = String::from_utf16_lossy(&words.text.encode_utf16().skip(range.start as usize).take((range.end - range.start) as usize).collect::<Vec<_>>());
-						(child(id, None, i), self.measure.ranges(&words, inside.width, &range), act, name)
+						// 平时没有下划线的链接，指着的时候才画。
+						let span = words.spans.iter().find(|s| s.start == range.start && !s.underline);
+						(child(id, None, i), self.measure.ranges(&words, inside.width, &range), act, name, span.and_then(|s| s.tone))
 					})
 					.collect();
 				self.push(id, inside, around, Shape::Text(words), node.corner, bare());
-				for (link, areas, act, name) in places {
+				for (link, areas, act, name, quiet) in places {
 					for part in areas {
 						let area = Area { x: inside.x + part.x, y: inside.y + part.y, ..part };
-						self.push(link, area, Around { owner: link, ..around }, Shape::None, 2.0, (Role::Press(act.clone()), name.clone(), None));
+						self.push(link, area, Around { owner: link, ..around }, quiet.map_or(Shape::None, Shape::Underline), 2.0, (Role::Press(act.clone()), name.clone(), None));
 						self.out.items.last_mut().expect("刚放进去").sort = Sort::Link;
 					}
 				}
@@ -462,6 +470,17 @@ mod tests {
 
 	fn areas(layout: &Layout<u32>) -> Vec<Area> {
 		layout.items.iter().map(|i| i.area).collect()
+	}
+
+	/// 不同层、不同序号的编号都不一样。撞上的两块会一起滚动、一起变成焦点。
+	#[test]
+	fn numbers_never_collide() {
+		let mut seen = std::collections::HashSet::new();
+		let mut level = vec![0u64];
+		for _ in 0..4 {
+			level = level.iter().flat_map(|&parent| (0..16).map(move |i| child(parent, None, i)).chain((0..4).map(move |k| child(parent, Some(k), 0)))).collect();
+			assert!(level.iter().all(|&id| seen.insert(id)));
+		}
 	}
 
 	#[test]

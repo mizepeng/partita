@@ -3,6 +3,7 @@
 mod band;
 mod browse;
 mod check;
+mod check_about;
 mod check_appearance;
 mod check_effects;
 mod check_browse;
@@ -122,6 +123,7 @@ pub use check_browse::{browse, prepare_browse};
 pub use check_details::{details, prepare_details};
 pub use check_cells::free_cells;
 pub use check_badges::badges;
+pub use check_about::{about_page, prepare_about};
 pub use check_appearance::{appearance, prepare_appearance};
 pub use check_effects::{effects, film_pace, prepare_effects};
 pub use check_settings::{prepare_settings, settings_window};
@@ -1033,7 +1035,11 @@ impl App {
 				}
 				Update::Unopened { name, error, searched: false } => {
 					log(format_args!("打开失败：{error}"));
-					self.tell(text::open_failed_title(), text::open_failed(&name, error.trim()))?;
+					if name == crate::sponsor::PAGE {
+						self.tell(text::settings::support_author(), text::settings::sponsor_page_open_failed(&name))?;
+					} else {
+						self.tell(text::open_failed_title(), text::open_failed(&name, error.trim()))?;
+					}
 				}
 				Update::Chosen { menu, choice } => self.chosen(menu, choice)?,
 				Update::Answered { number, answer } => self.answered(number, answer)?,

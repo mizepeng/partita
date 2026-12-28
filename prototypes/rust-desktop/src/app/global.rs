@@ -4,10 +4,12 @@ use super::command::{Manner, open, when};
 use super::fences::Fresh;
 use super::*;
 use crate::entries::Entry;
+use crate::launch::Opening;
 use crate::menu::Subject;
 use crate::placement::{nearest_display, pull_inside};
 use crate::settings::HideTarget;
 use crate::single::Task;
+use crate::sponsor::PAGE;
 
 /// 退出用的快捷键，只有原型有。
 pub(super) const QUIT_KEY: i32 = 1;
@@ -20,7 +22,7 @@ pub(super) type Clicked = Box<dyn FnOnce(&mut App) -> Result<()>>;
 
 impl App {
 	/// 托盘的右键菜单。
-	fn tray_entries(&self) -> Option<(Vec<Entry>, Vec<Command>)> {
+	pub(super) fn tray_entries(&self) -> Option<(Vec<Entry>, Vec<Command>)> {
 		let settings = &self.desk.as_ref()?.settings;
 		let mut offer = command::Offer::default();
 		let o = &mut offer;
@@ -51,10 +53,17 @@ impl App {
 			Entry::default(),
 			Entry { main: true, ..o.item(text::menu_settings(), Command::Settings) },
 			Entry { startup: true, ..o.item(text::menu_autostart(), Command::Autostart) },
-			Entry::default(),
-			o.item(text::menu_exit(), Command::Exit),
 		]);
+		if self.desk.as_ref().is_some_and(|d| d.supporter.is_none()) {
+			entries.push(o.item(text::settings::support_author_menu(), Command::Support));
+		}
+		entries.extend([Entry::default(), o.item(text::menu_exit(), Command::Exit)]);
 		Some(offer.finish(entries))
+	}
+
+	/// 打开赞助版的商品页。名称写成网址，打不开时才认得出来。
+	pub(super) fn support(&mut self) {
+		self.hand_over_to_explorer(vec![Opening { name: PAGE.to_owned(), path: PAGE.into(), folder: false, searched: None }]);
 	}
 
 	pub(super) fn tray_menu(&mut self, point: Point) {

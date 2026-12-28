@@ -293,6 +293,12 @@ impl App {
 				}
 				Ok(())
 			}
+			Deed::Activated => {
+				if let Some(desk) = &mut self.desk {
+					desk.read_supporter(self.isolated);
+				}
+				Ok(())
+			}
 			Deed::Restore(file) => self.restore(&file),
 			Deed::Restart => {
 				self.restart();

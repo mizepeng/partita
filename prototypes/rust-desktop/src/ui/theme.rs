@@ -26,6 +26,8 @@ pub enum Tone {
 	Fixed(Color),
 	/// 平时的颜色，和鼠标停在所在的按钮上时的。
 	Flip(Color, Color),
+	/// 自己配的颜色，高对比度主题下换成系统的文字颜色，后一项为真就换成链接的颜色。
+	Own(Color, bool),
 }
 
 /// 系统的强调色和它深浅不同的几种，从浅到深，正中间是本来的颜色。
@@ -245,6 +247,8 @@ impl Palette {
 			Tone::Critical => self.critical,
 			Tone::Success => self.success,
 			Tone::Fixed(color) | Tone::Flip(color, _) => color,
+			Tone::Own(_, link) if self.contrast => if link { self.link } else { self.text },
+			Tone::Own(color, _) => color,
 		}
 	}
 }

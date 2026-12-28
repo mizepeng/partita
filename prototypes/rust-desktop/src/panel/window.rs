@@ -10,6 +10,7 @@ mod general;
 mod preview;
 mod rules;
 mod search;
+mod support;
 
 use std::any::Any;
 use std::cell::OnceCell;
@@ -32,7 +33,7 @@ use crate::settings::store::{Backup, Store};
 use crate::settings::{AppSettings, LanguagePreference};
 use crate::text::settings::{self as t, Page};
 use crate::text::{self, Language};
-use crate::ui::window::{self, App, Options, Poster, Stroke};
+use crate::ui::window::{self, App, Fresh, Options, Poster, Stroke};
 use crate::ui::*;
 use crate::{ask, autostart};
 
@@ -81,6 +82,7 @@ pub struct Window {
 	search: search::Search,
 	previews: preview::Previews,
 	credits: OnceCell<std::result::Result<Vec<about::Person>, String>>,
+	support: support::Support,
 	/// 已经问过要不要重启的几条原因。
 	reasons: Vec<&'static str>,
 }
@@ -98,6 +100,7 @@ const LEAST: (f32, f32) = (700.0, 480.0);
 pub fn open(page: Page, settings: AppSettings, state: State, listen: impl FnOnce(Poster)) -> Result<()> {
 	let sync = Sync::new(&settings);
 	let store = Store::new(&state.folder).inspect_err(|error| log(format_args!("打不开数据目录：{error}"))).ok();
+	let support = support::Support::new(&state);
 	let mut app = Window {
 		page,
 		settings,
@@ -118,6 +121,7 @@ pub fn open(page: Page, settings: AppSettings, state: State, listen: impl FnOnce
 		search: search::Search::default(),
 		previews: preview::Previews::default(),
 		credits: OnceCell::new(),
+		support,
 		reasons: Vec::new(),
 	};
 	app.reasons = app.restart_reasons();
@@ -268,26 +272,32 @@ impl Window {
 		}
 	}
 
-	/// 打开文件夹、文件或者网址。
-	fn open(&self, target: &str) {
-		self.open_with(target, "");
+	/// 打开文件夹、文件或者网址，返回打开了没有。
+	fn open(&self, target: &str) -> bool {
+		self.open_with(target, "")
 	}
 
-	fn open_with(&self, target: &str, arguments: &str) {
+	fn open_with(&self, target: &str, arguments: &str) -> bool {
 		if self.state.sandbox {
-			return say(&Said::Opened(format!("{target} {arguments}").trim_end().to_owned()));
+			say(&Said::Opened(format!("{target} {arguments}").trim_end().to_owned()));
+			return true;
 		}
 		let result = unsafe { ShellExecuteW(Some(window::handle()), w!("open"), &HSTRING::from(target), &HSTRING::from(arguments), None, SW_SHOWNORMAL) };
 		if result.0 as usize <= 32 {
 			log(format_args!("打不开 {target}：{}", result.0 as usize));
+			return false;
 		}
+		true
 	}
 
 	fn go(&mut self, page: Page) {
 		self.settle();
 		if self.page != page {
 			self.page = page;
+			self.show_support();
 			window::to_top();
+			// 导航放不下时，选中的一项要看得到。
+			window::reveal(page.name());
 		}
 		self.arrive();
 	}
@@ -382,13 +392,13 @@ impl Window {
 			self.icon.as_ref().map_or_else(nothing, |icon| picture(icon.clone(), 30.0, 30.0)).at(Align::Center),
 			text(text::product()).size(18.0).bold().unwrapped().margin(10.0, 0.0, 0.0, 0.0).at(Align::Center),
 		]);
-		let mut children = vec![brand.margin(8.0, 0.0, 0.0, 18.0)];
-		children.extend(Page::ALL.map(|page| {
+		let pages = Page::ALL.map(|page| {
 			let on = page == self.page;
 			let name = stack(vec![text(page.name()).unwrapped().at(Align::Center)]);
 			press(row(vec![name.at(Align::Center)]), move |w: &mut Self| w.go(page)).back(Back::Item(on)).corner(6.0).padding(12.0, 0.0, 12.0, 0.0).tall(41.0).margin(0.0, 1.0, 16.0, 1.0).named(page.name())
-		}));
-		scroll(column(children).padding(12.0, 18.0, 0.0, 16.0)).fixed(210.0).at(Align::Stretch)
+		});
+		let list = scroll(column(pages.into())).growing();
+		column(vec![brand.margin(8.0, 0.0, 0.0, 18.0), list, self.support_button()]).padding(12.0, 18.0, 0.0, 16.0).fixed(210.0).at(Align::Stretch)
 	}
 
 	fn contents(&self) -> Vec<N> {
@@ -435,6 +445,8 @@ impl App for Window {
 		if let Some(&poster) = what.downcast_ref::<Poster>() {
 			self.poster = Some(poster);
 			self.ask_startup(None);
+			self.show_support();
+			window::reveal(self.page.name());
 			return self.arrive();
 		}
 		let what = match what.downcast::<Startup>() {
@@ -488,6 +500,14 @@ impl App for Window {
 
 	fn activated(&mut self) {
 		self.arrive();
+	}
+
+	fn moving(&self) -> bool {
+		self.support_moving()
+	}
+
+	fn fresh(&mut self) -> Fresh {
+		if self.support.card.growing() { Fresh::Layout } else { Fresh::Draw }
 	}
 
 	fn recording(&mut self, on: bool) {

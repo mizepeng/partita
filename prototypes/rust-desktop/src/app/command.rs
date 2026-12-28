@@ -67,6 +67,8 @@ pub(super) enum Command {
 	/// 打开或者关掉开机启动。
 	Autostart,
 	Settings,
+	/// 打开赞助版的商品页。
+	Support,
 	Exit,
 }
 
@@ -481,6 +483,7 @@ impl App {
 			Command::ResetPositions => return self.reset_positions().map(|_| ()),
 			Command::Autostart => self.set_autostart(),
 			Command::Settings => self.open_settings(None),
+			Command::Support => self.support(),
 			Command::Exit => self.quit = true,
 			Command::Pin(number, keys, on) => {
 				self.change_settings(number, false, |own| {

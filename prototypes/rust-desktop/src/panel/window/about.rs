@@ -1,6 +1,7 @@
 //! 「使用说明」「致谢」「关于」三页。
 
 use super::super::parts::*;
+use super::super::supporter::Links;
 use super::general::mark;
 use super::*;
 
@@ -73,11 +74,12 @@ impl Window {
 
 	pub(super) fn about(&self) -> Vec<N> {
 		let thanks = self.people().as_ref().map_or_else(|_| t::thanks_load_failed_link().to_owned(), |people| t::thanks_link(people.len()));
-		let website = |w: &mut Self| w.open(&if text::language() == Language::Chinese { WEBSITE.to_owned() } else { format!("{WEBSITE}en/") });
+		let website: Act<Self> = Rc::new(|w: &mut Self| _ = w.open(&if text::language() == Language::Chinese { WEBSITE.to_owned() } else { format!("{WEBSITE}en/") }));
+		let credits: Act<Self> = Rc::new(|w: &mut Self| w.go(Page::Credits));
 		let links = linked(vec![
-			(t::website_link().to_owned(), Some(Rc::new(website) as Act<Self>)),
+			(t::website_link().to_owned(), Some(website.clone())),
 			(" · ".to_owned(), None),
-			(thanks, Some(Rc::new(|w: &mut Self| w.go(Page::Credits)))),
+			(thanks.clone(), Some(credits.clone())),
 		]);
 		let brand = row(vec![
 			self.icon.as_ref().map_or_else(nothing, |icon| picture(icon.clone(), 56.0, 56.0)).at(Align::Center),
@@ -87,16 +89,17 @@ impl Window {
 		let auto = mark(t::auto_update_label(), t::auto_update_hint(), self.settings.auto_check_updates, |s, on| s.auto_check_updates = on);
 		vec![
 			page_title(Page::About.name()),
-			card(brand).margin(0.0, 12.0, 0.0, 4.0),
+			self.support_card(card(brand), Links { website, thanks: (thanks, credits) }).margin(0.0, 12.0, 0.0, 4.0),
+			self.activation(),
 			section(t::section_updates()),
 			card(auto),
 			section(t::section_data()),
 			card(beside(words(t::data_dir_label(), &folder), {
 				let folder = folder.clone();
-				button(t::open(), move |w: &mut Self| w.open(&folder)).named(format!("{} · {}", t::open(), t::data_dir_label()))
+				button(t::open(), move |w: &mut Self| _ = w.open(&folder)).named(format!("{} · {}", t::open(), t::data_dir_label()))
 			})),
 			section(t::section_feedback()),
-			card(beside(words(t::feedback_label(), t::feedback_hint()), button(t::feedback_button(), |w: &mut Self| w.open(ISSUES)))),
+			card(beside(words(t::feedback_label(), t::feedback_hint()), button(t::feedback_button(), |w: &mut Self| _ = w.open(ISSUES)))),
 		]
 	}
 }

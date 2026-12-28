@@ -237,7 +237,7 @@ pub fn through_explorer(program: &str, arguments: &str, folder: &str) -> Result<
 
 fn open_one(one: &Opening) -> Result<()> {
 	let path = one.wording();
-	let folder = if path.starts_with("shell:") { String::new() } else { one.path.parent().map_or(String::new(), |p| p.to_string_lossy().into_owned()) };
+	let folder = if path.starts_with("shell:") || path.contains("://") { String::new() } else { one.path.parent().map_or(String::new(), |p| p.to_string_lossy().into_owned()) };
 	match explorer() {
 		Ok(shell) => {
 			let missing = VARIANT::default();

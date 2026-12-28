@@ -63,6 +63,9 @@ pub struct Canvas {
 	smears: RefCell<Smears>,
 }
 
+/// 香槟金的文字渐变，从左上到右下。
+const CHAMPAGNE: [(f32, Color); 3] = [(0.0, [1.0, 0.965, 0.886, 1.0]), (0.55, [0.925, 0.796, 0.565, 1.0]), (1.0, [1.0, 0.941, 0.816, 1.0])];
+
 /// 排好的文字最多留多少段。
 const KEPT: usize = 3000;
 
@@ -153,7 +156,7 @@ impl Canvas {
 		self.scale().floor().max(1.0) / self.scale()
 	}
 
-	fn ink(&self, tone: Color) -> &ID2D1SolidColorBrush {
+	pub fn ink(&self, tone: Color) -> &ID2D1SolidColorBrush {
 		unsafe { self.brush.SetColor(&color(tone, self.opacity.get())) };
 		&self.brush
 	}
@@ -247,6 +250,23 @@ impl Canvas {
 		Ok(())
 	}
 
+	/// 从一点到另一点变色，两头以外还是两头的颜色。
+	pub fn linear(&self, from: (f32, f32), to: (f32, f32), stops: &[(f32, Color)]) -> Result<ID2D1LinearGradientBrush> {
+		let line = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { x: from.0, y: from.1 }, endPoint: Vector2 { x: to.0, y: to.1 } };
+		unsafe { self.context.CreateLinearGradientBrush(&line, None, &self.stops(stops)?) }
+	}
+
+	/// 从中间往外变色的椭圆。
+	pub fn radial(&self, (x, y): (f32, f32), (across, down): (f32, f32), stops: &[(f32, Color)]) -> Result<ID2D1RadialGradientBrush> {
+		let shape = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES { center: Vector2 { x, y }, radiusX: across, radiusY: down, ..Default::default() };
+		unsafe { self.context.CreateRadialGradientBrush(&shape, None, &self.stops(stops)?) }
+	}
+
+	fn stops(&self, stops: &[(f32, Color)]) -> Result<ID2D1GradientStopCollection1> {
+		let stops: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|&(position, tone)| D2D1_GRADIENT_STOP { position, color: color(tone, self.opacity.get()) }).collect();
+		unsafe { self.context.CreateGradientStopCollection(&stops, D2D1_COLOR_SPACE_SRGB, D2D1_COLOR_SPACE_SRGB, D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_EXTEND_MODE_CLAMP, D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT) }
+	}
+
 	/// 图片传到显卡上，传过的直接用。
 	fn upload(&self, picture: &Picture) -> Result<ID2D1Bitmap1> {
 		let device = self.context.as_raw() as usize;
@@ -295,7 +315,7 @@ impl Canvas {
 	pub fn layout(&self, words: &Words, width: f32) -> Result<IDWriteTextLayout> {
 		let width = if width.is_finite() { width.max(0.0) } else { 1e6 };
 		let mut hash = DefaultHasher::new();
-		(&words.text, words.size.to_bits(), words.weight, words.face, &words.family, words.align as u8, words.wrap, words.trim, words.line.map(f32::to_bits), words.crossed, width.to_bits()).hash(&mut hash);
+		(&words.text, words.size.to_bits(), words.weight, words.face, &words.family, words.align as u8, words.wrap, words.trim, words.line.map(f32::to_bits), words.crossed, words.spacing.to_bits(), width.to_bits()).hash(&mut hash);
 		for span in &words.spans {
 			(span.start, span.end, span.bold, span.italic, span.underline, span.mono).hash(&mut hash);
 		}
@@ -346,6 +366,11 @@ impl Canvas {
 			if words.crossed {
 				layout.SetStrikethrough(true, all)?;
 			}
+			if words.spacing != 0.0 && units.len() > 1 {
+				// 最后一个字后面不空，右边才对得齐。
+				let range = DWRITE_TEXT_RANGE { startPosition: 0, length: units.len() as u32 - 1 };
+				layout.cast::<IDWriteTextLayout1>()?.SetCharacterSpacing(0.0, words.spacing, 0.0, range)?;
+			}
 			for span in &words.spans {
 				let range = DWRITE_TEXT_RANGE { startPosition: span.start, length: span.end - span.start };
 				if span.bold {
@@ -382,7 +407,14 @@ impl Canvas {
 					layout.SetDrawingEffect(&brush, DWRITE_TEXT_RANGE { startPosition: span.start, length: span.end - span.start })?;
 				}
 			}
-			self.context.DrawTextLayout(Vector2 { x: self.snap(area.x), y: self.snap(area.y) }, &layout, self.ink(tone), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+			let from = Vector2 { x: self.snap(area.x), y: self.snap(area.y) };
+			match words.gilded.filter(|_| !self.palette.contrast) {
+				Some((width, height)) => {
+					let brush = self.linear((from.x, from.y), (from.x + width, from.y + height), &CHAMPAGNE)?;
+					self.context.DrawTextLayout(from, &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+				}
+				None => self.context.DrawTextLayout(from, &layout, self.ink(tone), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT),
+			}
 		}
 		Ok(())
 	}
@@ -518,6 +550,12 @@ impl Canvas {
 			}
 			Shape::Picture(picture) => self.picture(picture, item.area)?,
 			Shape::Sketch(sketch) => sketch(self, item.area)?,
+			Shape::Underline(tone) => {
+				if hover {
+					let y = item.area.bottom() - 2.0;
+					self.fill(Area { y, height: self.hair(), ..item.area }, 0.0, p.tone(*tone));
+				}
+			}
 		}
 		Ok(())
 	}
@@ -672,7 +710,8 @@ pub const fn field_size(field: &Field) -> f32 {
 /// 文本框里的文字怎么排。
 pub fn field_words(field: &Field, text: String) -> Words {
 	let align = if field.centered { Align::Center } else { Align::Start };
-	Words { wrap: field.lines > 1, align, ..Words::new(text, field_size(field)) }
+	let face = if field.mono { Face::Mono } else { Face::Interface };
+	Words { wrap: field.lines > 1, align, face, ..Words::new(text, field_size(field)) }
 }
 
 impl Measure for Canvas {
