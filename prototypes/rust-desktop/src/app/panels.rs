@@ -475,7 +475,12 @@ impl App {
 		let Some(desk) = &self.desk else {
 			return;
 		};
-		let started = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--restart").arg("--data").arg(desk.store_folder()).arg("--log").arg(metrics::log_path()).spawn());
+		let language: &[&str] = match desk.language {
+			None => &[],
+			Some(Language::Chinese) => &["--lang", "zh"],
+			Some(Language::English) => &["--lang", "en"],
+		};
+		let started = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--restart").arg("--data").arg(desk.store_folder()).arg("--log").arg(metrics::log_path()).args(language).spawn());
 		match started {
 			Ok(_) => {
 				log("重启");

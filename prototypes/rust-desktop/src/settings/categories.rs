@@ -6,11 +6,11 @@ use std::io;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use super::Pairs;
+use super::{AppSettings, Pairs};
 use super::rules::{CATEGORIES, OrganizeRule};
 use super::store::Store;
 use crate::metrics::log;
-use crate::text::{self, same};
+use crate::text::{self, Language, same};
 
 pub struct Categories {
 	pub file: PathBuf,
@@ -74,10 +74,10 @@ impl Categories {
 		missing
 	}
 
-	/// 新建默认规则时用哪些类别：有表就用表里实际有的内置类别，没有表就用当前语言的写法。
-	pub fn for_new_rules(&mut self) -> Result<Vec<String>, String> {
+	/// 新建默认规则时用哪些类别：有表就用表里实际有的内置类别，没有表就用这种语言的写法。
+	pub fn for_new_rules(&mut self, language: Language) -> Result<Vec<String>, String> {
 		if !self.file.exists() {
-			return Ok(CATEGORIES.iter().map(|c| c.name(text::language()).to_owned()).collect());
+			return Ok(CATEGORIES.iter().map(|c| c.name(language).to_owned()).collect());
 		}
 		self.refresh().map_err(|e| crate::text::reason(&e))?;
 		match &self.error {
@@ -85,6 +85,39 @@ impl Categories {
 			None => Ok(self.names().filter(|n| CATEGORIES.iter().any(|c| c.is_named(n))).map(str::to_owned).collect()),
 		}
 	}
+}
+
+/// 按类别归类的规则是后来才有的：新装的在这里换成完整的默认规则，升级上来的补一次。返回有没有改动。
+pub fn catch_up(settings: &mut AppSettings, store: &Store, first: bool) -> bool {
+	if settings.category_rules_migrated {
+		return false;
+	}
+	settings.category_rules_migrated = true;
+	// 升级上来的规则按名称找，旧配置里只有中文的。
+	let names = match Categories::new(store).for_new_rules(if first { text::language() } else { Language::Chinese }) {
+		Ok(names) => names,
+		Err(error) => {
+			log(format_args!("分类表读不出来，这次不补按类别的规则：{error}"));
+			return true;
+		}
+	};
+	if first {
+		settings.rules = OrganizeRule::defaults(names.iter().map(String::as_str));
+		return true;
+	}
+	match insert(&mut settings.rules, &names) {
+		Some(added) => log(format_args!("补上按类别的规则：{}", if added.is_empty() { "都有了".to_owned() } else { added.join("、") })),
+		None => log("没有名为「快捷方式」的规则，不补按类别的规则"),
+	}
+	true
+}
+
+/// 把还没有的类别各加一条，插在「快捷方式」前面，用户原有的不动。没有这条规则时不猜位置，返回空的。
+fn insert(rules: &mut Vec<OrganizeRule>, names: &[String]) -> Option<Vec<String>> {
+	let at = rules.iter().position(|r| !r.is_fallback && r.name == "快捷方式")?;
+	let fresh: Vec<String> = names.iter().filter(|n| !rules.iter().any(|r| r.name == **n || same(r.shortcut_category.trim(), n))).cloned().collect();
+	rules.splice(at..at, OrganizeRule::for_categories(fresh.iter().map(String::as_str)));
+	Some(fresh)
 }
 
 fn used(rules: &[OrganizeRule]) -> impl Iterator<Item = &str> {
@@ -193,6 +226,17 @@ mod tests {
 		assert_eq!(table.0.len(), CATEGORIES.len());
 		assert_eq!(table.0[0].0, "设计");
 		assert_eq!(table.get("游戏").unwrap()[1], "steam://*");
+	}
+
+	#[test]
+	fn old_rules_get_the_categories_once() {
+		let rule = |name: &str, category: &str| OrganizeRule { name: name.to_owned(), shortcut_category: category.to_owned(), ..Default::default() };
+		let mut old = vec![rule("我的", " 游戏 "), rule("快捷方式", ""), rule("其他", "")];
+		let names = ["开发", "游戏", "办公"].map(str::to_owned);
+		assert_eq!(insert(&mut old, &names).unwrap(), ["开发", "办公"]);
+		assert_eq!(old.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["我的", "开发", "办公", "快捷方式", "其他"]);
+		assert_eq!(insert(&mut old, &names).unwrap(), [""; 0]);
+		assert_eq!(insert(&mut vec![rule("改了名", "")], &names), None);
 	}
 
 	#[test]

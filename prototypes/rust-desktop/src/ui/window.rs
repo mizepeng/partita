@@ -30,7 +30,7 @@ use super::{Align, Area, Field, Node, Phase, Role, Sort, Touch, Words};
 use crate::clock::pretend_old;
 use crate::gpu::{DeviceOptions, create_device};
 use crate::hotkey::Hotkey;
-use crate::metrics::log;
+use crate::metrics::{log, now};
 
 /// 一个窗口的状态和界面。
 pub trait App: Sized + 'static {
@@ -61,6 +61,11 @@ pub trait App: Sized + 'static {
 	}
 
 	fn tick(&mut self) {}
+
+	/// 画面一直在动，每次刷新都要重画。
+	fn moving(&self) -> bool {
+		false
+	}
 
 	/// 切回这个窗口，或者刚打开。
 	fn activated(&mut self) {}
@@ -268,6 +273,7 @@ const BAR: f32 = 12.0;
 const BLINK: usize = 1;
 const TIP: usize = 2;
 const TICK: usize = 3;
+const FLOW: usize = 4;
 /// 鼠标停多久出提示，毫秒。
 const TIP_DELAY: u32 = 600;
 
@@ -444,8 +450,17 @@ impl<T: App> Host<T> {
 		let place = |(x, y): (i32, i32)| (x as f32 / scale, y as f32 / scale);
 		match message {
 			WM_PAINT => {
+				let start = now();
 				self.paint();
 				let _ = unsafe { ValidateRect(Some(self.window), None) };
+				if self.app.moving() {
+					// 交画面时会等到下一次刷新。看不见的窗口不等，那时用定时器，免得空转。
+					if now() - start > 0.002 {
+						self.redraw();
+					} else {
+						unsafe { SetTimer(Some(self.window), FLOW, 10, None) };
+					}
+				}
 			}
 			WM_ERASEBKGND => return Some(1),
 			WM_SIZE if wparam.0 != SIZE_MINIMIZED as usize => {
@@ -566,6 +581,10 @@ impl<T: App> Host<T> {
 				TIP => {
 					let _ = unsafe { KillTimer(Some(self.window), TIP) };
 					self.show_tip();
+				}
+				FLOW => {
+					let _ = unsafe { KillTimer(Some(self.window), FLOW) };
+					self.redraw();
 				}
 				TICK => {
 					let _ = unsafe { KillTimer(Some(self.window), TICK) };

@@ -25,9 +25,13 @@ fn corners(looks: &Looks, path: &Path) -> Option<[Vec<u8>; 4]> {
 /// 换一套以后，四个角里哪些变了。
 fn changed(path: &Path, one: &Looks, other: &Looks) -> Vec<usize> {
 	let (Some(a), Some(b)) = (corners(one, path), corners(other, path)) else {
+		log("取图标失败");
 		return vec![9];
 	};
-	(0..4).filter(|&i| a[i] != b[i]).collect()
+	let drawn = |c: &[Vec<u8>; 4]| c.each_ref().map(|c| c.as_chunks::<4>().0.iter().filter(|p| p[3] != 0).count());
+	let changed = (0..4).filter(|&i| a[i] != b[i]).collect();
+	log(format_args!("前后四个角各有 {:?}、{:?} 个像素，不同的是 {changed:?}", drawn(&a), drawn(&b)));
+	changed
 }
 
 fn usual() -> Looks {

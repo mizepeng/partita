@@ -23,6 +23,7 @@ mod check_operations;
 mod check_organize;
 mod check_studio;
 mod check_together;
+mod check_welcome;
 mod command;
 mod desk;
 mod displays;
@@ -48,6 +49,7 @@ mod studio;
 mod together;
 mod tray;
 mod veil;
+mod welcome;
 mod window;
 
 use std::cell::RefCell;
@@ -114,6 +116,7 @@ pub use check_marks::{marks, prepare_marks};
 pub use check_drops::drops;
 pub use check_layers::layers;
 pub use check_together::together;
+pub use check_welcome::{prepare_welcome, welcome};
 pub use check_displays::displays;
 pub use check_commands::commands;
 pub use check_global::{global, prepare_global};
@@ -660,6 +663,7 @@ impl App {
 			// 要在显示窗口之前装好：启动的那一阵子桌面可能正好被提到最前，没人纠正就一直盖着。
 			layers::watch(app.watcher.as_ref().expect("刚放进去").reporter.clone());
 		}
+		app.give_notices();
 		if let Some(desk) = &app.desk {
 			app.veil = Veil::at_start(&desk.settings);
 			if app.veil.any() {
@@ -722,6 +726,7 @@ impl App {
 			self.play()?;
 		}
 		self.tend_panels();
+		self.tend_welcome()?;
 		let tended = [self.tend_displays()?, self.tend_ambience()?, self.screens.iter_mut().filter_map(Screen::tend_acrylic).reduce(f64::min), self.tend_desk()?, self.tend_flights()?, self.tend_fences(), self.tend_smart(), self.tend_catching(), self.tend_rename()?, self.tend_layers(), self.tend_marks(), self.tend_drawing()?, self.tray.as_mut().and_then(Tray::tend), transfer::tend()].into_iter().flatten().reduce(f64::min);
 		if !self.animating() {
 			self.commit()?;

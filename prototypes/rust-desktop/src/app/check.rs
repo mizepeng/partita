@@ -51,13 +51,15 @@ pub(super) fn prepare_with(root: &Path, free: bool, edit: impl FnOnce(&mut AppSe
 	let mut settings = AppSettings::default();
 	(settings.fences, settings.groups) = (fences, groups);
 	settings.language = crate::settings::LanguagePreference::Chinese;
+	// 启动时的几样提示和补规则另外检查。
+	(settings.category_rules_migrated, settings.elevated_notice_shown, settings.last_run_version) = (true, true, Some(welcome::VERSION.to_owned()));
 	edit(&mut settings);
 	let data = root.join("数据");
 	Store::new(&data).and_then(|store| store.save(&settings)).map_err(failed)?;
 	let stand_in = StandIn::start(&folder, free).map_err(failed)?;
 	let source = view::Source::StandIn(stand_in.bridge.clone());
 	STAND_IN.set(Some(stand_in));
-	Ok(Takeover { data, source })
+	Ok(Takeover { data, source, language: None })
 }
 
 /// 退出以后系统图标要马上恢复。返回是否恢复。

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN};
 use windows::core::Result;
 
+use super::brand::Staff;
 use super::parts::{answers, measured, passage};
 use super::{Conditions, Deed, Gone, Reply, Said, Sent, say};
 use crate::ask;
@@ -36,6 +37,8 @@ struct Message {
 	text: String,
 	buttons: Vec<String>,
 	chosen: Option<usize>,
+	/// 上面的程序图标和五线谱，只有欢迎语有。
+	staff: Option<Staff>,
 }
 
 impl Message {
@@ -47,7 +50,7 @@ impl Message {
 
 /// 弹出来等用户点，返回点了第几个，直接关掉是空的。`probe` 是自动测试，自己按一下回车。
 pub fn message(title: &str, words: &str, buttons: &[String], probe: bool) -> Result<Option<usize>> {
-	let app = Message { title: title.to_owned(), text: words.to_owned(), buttons: buttons.to_vec(), chosen: None };
+	let app = Message { title: title.to_owned(), text: words.to_owned(), buttons: buttons.to_vec(), chosen: None, staff: None };
 	let started = move |poster: Poster| {
 		if probe {
 			poster.send(Probe::Press(Stroke { code: VK_RETURN.0, ..Default::default() }));
@@ -56,15 +59,35 @@ pub fn message(title: &str, words: &str, buttons: &[String], probe: bool) -> Res
 	window::run(app, sized(480.0), started).map(|app| app.chosen)
 }
 
+/// 第一次运行的欢迎语，直接关掉和点最后一个按钮一样。`sketch` 是自动检查，存一张画面再按 Esc。
+pub fn welcome(title: &str, words: &str, buttons: &[String], sketch: Option<PathBuf>) -> Result<usize> {
+	let app = Message { title: title.to_owned(), text: words.to_owned(), buttons: buttons.to_vec(), chosen: None, staff: Some(Staff::new()) };
+	let started = move |poster: Poster| {
+		if let Some(path) = sketch {
+			std::thread::spawn(move || {
+				// 等音符动起来。
+				std::thread::sleep(std::time::Duration::from_millis(1500));
+				poster.send(Probe::Sketch(path));
+				poster.send(Probe::Press(Stroke { code: VK_ESCAPE.0, ..Default::default() }));
+			});
+		}
+	};
+	window::run(app, sized(480.0), started).map(|app| app.chosen.unwrap_or(buttons.len() - 1))
+}
+
 impl App for Message {
 	fn view(&self) -> Node<Self> {
 		// 最多显示 20 行，再长就在里面滚动。滚动条落在右边的留白里，不压着字。
 		let body = scroll(passage(&self.text).padding(0.0, 0.0, 16.0, 0.0)).margin(0.0, 0.0, -16.0, 0.0).at_most(f32::INFINITY, 420.0).growing();
-		framed(vec![heading(&self.title), body, answers(&self.buttons, Self::choose)])
+		framed(vec![self.staff.as_ref().map_or_else(nothing, Staff::header), heading(&self.title), body, answers(&self.buttons, Self::choose)])
 	}
 
 	fn title(&self) -> String {
 		self.title.clone()
+	}
+
+	fn moving(&self) -> bool {
+		self.staff.as_ref().is_some_and(|s| s.moving)
 	}
 
 	fn key(&mut self, stroke: Stroke) -> bool {

@@ -14,12 +14,12 @@ use crate::desktop::members::{self, Missing};
 use crate::desktop::view::{self, desktop_folders};
 use crate::files::{Listing, Request};
 use crate::content::LooseLook;
-use crate::settings::categories::Categories;
+use crate::settings::categories::{self, Categories};
 use crate::settings::store::{BackupReason, Store};
 use crate::skin::Theme;
 use crate::settings::{AppSettings, FenceGroup, FenceSettings, FenceView, LanguagePreference, SortField};
 use crate::sorting::{self, Order};
-use crate::text::{self, fold};
+use crate::text::{self, Language, fold};
 
 /// 连着改几次设置只写一次文件。
 const SAVE_AFTER: f64 = 1.0;
@@ -42,6 +42,8 @@ const STEADY: f64 = 10.0;
 pub struct Takeover {
 	pub data: PathBuf,
 	pub source: view::Source,
+	/// 命令行指定的界面语言，不看配置里的。
+	pub language: Option<Language>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -85,6 +87,9 @@ pub(super) struct Desk {
 	pub(super) snapshot: Option<Snapshot>,
 	/// 接下来的快照不和以前的比，助手或者资源管理器重启过。
 	fresh: bool,
+	/// 第一次运行，还没有打过招呼。
+	pub(super) first: bool,
+	pub(super) language: Option<Language>,
 	phase: Phase,
 	pub(super) shown: bool,
 	missing: Missing,
@@ -117,12 +122,12 @@ impl Desk {
 		let failed = |error: std::io::Error| Error::new(HRESULT(0x8000_4005_u32 as i32), error.to_string());
 		let store = Store::new(&takeover.data).map_err(failed)?;
 		let (mut settings, first) = store.load();
-		let changed = settings.normalize_groups() | super::marks::prune(&mut settings.highlights, Path::exists);
-		text::set_language(match settings.language {
+		text::set_language(takeover.language.unwrap_or_else(|| match settings.language {
 			LanguagePreference::FollowSystem => text::system_language(),
-			LanguagePreference::Chinese => text::Language::Chinese,
-			LanguagePreference::English => text::Language::English,
-		});
+			LanguagePreference::Chinese => Language::Chinese,
+			LanguagePreference::English => Language::English,
+		}));
+		let changed = settings.normalize_groups() | super::marks::prune(&mut settings.highlights, Path::exists) | categories::catch_up(&mut settings, &store, first);
 		log(format_args!("配置在 {}{}，{} 个分区，{} 组标签", store.folder().display(), if first { "，第一次运行" } else { "" }, settings.fences.len(), settings.groups.len()));
 		let folders = match &takeover.source {
 			view::Source::Explorer => desktop_folders(),
@@ -143,6 +148,8 @@ impl Desk {
 			save_at: (changed || first).then_some(0.0),
 			snapshot: None,
 			fresh: true,
+			first,
+			language: takeover.language,
 			phase: Phase::Waiting,
 			shown: false,
 			missing: Missing::default(),

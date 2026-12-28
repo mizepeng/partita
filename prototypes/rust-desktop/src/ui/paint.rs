@@ -191,7 +191,11 @@ impl Canvas {
 
 	/// 从左到右变色的圆角块，各项是位置和颜色。
 	pub fn blend(&self, area: Area, corner: f32, stops: &[(f32, Color)]) -> Result<()> {
-		let area = self.snapped(area);
+		self.float(self.snapped(area), corner, stops)
+	}
+
+	/// 同上，不对齐像素，慢慢移动的东西才不会一格一格地跳。
+	pub fn float(&self, area: Area, corner: f32, stops: &[(f32, Color)]) -> Result<()> {
 		let stops: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|&(position, tone)| D2D1_GRADIENT_STOP { position, color: color(tone, self.opacity.get()) }).collect();
 		unsafe {
 			let stops = self.context.CreateGradientStopCollection(&stops, D2D1_COLOR_SPACE_SRGB, D2D1_COLOR_SPACE_SRGB, D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_EXTEND_MODE_CLAMP, D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED)?;

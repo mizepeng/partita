@@ -31,7 +31,7 @@ impl Window {
 
 	/// 整份默认规则，类别用分类表里实际有的。分类表读不出来时说明原因，不动现在的规则。
 	pub(super) fn default_rules(&mut self) -> Option<Vec<OrganizeRule>> {
-		let names = Categories::new(self.store.as_ref()?).for_new_rules();
+		let names = Categories::new(self.store.as_ref()?).for_new_rules(text::language());
 		match names {
 			Ok(names) => Some(OrganizeRule::defaults(names.iter().map(String::as_str))),
 			Err(error) => {

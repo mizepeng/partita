@@ -67,6 +67,19 @@ pub mod settings;
 texts! {
 	product: "格律", "Partita";
 
+	// 启动时的提示
+	welcome_title: "欢迎使用格律", "Welcome to Partita";
+	welcome_message: "格律用分区把桌面上的图标分门别类地收纳起来。\n\n要现在按文件类型一键整理桌面吗？整理只是把图标归入各个分区，文件仍留在桌面文件夹里，不会被移动；随时可以把图标拖回桌面。\n\n小提示：双击桌面空白处可以隐藏/显示所有图标和分区；右键托盘图标可以新建分区或打开设置。",
+		"Partita sorts the icons on your desktop into zones.\n\nTidy up your desktop by file type now? Tidying up only places icons into zones. The files stay in your Desktop folder and aren't moved, and you can drag icons back onto the desktop at any time.\n\nTip: Double-click an empty area of the desktop to hide or show all icons and zones. Right-click the tray icon to create a zone or open settings.";
+	welcome_tidy_up: "一键整理桌面", "Tidy up desktop";
+	welcome_empty_zone: "先创建一个空分区", "Create an empty zone";
+	running_in_background_title: "格律已在后台运行", "Partita is running in the background";
+	running_in_background_text: "右键托盘图标可以新建分区或打开设置。", "Right-click the tray icon to create a zone or open settings.";
+	updated_text: "新版本已安装完成，分区和设置保持不变。", "The new version is installed. Your zones and settings are unchanged.";
+	elevated_title: "格律正以管理员身份运行", "Partita is running as administrator";
+	elevated_text: "图标右键菜单会缺少火绒、WinRAR 等部分软件的菜单项。以普通权限启动即可恢复。",
+		"Icon context menus will be missing items from some apps, such as WinRAR. Start it without administrator rights to get them back.";
+
 	// 分区
 	new_fence_title: "新建分区", "New zone";
 	fallback_folder_name: "分区", "Zone";
@@ -85,6 +98,7 @@ texts! {
 	open_failed_title: "打开失败", "Couldn't open";
 	ok: "确定", "OK";
 	cancel: "取消", "Cancel";
+	later: "稍后", "Later";
 	delete: "删除", "Delete";
 	delete_mixed_title: "删除多个项目", "Delete multiple items";
 	rename_title: "重命名", "Rename";
@@ -556,6 +570,10 @@ pub fn same(a: &str, b: &str) -> bool {
 /// 统一大小写，用来当查找的键。
 pub fn fold(text: &str) -> String {
 	text.to_uppercase()
+}
+
+pub fn updated_title(version: &str) -> String {
+	pick!("格律已更新到 {version}", "Partita has been updated to {version}")
 }
 
 pub fn autostart_failed(reason: &str) -> String {

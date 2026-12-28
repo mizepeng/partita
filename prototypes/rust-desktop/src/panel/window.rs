@@ -18,7 +18,7 @@ use std::rc::Rc;
 use windows::Win32::Graphics::DirectWrite::{DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory, IDWriteFactory, IDWriteLocalizedStrings};
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN};
 use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::{IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, SW_SHOWNORMAL};
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
 use super::parts::covering;
@@ -31,7 +31,7 @@ use crate::text::settings::{self as t, Page};
 use crate::text::{self, Language};
 use crate::ui::window::{self, App, Options, Poster, Stroke};
 use crate::ui::*;
-use crate::{ask, autostart, helper};
+use crate::{ask, autostart};
 
 type N = Node<Window>;
 
@@ -98,7 +98,7 @@ pub fn open(page: Page, settings: AppSettings, state: State, listen: impl FnOnce
 		drafts: BTreeMap::new(),
 		store,
 		replies: Vec::new(),
-		icon: icon().inspect_err(|error| log(format_args!("取不到程序图标：{error}"))).ok(),
+		icon: super::brand::icon().inspect_err(|error| log(format_args!("取不到程序图标：{error}"))).ok(),
 		fonts: OnceCell::new(),
 		startup: None,
 		backups: Vec::new(),
@@ -113,17 +113,6 @@ pub fn open(page: Page, settings: AppSettings, state: State, listen: impl FnOnce
 		listen(poster);
 	})?;
 	Ok(())
-}
-
-/// 程序图标，从本程序的资源里取。
-fn icon() -> Result<Rc<Picture>> {
-	const SIDE: i32 = 128;
-	let picture = unsafe {
-		let instance = windows::Win32::System::LibraryLoader::GetModuleHandleW(None)?;
-		let icon = LoadImageW(Some(instance.into()), PCWSTR(std::ptr::without_provenance(1)), IMAGE_ICON, SIDE, SIDE, LR_DEFAULTCOLOR)?;
-		helper::take_icon(windows::Win32::UI::WindowsAndMessaging::HICON(icon.0))?
-	};
-	Ok(Rc::new(Picture::new(picture.width as u32, picture.height as u32, picture.pixels)))
 }
 
 /// 本机的字体，按界面语言的名称排。界面语言没有名称的用另一种。

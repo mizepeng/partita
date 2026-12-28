@@ -15,13 +15,15 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::{HSTRING, Interface, PCWSTR, Result};
 
-use crate::panel::message;
+use crate::panel::{message, welcome};
 use crate::text::Language;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Question {
 	/// 说一件事，按钮从左到右，第一个是默认的。`probe` 是自动测试，自己点第一个。
 	Message { title: String, text: String, buttons: Vec<String>, probe: bool },
+	/// 第一次运行的欢迎语，一定有回答。`sketch` 是自动测试，存一张画面再关掉。
+	Welcome { title: String, text: String, buttons: Vec<String>, sketch: Option<PathBuf> },
 	/// 选一个文件夹，`start` 是一开始停在哪里。
 	Folder { title: String, start: Option<String> },
 	/// 选一种颜色，一开始选中 `start`。
@@ -47,6 +49,7 @@ pub fn serve() -> Result<()> {
 	crate::text::set_language(if english { Language::English } else { Language::Chinese });
 	let answer = match question {
 		Question::Message { title, text, buttons, probe } => message(&title, &text, &buttons, probe)?.map(Answer::Button),
+		Question::Welcome { title, text, buttons, sketch } => Some(Answer::Button(welcome(&title, &text, &buttons, sketch)?)),
 		Question::Folder { title, start } => folder(None, &title, start.as_deref())?.map(Answer::Folder),
 		Question::Color { start } => color(None, start).map(Answer::Color),
 	};

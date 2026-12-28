@@ -110,7 +110,7 @@ fn main() -> ExitCode {
 	if let Some(mode @ ("--desktop" | "--stand-in" | "--hold-desktop")) = arguments.first().map(String::as_str) {
 		return serve_desktop(mode);
 	}
-	let Parsed { mut options, log: log_path, made, check_desktop, check_takeover, start } = match parse(&arguments) {
+	let Parsed { mut options, log: log_path, made, check_desktop, check_takeover, start, language } = match parse(&arguments) {
 		Ok(parsed) => parsed,
 		Err(unknown) => {
 			let _ = metrics::open_log(&default_log());
@@ -129,6 +129,11 @@ fn main() -> ExitCode {
 		if CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_err() {
 			return ExitCode::FAILURE;
 		}
+	}
+	// 读到配置以前先用这种，之后按配置里的。
+	text::set_language(language.unwrap_or_else(text::system_language));
+	if let Some(takeover) = &mut options.takeover {
+		takeover.language = language;
 	}
 	// 占着这份数据，到退出为止。
 	let _claim = match options.takeover.as_ref().map(|t| t.data.clone()) {
@@ -179,6 +184,7 @@ fn main() -> ExitCode {
 			Suite::Settings => app::prepare_settings(&root),
 			Suite::Dialogs => app::prepare_dialogs(&root),
 			Suite::Studio => app::prepare_studio(&root),
+			Suite::Welcome => app::prepare_welcome(&root),
 			Suite::Global => app::prepare_global(&root),
 			Suite::Browse => app::prepare_browse(&root),
 			Suite::Details => app::prepare_details(&root),
@@ -212,6 +218,7 @@ fn main() -> ExitCode {
 			Suite::Settings => app::settings_window(),
 			Suite::Dialogs => app::dialogs(),
 			Suite::Studio => app::studio(),
+			Suite::Welcome => app::welcome(),
 			Suite::Badges => app::badges(),
 			Suite::Global => app::global(),
 		};
@@ -382,6 +389,8 @@ struct Parsed {
 	/// 在隔离桌面和替身桌面上检查什么，在哪个文件夹里。
 	check_takeover: Option<(PathBuf, Suite)>,
 	start: Start,
+	/// 指定的界面语言，开发和测试用。
+	language: Option<text::Language>,
 }
 
 /// 接管桌面以后的几套检查。
@@ -403,6 +412,7 @@ enum Suite {
 	Settings,
 	Dialogs,
 	Studio,
+	Welcome,
 	Details,
 	Organize,
 	/// 键盘、框选和点选。
@@ -432,6 +442,7 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 	let mut check_desktop = None;
 	let mut check_takeover = None;
 	let mut start = Start::default();
+	let mut language = None;
 	let mut rest = arguments.iter();
 	while let Some(argument) = rest.next() {
 		let mut value = || rest.next().ok_or_else(|| argument.clone());
@@ -440,7 +451,7 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 			"--fences" => options.fences = value()?.parse::<usize>().map_err(|_| argument.clone())?.clamp(1, scene::FENCES.len()),
 			"--folder" => options.folder = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
 			"--make-folder" => made = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
-			"--check-takeover" | "--check-takeover-free" | "--check-fences" | "--check-commands" | "--check-browse" | "--check-displays" | "--check-details" | "--check-organize" | "--check-keyboard" | "--check-operations" | "--check-drops" | "--check-layers" | "--check-together" | "--check-cells" | "--check-marks" | "--check-badges" | "--check-global" | "--check-appearance" | "--check-effects" | "--check-settings" | "--check-dialogs" | "--check-studio" => {
+			"--check-takeover" | "--check-takeover-free" | "--check-fences" | "--check-commands" | "--check-browse" | "--check-displays" | "--check-details" | "--check-organize" | "--check-keyboard" | "--check-operations" | "--check-drops" | "--check-layers" | "--check-together" | "--check-cells" | "--check-marks" | "--check-badges" | "--check-global" | "--check-appearance" | "--check-effects" | "--check-settings" | "--check-dialogs" | "--check-studio" | "--check-welcome" => {
 				let suite = match argument.as_str() {
 					"--check-takeover" => Suite::Takeover,
 					"--check-takeover-free" => Suite::Free,
@@ -461,13 +472,21 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 					"--check-settings" => Suite::Settings,
 					"--check-dialogs" => Suite::Dialogs,
 					"--check-studio" => Suite::Studio,
+					"--check-welcome" => Suite::Welcome,
 					"--check-badges" => Suite::Badges,
 					"--check-global" => Suite::Global,
 					_ => Suite::Organize,
 				};
 				check_takeover = Some((std::path::absolute(value()?).map_err(|_| argument.clone())?, suite));
 			}
-			"--data" => options.takeover = Some(Takeover { data: std::path::absolute(value()?).map_err(|_| argument.clone())?, source: desktop::view::Source::Explorer }),
+			"--data" => options.takeover = Some(Takeover { data: std::path::absolute(value()?).map_err(|_| argument.clone())?, source: desktop::view::Source::Explorer, language: None }),
+			"--lang" => {
+				language = Some(match value()?.to_lowercase().as_str() {
+					"zh" => text::Language::Chinese,
+					"en" => text::Language::English,
+					_ => return Err(argument.clone()),
+				});
+			}
 			"--command" => options.tasks.push(single::Task::Order(single::Order::parse(value()?).ok_or_else(|| argument.clone())?)),
 			// 后面的都是文件夹。
 			"--map-folder" | "--smart-folder" => {
@@ -579,5 +598,20 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 			_ => return Err(argument.clone()),
 		}
 	}
-	Ok(Parsed { options, log, made, check_desktop, check_takeover, start })
+	Ok(Parsed { options, log, made, check_desktop, check_takeover, start, language })
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn the_language_can_be_chosen() {
+		let language = |text: &str| parse(&text.split(' ').map(str::to_owned).collect::<Vec<_>>()).ok().map(|p| p.language);
+		assert_eq!(language("--measure"), Some(None));
+		assert_eq!(language("--lang en"), Some(Some(text::Language::English)));
+		assert_eq!(language("--lang ZH"), Some(Some(text::Language::Chinese)));
+		assert_eq!(language("--lang fr"), None);
+		assert_eq!(language("--lang"), None);
+	}
 }

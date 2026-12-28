@@ -3,6 +3,7 @@
 //! 和主程序用标准输入输出说话，每行一条 JSON：主程序发 [`Sent`]，窗口发 [`Said`]。
 //! 配置两边各有一份，窗口只把改过的几项交过去，主程序那边变了再整份发过来。
 
+mod brand;
 mod dialogs;
 mod parts;
 mod studio;
@@ -23,7 +24,7 @@ use crate::text::settings::Page;
 use crate::text::{self, Language};
 use crate::ui::window::{Poster, Probe};
 
-pub use dialogs::message;
+pub use dialogs::{message, welcome};
 pub use sync::apply;
 
 /// 开哪个窗口。
