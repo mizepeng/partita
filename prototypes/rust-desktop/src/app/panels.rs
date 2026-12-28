@@ -15,6 +15,7 @@ use crate::settings::{AppSettings, BackgroundEffect, FenceSettings};
 use crate::settings::store::{BackupReason, read_exported};
 use crate::text::Language;
 use crate::text::settings::{self as words, Page};
+use crate::update::View;
 
 /// 窗口是给谁开的。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,6 +43,8 @@ pub(super) struct Panel {
 	/// 它手里的配置和情况，和现在的不一样时再发一份。
 	settings: AppSettings,
 	state: Situation,
+	/// 告诉过它的更新状态。
+	told: View,
 	/// 收到了它的第几次改动。
 	heard: u64,
 	/// 收到了改动，还没有告诉它。
@@ -112,7 +115,7 @@ impl App {
 				// 窗口打开以后要能到前台来。
 				let _ = unsafe { AllowSetForegroundWindow(process) };
 				let _ = to.send(Sent::Start { which, settings: Box::new(settings.clone()), state: state.clone() });
-				self.panels.push(Panel { number, aim, to, process, settings, state, heard: 0, owing: false, drafting: false });
+				self.panels.push(Panel { number, aim, to, process, settings, state, told: View::default(), heard: 0, owing: false, drafting: false });
 			}
 			Err(error) => log(format_args!("打不开设置窗口：{error}")),
 		}
@@ -135,6 +138,10 @@ impl App {
 			return;
 		};
 		for (panel, state) in self.panels.iter_mut().zip(states) {
+			if panel.aim == Aim::Settings && panel.told != self.updates.view {
+				panel.told = self.updates.view.clone();
+				panel.say(Sent::Update(Box::new(panel.told.clone())));
+			}
 			if std::mem::take(&mut panel.owing) || panel.state != state || panel.settings != desk.settings {
 				(panel.settings, panel.state) = (desk.settings.clone(), state.clone());
 				panel.say(Sent::State { settings: Box::new(desk.settings.clone()), state: state.clone(), heard: panel.heard });
@@ -300,6 +307,22 @@ impl App {
 				if let Some(desk) = &mut self.desk {
 					desk.read_supporter(self.isolated);
 				}
+				Ok(())
+			}
+			Deed::CheckUpdate => {
+				self.check_updates(true);
+				Ok(())
+			}
+			Deed::InstallUpdate => {
+				self.install_update();
+				Ok(())
+			}
+			Deed::SkipUpdate => {
+				self.skip_update();
+				Ok(())
+			}
+			Deed::CancelUpdate => {
+				self.cancel_update();
 				Ok(())
 			}
 			Deed::Restore(file) => self.restore(&file),

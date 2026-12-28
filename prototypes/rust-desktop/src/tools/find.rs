@@ -130,7 +130,8 @@ fn running(name: &str) -> Option<Option<PathBuf>> {
 	found
 }
 
-fn processes(wanted: &str) -> Vec<u32> {
+/// 正在运行的、叫这个文件名的进程。
+pub fn processes(wanted: &str) -> Vec<u32> {
 	let mut all = Vec::new();
 	unsafe {
 		let Ok(list) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {

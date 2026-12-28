@@ -151,6 +151,7 @@ texts! {
 	menu_lock_all: "锁定所有分区", "Lock all zones";
 	menu_reset_positions: "重置分区位置", "Reset zone positions";
 	menu_autostart: "开机自动启动", "Start with Windows";
+	check_for_updates: "检查更新…", "Check for updates…";
 	menu_exit: "退出", "Exit";
 	tray_new_fence: "新建分区", "New zone";
 	tray_new_portal_fence: "新建文件夹映射分区…", "New folder zone…";

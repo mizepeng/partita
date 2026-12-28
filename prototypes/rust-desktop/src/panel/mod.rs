@@ -27,6 +27,7 @@ use crate::settings::{AppSettings, FenceLockMethod, Pairs};
 use crate::text::settings::Page;
 use crate::text::{self, Language};
 use crate::ui::window::{Poster, Probe};
+use crate::update::View;
 
 pub use dialogs::{message, welcome};
 pub use sync::apply;
@@ -117,6 +118,8 @@ pub enum Sent {
 	Start { which: Which, settings: Box<AppSettings>, state: State },
 	/// 配置或者情况变了，`heard` 是已经收到窗口的第几次改动。
 	State { settings: Box<AppSettings>, state: State, heard: u64 },
+	/// 更新的状态变了，只发给设置窗口。
+	Update(Box<View>),
 	/// 窗口已经开着，又要打开一次：到前面来，说了哪一页就换过去。
 	Open(Option<Page>),
 	/// 要改别的分区的材质，可是编辑器里还有没用上的改动。
@@ -181,6 +184,12 @@ pub enum Deed {
 	Passed(Option<String>),
 	/// 激活了赞助版。
 	Activated,
+	CheckUpdate,
+	/// 下载并安装显示着的新版本。
+	InstallUpdate,
+	SkipUpdate,
+	/// 不下载了。
+	CancelUpdate,
 	Restart,
 }
 

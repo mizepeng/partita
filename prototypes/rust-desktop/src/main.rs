@@ -42,6 +42,7 @@ mod marquee;
 mod menu;
 mod metrics;
 mod model;
+mod moment;
 mod motion;
 mod operate;
 mod panel;
@@ -74,6 +75,7 @@ mod tools;
 mod transfer;
 #[allow(dead_code)]
 mod ui;
+mod update;
 mod usage;
 #[allow(dead_code)]
 mod viewer;
@@ -129,7 +131,7 @@ fn main() -> ExitCode {
 	if let Some("--shell-helper") = arguments.first().map(String::as_str) {
 		return serve();
 	}
-	if let Some(mode @ ("--menu" | "--operate" | "--ask" | "--open" | "--panel" | "--search" | "--fake-search" | "--forward" | "--switch-autostart" | "--decode" | "--preview" | "--launch" | "--launch-peek")) = arguments.first().map(String::as_str) {
+	if let Some(mode @ ("--menu" | "--operate" | "--ask" | "--open" | "--panel" | "--search" | "--fake-search" | "--forward" | "--switch-autostart" | "--decode" | "--preview" | "--launch" | "--launch-peek" | "--update")) = arguments.first().map(String::as_str) {
 		return serve_job(mode, &arguments[1..]);
 	}
 	if let Some(mode @ ("--desktop" | "--stand-in" | "--hold-desktop")) = arguments.first().map(String::as_str) {
@@ -222,6 +224,7 @@ fn main() -> ExitCode {
 			Suite::Tools => app::prepare_tools(&root),
 			Suite::About => app::prepare_about(&root),
 			Suite::Explorer => app::prepare_explorer(&root),
+			Suite::Update => app::prepare_update(&root),
 			Suite::Global => app::prepare_global(&root),
 			Suite::Browse => app::prepare_browse(&root),
 			Suite::Details => app::prepare_details(&root),
@@ -264,6 +267,7 @@ fn main() -> ExitCode {
 			Suite::Tools => app::third_party(),
 			Suite::About => app::about_page(),
 			Suite::Explorer => app::explorer(),
+			Suite::Update => app::updating(),
 			Suite::Badges => app::badges(),
 			Suite::Global => app::global(),
 		};
@@ -357,6 +361,9 @@ fn serve_job(mode: &str, arguments: &[String]) -> ExitCode {
 	if mode == "--launch" {
 		return report(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.ok().and_then(|()| launch::serve_program()));
 	}
+	if mode == "--update" {
+		return report(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.ok().and_then(|()| update::serve()));
+	}
 	if mode == tools::peek::LAUNCHER {
 		return report(arguments.first().map_or(Ok(()), |name| tools::peek::serve(name)));
 	}
@@ -418,6 +425,9 @@ fn start_alone(data: &std::path::Path, start: Start, arguments: &[String], tasks
 		return Err(ExitCode::SUCCESS);
 	}
 	let exit = tasks.contains(&single::Task::Order(single::Order::Exit));
+	if exit && single::installed() {
+		return Err(make_way(data));
+	}
 	let claimed = single::claim(data, if start == Start::Again { HANDOVER } else { 0.0 }).map_err(|error| report(Err(error)))?;
 	if let Some(claim) = claimed {
 		if exit {
@@ -453,6 +463,16 @@ fn start_alone(data: &std::path::Path, start: Start, arguments: &[String], tasks
 		return Err(ExitCode::FAILURE);
 	}
 	Err(ExitCode::SUCCESS)
+}
+
+/// 安装程序升级、卸载以前调用：让正在运行的都退出，等它们恢复桌面图标、放开文件。WPF 版也听得懂。
+fn make_way(data: &std::path::Path) -> ExitCode {
+	single::broadcast(single::Order::Exit);
+	let left = matches!(single::claim(data, HANDOVER), Ok(Some(_)));
+	let name = std::env::current_exe().unwrap_or_default().file_name().unwrap_or_default().to_string_lossy().into_owned();
+	let closed = single::close_others(&name, 3.0);
+	metrics::log(format_args!("安装程序要换文件：{}，直接结束了 {closed} 个进程", if left { "正在运行的都已退出" } else { "等了很久还有没退出的" }));
+	ExitCode::SUCCESS
 }
 
 struct Parsed {
@@ -523,6 +543,8 @@ enum Suite {
 	About,
 	/// 资源管理器右键菜单里的子菜单。
 	Explorer,
+	/// 自动更新。
+	Update,
 }
 
 impl Suite {
@@ -560,6 +582,7 @@ impl Suite {
 			"--check-organize" => Self::Organize,
 			"--check-about" => Self::About,
 			"--check-explorer" => Self::Explorer,
+			"--check-update" => Self::Update,
 			_ => return None,
 		})
 	}

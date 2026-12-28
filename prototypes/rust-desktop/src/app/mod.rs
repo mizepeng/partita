@@ -31,6 +31,7 @@ mod check_peek;
 mod check_privacy;
 mod check_studio;
 mod check_together;
+mod check_update;
 mod check_welcome;
 mod command;
 mod desk;
@@ -64,6 +65,7 @@ mod tips;
 mod together;
 mod tools;
 mod tray;
+mod update;
 mod veil;
 mod welcome;
 mod window;
@@ -140,6 +142,7 @@ pub use check_preview::{file_preview, prepare_preview};
 pub use check_tools::{prepare_tools, third_party};
 pub use check_peek::{peek_and_search, prepare_peek};
 pub use check_privacy::{prepare_privacy, privacy};
+pub use check_update::{prepare_update, updating};
 pub use check_welcome::{prepare_welcome, welcome};
 pub use welcome::elevated;
 pub use check_displays::displays;
@@ -284,6 +287,8 @@ pub struct App {
 	tasks: Vec<single::Task>,
 	/// 框好了要新建分区，正弹着菜单。
 	drawing: Option<Drawing>,
+	/// 检查新版本、下载和安装。
+	updates: update::Updates,
 	/// 自动测试时弹出过的通知。
 	notices: Vec<(String, String)>,
 	/// 自动测试时盖在上面的窗口。
@@ -668,6 +673,7 @@ impl App {
 			performed: Vec::new(),
 			outcomes: VecDeque::new(),
 			invoked: Vec::new(),
+			updates: update::Updates::default(),
 			veil: Veil::default(),
 			tray,
 			tasks: options.tasks,
@@ -729,6 +735,7 @@ impl App {
 		}
 		app.give_notices();
 		app.apply_explorer_menu();
+		app.start_updates();
 		app.apply_peek_hotkey(true);
 		app.apply_privacy_hotkey(true);
 		app.front_moved(unsafe { GetForegroundWindow() });
@@ -795,7 +802,7 @@ impl App {
 		}
 		self.tend_panels();
 		self.tend_welcome()?;
-		let tended = [self.tend_displays()?, self.tend_ambience()?, self.screens.iter_mut().filter_map(Screen::tend_acrylic).reduce(f64::min), self.tend_desk()?, self.tend_flights()?, self.tend_fences(), self.tend_locks(), self.tend_tips(), self.tend_smart(), self.tend_catching(), self.tend_rename()?, self.tend_layers(), self.tend_peek(), self.tend_preview(), self.tend_tools(), self.tend_marks(), self.tend_drawing()?, self.tray.as_mut().and_then(Tray::tend), transfer::tend()].into_iter().flatten().reduce(f64::min);
+		let tended = [self.tend_displays()?, self.tend_ambience()?, self.screens.iter_mut().filter_map(Screen::tend_acrylic).reduce(f64::min), self.tend_desk()?, self.tend_flights()?, self.tend_fences(), self.tend_locks(), self.tend_tips(), self.tend_smart(), self.tend_catching(), self.tend_rename()?, self.tend_layers(), self.tend_peek(), self.tend_preview(), self.tend_tools(), self.tend_marks(), self.tend_updates(), self.tend_drawing()?, self.tray.as_mut().and_then(Tray::tend), transfer::tend()].into_iter().flatten().reduce(f64::min);
 		if !self.animating() {
 			self.commit()?;
 		}
@@ -993,6 +1000,7 @@ impl App {
 						self.strange.push((index, path.to_string_lossy().into_owned()));
 					}
 				}
+				Update::Updating(number, said) => self.update_said(number, said),
 				Update::Panel(number, said) => self.panel_said(number, said)?,
 				Update::Preview(number, said) => self.preview_said(number, said)?,
 				Update::Tools(heard) => self.tools_heard(heard),

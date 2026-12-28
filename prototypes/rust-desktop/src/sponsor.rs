@@ -13,7 +13,7 @@ use windows::Win32::Security::Cryptography::{
 };
 use windows::core::Owned;
 
-use crate::digest::sha256;
+use crate::digest::{sha256, unbase64};
 use crate::metrics::log;
 
 /// 赞助版在爱发电的商品页。
@@ -96,7 +96,7 @@ impl Verifier {
 		for line in lines(keys) {
 			let mut parts = line.split_whitespace();
 			let id = parts.next().and_then(|id| id.parse::<u8>().ok()).filter(|id| *id > 0 && !all.contains_key(id));
-			let point = parts.next().and_then(from_base64).and_then(|der| der.strip_prefix(&POINT).and_then(|p| <[u8; 64]>::try_from(p).ok()));
+			let point = parts.next().and_then(unbase64).and_then(|der| der.strip_prefix(&POINT).and_then(|p| <[u8; 64]>::try_from(p).ok()));
 			match id.zip(point).filter(|_| parts.next().is_none()) {
 				Some((id, point)) => _ = all.insert(id, point),
 				None => log(format_args!("赞助版的公钥有一行不对，已跳过：{line}")),
@@ -159,16 +159,6 @@ impl Revoked {
 	fn has(&self, s: Supporter) -> bool {
 		self.keys.contains(&s.key) || self.batches.contains(&s.batch) || self.ranges.iter().any(|&(batch, from, to)| batch == s.batch && (from..=to).contains(&s.serial))
 	}
-}
-
-fn from_base64(text: &str) -> Option<Vec<u8>> {
-	use windows::Win32::Security::Cryptography::{CRYPT_STRING_BASE64, CryptStringToBinaryA};
-	let mut size = 0;
-	unsafe { CryptStringToBinaryA(text.as_bytes(), CRYPT_STRING_BASE64, None, &mut size, None, None) }.ok()?;
-	let mut data = vec![0; size as usize];
-	unsafe { CryptStringToBinaryA(text.as_bytes(), CRYPT_STRING_BASE64, Some(data.as_mut_ptr()), &mut size, None, None) }.ok()?;
-	data.truncate(size as usize);
-	Some(data)
 }
 
 fn message(data: &[u8]) -> Vec<u8> {

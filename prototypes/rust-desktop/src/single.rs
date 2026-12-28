@@ -1,6 +1,9 @@
 //! 同一份数据只开一个实例，后来的把要做的事交给先开的。规则与 WPF 版 `App.xaml.cs`、`Core/AppCommand.cs` 一致。
 //!
-//! 先开的有一个看不见的顶层窗口，标题里写着数据文件夹的标识，后来的按类名和标题找到它，直接给它发消息，不用广播。
+//! 先开的有一个看不见的顶层窗口，标题里写着数据文件夹的标识，后来的按类名和标题找到它，直接给它发消息。
+//!
+//! 安装程序换文件以前，会用新版的程序让正在运行的退出，正在运行的可能是 WPF 版，换回去时也可能反过来。
+//! 所以占用数据的互斥体和安装好以后的命令消息，都和 WPF 版用同一个名字。
 
 use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -10,12 +13,14 @@ use std::time::Duration;
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, WAIT_ABANDONED, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
-use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
-use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, FindWindowW, GetWindowTextW, PostMessageW, RegisterWindowMessageW, SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW, WM_COPYDATA};
-use windows::core::{HSTRING, PCWSTR, Result, w};
+use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+use windows::Win32::System::Threading::{CreateMutexW, OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, ReleaseMutex, TerminateProcess, WaitForSingleObject};
+use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, FindWindowW, GetWindowTextW, HWND_BROADCAST, PostMessageW, RegisterWindowMessageW, SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW, WM_COPYDATA};
+use windows::core::{HSTRING, Owned, PCWSTR, Result, w};
 
 use crate::metrics::now;
-use crate::text;
+use crate::tools::processes;
+use crate::{digest, text};
 
 /// 先开的那个实例的窗口。
 pub const CLASS: PCWSTR = w!("PartitaRustHost");
@@ -116,10 +121,10 @@ pub fn title(data: &Path) -> HSTRING {
 	HSTRING::from(mark(data))
 }
 
-/// 命令消息，`wParam` 是编号。
+/// 命令消息，`wParam` 是编号。原型用自己的名字，不会听到正式版的命令，也不会让正式版做事。
 pub fn message() -> u32 {
 	static MESSAGE: OnceLock<u32> = OnceLock::new();
-	*MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(w!("PartitaRust.Command")) })
+	*MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(if installed() { w!("MyDesktop.Command") } else { w!("PartitaRust.Command") }) })
 }
 
 /// 问情况的消息，回答见 `explorer_menu::Standing`。
@@ -140,8 +145,19 @@ impl Drop for Claim {
 	}
 }
 
+/// 全部换成大写，和 .NET 的 `ToUpperInvariant` 一样：只换一个字对一个字的，土耳其语没有点的 i 也不换。
+fn upper(text: &str) -> String {
+	let one = |c: char| {
+		let mut upper = c.to_uppercase();
+		if upper.len() == 1 && c != 'ı' { upper.next().unwrap_or(c) } else { c }
+	};
+	text.chars().map(one).collect()
+}
+
+/// 占用一份数据的互斥体，名字和 WPF 版 `App.InstanceMutexName` 一样。
 fn mutex(data: &Path) -> HSTRING {
-	HSTRING::from(format!("Local\\{}", mark(data)))
+	let hash = digest::sha256(upper(&data.to_string_lossy()).as_bytes()).map(|h| digest::hex(&h[..8])).unwrap_or_default();
+	HSTRING::from(format!("Local\\MyDesktop-{hash}"))
 }
 
 /// 这份数据没有别的实例在用就占住，最多等这么多秒。
@@ -236,6 +252,36 @@ pub fn hand_over(data: &Path, task: &Task) -> bool {
 	}
 }
 
+/// 要求正在运行的都做这件事，不管用的是哪份数据，也不等它们。
+pub fn broadcast(order: Order) {
+	unsafe {
+		let _ = AllowSetForegroundWindow(ASFW_ANY);
+		let _ = PostMessageW(Some(HWND_BROADCAST), message(), WPARAM(order.number()), LPARAM(0));
+	}
+}
+
+/// 等本次登录里其余叫这个名字的进程退出，这么多秒还没退出的直接结束。返回直接结束了几个。
+///
+/// 主程序让出数据以后还要收尾，右键菜单的服务进程过几秒才发现它不在了。它们占着文件，安装程序就换不了。
+pub fn close_others(name: &str, seconds: f64) -> usize {
+	let session = |process| {
+		let mut session = 0;
+		unsafe { ProcessIdToSessionId(process, &mut session) }.ok().map(|()| session)
+	};
+	let (own, until) = (std::process::id(), now() + seconds);
+	let others = processes(name).into_iter().filter(|&p| p != own && session(p) == session(own));
+	// 打不开的要么已经退出，要么没有权限。先全打开，编号就不会换给别的进程。
+	let opened: Vec<_> = others.filter_map(|p| unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, p).ok().map(|h| Owned::new(h)) }).collect();
+	let stuck = |process: &&Owned<HANDLE>| unsafe {
+		let left = ((until - now()).max(0.0) * 1000.0) as u32;
+		WaitForSingleObject(***process, left) != WAIT_OBJECT_0 && TerminateProcess(***process, 1).is_ok() && {
+			WaitForSingleObject(***process, 2000);
+			true
+		}
+	};
+	opened.iter().filter(stuck).count()
+}
+
 /// 数据的标识和各个文件夹，中间用空字符隔开。
 fn pack(to: &str, folders: &[PathBuf]) -> Vec<u16> {
 	std::iter::once(Path::new(to)).chain(folders.iter().map(PathBuf::as_path)).flat_map(|p| p.as_os_str().encode_wide().chain([0])).collect()
@@ -281,6 +327,36 @@ mod tests {
 		assert_eq!(unpack(&content, Path::new("c:\\数据")), Some(folders));
 		assert_eq!(unpack(&content, Path::new("C:\\别的")), None);
 		assert_eq!(unpack(&pack(&mark(data), &[]), data), None);
+	}
+
+	#[test]
+	fn the_mutex_is_the_one_wpf_uses() {
+		// 期望值是用 .NET 算的。
+		assert_eq!(mutex(Path::new(r"C:\Users\someone\AppData\Roaming\MyDesktop")), r"Local\MyDesktop-2B166F1398A9FFDB");
+		assert_eq!(mutex(Path::new(r"D:\资料\ıß é\数据")), r"Local\MyDesktop-2E3F446A29EF8575");
+	}
+
+	#[test]
+	fn leftovers_are_closed() {
+		use std::os::windows::process::CommandExt;
+		use std::process::{Command, Stdio};
+		let name = format!("partita-leftover-{}.exe", std::process::id());
+		let copy = std::env::temp_dir().join(&name);
+		std::fs::copy(Path::new(&std::env::var_os("SystemRoot").unwrap()).join(r"System32\cmd.exe"), &copy).unwrap();
+		// 不显示窗口，标准输入关掉才退出。
+		let start = || Command::new(&copy).args(["/d", "/q", "/k"]).creation_flags(0x0800_0000).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+		let (mut good, mut stuck) = (start(), start());
+		let leaving = good.stdin.take();
+		let waiter = std::thread::spawn(move || {
+			std::thread::sleep(Duration::from_millis(200));
+			drop(leaving);
+		});
+		assert_eq!(close_others(&name, 1.0), 1);
+		waiter.join().unwrap();
+		assert_eq!(stuck.wait().unwrap().code(), Some(1));
+		assert_eq!(good.wait().unwrap().code(), Some(0));
+		assert_eq!(close_others(&name, 1.0), 0);
+		std::fs::remove_file(copy).unwrap();
 	}
 
 	#[test]

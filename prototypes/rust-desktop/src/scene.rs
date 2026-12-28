@@ -3,10 +3,9 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
-use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 
 use crate::frame::Style;
+use crate::moment::Moment;
 use crate::privacy::Mask;
 use crate::skin::Skin;
 use crate::text::{self, file_size};
@@ -64,13 +63,7 @@ pub fn last_chosen<'a>(items: impl Iterator<Item = &'a Item>) -> Option<usize> {
 
 /// 按本地时间写成「2026/1/2 03:04」。
 pub fn local_time(time: SystemTime) -> String {
-	// 1601 年起的 100 纳秒数，和文件系统的时间一样。
-	const EPOCH: u64 = 116_444_736_000_000_000;
-	let ticks = time.duration_since(SystemTime::UNIX_EPOCH).map_or(EPOCH, |d| EPOCH + (d.as_nanos() / 100) as u64);
-	let file = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
-	let (mut universal, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
-	let read = unsafe { FileTimeToSystemTime(&file, &mut universal).and_then(|()| SystemTimeToTzSpecificLocalTime(None, &universal, &mut local)) };
-	read.map_or_else(|_| String::new(), |()| format!("{}/{}/{} {:02}:{:02}", local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute))
+	Moment::from(time).local().map_or_else(String::new, |t| format!("{}/{}/{} {}", t.year, t.month, t.day, t.clock()))
 }
 
 /// 一个分区的内容。

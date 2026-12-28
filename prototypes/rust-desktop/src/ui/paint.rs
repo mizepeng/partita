@@ -18,6 +18,7 @@ use super::layout::{Measure, Placed, Shape, thumb};
 use super::theme::{Color, Palette, Tone};
 use super::{Align, Area, Back, Face, Field, Mark, Words};
 use crate::clock::pretend_old;
+use crate::metrics::now;
 use crate::smear::{Line, Smears};
 
 /// 一张图，像素是预乘过透明度的 BGRA，从上往下排。
@@ -542,8 +543,17 @@ impl Canvas {
 			}
 			Shape::Progress(done) => {
 				let track = Area { y: item.area.y + 1.0, height: 2.0, ..item.area };
+				let Some(done) = *done else {
+					for (from, to) in running(now()) {
+						let (left, right) = (from.clamp(0.0, 1.0), to.clamp(0.0, 1.0));
+						if right > left {
+							self.fill(Area { x: item.area.x + item.area.width * left, width: item.area.width * (right - left), ..item.area }, 2.0, p.accent);
+						}
+					}
+					return Ok(());
+				};
 				self.fill(track, 1.0, p.strong_disabled);
-				let done = done.unwrap_or(0.0).clamp(0.0, 1.0);
+				let done = done.clamp(0.0, 1.0);
 				if done > 0.0 {
 					self.fill(Area { width: track.width * done, ..item.area }, 2.0, p.accent);
 				}
@@ -743,9 +753,36 @@ pub fn boxes(layout: &IDWriteTextLayout, from: u32, to: u32) -> Vec<Area> {
 	found.into_iter().map(|m| Area::new(m.left, m.top, m.width, m.height)).collect()
 }
 
+/// 不知道要多久的进度条：两段一前一后从左走到右，两秒一轮。返回每段的左右两头，占整条的多少，会超出 0 到 1。
+fn running(at: f64) -> [(f32, f32); 2] {
+	let at = (at % 2.0) as f32;
+	let glide = |start: f32, end: f32, width: f32| {
+		let done = ((at - start) / (end - start)).clamp(0.0, 1.0);
+		let left = done * done * (3.0 - 2.0 * done) * (1.0 + width) - width;
+		(left, left + width)
+	};
+	[glide(0.0, 1.5, 0.4), glide(0.75, 2.0, 0.6)]
+}
+
 fn has_family(write: &IDWriteFactory, name: PCWSTR) -> bool {
 	let mut fonts = None;
 	let (mut index, mut exists) = (0, BOOL::default());
 	let found = unsafe { write.GetSystemFontCollection(&mut fonts, false).is_ok() && fonts.is_some_and(|f| f.FindFamilyName(name, &mut index, &mut exists).is_ok()) };
 	found && exists.as_bool()
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn the_waiting_bar_starts_and_ends_out_of_sight() {
+		for at in [0.0, 2.0, 1.999_99] {
+			for (left, right) in running(at) {
+				assert!(right <= 0.001 || left >= 0.999, "{at}：{left} 到 {right}");
+			}
+		}
+		// 半路上看得见。
+		assert!(running(0.75).iter().any(|&(left, right)| left < 0.5 && right > 0.5));
+	}
 }

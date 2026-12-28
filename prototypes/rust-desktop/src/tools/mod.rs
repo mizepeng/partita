@@ -20,7 +20,7 @@ use std::time::Duration;
 use windows::Win32::Foundation::ERROR_CANCELLED;
 use windows::core::Result;
 
-pub use find::Tool;
+pub use find::{Tool, described, processes};
 
 use crate::files::{Reporter, Update};
 use crate::launch::{self, Program};

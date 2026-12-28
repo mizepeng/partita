@@ -450,7 +450,7 @@ impl Studio {
 			}
 			Sent::Reply(reply) => self.replies.push(reply),
 			Sent::Close => window::close(),
-			Sent::Start { .. } | Sent::Probe(_) => {}
+			Sent::Start { .. } | Sent::Update(_) | Sent::Probe(_) => {}
 		}
 	}
 }

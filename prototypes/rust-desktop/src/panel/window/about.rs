@@ -2,7 +2,6 @@
 
 use super::super::parts::*;
 use super::super::supporter::Links;
-use super::general::mark;
 use super::*;
 
 /// 致谢名单里的一个人。
@@ -86,13 +85,14 @@ impl Window {
 			column(vec![text(t::product_full_name()).size(18.0).bold(), hint(t::version_label(env!("CARGO_PKG_VERSION"))), links.margin(0.0, 4.0, 0.0, 0.0)]).fill().margin(16.0, 0.0, 0.0, 0.0).at(Align::Center),
 		]);
 		let folder = self.state.folder.to_string_lossy().into_owned();
-		let auto = mark(t::auto_update_label(), t::auto_update_hint(), self.settings.auto_check_updates, |s, on| s.auto_check_updates = on);
-		vec![
+		let mut page = vec![
 			page_title(Page::About.name()),
 			self.support_card(card(brand), Links { website, thanks: (thanks, credits) }).margin(0.0, 12.0, 0.0, 4.0),
 			self.activation(),
 			section(t::section_updates()),
-			card(auto),
+		];
+		page.extend(self.updates());
+		page.extend([
 			section(t::section_data()),
 			card(beside(words(t::data_dir_label(), &folder), {
 				let folder = folder.clone();
@@ -100,7 +100,8 @@ impl Window {
 			})),
 			section(t::section_feedback()),
 			card(beside(words(t::feedback_label(), t::feedback_hint()), button(t::feedback_button(), |w: &mut Self| _ = w.open(ISSUES)))),
-		]
+		]);
+		page
 	}
 }
 

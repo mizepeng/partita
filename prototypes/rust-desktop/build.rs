@@ -8,6 +8,9 @@ use std::{env, fs, io};
 /// 图标和 WPF 版用同一个文件。
 const ICON: &str = "../../src/MyDesktop/Assets/app.ico";
 
+/// 打安装包时给出产品名称，任务管理器里显示正式的名称。平时编译出来的写明是原型。
+const PRODUCT: &str = "PARTITA_PRODUCT";
+
 /// 给 Pulse 用的预览插件，由 `src/PulsePreview/Build-PulsePreview.ps1` 生成。指明在哪里才带上，不带也能编译。
 const EXTENSION: &str = "PARTITA_PULSE_EXT";
 
@@ -29,6 +32,7 @@ fn main() -> io::Result<()> {
 	let to = Path::new(&out).join("partita.res");
 	fs::write(&to, all)?;
 	println!("cargo:rerun-if-env-changed={EXTENSION}");
+	println!("cargo:rerun-if-env-changed={PRODUCT}");
 	let extension = env::var_os(EXTENSION).map(fs::read).transpose()?.unwrap_or_default();
 	fs::write(Path::new(&out).join("pulse-ext"), extension)?;
 	println!("cargo:rustc-link-arg-bins={}", to.display());
@@ -105,7 +109,10 @@ fn version(number: &str) -> Vec<u8> {
 	// 固定的一段：标志、结构版本、文件版本、产品版本，其余是操作系统和文件类型。
 	let fixed: Vec<u8> = [0xFEEF_04BD, 0x1_0000, high, low, high, low, 0x3F, 0, 0x4_0004, 1, 0, 0, 0].into_iter().flat_map(u32::to_le_bytes).collect();
 	let string = |key: &str, value: &str| block(key, true, value.encode_utf16().count() + 1, &wide(value), &[]);
-	let strings = [string("FileDescription", "格律 Rust 原型"), string("ProductName", "格律"), string("FileVersion", number), string("ProductVersion", number)];
+	let product = env::var(PRODUCT).ok().filter(|p| !p.is_empty());
+	let shown = product.as_ref().map_or_else(|| "格律 Rust 原型".to_owned(), |p| format!("格律 {p}"));
+	let product = product.as_deref().unwrap_or("格律");
+	let strings = [string("FileDescription", &shown), string("CompanyName", "Partita"), string("ProductName", product), string("FileVersion", number), string("ProductVersion", number)];
 	let table = block("080404B0", true, 0, &[], &strings);
 	let language = block("Translation", false, 4, &[0x04, 0x08, 0xB0, 0x04], &[]);
 	block("VS_VERSION_INFO", false, fixed.len(), &fixed, &[block("StringFileInfo", true, 0, &[], &[table]), block("VarFileInfo", true, 0, &[], &[language])])

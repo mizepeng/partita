@@ -3,11 +3,14 @@
 use std::path::Path;
 
 use windows::Win32::Foundation::HWND;
-use windows::Win32::Security::Cryptography::{BCRYPT_ALG_HANDLE, BCRYPT_HMAC_SHA256_ALG_HANDLE, BCRYPT_SHA256_ALG_HANDLE, BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom, BCryptHash};
+use windows::Win32::Security::Cryptography::{
+	BCRYPT_ALG_HANDLE, BCRYPT_HMAC_SHA256_ALG_HANDLE, BCRYPT_SHA256_ALG_HANDLE, BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom, BCryptHash,
+	CRYPT_STRING_BASE64, CryptStringToBinaryA,
+};
 use windows::Win32::Security::WinTrust::{
 	WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO, WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_STATEACTION_IGNORE, WTD_UI_NONE, WinVerifyTrust,
 };
-use windows::core::{HSTRING, PCWSTR};
+use windows::core::{HRESULT, HSTRING, PCWSTR};
 
 fn digest(algorithm: BCRYPT_ALG_HANDLE, key: Option<&[u8]>, data: &[u8]) -> Option<[u8; 32]> {
 	let mut out = [0; 32];
@@ -35,8 +38,23 @@ pub fn hex(data: &[u8]) -> String {
 	data.iter().map(|b| format!("{b:02X}")).collect()
 }
 
-/// 文件的数字签名有效，没有被改过。不联网查吊销。
+/// 从 Base64 还原，写得不对就是空的。
+pub fn unbase64(text: &str) -> Option<Vec<u8>> {
+	let mut size = 0;
+	unsafe { CryptStringToBinaryA(text.as_bytes(), CRYPT_STRING_BASE64, None, &mut size, None, None) }.ok()?;
+	let mut data = vec![0; size as usize];
+	unsafe { CryptStringToBinaryA(text.as_bytes(), CRYPT_STRING_BASE64, Some(data.as_mut_ptr()), &mut size, None, None) }.ok()?;
+	data.truncate(size as usize);
+	Some(data)
+}
+
+/// 文件的数字签名有效，没有被改过。
 pub fn signed(file: &Path) -> bool {
+	verdict(file).is_ok()
+}
+
+/// 系统核对文件签名的结果。不联网查吊销。
+pub fn verdict(file: &Path) -> HRESULT {
 	let path = HSTRING::from(file);
 	let mut subject = WINTRUST_FILE_INFO { cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32, pcwszFilePath: PCWSTR(path.as_ptr()), ..Default::default() };
 	let mut data = WINTRUST_DATA {
@@ -50,7 +68,7 @@ pub fn signed(file: &Path) -> bool {
 		..Default::default()
 	};
 	let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-	unsafe { WinVerifyTrust(HWND::default(), &raw mut action, (&raw mut data).cast()) == 0 }
+	HRESULT(unsafe { WinVerifyTrust(HWND::default(), &raw mut action, (&raw mut data).cast()) })
 }
 
 #[cfg(test)]

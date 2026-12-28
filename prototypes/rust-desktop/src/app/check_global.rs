@@ -105,6 +105,16 @@ pub fn global() -> VecDeque<Step> {
 		check("分区马上露出来", |a| hidden(a, true, false) && desk(a).settings.double_click_target == HideTarget::Icons, 3.0),
 		act("双击桌面", |a| double(a)),
 		check("图标也露出来，不再记着", |a| hidden(a, false, false) && saved(a).last_hidden.is_none(), 3.0),
+		act("像安装程序那样广播一个命令", |_| {
+			crate::single::broadcast(Order::Toggle);
+			Ok(())
+		}),
+		check("听到了，藏起图标", |a| hidden(a, true, false), 2.0),
+		act("再广播一次", |_| {
+			crate::single::broadcast(Order::Toggle);
+			Ok(())
+		}),
+		check("都露出来", |a| hidden(a, false, false), 2.0),
 		act("改成只藏分区，双击桌面", |a| {
 			a.set_hide_target(HideTarget::Fences);
 			double(a)

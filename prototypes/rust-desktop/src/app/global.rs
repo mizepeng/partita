@@ -76,6 +76,7 @@ impl App {
 			Entry::default(),
 			Entry { main: true, ..o.item(text::menu_settings(), Command::Settings) },
 			Entry { startup: true, ..o.item(text::menu_autostart(), Command::Autostart) },
+			o.item(text::check_for_updates(), Command::CheckUpdate),
 		]);
 		if self.desk.as_ref().is_some_and(|d| d.supporter.is_none()) {
 			entries.push(o.item(text::settings::support_author_menu(), Command::Support));

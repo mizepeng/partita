@@ -11,6 +11,7 @@ mod preview;
 mod rules;
 mod search;
 mod support;
+mod update;
 
 use std::any::Any;
 use std::cell::OnceCell;
@@ -35,6 +36,7 @@ use crate::text::settings::{self as t, Page};
 use crate::text::{self, Language};
 use crate::ui::window::{self, App, Fresh, Options, Poster, Stroke};
 use crate::ui::*;
+use crate::update::View;
 use crate::{ask, autostart};
 
 type N = Node<Window>;
@@ -83,6 +85,7 @@ pub struct Window {
 	previews: preview::Previews,
 	credits: OnceCell<std::result::Result<Vec<about::Person>, String>>,
 	support: support::Support,
+	update: View,
 	/// 已经问过要不要重启的几条原因。
 	reasons: Vec<&'static str>,
 }
@@ -122,6 +125,7 @@ pub fn open(page: Page, settings: AppSettings, state: State, listen: impl FnOnce
 		previews: preview::Previews::default(),
 		credits: OnceCell::new(),
 		support,
+		update: View::default(),
 		reasons: Vec::new(),
 	};
 	app.reasons = app.restart_reasons();
@@ -378,6 +382,7 @@ impl Window {
 				}
 				window::come_forward();
 			}
+			Sent::Update(view) => self.update = *view,
 			Sent::Reply(reply) => self.replies.push(reply),
 			Sent::Close => {
 				self.settle();
@@ -503,7 +508,7 @@ impl App for Window {
 	}
 
 	fn moving(&self) -> bool {
-		self.support_moving()
+		self.support_moving() || self.checking_updates()
 	}
 
 	fn fresh(&mut self) -> Fresh {

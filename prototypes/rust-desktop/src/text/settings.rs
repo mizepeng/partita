@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Language, choose, language};
 use crate::badges::State as OverlayState;
+use crate::moment::Local;
 use crate::preview::Status as PreviewStatus;
 use crate::settings::store::BackupReason;
 use crate::settings::{BackgroundEffect, LanguagePreference, OverlayMode, PrivacyReveal, StartupVisibility, TabAlignment};
@@ -1245,4 +1246,40 @@ pub fn file_preview_message(status: PreviewStatus) -> &'static str {
 		PreviewStatus::WorkerFailed => choose("预览进程不可用，请重新打开预览", "Preview worker unavailable. Reopen the preview"),
 		PreviewStatus::Protected => choose("文件受密码保护", "Password-protected file"),
 	}
+}
+
+/// 更新里连上了服务器，可是它没有给。
+pub fn server_refused(status: &str) -> String {
+	pick!("服务器返回 {status}", "the server answered {status}")
+}
+
+pub fn rate_limit_resets_at(clock: &str) -> String {
+	pick!("，额度在 {clock} 恢复", ", resets at {clock}")
+}
+
+pub fn update_version_title(version: &str, current: &str) -> String {
+	pick!("格律 {version}（当前版本 {current}）", "Partita {version} (current version {current})")
+}
+
+/// 上次检查更新的时间：今天、昨天只写时刻，更早的写日期。
+pub fn update_last_checked(last: &Local, today: &Local) -> String {
+	const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+	let Local { year, month, day, .. } = *last;
+	let (clock, name) = (last.clock(), MONTHS[usize::from(month.clamp(1, 12)) - 1]);
+	match today.day_number() - last.day_number() {
+		0 => pick!("上次检查：今天 {clock}", "Last checked: Today, {clock}"),
+		1 => pick!("上次检查：昨天 {clock}", "Last checked: Yesterday, {clock}"),
+		_ if year == today.year => pick!("上次检查：{month} 月 {day} 日 {clock}", "Last checked: {name} {day}, {clock}"),
+		_ => pick!("上次检查：{year} 年 {month} 月 {day} 日 {clock}", "Last checked: {name} {day}, {year}, {clock}"),
+	}
+}
+
+/// 只有原型会遇到：没有安装过，安装程序不知道要换掉哪一份。
+pub fn update_not_installed() -> &'static str {
+	choose("这一份不是安装的版本，不能自动更新。", "This copy wasn't installed, so it can't update itself.")
+}
+
+/// 更新的进程没有说结果就结束了。
+pub fn update_interrupted() -> &'static str {
+	choose("更新进程意外结束", "the update process ended unexpectedly")
 }
