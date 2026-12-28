@@ -1,6 +1,7 @@
 //! 系统和设置里影响外观的部分变了，全部分区跟着换样子。
 
 use super::command::{Change, Command, Offer, open, when};
+use super::studio::tried;
 use super::*;
 use crate::acrylic::Acrylic;
 use crate::entries::Entry;
@@ -20,18 +21,6 @@ pub(super) fn dress(desk: &mut Desk, painter: &mut Painter, system: &Ambience, l
 }
 
 /// 背景效果叫什么。有动态壁纸时没有可以模糊的图。
-pub(super) fn effect_name(effect: BackgroundEffect, live: bool) -> &'static str {
-	match effect {
-		BackgroundEffect::Translucent => text::effect_translucent(),
-		BackgroundEffect::Blur if live => text::effect_blur_live(),
-		BackgroundEffect::Blur => text::effect_blur(),
-		BackgroundEffect::Acrylic => text::effect_acrylic(),
-		BackgroundEffect::LiquidGlass => text::effect_glass(),
-	}
-}
-
-const EFFECTS: [BackgroundEffect; 4] = [BackgroundEffect::Translucent, BackgroundEffect::Blur, BackgroundEffect::Acrylic, BackgroundEffect::LiquidGlass];
-
 fn bytes(color: &str) -> Option<[u8; 3]> {
 	parse_color(color).map(|c| [c[0], c[1], c[2]].map(|v| (v * 255.0).round() as u8))
 }
@@ -49,12 +38,19 @@ impl App {
 		let start = color.or_else(|| bytes(&all.default_color)).unwrap_or(COLORS[0].1);
 		colors.extend([Entry::default(), o.item(text::menu_custom_color(), Command::PickColor(number, start)), o.radio(text::menu_follow_global(), own.color.is_none(), set(Change::Color(None)))]);
 
-		let effect = |o: &mut Offer, e| when(e != BackgroundEffect::Blur || !live, o.radio(effect_name(e, live), own.effect() == Some(e), set(Change::Effect(Some(e)))));
-		let mut effects: Vec<Entry> = EFFECTS.into_iter().map(|e| effect(o, e)).collect();
+		let effect = |o: &mut Offer, e| when(e != BackgroundEffect::Blur || !live, o.radio(text::effect_name(e, live), own.effect() == Some(e), set(Change::Effect(Some(e)))));
+		let mut effects: Vec<Entry> = BackgroundEffect::ALL.into_iter().map(|e| effect(o, e)).collect();
 		effects.extend([Entry::default(), o.radio(text::menu_follow_global(), own.effect().is_none(), set(Change::Effect(None)))]);
 
-		let mut entries = vec![open(text::menu_background_color(), colors), open(text::menu_background_effect(), effects)];
+		let percent = (own.opacity.unwrap_or(all.default_opacity).clamp(0.0, 1.0) * 100.0).round();
+		let opacity = vec![
+			o.radio(text::settings::menu_adjust_opacity(percent), own.opacity.is_some(), Command::PickOpacity(number)),
+			Entry::default(),
+			o.radio(text::menu_follow_global(), own.opacity.is_none(), set(Change::GlobalOpacity)),
+		];
+		let mut entries = vec![open(text::menu_background_color(), colors), open(text::menu_opacity(), opacity), open(text::menu_background_effect(), effects)];
 		if own.effect().unwrap_or(all.effect()) == BackgroundEffect::LiquidGlass {
+			entries.push(o.item(text::settings::glass_edit(), Command::EditGlass(number)));
 			let (name, on) = if all.glass_auto_capture { (text::glass_stop(), false) } else { (text::glass_connect(), true) };
 			entries.push(o.item(name, Command::AutoCapture(on)));
 			if own.glass_material.is_some() {
@@ -92,10 +88,13 @@ impl App {
 			let (Answer::Button(0), Some(own)) = (answer, app.settings_of(number).cloned()) else {
 				return Ok(());
 			};
+			// 开着的不透明度对话框按取消处理，免得以后取消时把照搬来的改回去。
+			app.close_opacity(None);
+			app.close_glass(|edited| edited.is_some_and(|n| n != number));
 			let desk = app.desk.as_mut().expect("刚取到分区的设置");
 			if let Err(error) = desk.back_up(BackupReason::ApplyAppearance) {
 				let folder = desk.store_folder().display().to_string();
-				return app.tell(text::apply_appearance_title(), text::backup_failed_stopped(&error.to_string(), &folder));
+				return app.tell(text::apply_appearance_title(), text::backup_failed_stopped(&text::reason(&error), &folder));
 			}
 			for other in desk.settings.fences.iter_mut().filter(|f| f.id != own.id) {
 				other.set_effect(own.effect());
@@ -152,7 +151,7 @@ impl App {
 		let Some(desk) = &mut self.desk else {
 			return false;
 		};
-		self.gpu.quality = desk.settings.glass_quality;
+		self.gpu.quality = tried(self.trial.as_ref(), &desk.settings).glass_quality;
 		dress(desk, &mut self.painter, &self.ambience, live, glass).unwrap_or_else(|error| {
 			log(format_args!("换字体失败：{error}"));
 			false

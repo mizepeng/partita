@@ -215,6 +215,13 @@ impl Desk {
 		}
 	}
 
+	/// 直接换掉存着的配置，手里的不动，等重启以后读新的。
+	pub(super) fn replace(&mut self, settings: &AppSettings) -> std::io::Result<()> {
+		self.store.save(settings)?;
+		self.save_at = None;
+		Ok(())
+	}
+
 	fn start_link(&mut self, reporter: &files::Reporter) {
 		self.turn += 1;
 		(self.started, self.fresh) = (now(), true);
@@ -968,6 +975,7 @@ impl App {
 
 	/// 退出之前：保存没写的配置，断开助手，由它恢复系统图标。
 	pub(super) fn leave_desk(&mut self) {
+		self.close_opacity(None);
 		self.hook = None;
 		if let Some(desk) = &mut self.desk {
 			if desk.save_at.is_some() {

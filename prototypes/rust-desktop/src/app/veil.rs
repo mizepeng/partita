@@ -31,6 +31,10 @@ impl Veil {
 		self.icons || self.fences
 	}
 
+	pub(super) const fn on(self) -> bool {
+		self.on
+	}
+
 	/// 写进配置里的样子，下次启动可以恢复。
 	const fn target(self) -> Option<HideTarget> {
 		match (self.icons, self.fences) {

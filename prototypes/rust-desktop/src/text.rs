@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 
-use crate::settings::{IconSizeMode, RollEdge, SortField};
+use crate::settings::{BackgroundEffect, IconSizeMode, RollEdge, SortField};
 
 /// 启动时定一次，之后不变，改语言要重启。
 static ENGLISH: AtomicBool = AtomicBool::new(false);
@@ -27,6 +27,12 @@ pub fn set_language(language: Language) {
 
 pub fn language() -> Language {
 	if ENGLISH.load(Ordering::Relaxed) { Language::English } else { Language::Chinese }
+}
+
+/// 给用户看的出错原因，去掉标准库加在后面的错误编号。
+pub fn reason(error: &std::io::Error) -> String {
+	let text = error.to_string();
+	text.split_once(" (os error").map_or(text.as_str(), |(reason, _)| reason.trim_end()).to_owned()
 }
 
 fn choose<T>(chinese: T, english: T) -> T {
@@ -53,6 +59,10 @@ macro_rules! texts {
 		})*
 	};
 }
+
+/// 设置窗口和各个对话框的文字。
+#[allow(dead_code)]
+pub mod settings;
 
 texts! {
 	product: "格律", "Partita";
@@ -139,6 +149,8 @@ texts! {
 	menu_new_portal_fence: "文件夹映射分区…", "Folder zone…";
 	menu_new_smart_fence: "智能分区", "Smart zone";
 	menu_copy: "复制", "Copy";
+	menu_cut: "剪切", "Cut";
+	menu_select_all: "全选", "Select all";
 	menu_paste: "粘贴\tCtrl+V", "Paste\tCtrl+V";
 	menu_new_folder: "新建文件夹", "New folder";
 	menu_refresh: "刷新\tF5", "Refresh\tF5";
@@ -164,6 +176,10 @@ texts! {
 	menu_appearance: "外观", "Appearance";
 	menu_background_color: "背景颜色", "Background color";
 	menu_opacity: "不透明度", "Opacity";
+	menu_edit_smart_filter: "修改筛选条件…", "Edit conditions…";
+	custom_conditions: "自定义条件…", "Custom conditions…";
+	menu_settings: "设置…", "Settings…";
+	menu_app_settings: "格律设置…", "Partita settings…";
 	menu_background_effect: "背景效果", "Background effect";
 	effect_translucent: "半透明", "Translucent";
 	effect_blur: "毛玻璃", "Frosted glass";
@@ -298,6 +314,17 @@ pub fn menu_move_tab(forward: bool, vertical: bool) -> &'static str {
 		(false, false) => choose("左移", "Move left"),
 		(true, true) => choose("下移", "Move down"),
 		(true, false) => choose("右移", "Move right"),
+	}
+}
+
+/// 有动态壁纸时毛玻璃用不了，写明原因。
+pub fn effect_name(effect: BackgroundEffect, live: bool) -> &'static str {
+	match effect {
+		BackgroundEffect::Translucent => effect_translucent(),
+		BackgroundEffect::Blur if live => effect_blur_live(),
+		BackgroundEffect::Blur => effect_blur(),
+		BackgroundEffect::Acrylic => effect_acrylic(),
+		BackgroundEffect::LiquidGlass => effect_glass(),
 	}
 }
 

@@ -147,7 +147,7 @@ impl App {
 		};
 		let categories = self.organizer.categories.get_or_insert_with(|| desk.categories());
 		if let Err(error) = categories.load(&desk.settings.rules) {
-			categories.error = Some(error.to_string());
+			categories.error = Some(text::reason(&error));
 		}
 		let targets = facts.iter().filter_map(|f| Some((f.path.as_path(), f.target.as_deref()?))).collect();
 		let context = Context { targets, categories: Some(categories) };
@@ -205,7 +205,7 @@ impl App {
 				return Ok(());
 			};
 			// 整理随时可以拖回来，备份不了时让用户自己决定。
-			let text = text::backup_failed_continue(&error.to_string());
+			let text = text::backup_failed_continue(&text::reason(&error));
 			let question = Question::Message { title: title.to_owned(), text, buttons: vec![text::continue_without_backup().to_owned(), text::cancel().to_owned()], probe: false };
 			app.ask(question, move |app, answer| {
 				if answer == Answer::Button(0) {

@@ -304,14 +304,15 @@ thread_local! {
 	static REPORTER: RefCell<Option<Reporter>> = const { RefCell::new(None) };
 }
 
-unsafe extern "system" fn on_event(_: HWINEVENTHOOK, event: u32, window: HWND, _: i32, _: i32, _: u32, _: u32) {
-	let shift = if event == EVENT_SYSTEM_FOREGROUND {
-		Shift::Foreground(window.0 as isize)
-	} else if window == unsafe { GetDesktopWindow() } && !PENDING.swap(true, Ordering::Relaxed) {
+unsafe extern "system" fn on_event(_: HWINEVENTHOOK, event: u32, window: HWND, object: i32, _: i32, _: u32, _: u32) {
+	let shift = match event {
+		EVENT_SYSTEM_FOREGROUND => Shift::Foreground(window.0 as isize),
 		// 这个窗口是所有顶层窗口的上级，它的下级换了次序才是层级变化。
-		Shift::Order
-	} else {
-		return;
+		EVENT_OBJECT_REORDER if window != unsafe { GetDesktopWindow() } => return,
+		// 新开的窗口一出来就在最上面，不算换次序。没有切到前台的话，只有这里知道。
+		EVENT_OBJECT_SHOW if object != OBJID_WINDOW.0 || unsafe { GetAncestor(window, GA_ROOT) } != window || kind_of(window) != Kind::Normal => return,
+		_ if PENDING.swap(true, Ordering::Relaxed) => return,
+		_ => Shift::Order,
 	};
 	REPORTER.with_borrow(|r| r.as_ref().map(|r| r.send(Update::Shifted(shift))));
 }
@@ -320,7 +321,7 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, event: u32, window: HWND, _
 pub(super) fn watch(reporter: Reporter) {
 	std::thread::spawn(move || unsafe {
 		REPORTER.set(Some(reporter));
-		for event in [EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_REORDER] {
+		for event in [EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_REORDER, EVENT_OBJECT_SHOW] {
 			if SetWinEventHook(event, event, None, Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT).is_invalid() {
 				log(format_args!("盯不了窗口层级的变化：{}", Error::from_thread()));
 			}

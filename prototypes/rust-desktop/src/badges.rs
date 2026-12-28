@@ -31,7 +31,7 @@ use crate::settings::{AppSettings, OverlayMode};
 use crate::text::fold;
 
 /// 列表里「系统角标」那一项的标识，其余的是处理程序的 CLSID。
-const SYSTEM: &str = "system";
+pub const SYSTEM: &str = "system";
 
 const HANDLERS: PCWSTR = w!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\ShellIconOverlayIdentifiers");
 
@@ -85,6 +85,59 @@ impl Stale {
 			}
 		}
 	}
+}
+
+/// 一个处理程序在本机上的情况，设置窗口的「角标」页列出来。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+	/// 系统给它分配了位置，资源管理器里也显示。
+	Loaded,
+	/// 提供了角标，但是系统的位置满了，没轮到它。
+	Full,
+	/// 自己没有提供角标，比如在它的设置里关掉了。
+	Nothing,
+	Failed,
+}
+
+#[derive(Clone, Debug)]
+pub struct Installed {
+	/// CLSID，带花括号。
+	pub id: String,
+	pub name: String,
+	/// 越小越优先，没说的排最后。
+	pub priority: i32,
+	pub state: State,
+}
+
+impl Installed {
+	pub fn provides(&self) -> bool {
+		matches!(self.state, State::Loaded | State::Full)
+	}
+}
+
+/// 逐个创建本机的处理程序，看它们提供不提供角标。可能很慢，要在单独的 STA 线程里调用。
+pub fn survey() -> Vec<Installed> {
+	let mut found: Vec<Installed> = Vec::new();
+	for (name, id) in installed() {
+		if found.iter().any(|f| fold(&f.id) == fold(&id)) {
+			continue;
+		}
+		let (priority, state) = match Handler::create(&id) {
+			Ok(Ok(handler)) => (handler.priority, if handler.has_slot() { State::Loaded } else { State::Full }),
+			Ok(Err(priority)) => (priority, State::Nothing),
+			Err(error) => {
+				log(format_args!("〔角标〕处理程序 {name} {id} 检查不了：{error}"));
+				(i32::MAX, State::Failed)
+			}
+		};
+		found.push(Installed { id, name: name.trim_start().to_owned(), priority, state });
+	}
+	found
+}
+
+/// 系统的一个角标的图像。
+pub fn system_picture(index: i32) -> Result<Picture> {
+	load(&Badge::System(index))
 }
 
 /// 一个项目在它的上级文件夹里的样子，角标和盾牌都要这样问。
@@ -151,22 +204,24 @@ struct Handler {
 	/// 角标图像在哪个文件的第几个。
 	file: String,
 	index: i32,
+	priority: i32,
 }
 
 impl Handler {
-	/// 创建并问它的角标图像在哪。没有给出图像的不算。
-	fn create(id: &str) -> Result<Option<Self>> {
+	/// 创建并问它的角标图像在哪。没有给出图像的只有优先级。
+	fn create(id: &str) -> Result<std::result::Result<Self, i32>> {
 		unsafe {
 			let class = CLSIDFromString(&HSTRING::from(id))?;
 			let identifier: IShellIconOverlayIdentifier = CoCreateInstance(&class, None, CLSCTX_INPROC_SERVER)?;
+			let priority = identifier.GetPriority().unwrap_or(i32::MAX);
 			let (mut file, mut index, mut flags) = ([0u16; 260], 0, 0);
 			let result = (identifier.vtable().GetOverlayInfo)(identifier.as_raw(), PWSTR(file.as_mut_ptr()), file.len() as i32, &mut index, &mut flags);
 			result.ok()?;
 			let file = until_zero(&file);
 			if result != S_OK || flags & ISIOI_ICONFILE == 0 || file.is_empty() {
-				return Ok(None);
+				return Ok(Err(priority));
 			}
-			Ok(Some(Self { identifier, file, index: if flags & ISIOI_ICONINDEX == 0 { 0 } else { index } }))
+			Ok(Ok(Self { identifier, file, index: if flags & ISIOI_ICONINDEX == 0 { 0 } else { index }, priority }))
 		}
 	}
 
@@ -207,6 +262,8 @@ pub struct Badges {
 	shields: HashMap<i32, Option<Rc<Picture>>>,
 	/// 已经记过日志的、认不出来的系统角标。
 	strange: HashSet<i32>,
+	/// 刚认出来一个这样的，还没告诉主程序。
+	pub news: Option<i32>,
 }
 
 impl Badges {
@@ -270,6 +327,7 @@ impl Badges {
 		}
 		if self.strange.insert(index) {
 			log(format_args!("〔角标〕列表外的系统角标，序号 {index}"));
+			self.news = Some(index);
 		}
 		Some(index)
 	}
@@ -280,7 +338,7 @@ impl Badges {
 			return false;
 		};
 		if self.loaded.get().is_none() {
-			let loaded = installed().into_iter().filter(|id| self.handler(id).is_some_and(|h| h.has_slot())).collect();
+			let loaded = installed().into_iter().map(|(_, id)| id).filter(|id| self.handler(id).is_some_and(|h| h.has_slot())).collect();
 			let _ = self.loaded.set(loaded);
 		}
 		let loaded = self.loaded.get().cloned().unwrap_or_default();
@@ -291,7 +349,7 @@ impl Badges {
 		self.handlers
 			.entry(fold(id))
 			.or_insert_with(|| match Handler::create(id) {
-				Ok(handler) => handler.map(Rc::new),
+				Ok(handler) => handler.ok().map(Rc::new),
 				Err(error) => {
 					log(format_args!("〔角标〕处理程序 {id} 创建失败：{error}"));
 					None
@@ -352,8 +410,8 @@ fn load_shield(size: i32) -> Result<Picture> {
 	}
 }
 
-/// 注册表里全部角标处理程序的 CLSID，按系统加载的顺序。
-fn installed() -> Vec<String> {
+/// 注册表里全部角标处理程序的名称和 CLSID，按系统加载的顺序。
+fn installed() -> Vec<(String, String)> {
 	let mut found = Vec::new();
 	unsafe {
 		let mut key = HKEY::default();
@@ -369,7 +427,7 @@ fn installed() -> Vec<String> {
 			let mut value = [0u16; 64];
 			let mut size = size_of_val(&value) as u32;
 			if RegGetValueW(key, PCWSTR(name.as_ptr()), None, RRF_RT_REG_SZ, None, Some(value.as_mut_ptr().cast()), Some(&mut size)) == ERROR_SUCCESS {
-				found.push(until_zero(&value).trim().to_owned());
+				found.push((until_zero(&name), until_zero(&value).trim().to_owned()));
 			}
 		}
 		let _ = RegCloseKey(key);

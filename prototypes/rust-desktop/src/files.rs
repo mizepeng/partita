@@ -25,8 +25,9 @@ use crate::hook::Seen;
 use crate::jobs::Kind;
 use crate::menu::Choice;
 use crate::metrics::{log, now};
-use crate::operate::Outcome;
 use crate::motion::main_color;
+use crate::operate::Outcome;
+use crate::panel::Said;
 use crate::registry;
 use crate::scene::Group;
 use crate::settings::AppSettings;
@@ -159,6 +160,10 @@ pub enum Update {
 	Done { answered: usize, loaded: usize, failed: usize, seconds: f64 },
 	/// 右键菜单或移动复制的子进程结束了。
 	Finished { kind: Kind, ok: bool, seconds: f64 },
+	/// 遇到一个认不出来的系统角标，它的序号和这个文件。
+	Overlay(i32, PathBuf),
+	/// 第几个窗口说的话，空的是它关掉了。
+	Panel(u64, Option<Said>),
 	/// 用户在第几个菜单里选了什么。
 	Chosen { menu: u64, choice: Choice },
 	/// 用户回答了第几个问题，没有回答是取消了。
@@ -459,6 +464,9 @@ impl Worker {
 				}
 				continue;
 			};
+			for (index, path) in self.helper.iter_mut().flat_map(|h| h.strange.drain(..)) {
+				self.reporter.send(Update::Overlay(index, path))?;
+			}
 			loaded += 1;
 			let Wanted { owner, path, size, modified, .. } = one;
 			if let (Owner::Group(group), Some(modified)) = (owner, modified)

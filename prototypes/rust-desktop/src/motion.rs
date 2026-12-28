@@ -402,6 +402,12 @@ impl Motion {
 		}
 	}
 
+	/// 去掉还在飞的和落地的光，要从头再来一遍。
+	pub fn settle(&mut self) {
+		self.lamps.clear();
+		self.splashes.clear();
+	}
+
 	/// 开始卷起或展开。
 	pub const fn roll(&mut self, at: f64) {
 		self.rolled = Some(at);

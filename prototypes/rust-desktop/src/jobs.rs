@@ -190,7 +190,7 @@ pub fn ask(number: u64, question: Question, reporter: Reporter) {
 		let answer = (|| {
 			let mut child = spawn(&["--ask"], true, true)?;
 			let _ = unsafe { AllowSetForegroundWindow(child.id()) };
-			serde_json::to_writer(child.stdin.take().expect("已要求建管道"), &(text::product(), &question))?;
+			serde_json::to_writer(child.stdin.take().expect("已要求建管道"), &(text::language() == text::Language::English, &question))?;
 			let mut text = String::new();
 			child.stdout.take().expect("已要求建管道").read_to_string(&mut text)?;
 			child.wait()?;
@@ -236,7 +236,7 @@ pub fn switch_autostart(arguments: String, reporter: Reporter) {
 			child.wait()?;
 			Ok::<_, std::io::Error>(text)
 		})();
-		let error = answer.unwrap_or_else(|error| error.to_string());
+		let error = answer.unwrap_or_else(|error| crate::text::reason(&error));
 		if !error.trim().is_empty() {
 			log(format_args!("没能改开机启动：{}", error.trim()));
 			let _ = reporter.send(Update::Autostart(error.trim().to_owned()));

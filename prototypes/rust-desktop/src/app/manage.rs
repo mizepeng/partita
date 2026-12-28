@@ -1,6 +1,7 @@
 //! 分区本身的变化：移动、调整大小、松手避让、卷起和悬停展开、标题栏按钮的显示。规则与 WPF 版 `FenceWindow.xaml.cs` 一致。
 
 use super::desk::group_of;
+use super::studio::tried;
 use super::*;
 use crate::content::Hint;
 use crate::frame::{Shape, Sides, Style};
@@ -312,8 +313,9 @@ impl App {
 		};
 		let f = &mut self.screens[screen].fences[fence];
 		let t = &mut f.tabs[tab];
-		match self.desk.as_ref().and_then(|d| Some((d, d.settings.fence(&t.group.id)?))) {
-			Some((desk, own)) => fit(&desk.theme, &desk.settings, own, t),
+		let current = self.desk.as_ref().map(|d| (d.theme, tried(self.trial.as_ref(), &d.settings)));
+		match current.as_ref().and_then(|(theme, settings)| Some((theme, settings, settings.fence(&t.group.id)?))) {
+			Some((theme, settings, own)) => fit(theme, settings, own, t),
 			None => t.style.back = t.root.is_some(),
 		}
 		if f.active == tab {
@@ -328,7 +330,7 @@ impl App {
 		let Some(desk) = &self.desk else {
 			return;
 		};
-		let (settings, theme) = (desk.settings.clone(), desk.theme);
+		let (settings, theme) = (tried(self.trial.as_ref(), &desk.settings).into_owned(), desk.theme);
 		let (line, name_line) = (hidden_line(&settings), self.painter.fence_line());
 		for screen in 0..self.screens.len() {
 			let s = &mut self.screens[screen];

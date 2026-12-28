@@ -23,6 +23,12 @@ pub(super) enum Command {
 	Set(usize, Change),
 	/// 自己挑背景颜色，后一项是一开始选中的。
 	PickColor(usize, [u8; 3]),
+	/// 用滑块调不透明度。
+	PickOpacity(usize),
+	/// 单独调这个分区的玻璃材质。
+	EditGlass(usize),
+	/// 改智能分区的条件。
+	EditSmart(usize),
 	/// 把这个分区的外观照搬到其他全部分区。
 	ApplyToAll(usize),
 	/// 单独改过的外观都改回跟随全局设置。
@@ -56,6 +62,7 @@ pub(super) enum Command {
 	ResetPositions,
 	/// 打开或者关掉开机启动。
 	Autostart,
+	Settings,
 	Exit,
 }
 
@@ -82,6 +89,8 @@ pub(super) enum Change {
 	Names(Option<bool>),
 	Color(Option<[u8; 3]>),
 	Effect(Option<BackgroundEffect>),
+	/// 不再单独设不透明度。
+	GlobalOpacity,
 	Border(Option<bool>),
 	/// 玻璃不再单独设材质。
 	GlobalMaterial,
@@ -105,6 +114,13 @@ impl Offer {
 	pub(super) fn item(&mut self, text: impl Into<String>, command: Command) -> Entry {
 		self.0.push(command);
 		Entry { text: text.into(), kind: What::Choice(self.0.len() as u32 - 1), ..Default::default() }
+	}
+
+	/// 新建智能分区能选的几种。
+	pub(super) fn smart(&mut self, screen: usize, at: Option<Rect>) -> Vec<Entry> {
+		let mut entries: Vec<Entry> = TEMPLATES.iter().enumerate().map(|(i, t)| self.item((t.title)(), Command::New(Fresh::Smart(i), screen, at))).collect();
+		entries.extend([Entry::default(), self.item(text::custom_conditions(), Command::New(Fresh::Custom, screen, at))]);
+		entries
 	}
 
 	/// 几项里选一项，`on` 是现在就是它。
@@ -165,7 +181,7 @@ impl App {
 		let set = |change: Change| Command::Set(number, change);
 		let mut offer = Offer::default();
 		let o = &mut offer;
-		let smart = TEMPLATES.iter().enumerate().map(|(i, t)| o.item((t.title)(), Command::New(Fresh::Smart(i), screen, None))).collect();
+		let smart = o.smart(screen, None);
 		let mut entries = vec![open(
 			text::menu_new(),
 			vec![
@@ -238,15 +254,18 @@ impl App {
 		entries.push(open(text::menu_lock(), vec![Entry { checked: own.locked, ..o.item(text::menu_lock_position(), set(Change::Lock(!own.locked))) }]));
 		if own.is_portal {
 			let mut folder = vec![when(there, o.item(text::menu_open_folder(), Command::OpenFolder(number))), o.item(text::menu_copy_path(), Command::CopyPath(number))];
-			if own.smart.is_none() {
-				folder.push(o.item(text::menu_change_folder(), Command::ChangeFolder(number)));
-			}
+			folder.push(if own.smart.is_some() {
+				o.item(text::menu_edit_smart_filter(), Command::EditSmart(number))
+			} else {
+				o.item(text::menu_change_folder(), Command::ChangeFolder(number))
+			});
 			entries.push(open(text::menu_folder(), folder));
 		}
 		let count = customized(own).len();
 		entries.extend([
 			line(),
 			when(count > 0, o.item(text::menu_follow_global_all(count), Command::FollowGlobal(number))),
+			o.item(text::menu_app_settings(), Command::Settings),
 			o.item(text::menu_delete_fence(), Command::Delete(number)),
 		]);
 		Some((entries, offer.0))
@@ -400,6 +419,9 @@ impl App {
 			Command::Refresh(number) => self.refresh_fence(number),
 			Command::Set(number, change) => self.set(number, change),
 			Command::PickColor(number, start) => return self.pick_color(number, start),
+			Command::PickOpacity(number) => self.pick_opacity(number),
+			Command::EditGlass(number) => self.open_glass(Some(number), false),
+			Command::EditSmart(number) => self.edit_smart(number),
 			Command::ApplyToAll(number) => return self.apply_to_all(number),
 			Command::FollowGlobal(number) => return self.follow_global(number),
 			Command::Rename(number) => return self.edit_title(number),
@@ -445,6 +467,7 @@ impl App {
 			Command::AutoCapture(on) => self.set_auto_capture(on),
 			Command::ResetPositions => return self.reset_positions().map(|_| ()),
 			Command::Autostart => self.set_autostart(),
+			Command::Settings => self.open_settings(None),
 			Command::Exit => self.quit = true,
 			Command::Pin(number, keys, on) => {
 				self.change_settings(number, false, |own| {
@@ -497,9 +520,21 @@ impl App {
 			Change::Compact => self.change_settings(number, false, |own| own.free_cells.clear()),
 			Change::View(view, size) => self.change_settings(number, false, |own| (own.view, own.icon_size) = (view, size)),
 			Change::Color(color) => self.change_settings(number, false, |own| own.color = color.map(|[r, g, b]| format!("#{r:02X}{g:02X}{b:02X}"))),
-			Change::Effect(effect) => self.change_settings(number, false, |own| own.set_effect(effect)),
+			Change::Effect(effect) => {
+				if self.settings_of(number).is_some_and(|own| own.effect() != effect) {
+					self.close_glass(|edited| edited == Some(number));
+				}
+				self.change_settings(number, false, |own| own.set_effect(effect));
+			}
+			Change::GlobalOpacity => {
+				self.close_opacity(Some(number));
+				self.change_settings(number, false, |own| own.opacity = None);
+			}
 			Change::Border(shown) => self.change_settings(number, false, |own| own.border = shown),
-			Change::GlobalMaterial => self.change_settings(number, false, |own| own.glass_material = None),
+			Change::GlobalMaterial => {
+				self.close_glass(|edited| edited == Some(number));
+				self.change_settings(number, false, |own| own.glass_material = None);
+			}
 			Change::Names(shown) => self.change_settings(number, false, |own| own.show_icon_names = shown),
 			Change::Roll(direction) => {
 				let s = &self.screens[screen];
@@ -555,6 +590,8 @@ impl App {
 		};
 		self.ask(question, move |app, answer| {
 			if answer == Answer::Button(0) {
+				app.close_opacity(Some(number));
+				app.close_glass(|edited| edited == Some(number));
 				app.change_settings(number, false, |own| {
 					(own.color, own.opacity, own.border, own.icon_size, own.show_icon_names) = (None, None, None, None, None);
 					own.set_effect(None);

@@ -36,18 +36,23 @@ const TARGET: u8 = 5;
 /// 换一套 [`Looks`]，写在路径的位置，没有回答。
 const LOOKS: u8 = 6;
 
+/// 图标取到了，还遇到一个认不出来的系统角标，后面先跟着它的序号。
+const STRANGE: u8 = 2;
+
 /// 主进程这一侧。丢弃时关掉管道，辅助进程读到结尾就自己退出。
 pub struct Helper {
 	child: Child,
 	requests: BufWriter<ChildStdin>,
 	answers: BufReader<ChildStdout>,
+	/// 认不出来的系统角标，和第一次遇到它的文件。
+	pub strange: Vec<(i32, PathBuf)>,
 }
 
 impl Helper {
 	pub fn start() -> std::io::Result<Self> {
 		let mut child = Command::new(std::env::current_exe()?).arg("--shell-helper").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(BELOW_NORMAL_PRIORITY_CLASS.0).spawn()?;
 		let (requests, answers) = (child.stdin.take().expect("已要求建管道"), child.stdout.take().expect("已要求建管道"));
-		Ok(Self { child, requests: BufWriter::new(requests), answers: BufReader::new(answers) })
+		Ok(Self { child, requests: BufWriter::new(requests), answers: BufReader::new(answers), strange: Vec::new() })
 	}
 
 	/// 和资源管理器一致的显示名称。外层的错误表示辅助进程没了，内层的空值表示这个文件取不到。
@@ -72,7 +77,7 @@ impl Helper {
 
 	fn text(&mut self, kind: u8, path: &Path) -> std::io::Result<Option<String>> {
 		write_request(&mut self.requests, kind, path)?;
-		if !self.found()? {
+		if self.found()? == 0 {
 			return Ok(None);
 		}
 		let mut length = [0; 4];
@@ -87,18 +92,24 @@ impl Helper {
 		write_request(&mut self.requests, if folder { FOLDER_ICON } else { ICON }, path)?;
 		self.requests.write_all(&size.to_le_bytes())?;
 		self.requests.flush()?;
-		if !self.found()? {
-			return Ok(None);
+		match self.found()? {
+			0 => return Ok(None),
+			STRANGE => {
+				let mut index = [0; 4];
+				self.answers.read_exact(&mut index)?;
+				self.strange.push((i32::from_le_bytes(index), path.to_owned()));
+			}
+			_ => {}
 		}
 		let mut pixels = vec![0; (size * size * 4) as usize];
 		self.answers.read_exact(&mut pixels)?;
 		Ok(Some(pixels))
 	}
 
-	fn found(&mut self) -> std::io::Result<bool> {
+	fn found(&mut self) -> std::io::Result<u8> {
 		let mut found = [0];
 		self.answers.read_exact(&mut found)?;
-		Ok(found[0] != 0)
+		Ok(found[0])
 	}
 
 	/// 辅助进程的私有内存，单位 MB。
@@ -169,7 +180,13 @@ pub fn serve() -> std::io::Result<()> {
 		};
 		match answer {
 			Ok(data) => {
-				answers.write_all(&[1])?;
+				match badges.news.take() {
+					Some(index) => {
+						answers.write_all(&[STRANGE])?;
+						answers.write_all(&index.to_le_bytes())?;
+					}
+					None => answers.write_all(&[1])?,
+				}
 				answers.write_all(&data)?;
 			}
 			Err(_) => answers.write_all(&[0])?,

@@ -9,6 +9,7 @@ mod check_browse;
 mod check_cells;
 mod check_commands;
 mod check_details;
+mod check_dialogs;
 mod check_displays;
 mod check_drops;
 mod check_fences;
@@ -17,8 +18,10 @@ mod check_keyboard;
 mod check_layers;
 mod check_badges;
 mod check_marks;
+mod check_settings;
 mod check_operations;
 mod check_organize;
+mod check_studio;
 mod check_together;
 mod command;
 mod desk;
@@ -37,9 +40,11 @@ mod manage;
 mod marks;
 mod operations;
 mod organize;
+mod panels;
 mod pointer;
 mod restraint;
 mod script;
+mod studio;
 mod together;
 mod tray;
 mod veil;
@@ -102,6 +107,9 @@ pub use check_cells::free_cells;
 pub use check_badges::badges;
 pub use check_appearance::{appearance, prepare_appearance};
 pub use check_effects::{effects, film_pace, prepare_effects};
+pub use check_settings::{prepare_settings, settings_window};
+pub use check_dialogs::{dialogs, prepare_dialogs};
+pub use check_studio::{prepare_studio, studio};
 pub use check_marks::{marks, prepare_marks};
 pub use check_drops::drops;
 pub use check_layers::layers;
@@ -371,8 +379,21 @@ pub struct App {
 	paper_signature: String,
 	/// 显卡画得动玻璃。
 	drawable: bool,
+	/// 启动时开着硬件加速，改了要重启才生效。
+	hardware: bool,
 	/// 自动测试时假装有这些显示器。
 	pretend: Option<Vec<Monitor>>,
+	/// 开着的设置窗口和对话框，一共开过几个。
+	panels: Vec<panels::Panel>,
+	/// 还要逐个问条件的文件夹，和不是文件夹、最后一起说的。
+	smart_ahead: (std::collections::VecDeque<PathBuf>, Vec<PathBuf>),
+	opened_panels: u64,
+	/// 液态玻璃编辑器正在分区上预览的。
+	trial: Option<studio::Trial>,
+	/// 自动测试时窗口报告的结果。
+	replies: Vec<String>,
+	/// 遇到过的、认不出来的系统角标，和第一次遇到它的文件。
+	strange: Vec<(i32, String)>,
 	/// 下一个标签的编号。
 	numbers: usize,
 	/// 要过标题前面的文件夹图标。
@@ -460,8 +481,9 @@ impl App {
 		};
 		stage("进程启动");
 		let mut desk = options.takeover.as_ref().map(Desk::new).transpose()?;
+		let app_hardware = desk.as_ref().is_none_or(|d| d.settings.hardware_acceleration);
 		// 用户关了硬件加速的，用系统自带的软件渲染。
-		options.device.warp |= desk.as_ref().is_some_and(|d| !d.settings.hardware_acceleration);
+		options.device.warp |= !app_hardware;
 		let (device, context) = create_device(&options.device)?;
 		stage("Direct3D 设备");
 		let gpu = Gpu::new(device, context, &options.device)?;
@@ -605,7 +627,14 @@ impl App {
 			ambience_at: None,
 			paper_signature: wallpaper::signature(),
 			drawable: !options.device.warp,
+			hardware: app_hardware,
 			pretend,
+			panels: Vec::new(),
+			smart_ahead: Default::default(),
+			trial: None,
+			opened_panels: 0,
+			replies: Vec::new(),
+			strange: Vec::new(),
 			numbers,
 			titled: false,
 			finished: (0, 0, 0),
@@ -692,6 +721,7 @@ impl App {
 			self.receive(usize::MAX)?;
 			self.play()?;
 		}
+		self.tend_panels();
 		let tended = [self.tend_displays()?, self.tend_ambience()?, self.screens.iter_mut().filter_map(Screen::tend_acrylic).reduce(f64::min), self.tend_desk()?, self.tend_flights()?, self.tend_fences(), self.tend_smart(), self.tend_catching(), self.tend_rename()?, self.tend_layers(), self.tend_marks(), self.tend_drawing()?, self.tray.as_mut().and_then(Tray::tend), transfer::tend()].into_iter().flatten().reduce(f64::min);
 		if !self.animating() {
 			self.commit()?;
@@ -878,6 +908,12 @@ impl App {
 			self.received += 1;
 			match update {
 				Update::Kind { key, name } => self.name_kind(key, name),
+				Update::Overlay(index, path) => {
+					if !self.strange.iter().any(|(i, _)| *i == index) {
+						self.strange.push((index, path.to_string_lossy().into_owned()));
+					}
+				}
+				Update::Panel(number, said) => self.panel_said(number, said)?,
 				Update::Listing { group, folder, entries, missing } => self.listed(group, &folder, entries, missing),
 				Update::Icon { owner, path, size, key, pixels, tint } => {
 					let place = self.painter.add_icon(size, key, &pixels, tint)?;

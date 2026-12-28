@@ -150,7 +150,7 @@ fn read(file: &Path) -> io::Result<AppSettings> {
 
 /// 读备份或导出的配置。随便选一个别的 JSON 文件会被拒绝，免得把配置清空。
 pub fn read_exported(file: &Path) -> Result<AppSettings, String> {
-	let content = fs::read_to_string(file).map_err(|e| e.to_string())?;
+	let content = fs::read_to_string(file).map_err(|e| crate::text::reason(&e))?;
 	let value: serde_json::Value = serde_json::from_str(content.trim_start_matches('\u{feff}')).map_err(|_| text::not_settings_file())?;
 	if value.get("Fences").is_none() {
 		return Err(text::not_settings_file());
@@ -168,7 +168,7 @@ fn parse_backup(file: PathBuf) -> Option<Backup> {
 }
 
 /// 现在的本地时间，写成 `yyyyMMdd-HHmmss-fff`。
-fn stamp() -> String {
+pub fn stamp() -> String {
 	let SYSTEMTIME { wYear, wMonth, wDay, wHour, wMinute, wSecond, wMilliseconds, .. } = unsafe { GetLocalTime() };
 	format!("{wYear:04}{wMonth:02}{wDay:02}-{wHour:02}{wMinute:02}{wSecond:02}-{wMilliseconds:03}")
 }

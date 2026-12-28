@@ -3,7 +3,7 @@
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VIRTUAL_KEY, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON};
 
 use super::command::{Manner, Offer, open};
-use super::fences::{Fresh, TEMPLATES};
+use super::fences::Fresh;
 use super::*;
 use crate::desktop::layout::Monitor;
 use crate::entries::Entry;
@@ -105,7 +105,7 @@ impl App {
 		let (screen, at, keys) = (drawing.screen, drawing.at, std::mem::take(&mut drawing.keys));
 		let corner = Point { x: drawing.band.right + GAP, y: drawing.band.bottom };
 		let mut offer = Offer::default();
-		let smart = TEMPLATES.iter().enumerate().map(|(i, t)| offer.item((t.title)(), Command::New(Fresh::Smart(i), screen, Some(at)))).collect();
+		let smart = offer.smart(screen, Some(at));
 		let entries = vec![
 			Entry { main: true, ..offer.item(text::draw_fence(), Command::Draw(screen, at, keys)) },
 			offer.item(text::draw_portal_fence(), Command::New(Fresh::Folder, screen, Some(at))),

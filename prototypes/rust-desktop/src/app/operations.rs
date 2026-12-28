@@ -238,7 +238,7 @@ impl App {
 		};
 		let path = operate::unused(&folder, text::new_folder_name(), "");
 		if let Err(error) = std::fs::create_dir(&path) {
-			return self.tell(text::menu_new_folder(), text::new_folder_failed(&error.to_string()));
+			return self.tell(text::menu_new_folder(), text::new_folder_failed(&text::reason(&error)));
 		}
 		if self.on_desktop(Some(number)) {
 			self.assign(Some(number), &[path.to_string_lossy().into_owned()], None);

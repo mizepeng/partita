@@ -79,7 +79,7 @@ impl Categories {
 		if !self.file.exists() {
 			return Ok(CATEGORIES.iter().map(|c| c.name(text::language()).to_owned()).collect());
 		}
-		self.refresh().map_err(|e| e.to_string())?;
+		self.refresh().map_err(|e| crate::text::reason(&e))?;
 		match &self.error {
 			Some(error) => Err(error.clone()),
 			None => Ok(self.names().filter(|n| CATEGORIES.iter().any(|c| c.is_named(n))).map(str::to_owned).collect()),

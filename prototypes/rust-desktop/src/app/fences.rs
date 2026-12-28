@@ -5,6 +5,7 @@ use windows::Win32::UI::Shell::{FOLDERID_Documents, FOLDERID_Downloads, KF_FLAG_
 use windows::core::GUID;
 
 use super::desk::tab_of;
+use super::studio::tried;
 use super::*;
 use crate::files::Request;
 use crate::placement::{auto_edge, free_slot, free_spot};
@@ -21,6 +22,8 @@ pub(super) enum Fresh {
 	Folder,
 	/// 按第几个模板建智能分区。
 	Smart(usize),
+	/// 自己填智能分区的条件。
+	Custom,
 }
 
 /// 智能分区的模板：来源文件夹和筛选条件。
@@ -53,7 +56,7 @@ pub(super) fn unique_title(settings: &AppSettings, base: &str) -> String {
 }
 
 /// 用文件夹的名称作标题，盘符根目录没有名称，用完整路径。
-fn folder_title(folder: &str) -> String {
+pub(super) fn folder_title(folder: &str) -> String {
 	Path::new(folder).file_name().map_or_else(|| folder.to_owned(), |n| n.to_string_lossy().into_owned())
 }
 
@@ -62,7 +65,7 @@ fn same_folder(a: &str, b: &str) -> bool {
 	clean(a) == clean(b)
 }
 
-fn known_folder(id: &GUID) -> Result<PathBuf> {
+pub(super) fn known_folder(id: &GUID) -> Result<PathBuf> {
 	unsafe {
 		let path = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None)?;
 		let text = path.to_string();
@@ -96,6 +99,7 @@ impl App {
 					app.create_fence(FenceSettings { title, is_portal: true, folder_path: folder, ..Default::default() }, near, at).map(|_| ())
 				})
 			}
+			Fresh::Custom => self.ask_smart(near, at, None),
 			Fresh::Smart(index) => {
 				let template = &TEMPLATES[index];
 				let folder = match known_folder(&template.folder) {
@@ -119,6 +123,8 @@ impl App {
 		self.forget_pointer();
 		// 新建的分区要让用户看到。
 		self.unveil_fences();
+		// 填条件的时候显示器可能拔掉了。
+		let (near, at) = if near < self.screens.len() { (near, at) } else { (0, None) };
 		let s = &self.screens[near];
 		let others: Vec<Rect> = s.fences.iter().map(|f| f.settled(&s.metrics)).collect();
 		let bounds = match at {
@@ -131,7 +137,7 @@ impl App {
 		let number = self.numbers;
 		self.numbers += 1;
 		let desk = self.desk.as_mut().expect("没有配置时不能新建");
-		let tab = tab_of(&desk.theme, &desk.settings, &settings, number);
+		let tab = tab_of(&desk.theme, &tried(self.trial.as_ref(), &desk.settings), &settings, number);
 		log(format_args!("新建分区「{}」，在 {bounds:?}", settings.title));
 		desk.settings.fences.push(settings);
 		desk.save_soon();
@@ -233,8 +239,9 @@ impl App {
 		};
 		if let Err(error) = desk.back_up(BackupReason::DeleteFence) {
 			let folder = desk.store_folder().display().to_string();
-			return self.tell(text::delete_fence_title(), text::backup_failed_stopped(&error.to_string(), &folder));
+			return self.tell(text::delete_fence_title(), text::backup_failed_stopped(&text::reason(&error), &folder));
 		}
+		self.drop_panels(number);
 		// 起点要在拿走分区之前取。
 		let (homing, whole) = (self.lift_icons(number), self.screens[screen].fences[fence].visible());
 		self.forget_pointer();

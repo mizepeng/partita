@@ -1,7 +1,7 @@
 //! 不属于哪一个分区的事：托盘菜单、快捷键、命令行和别的实例交来的事、通知、开机启动。规则与 WPF 版 `FenceManager`、`App.xaml.cs` 一致。
 
 use super::command::{Manner, open, when};
-use super::fences::{Fresh, TEMPLATES};
+use super::fences::Fresh;
 use super::*;
 use crate::entries::Entry;
 use crate::menu::Subject;
@@ -24,7 +24,7 @@ impl App {
 		let settings = &self.desk.as_ref()?.settings;
 		let mut offer = command::Offer::default();
 		let o = &mut offer;
-		let smart = TEMPLATES.iter().enumerate().map(|(i, t)| o.item((t.title)(), Command::New(Fresh::Smart(i), 0, None))).collect();
+		let smart = o.smart(0, None);
 		let there = !settings.fences.is_empty();
 		let locked = there && settings.fences.iter().all(|f| f.locked);
 		let mut entries = vec![
@@ -48,6 +48,7 @@ impl App {
 			Entry { checked: locked, ..when(there, o.item(text::menu_lock_all(), Command::LockAll(!locked))) },
 			when(there, o.item(text::menu_reset_positions(), Command::ResetPositions)),
 			Entry::default(),
+			Entry { main: true, ..o.item(text::menu_settings(), Command::Settings) },
 			Entry { startup: true, ..o.item(text::menu_autostart(), Command::Autostart) },
 			Entry::default(),
 			o.item(text::menu_exit(), Command::Exit),
@@ -69,10 +70,15 @@ impl App {
 			return Ok(());
 		}
 		match order {
-			Order::NewFence | Order::NewPortal => {
+			Order::NewFence | Order::NewPortal | Order::NewSmart => {
 				// 先按现在的鼠标位置定好放在哪里，选文件夹的时候鼠标会挪走。
 				let (screen, at) = self.beside_pointer();
-				self.new_fence(if order == Order::NewFence { Fresh::Empty } else { Fresh::Folder }, screen, Some(at))
+				let fresh = match order {
+					Order::NewFence => Fresh::Empty,
+					Order::NewPortal => Fresh::Folder,
+					_ => Fresh::Custom,
+				};
+				self.new_fence(fresh, screen, Some(at))
 			}
 			Order::Organize => {
 				self.organize();
@@ -89,8 +95,12 @@ impl App {
 				self.quit = true;
 				Ok(())
 			}
-			// 设置窗口、自定义条件和隐私模式写好以后再接。
-			Order::Settings | Order::NewSmart | Order::Privacy => {
+			Order::Settings => {
+				self.open_settings(None);
+				Ok(())
+			}
+			// 隐私模式写好以后再接。
+			Order::Privacy => {
 				log(format_args!("还没有做：{order:?}"));
 				Ok(())
 			}
@@ -106,10 +116,7 @@ impl App {
 		match task {
 			Task::Order(order) => self.order(order),
 			Task::Folders(false, folders) => self.map_folders(&folders),
-			Task::Folders(true, folders) => {
-				log(format_args!("还没有做：给 {} 个文件夹建智能分区", folders.len()));
-				Ok(())
-			}
+			Task::Folders(true, folders) => self.smart_folders(folders),
 		}
 	}
 
@@ -163,10 +170,10 @@ impl App {
 
 	/// 打开或者关掉开机启动，由子进程去改，改不了再告诉用户。
 	pub(super) fn set_autostart(&mut self) {
-		let (Some(desk), Some(watcher)) = (&self.desk, &self.watcher) else {
+		let (true, Some(watcher)) = (self.desk.is_some(), &self.watcher) else {
 			return;
 		};
-		let arguments = format!("--data {}", crate::autostart::quote(&desk.store_folder().to_string_lossy()));
+		let arguments = self.startup_arguments();
 		if self.isolated {
 			self.invoked.push((arguments, Vec::new()));
 			return;

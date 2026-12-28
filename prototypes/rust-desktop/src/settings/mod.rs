@@ -51,6 +51,11 @@ choices! {
 	PrivacyReveal { Hover, DesktopActive, Never }
 }
 
+impl BackgroundEffect {
+	/// 菜单和设置里的次序。
+	pub const ALL: [Self; 4] = [Self::Translucent, Self::Blur, Self::Acrylic, Self::LiquidGlass];
+}
+
 impl IconSizeMode {
 	pub fn dip(self) -> i32 {
 		match self {

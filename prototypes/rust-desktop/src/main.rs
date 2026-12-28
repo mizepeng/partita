@@ -36,6 +36,7 @@ mod metrics;
 mod model;
 mod motion;
 mod operate;
+mod panel;
 #[allow(dead_code)]
 mod pinyin;
 mod placement;
@@ -54,6 +55,8 @@ mod sorting;
 #[allow(dead_code)]
 mod text;
 mod transfer;
+#[allow(dead_code)]
+mod ui;
 mod wallpaper;
 mod wisp;
 
@@ -100,7 +103,7 @@ fn main() -> ExitCode {
 	if let Some("--shell-helper") = arguments.first().map(String::as_str) {
 		return serve();
 	}
-	if let Some(mode @ ("--menu" | "--operate" | "--ask" | "--open" | "--forward" | "--switch-autostart")) = arguments.first().map(String::as_str) {
+	if let Some(mode @ ("--menu" | "--operate" | "--ask" | "--open" | "--panel" | "--forward" | "--switch-autostart")) = arguments.first().map(String::as_str) {
 		return serve_job(mode, &arguments[1..]);
 	}
 	if let Some(mode @ ("--desktop" | "--stand-in" | "--hold-desktop")) = arguments.first().map(String::as_str) {
@@ -172,6 +175,9 @@ fn main() -> ExitCode {
 			Suite::Marks => app::prepare_marks(&root),
 			Suite::Appearance => app::prepare_appearance(&root),
 			Suite::Effects => app::prepare_effects(&root),
+			Suite::Settings => app::prepare_settings(&root),
+			Suite::Dialogs => app::prepare_dialogs(&root),
+			Suite::Studio => app::prepare_studio(&root),
 			Suite::Global => app::prepare_global(&root),
 			Suite::Browse => app::prepare_browse(&root),
 			Suite::Details => app::prepare_details(&root),
@@ -202,6 +208,9 @@ fn main() -> ExitCode {
 			Suite::Marks => app::marks(),
 			Suite::Appearance => app::appearance(),
 			Suite::Effects => app::effects(),
+			Suite::Settings => app::settings_window(),
+			Suite::Dialogs => app::dialogs(),
+			Suite::Studio => app::studio(),
 			Suite::Badges => app::badges(),
 			Suite::Global => app::global(),
 		};
@@ -263,6 +272,9 @@ fn serve_job(mode: &str, arguments: &[String]) -> ExitCode {
 	}
 	if mode == "--ask" {
 		return report(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.ok().and_then(|()| ask::serve()));
+	}
+	if mode == "--panel" {
+		return report(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.ok().and_then(|()| panel::serve()));
 	}
 	// 剪贴板要用到 OLE。
 	report(unsafe { windows::Win32::System::Ole::OleInitialize(None) }.and_then(|()| operate::serve()))
@@ -387,6 +399,9 @@ enum Suite {
 	Displays,
 	/// 玻璃的动效和五线谱装饰。
 	Effects,
+	Settings,
+	Dialogs,
+	Studio,
 	Details,
 	Organize,
 	/// 键盘、框选和点选。
@@ -424,7 +439,7 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 			"--fences" => options.fences = value()?.parse::<usize>().map_err(|_| argument.clone())?.clamp(1, scene::FENCES.len()),
 			"--folder" => options.folder = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
 			"--make-folder" => made = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
-			"--check-takeover" | "--check-takeover-free" | "--check-fences" | "--check-commands" | "--check-browse" | "--check-displays" | "--check-details" | "--check-organize" | "--check-keyboard" | "--check-operations" | "--check-drops" | "--check-layers" | "--check-together" | "--check-cells" | "--check-marks" | "--check-badges" | "--check-global" | "--check-appearance" | "--check-effects" => {
+			"--check-takeover" | "--check-takeover-free" | "--check-fences" | "--check-commands" | "--check-browse" | "--check-displays" | "--check-details" | "--check-organize" | "--check-keyboard" | "--check-operations" | "--check-drops" | "--check-layers" | "--check-together" | "--check-cells" | "--check-marks" | "--check-badges" | "--check-global" | "--check-appearance" | "--check-effects" | "--check-settings" | "--check-dialogs" | "--check-studio" => {
 				let suite = match argument.as_str() {
 					"--check-takeover" => Suite::Takeover,
 					"--check-takeover-free" => Suite::Free,
@@ -442,6 +457,9 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 					"--check-marks" => Suite::Marks,
 					"--check-appearance" => Suite::Appearance,
 					"--check-effects" => Suite::Effects,
+					"--check-settings" => Suite::Settings,
+					"--check-dialogs" => Suite::Dialogs,
+					"--check-studio" => Suite::Studio,
 					"--check-badges" => Suite::Badges,
 					"--check-global" => Suite::Global,
 					_ => Suite::Organize,
