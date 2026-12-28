@@ -175,10 +175,14 @@ pub enum Back {
 	Subtle,
 	/// 导航和列表里的一项，选中时是强调色。
 	Item(bool),
+	/// 搜索结果的一行，选中时深一点。
+	Row(bool),
 	/// 标签栏里的一个标签。
 	Tab(bool),
 	/// 下拉列表、对话框那样浮在上面的一块。
 	Popup,
+	/// 单独浮在屏幕上的一块，影子深一些、宽一些。
+	Floating,
 	/// 盖住后面内容的一层。
 	Smoke,
 	/// 一块颜色，有没有边框。
@@ -208,6 +212,8 @@ pub struct Node<T> {
 	pub tip: Option<String>,
 	/// 给屏幕阅读器和自动检查用的名字，不写就用里面的文字。
 	pub name: Option<String>,
+	/// 只用鼠标点，键盘的焦点不过来。
+	pub aside: bool,
 	/// 同一层里的次序会变时，用它认出是同一个。
 	pub key: Option<u64>,
 }
@@ -256,6 +262,8 @@ pub struct Field {
 	pub fixed: bool,
 	/// 最多多少个字符，0 是不限。
 	pub limit: usize,
+	/// 没有底和边，字大一些，自己就是一整行。
+	pub bare: bool,
 }
 
 /// 一次按下、移动或者松开，也可能只是鼠标移过，位置相对这一块的左上角。
@@ -289,6 +297,8 @@ pub enum Sort {
 	Item(bool),
 	Tab(bool),
 	Link,
+	/// 只用鼠标点，键盘的焦点不过来。
+	Aside,
 }
 
 /// 滑块的范围。
@@ -357,6 +367,7 @@ impl<T> Default for Node<T> {
 			grow: false,
 			tip: None,
 			name: None,
+			aside: false,
 			key: None,
 		}
 	}
@@ -577,6 +588,11 @@ impl<T> Node<T> {
 
 	pub fn named(self, name: impl Into<String>) -> Self {
 		Self { name: Some(name.into()), ..self }
+	}
+
+	/// 点它的时候，键盘的焦点留在原来的地方。
+	pub fn aside(self) -> Self {
+		Self { aside: true, ..self }
 	}
 
 	pub fn keyed(self, key: u64) -> Self {

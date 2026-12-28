@@ -66,8 +66,21 @@ impl App {
 				return Ok(());
 			}
 		}
+		self.note_usage(&[at]);
 		self.hand_over_to_explorer(vec![opening]);
 		Ok(())
+	}
+
+	/// 记下打开了桌面上的哪些图标，搜索框据此排「常用」。映射分区里的不在搜索范围内，不用记。
+	fn note_usage(&mut self, all: &[At]) {
+		let desktop = |at: &&At| match at.home {
+			Home::Desktop => true,
+			Home::Fence(fence) => self.screens[at.screen].fences[fence].tab().group.desktop,
+		};
+		let paths: Vec<String> = all.iter().filter(desktop).filter_map(|&at| Some(self.item(at).path.as_ref()?.to_string_lossy().into_owned())).collect();
+		if let Some(desk) = &mut self.desk {
+			paths.iter().for_each(|p| desk.usage.add(p));
+		}
 	}
 
 	/// 打开这些图标。只有一个文件夹时可能就在分区里进去。
@@ -79,7 +92,9 @@ impl App {
 			let item = self.item(at);
 			Some(Opening { name: item.name.clone(), path: item.path.clone()?, folder: item.folder && item.file })
 		};
-		self.hand_over_to_explorer(all.iter().filter_map(item).collect());
+		let opening = all.iter().filter_map(item).collect();
+		self.note_usage(all);
+		self.hand_over_to_explorer(opening);
 		Ok(())
 	}
 

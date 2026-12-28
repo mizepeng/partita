@@ -71,7 +71,14 @@ impl Canvas {
 	pub fn new(device: &ID3D11Device, palette: Palette, scale: f32) -> Result<Self> {
 		unsafe {
 			let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-			let context = factory.CreateDevice(&device.cast::<IDXGIDevice>()?)?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+			Self::on(&factory.CreateDevice(&device.cast::<IDXGIDevice>()?)?, palette, scale)
+		}
+	}
+
+	/// 和别的画面共用一个设备，可以直接用它的位图。
+	pub fn on(device: &ID2D1Device, palette: Palette, scale: f32) -> Result<Self> {
+		unsafe {
+			let context = device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
 			// 底是透明的，只能用灰度抗锯齿。
 			context.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
 			let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
@@ -392,7 +399,9 @@ impl Canvas {
 				self.circle((middle, y), if pressed { 5.0 } else if hover { 7.0 } else { 6.0 }, fill);
 			}
 			Shape::Edit(field) => {
-				self.frame_field(item.area, item.enabled, hover, at.focus == item.id);
+				if !field.bare {
+					self.frame_field(item.area, item.enabled, hover, at.focus == item.id);
+				}
 				self.idle_field(field, item.area, item.enabled)?;
 			}
 			Shape::Progress(done) => {
@@ -433,7 +442,7 @@ impl Canvas {
 	/// 没有在编辑的文本框里的文字。
 	fn idle_field(&self, field: &Field, area: Area, enabled: bool) -> Result<()> {
 		let empty = field.text.is_empty();
-		let inside = field_room(area);
+		let inside = field_room(field, area);
 		let tone = match (enabled, empty) {
 			(false, _) => self.palette.disabled,
 			(_, true) => self.palette.faint,
@@ -465,7 +474,8 @@ impl Canvas {
 			Back::Subtle if hover || pressed => self.fill(area, corner, p.subtle[usize::from(pressed)]),
 			Back::Item(true) => self.fill(area, corner, p.selected),
 			Back::Item(false) if hover || pressed => self.fill(area, corner, p.subtle[usize::from(pressed)]),
-			Back::Subtle | Back::Item(false) => {}
+			Back::Row(false) if hover || pressed => self.fill(area, corner, p.row[0]),
+			Back::Subtle | Back::Item(false) | Back::Row(false) => {}
 			Back::Tab(on) => {
 				if on {
 					self.fill(area, corner, p.card);
@@ -474,7 +484,9 @@ impl Canvas {
 					self.fill(area, corner, p.subtle[usize::from(pressed)]);
 				}
 			}
+			Back::Row(true) => self.fill(area, corner, p.row[1]),
 			Back::Popup => self.popup(area, corner),
+			Back::Floating => self.floating(area, corner),
 			Back::Smoke => self.fill(area, 0.0, p.smoke),
 			Back::Fill(tone, edged) => {
 				self.fill(area, corner, p.tone(tone));
@@ -511,6 +523,24 @@ impl Canvas {
 		self.outline(area, corner, self.palette.popup_edge, self.hair());
 	}
 
+	/// 画图标大图里的一块。
+	pub fn tile(&self, sheet: &ID2D1Bitmap1, from: &D2D_RECT_F, area: Area) -> Result<()> {
+		unsafe { self.context.DrawBitmap(sheet, Some(&float(area)), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, Some(from), None) };
+		Ok(())
+	}
+
+	/// 单独浮在屏幕上的一块。影子往下偏一点，越往外越淡，和 WPF 里模糊 24、深 4、不透明 0.35 的影子差不多。
+	fn floating(&self, area: Area, corner: f32) {
+		// 离边缘 `d` 远的地方有多黑，用曲线近似模糊以后的边。
+		let dark = |d: f32| 0.35 / (1.0 + (0.21 * d).exp());
+		for grow in (0..16).rev().map(|g| g as f32) {
+			let shade = Area { y: area.y + 4.0, ..area }.inflate(grow);
+			self.fill(shade, corner + grow, [0.0, 0.0, 0.0, dark(grow) - dark(grow + 1.0)]);
+		}
+		self.fill(area, corner, self.palette.popup);
+		self.outline(area, corner, self.palette.popup_edge, self.hair());
+	}
+
 	/// 键盘走到的控件外面的框。
 	pub fn focus(&self, area: Area, corner: f32) {
 		let [outer, inner] = self.palette.focus;
@@ -525,14 +555,19 @@ pub fn secret(units: usize) -> String {
 }
 
 /// 文本框里放字的地方。
-pub fn field_room(area: Area) -> Area {
-	area.shrink([12.0, 5.0, 8.0, 6.0])
+pub fn field_room(field: &Field, area: Area) -> Area {
+	if field.bare { area } else { area.shrink([12.0, 5.0, 8.0, 6.0]) }
+}
+
+/// 文本框里的字多大。
+pub const fn field_size(field: &Field) -> f32 {
+	if field.bare { 20.0 } else { 12.0 }
 }
 
 /// 文本框里的文字怎么排。
 pub fn field_words(field: &Field, text: String) -> Words {
 	let align = if field.centered { Align::Center } else { Align::Start };
-	Words { wrap: field.lines > 1, align, ..Words::new(text, 12.0) }
+	Words { wrap: field.lines > 1, align, ..Words::new(text, field_size(field)) }
 }
 
 impl Measure for Canvas {

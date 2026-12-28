@@ -48,6 +48,12 @@ pub(super) enum Event {
 	NoticeClicked,
 	/// 按下了编号是这个的全局快捷键。
 	Hotkey(i32),
+	/// 点了速览的遮罩。
+	PeekOver,
+	/// 搜索框里的事。
+	Searched(super::search_box::Told),
+	/// 锁屏、注销或者断开了远程桌面。
+	Interrupted,
 	/// 资源管理器重新建了任务栏。
 	Taskbar,
 	Quit,

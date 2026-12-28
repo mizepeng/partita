@@ -52,14 +52,14 @@ impl Habits {
 /// 分区的排布，自己没有设的跟随全局设置。
 pub(super) fn style_of(theme: &Theme, settings: &AppSettings, fence: &FenceSettings) -> Style {
 	let standard = theme.columns.unwrap_or(Style::default().columns);
-	let bare = !fence.show_title_bar.unwrap_or(settings.show_title_bars);
+	let bare = !theme.revealed && !fence.show_title_bar.unwrap_or(settings.show_title_bars);
 	let details = fence.view == FenceView::Details;
 	let widths = [fence.details_date_width, fence.details_type_width, fence.details_size_width];
 	Style {
 		edge: fence.roll_edge,
 		bare,
 		// 展开时没有标题栏的，收起以后也不露出来。
-		hides: bare || fence.auto_hide.unwrap_or(settings.auto_hide),
+		hides: bare || !theme.revealed && fence.auto_hide.unwrap_or(settings.auto_hide),
 		view: fence.view,
 		icon: fence.icon_size.unwrap_or(settings.default_icon_size).dip(),
 		names: fence.show_icon_names.unwrap_or(settings.show_icon_names),

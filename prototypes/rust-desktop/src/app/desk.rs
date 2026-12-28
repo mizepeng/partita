@@ -19,6 +19,7 @@ use crate::settings::store::{BackupReason, Store};
 use crate::skin::Theme;
 use crate::settings::{AppSettings, FenceGroup, FenceSettings, FenceView, LanguagePreference, SortField};
 use crate::sorting::{self, Order};
+use crate::usage::Usage;
 use crate::text::{self, Language, fold};
 
 /// 连着改几次设置只写一次文件。
@@ -81,6 +82,8 @@ pub(super) struct Desk {
 	pub(super) folders: Vec<PathBuf>,
 	store: Store,
 	pub(super) settings: AppSettings,
+	/// 桌面图标打开过多少次。
+	pub(super) usage: Usage,
 	/// 系统和字体的情况，算分区的样子时用。
 	pub(super) theme: Theme,
 	save_at: Option<f64>,
@@ -133,6 +136,7 @@ impl Desk {
 			view::Source::Explorer => desktop_folders(),
 			view::Source::StandIn(bridge) => vec![bridge.with_extension("")],
 		};
+		let usage = Usage::load(store.folder());
 		Ok(Self {
 			link: None,
 			source: takeover.source.clone(),
@@ -150,6 +154,7 @@ impl Desk {
 			fresh: true,
 			first,
 			language: takeover.language,
+			usage,
 			phase: Phase::Waiting,
 			shown: false,
 			missing: Missing::default(),
@@ -410,6 +415,7 @@ impl App {
 	pub(super) fn renamed(&mut self, from: &str, to: &str) {
 		self.rename_highlight(from, to);
 		if let Some(desk) = &mut self.desk {
+			desk.usage.rename(from, to);
 			if members::rename(&mut desk.settings.fences, from, to) {
 				desk.save_soon();
 			}
@@ -983,6 +989,7 @@ impl App {
 	/// 退出之前：保存没写的配置，断开助手，由它恢复系统图标。
 	pub(super) fn leave_desk(&mut self) {
 		self.close_opacity(None);
+		self.end_peek(false);
 		self.hook = None;
 		if let Some(desk) = &mut self.desk {
 			if desk.save_at.is_some() {

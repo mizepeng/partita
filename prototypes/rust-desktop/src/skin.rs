@@ -73,6 +73,8 @@ pub struct Theme {
 	pub around: Surroundings,
 	/// 详细信息视图里没调过的几列有多宽，DIP，随字体变。空的用标准宽度。
 	pub columns: Option<[f32; 3]>,
+	/// 正在速览，隐藏的标题栏和藏着的分区都露出来。
+	pub revealed: bool,
 }
 
 /// 悬停、选中这些底色有多明显，颜色是白的或者黑的。

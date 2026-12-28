@@ -51,7 +51,7 @@ pub struct Placed<T> {
 impl<T> Placed<T> {
 	/// 能用键盘走到。
 	pub fn focusable(&self) -> bool {
-		self.enabled && !matches!(self.role, Role::None | Role::Touch(_))
+		self.enabled && self.sort != Sort::Aside && !matches!(self.role, Role::None | Role::Touch(_))
 	}
 
 	pub fn visible(&self) -> Area {
@@ -282,7 +282,7 @@ impl<T> Flow<'_, T> {
 		};
 		let role = std::mem::replace(&mut node.role, Role::None);
 		let first = self.out.items.len();
-		let sort = if matches!(role, Role::Press(_)) { sort(&node) } else { Sort::Plain };
+		let sort = if node.aside { Sort::Aside } else if matches!(role, Role::Press(_)) { sort(&node) } else { Sort::Plain };
 		if node.back != Back::None || active && matches!(node.kind, Kind::Column(_) | Kind::Row(_) | Kind::Wrap(..) | Kind::Stack(_) | Kind::Space | Kind::Scroll(_) | Kind::Cover(_) | Kind::Text(..) | Kind::Mark(_) | Kind::Picture(_) | Kind::Sketch(_)) {
 			let shape = if node.back == Back::None { Shape::None } else { Shape::Back(node.back) };
 			self.push(id, area, around, shape, node.corner, (role.clone(), name.clone(), node.tip.take()));

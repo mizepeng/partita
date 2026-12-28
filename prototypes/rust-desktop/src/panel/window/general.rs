@@ -65,11 +65,14 @@ impl Window {
 	}
 
 	/// 录快捷键的一行。`old` 是现在的，清掉就是空的。
-	fn hotkey_row(&self, label: &str, about: &str, old: &str, act: fn(&mut AppSettings, String)) -> N {
+	/// `taken` 是已经被别的程序占用了，没有生效。
+	fn hotkey_row(&self, label: &str, about: &str, (old, taken): (&str, bool), act: fn(&mut AppSettings, String)) -> N {
 		let shown = Hotkey::parse(old).map_or_else(|| t::hotkey_not_set().to_owned(), |h| h.to_string());
 		let keys = keys(shown, t::hotkey_press().to_owned(), move |w: &mut Self, key: Hotkey| w.change(|s| act(s, key.to_string()))).named(label).fixed(170.0);
 		let clear = button(t::clear(), move |w: &mut Self| w.change(|s| act(s, String::new()))).margin(8.0, 0.0, 0.0, 0.0).at(Align::Center).named(format!("{label} · {}", t::clear()));
-		card(beside(words(label, about), row(vec![keys, clear])))
+		let told = words(label, about);
+		let told = if taken { column(vec![told, caution(t::hotkey_in_use(old))]) } else { told };
+		card(beside(told, row(vec![keys, clear])))
 	}
 
 	/// 一块颜色和旁边的色号框，`old` 是现在的颜色。
@@ -111,7 +114,7 @@ impl Window {
 				self.startup.is_some(),
 			),
 			section(t::section_search()),
-			self.hotkey_row(t::peek_hotkey_label(), t::peek_hotkey_hint(), &s.peek_hotkey, |s, key| s.peek_hotkey = key),
+			self.hotkey_row(t::peek_hotkey_label(), t::peek_hotkey_hint(), (&s.peek_hotkey, self.state.peek_taken), |s, key| s.peek_hotkey = key),
 			switch(t::peek_search_label(), t::peek_search_hint(), s.peek_show_search, |s, on| s.peek_show_search = on),
 			usable(switch(t::peek_search_locked_label(), t::peek_search_locked_hint(), s.peek_search_locked_zones, |s, on| s.peek_search_locked_zones = on), s.peek_show_search),
 			section(t::section_performance()),
@@ -257,7 +260,7 @@ impl Window {
 				words(t::privacy_reveal_label(), t::privacy_reveal_hint()),
 				options(&REVEAL, |v| t::privacy_reveal_name(v).to_owned(), s.privacy_reveal, |s, v| s.privacy_reveal = v).named(t::privacy_reveal_label()).fixed(220.0),
 			)),
-			self.hotkey_row(t::privacy_hotkey_label(), t::privacy_hotkey_hint(), &s.privacy_hotkey, |s, key| s.privacy_hotkey = key),
+			self.hotkey_row(t::privacy_hotkey_label(), t::privacy_hotkey_hint(), (&s.privacy_hotkey, false), |s, key| s.privacy_hotkey = key),
 			card(beside(words(t::lock_method_title(), t::lock_method_hint()), methods.named(t::lock_method_title()).fixed(170.0))),
 			card(beside(words(t::relock_delay_label(), t::relock_delay_hint()), relock.named(t::relock_delay_label()).fixed(170.0))),
 			self.restore_row(),

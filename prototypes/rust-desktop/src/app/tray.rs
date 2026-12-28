@@ -2,6 +2,8 @@
 
 use std::cell::{Cell, OnceCell};
 
+use windows::Win32::Foundation::ERROR_HOTKEY_ALREADY_REGISTERED;
+use windows::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification};
 use windows::Win32::UI::Shell::{NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFY_ICON_DATA_FLAGS, NOTIFYICONDATAW, Shell_NotifyIconW};
 
 use super::*;
@@ -39,6 +41,10 @@ pub(super) struct Tray {
 	tries: usize,
 	/// 用户点了最近一条通知以后做什么。
 	pub(super) clicked: Option<global::Clicked>,
+	/// 隔离桌面上不真的注册快捷键，只记下来。
+	pub(super) keys: RefCell<HashMap<i32, Hotkey>>,
+	/// 自动检查：假装快捷键已经被别的程序占用。
+	pub(super) taken: Cell<bool>,
 }
 
 impl Tray {
@@ -57,8 +63,12 @@ impl Tray {
 			for message in [TASKBAR.get(), single::message(), WM_COPYDATA] {
 				let _ = ChangeWindowMessageFilterEx(window, message, MSGFLT_ALLOW, None);
 			}
+			// 锁屏时要退出速览。
+			if !silent && let Err(error) = WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) {
+				log(format_args!("收不到锁屏的通知：{error}"));
+			}
 			let icon = if silent { HICON::default() } else { own_icon() };
-			let mut tray = Self { window, icon, silent, retry: None, tries: 0, clicked: None };
+			let mut tray = Self { window, icon, silent, retry: None, tries: 0, clicked: None, keys: RefCell::default(), taken: Cell::new(false) };
 			tray.add();
 			Ok(tray)
 		}
@@ -121,9 +131,14 @@ impl Tray {
 	}
 
 	/// 换编号为 `id` 的快捷键，空的是不用。被别的程序占用时出错。
-	#[allow(dead_code)]
 	pub(super) fn set_hotkey(&self, id: i32, hotkey: Option<Hotkey>) -> Result<()> {
 		if self.silent {
+			let mut keys = self.keys.borrow_mut();
+			keys.remove(&id);
+			if hotkey.is_some() && self.taken.get() {
+				return Err(ERROR_HOTKEY_ALREADY_REGISTERED.into());
+			}
+			keys.extend(hotkey.map(|h| (id, h)));
 			return Ok(());
 		}
 		hotkey::unregister(self.window, id);
@@ -135,6 +150,7 @@ impl std::ops::Drop for Tray {
 	fn drop(&mut self) {
 		unsafe {
 			if !self.silent {
+				let _ = WTSUnRegisterSessionNotification(self.window);
 				let _ = Shell_NotifyIconW(NIM_DELETE, &self.data(NOTIFY_ICON_DATA_FLAGS(0)));
 			}
 			let _ = DestroyWindow(self.window);
@@ -189,6 +205,8 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
 			BALLOON_CLICKED => push(Event::NoticeClicked),
 			_ => {}
 		},
+		// 控制台或者远程断开、注销、锁屏。
+		WM_WTSSESSION_CHANGE if matches!(wparam.0, 2 | 4 | 6 | 7) => push(Event::Interrupted),
 		WM_HOTKEY => push(Event::Hotkey(wparam.0 as i32)),
 		WM_COPYDATA => {
 			let task = DATA.with(|d| d.get().and_then(|data| single::receive(lparam, data)));

@@ -46,6 +46,9 @@ mod registry;
 mod scene;
 mod score;
 mod screen;
+// 搜文件的部分下一步接上。
+#[allow(dead_code)]
+mod search;
 // 写好了还没有全部接上，接完再去掉。
 #[allow(dead_code)]
 mod settings;
@@ -58,6 +61,8 @@ mod text;
 mod transfer;
 #[allow(dead_code)]
 mod ui;
+#[allow(dead_code)]
+mod usage;
 mod wallpaper;
 mod wisp;
 
@@ -185,6 +190,7 @@ fn main() -> ExitCode {
 			Suite::Dialogs => app::prepare_dialogs(&root),
 			Suite::Studio => app::prepare_studio(&root),
 			Suite::Welcome => app::prepare_welcome(&root),
+			Suite::Peek => app::prepare_peek(&root),
 			Suite::Global => app::prepare_global(&root),
 			Suite::Browse => app::prepare_browse(&root),
 			Suite::Details => app::prepare_details(&root),
@@ -219,6 +225,7 @@ fn main() -> ExitCode {
 			Suite::Dialogs => app::dialogs(),
 			Suite::Studio => app::studio(),
 			Suite::Welcome => app::welcome(),
+			Suite::Peek => app::peek_and_search(),
 			Suite::Badges => app::badges(),
 			Suite::Global => app::global(),
 		};
@@ -413,6 +420,8 @@ enum Suite {
 	Dialogs,
 	Studio,
 	Welcome,
+	/// 速览和搜索框。
+	Peek,
 	Details,
 	Organize,
 	/// 键盘、框选和点选。
@@ -451,7 +460,7 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 			"--fences" => options.fences = value()?.parse::<usize>().map_err(|_| argument.clone())?.clamp(1, scene::FENCES.len()),
 			"--folder" => options.folder = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
 			"--make-folder" => made = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
-			"--check-takeover" | "--check-takeover-free" | "--check-fences" | "--check-commands" | "--check-browse" | "--check-displays" | "--check-details" | "--check-organize" | "--check-keyboard" | "--check-operations" | "--check-drops" | "--check-layers" | "--check-together" | "--check-cells" | "--check-marks" | "--check-badges" | "--check-global" | "--check-appearance" | "--check-effects" | "--check-settings" | "--check-dialogs" | "--check-studio" | "--check-welcome" => {
+			"--check-takeover" | "--check-takeover-free" | "--check-fences" | "--check-commands" | "--check-browse" | "--check-displays" | "--check-details" | "--check-organize" | "--check-keyboard" | "--check-operations" | "--check-drops" | "--check-layers" | "--check-together" | "--check-cells" | "--check-marks" | "--check-badges" | "--check-global" | "--check-appearance" | "--check-effects" | "--check-settings" | "--check-dialogs" | "--check-studio" | "--check-welcome" | "--check-peek" => {
 				let suite = match argument.as_str() {
 					"--check-takeover" => Suite::Takeover,
 					"--check-takeover-free" => Suite::Free,
@@ -473,6 +482,7 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 					"--check-dialogs" => Suite::Dialogs,
 					"--check-studio" => Suite::Studio,
 					"--check-welcome" => Suite::Welcome,
+					"--check-peek" => Suite::Peek,
 					"--check-badges" => Suite::Badges,
 					"--check-global" => Suite::Global,
 					_ => Suite::Organize,

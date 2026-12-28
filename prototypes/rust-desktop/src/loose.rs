@@ -71,6 +71,11 @@ impl Layer {
 		&self.icons
 	}
 
+	/// 图标边长。
+	pub const fn icon_size(&self) -> i32 {
+		self.look.icon
+	}
+
 	pub const fn look(&self) -> &LooseLook {
 		&self.look
 	}

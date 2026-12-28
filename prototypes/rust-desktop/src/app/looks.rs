@@ -16,7 +16,7 @@ const QUIET: f64 = 0.2;
 pub(super) fn dress(desk: &mut Desk, painter: &mut Painter, system: &Ambience, live: bool, glass: bool) -> Result<bool> {
 	let refaced = painter.set_faces(Faces::new(&desk.settings, &system.font, system.text_scale))?;
 	let around = Surroundings { contrast: system.contrast, transparency: system.transparency, window: system.window, window_text: system.window_text, live, glass, acrylic: Acrylic::usable() };
-	desk.theme = Theme { around, columns: Some(painter.columns()) };
+	desk.theme = Theme { around, columns: Some(painter.columns()), revealed: desk.theme.revealed };
 	Ok(refaced)
 }
 

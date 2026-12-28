@@ -422,6 +422,7 @@ impl App {
 			desk.carried = Some(desk::Carried { keys, from, cells });
 		}
 		self.screens.iter_mut().for_each(|s| s.capture(true));
+		self.peek_dragged();
 	}
 
 	/// 从 `at` 拖起 `count` 个图标时拖着走的样子，和原来的图标重合。`point` 是鼠标现在的位置。
@@ -461,5 +462,8 @@ impl App {
 			desk.carried = None;
 		}
 		self.screens.iter_mut().for_each(|s| s.capture(false));
+		if self.peeking.as_ref().is_some_and(|p| p.dragging) {
+			self.end_peek(true);
+		}
 	}
 }

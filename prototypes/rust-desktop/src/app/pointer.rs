@@ -635,6 +635,9 @@ impl App {
 				Event::TrayMenu(point) => self.tray_menu(point),
 				Event::NoticeClicked => self.notice_clicked()?,
 				Event::Hotkey(id) => self.hotkey(id),
+				Event::PeekOver => self.end_peek(true),
+				Event::Interrupted => self.end_peek(false),
+				Event::Searched(told) => self.searched(told),
 				Event::Taskbar => {
 					if let Some(tray) = &mut self.tray {
 						tray.add();

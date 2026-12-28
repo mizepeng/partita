@@ -141,6 +141,8 @@ impl App {
 
 	/// 按新的显示器重建画面，图标和内容都留着。
 	fn rearrange(&mut self, monitors: &[Monitor]) -> Result<()> {
+		// 窗口要重建，遮罩的大小也不对了。
+		self.end_peek(true);
 		self.leave_field();
 		self.release(None)?;
 		self.forget_pointer();

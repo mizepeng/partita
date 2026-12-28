@@ -381,6 +381,16 @@ impl Formats {
 }
 
 impl Painter {
+	/// 边长是 `size` 的第 `place` 个图标，在哪张大图的哪一块。
+	pub fn icon(&self, size: i32, place: usize) -> Option<(ID2D1Bitmap1, D2D_RECT_F)> {
+		Some((self.sheets.get(&size)?.bitmap.clone(), float(tile(place, ICON_COLUMNS, size))))
+	}
+
+	/// 画内容用的设备，搜索框和它共用，才能直接画大图里的图标。
+	pub fn device(&self) -> Result<ID2D1Device> {
+		unsafe { self.context.GetDevice() }
+	}
+
 	/// `scales` 是各个显示器的缩放比例。
 	pub fn new(gpu: &Gpu, scales: &[f32], faces: Faces) -> Result<Self> {
 		unsafe {

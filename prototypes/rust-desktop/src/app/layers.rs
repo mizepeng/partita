@@ -65,6 +65,8 @@ fn place(above: &[Kind], count: usize) -> Place {
 thread_local! {
 	/// 正在按给定的位置摆，不改写。
 	static EXACT: Cell<bool> = const { Cell::new(false) };
+	/// 正在速览，本程序的窗口都在最上面，不改写。
+	static LIFTED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// 平时贴着桌面的窗口，和临时盖住应用的那一对。
@@ -190,15 +192,15 @@ fn lowest_topmost() -> HWND {
 	found
 }
 
-/// 盖住应用的那几个窗口里最下面的一个。
-fn lowest_front() -> Option<HWND> {
+/// 置顶那一层里，本程序这一种窗口最下面的一个。
+fn lowest(wanted: isize) -> Option<HWND> {
 	let mut found = None;
 	let mut next = unsafe { GetTopWindow(None) };
 	while let Ok(window) = next {
 		if !extended(window).contains(WS_EX_TOPMOST) {
 			break;
 		}
-		if process_of(window) == std::process::id() && role(window) == FRONT {
+		if process_of(window) == std::process::id() && role(window) == wanted {
 			found = Some(window);
 		}
 		next = unsafe { GetWindow(window, GW_HWNDNEXT) };
@@ -220,8 +222,9 @@ pub fn keep_in_place(window: HWND, position: &mut WINDOWPOS) {
 		return;
 	}
 	match role(window) {
-		FRONT => position.hwndInsertAfter = lowest_topmost(),
-		role @ (LOW_BACK | FRONT_BACK) => match if role == LOW_BACK { lowest_low() } else { lowest_front() } {
+		LOW if LIFTED.get() => position.flags |= SWP_NOZORDER,
+		FRONT => position.hwndInsertAfter = if LIFTED.get() { HWND_TOPMOST } else { lowest_topmost() },
+		role @ (LOW_BACK | FRONT_BACK) => match if role == FRONT_BACK { lowest(FRONT) } else if LIFTED.get() { lowest(LOW) } else { lowest_low() } {
 			Some(canvas) => position.hwndInsertAfter = canvas,
 			None => position.flags |= SWP_NOZORDER,
 		},
@@ -247,6 +250,31 @@ pub fn exactly<T>(act: impl FnOnce() -> T) -> T {
 	let done = act();
 	EXACT.set(false);
 	done
+}
+
+/// 提到所有窗口上面。
+pub(super) fn top(window: HWND) {
+	let _ = exactly(|| unsafe { SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) });
+}
+
+/// 速览开始，分区和图标都提到最上面，直到 [`unlift`]。
+pub(super) fn lift_all(screens: &[Screen]) {
+	LIFTED.set(true);
+	for screen in screens {
+		screen.backs().into_iter().chain([screen.canvas, screen.input]).for_each(top);
+		raise_front(screen);
+	}
+}
+
+/// 不再提着，接下来由 `keep_layers` 放回去。
+pub(super) fn unlift() {
+	LIFTED.set(false);
+}
+
+/// 盖住应用的那一对提到最上面，垫着的亚克力跟过去。
+pub(super) fn raise_front(screen: &Screen) {
+	screen.front_windows().into_iter().for_each(top);
+	restack(&screen.backs());
 }
 
 /// 一起挪这些窗口，中间的样子不会显示出来。先挪的在下面。
@@ -349,6 +377,9 @@ impl App {
 	/// 贴着桌面的窗口被挤开了就摆回去，盖住应用的分区仍在它们上面。
 	pub(super) fn keep_layers(&mut self) {
 		PENDING.store(false, Ordering::Relaxed);
+		if LIFTED.get() {
+			return;
+		}
 		let shown = self.desk.as_ref().is_none_or(|d| d.shown);
 		let Some(desktop) = desktop().filter(|_| shown) else {
 			return;
@@ -424,7 +455,7 @@ impl App {
 		}
 		self.release_raise();
 		let f = &self.screens[screen].fences[fence];
-		if f.away() || !self.desk.as_ref().is_some_and(|d| d.settings.raise_fence_on_click) || !(f.lifted || self.is_covered(f.visible())) {
+		if self.peeking.is_some() || f.away() || !self.desk.as_ref().is_some_and(|d| d.settings.raise_fence_on_click) || !(f.lifted || self.is_covered(f.visible())) {
 			return;
 		}
 		self.raised = Some(Raised { number, left: None, release: false, due: now() + LEAVE });
@@ -485,6 +516,7 @@ impl App {
 		if self.yields() {
 			self.yield_peeks();
 		}
+		self.end_peek(false);
 	}
 
 	/// 临时展开的分区不再盖在应用上面，被盖住就收起。
@@ -503,10 +535,10 @@ impl App {
 
 	/// 点击和临时展开共用一层，两个原因都没有了才放回桌面。收起的动画播完之前不放，由它自己来放。
 	pub(super) fn sync_lift(&mut self, screen: usize, fence: usize) {
-		let clicked = self.is_raised(screen, fence);
+		let (clicked, peeked) = (self.is_raised(screen, fence), self.peek_lifts(screen, fence));
 		let s = &mut self.screens[screen];
 		let f = &s.fences[fence];
-		let changed = if clicked || (f.rolled_up && !f.collapsed && !f.yielded) {
+		let changed = if clicked || peeked || (f.rolled_up && !f.collapsed && !f.yielded) {
 			s.lift(&self.gpu, fence)
 		} else if f.collapsed && f.roll.is_some() {
 			return;
@@ -577,6 +609,7 @@ impl App {
 			raised.left = (found != Some(on)).then(now);
 			raised.due = now() + LEAVE;
 		}
+		self.peek_moved(found);
 	}
 }
 

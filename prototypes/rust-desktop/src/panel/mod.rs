@@ -73,6 +73,8 @@ pub struct State {
 	pub arguments: String,
 	/// 启动时用着硬件加速。
 	pub hardware: bool,
+	/// 速览的快捷键被别的程序占用了。
+	pub peek_taken: bool,
 	/// 全局的液态玻璃编辑器开着，设置窗口里那几项先不能改。
 	pub editing: bool,
 	/// 自动检查：不动系统的设置，不打开别的程序，也不弹系统的对话框。
@@ -136,6 +138,8 @@ pub enum Deed {
 	TryGlass(Option<Box<(GlassStyle, GlassQuality)>>),
 	/// 编辑器里有没有还没用上的改动。
 	Drafting(bool),
+	/// 开始或者结束录入快捷键。录的时候按原来的组合不能触发速览。
+	Recording(bool),
 	/// 用上编辑器里改好的材质。
 	Glass(Box<Recipe>),
 	/// 填好了智能分区的条件。

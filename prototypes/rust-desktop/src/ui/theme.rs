@@ -68,6 +68,8 @@ pub struct Palette {
 	pub solid: Color,
 	/// 平时透明的控件，鼠标停在上面和按着时。
 	pub subtle: [Color; 2],
+	/// 搜索结果的一行，鼠标停在上面和选中时。
+	pub row: [Color; 2],
 	/// 下拉列表和提示。
 	pub popup: Color,
 	pub popup_edge: Color,
@@ -77,7 +79,7 @@ pub struct Palette {
 	pub smoke: Color,
 }
 
-const fn argb(value: u32) -> Color {
+pub const fn argb(value: u32) -> Color {
 	let [b, g, r, a] = value.to_le_bytes();
 	[r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, a as f32 / 255.0]
 }
@@ -143,6 +145,7 @@ impl Palette {
 				well: [0x1900_0000, 0x0BFF_FFFF, 0x12FF_FFFF].map(argb),
 				solid: argb(0xFF45_4545),
 				subtle: [0x0FFF_FFFF, 0x0AFF_FFFF].map(argb),
+				row: [0x12FF_FFFF, 0x24FF_FFFF].map(argb),
 				popup: argb(0xFF2C_2C2C),
 				popup_edge: argb(0x3300_0000),
 				focus: [0xFFFF_FFFF, 0xB300_0000].map(argb),
@@ -177,6 +180,7 @@ impl Palette {
 			well: [0x0600_0000, 0x0F00_0000, 0x1800_0000].map(argb),
 			solid: argb(0xFFFF_FFFF),
 			subtle: [0x0900_0000, 0x0600_0000].map(argb),
+			row: [0x0A00_0000, 0x1400_0000].map(argb),
 			popup: argb(0xFFF9_F9F9),
 			popup_edge: argb(0x0F00_0000),
 			focus: [0xE400_0000, 0xB3FF_FFFF].map(argb),
@@ -220,6 +224,7 @@ impl Palette {
 			well: [window; 3],
 			solid: face,
 			subtle: [face; 2],
+			row: [face; 2],
 			popup: window,
 			popup_edge: text,
 			focus: [text, window],

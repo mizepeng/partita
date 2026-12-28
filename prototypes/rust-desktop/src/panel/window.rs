@@ -427,6 +427,10 @@ impl App for Window {
 		self.arrive();
 	}
 
+	fn recording(&mut self, on: bool) {
+		say(&Said::Do(Deed::Recording(on)));
+	}
+
 	/// 有新的原因要重启才完全生效时，先问一句。
 	fn closing(&mut self) -> bool {
 		if self.dialog.is_some() {

@@ -104,6 +104,7 @@ impl App {
 			seen: self.strange.clone(),
 			arguments: self.startup_arguments(),
 			hardware: self.hardware,
+			peek_taken: self.peek_taken,
 			editing: self.panels.iter().any(|p| p.aim == Aim::Glass(None)),
 			sandbox: self.isolated,
 		}
@@ -210,6 +211,9 @@ impl App {
 		if old.glass_auto_capture != new.glass_auto_capture {
 			self.set_auto_capture(new.glass_auto_capture);
 		}
+		if old.peek_hotkey != new.peek_hotkey {
+			self.apply_peek_hotkey(false);
+		}
 		if self.veil.on() && !new.double_click_to_hide {
 			// 关掉双击隐藏以后就没法用它恢复了，先露出来。
 			self.toggle_veil();
@@ -270,6 +274,11 @@ impl App {
 				}
 				Ok(())
 			}
+			Deed::Recording(on) => {
+				self.recording = on;
+				self.apply_peek_hotkey(false);
+				Ok(())
+			}
 			Deed::Drafting(on) => {
 				self.panels[panel].drafting = on;
 				Ok(())
@@ -306,6 +315,8 @@ impl App {
 	/// 窗口关了，没有用上的改动恢复原样。
 	fn give_back(&mut self, aim: Aim) {
 		match aim {
+			// 录到一半关掉了窗口。
+			Aim::Settings if std::mem::take(&mut self.recording) => self.apply_peek_hotkey(false),
 			Aim::Opacity(number, before) if self.preview_opacity(number, before) => {
 				self.restyle();
 				// 预览的时候别的改动可能已经带着它存过了。

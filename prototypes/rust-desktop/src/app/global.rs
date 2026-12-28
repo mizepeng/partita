@@ -147,8 +147,11 @@ impl App {
 	}
 
 	pub(super) fn hotkey(&mut self, id: i32) {
-		if id == QUIT_KEY {
-			self.quit = true;
+		match id {
+			QUIT_KEY => self.quit = true,
+			peek::PEEK_KEY => self.toggle_peek(),
+			peek::ESCAPE_KEY => self.end_peek(true),
+			_ => {}
 		}
 	}
 

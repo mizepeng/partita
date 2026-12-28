@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Direct2D::ID2D1Device;
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice2, IDCompositionDesktopDevice, IDCompositionTarget};
 use windows::Win32::Graphics::Dwm::{DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
@@ -24,13 +25,14 @@ use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result, w};
 
 use super::edit::{Editor, Go};
 use super::layout::{Layout, Measure, Placed, Scrolled, Shape, lay, natural, slid, stepped};
-use super::paint::{Attention, Canvas, boxes, field_room, field_words, secret};
+use super::paint::{Attention, Canvas, boxes, field_room, field_size, field_words, secret};
 use super::theme::Palette;
 use super::{Align, Area, Field, Node, Phase, Role, Sort, Touch, Words};
 use crate::clock::pretend_old;
 use crate::gpu::{DeviceOptions, create_device};
 use crate::hotkey::Hotkey;
 use crate::metrics::{log, now};
+use crate::model::Rect;
 
 /// 一个窗口的状态和界面。
 pub trait App: Sized + 'static {
@@ -69,6 +71,24 @@ pub trait App: Sized + 'static {
 
 	/// 切回这个窗口，或者刚打开。
 	fn activated(&mut self) {}
+
+	/// 切到了别的窗口。
+	fn deactivated(&mut self) {}
+
+	/// 控件处理以前先看一眼按键，返回真就不再往下送。
+	fn intercept(&mut self, _stroke: Stroke) -> bool {
+		false
+	}
+
+	/// 开始或者结束录入快捷键。
+	fn recording(&mut self, _on: bool) {}
+
+	/// 真的鼠标在窗口里动了。
+	fn hovered(&mut self) {}
+
+	fn palette(&self) -> Palette {
+		Palette::read()
+	}
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -80,6 +100,28 @@ pub struct Options {
 	pub topmost: bool,
 	/// 不出现在任务栏里。
 	pub quiet: bool,
+	/// 没有标题栏、浮在最前面的一块，和主程序共用消息循环。`size` 不用填。
+	pub popup: Option<Popup>,
+}
+
+/// 浮在最前面的一块放在哪里。窗口的大小一直不变，内容多高就画多高，画不到的地方是透明的，鼠标能穿过去。
+#[derive(Clone, Copy, Debug)]
+pub struct Popup {
+	/// 窗口占的范围，屏幕上的像素。
+	pub area: Rect,
+	pub scale: f32,
+	/// 内容的上边离窗口上边多远，DIP。下面放不下时往上挪。
+	pub top: f32,
+	/// 内容四周留给影子的宽度，鼠标也能穿过去。
+	pub edge: f32,
+}
+
+/// 和主程序的画面共用的设备。
+#[derive(Clone)]
+pub struct Shared {
+	pub device: ID3D11Device,
+	pub composition: IDCompositionDesktopDevice,
+	pub drawing: ID2D1Device,
 }
 
 /// 一次按键。
@@ -129,6 +171,8 @@ pub enum Probe {
 
 thread_local! {
 	static WINDOW: Cell<isize> = const { Cell::new(0) };
+	/// 关掉窗口就退出进程。和主程序共用消息循环的不是这样。
+	static QUITS: Cell<bool> = const { Cell::new(false) };
 	/// 正在拖的时候，各个有名字的控件在哪。
 	static PLACES: RefCell<Vec<(String, Area)>> = const { RefCell::new(Vec::new()) };
 	static WISHES: RefCell<Vec<Wish>> = const { RefCell::new(Vec::new()) };
@@ -196,9 +240,12 @@ struct Surface {
 }
 
 impl Surface {
-	fn new(window: HWND, size: (u32, u32)) -> Result<Self> {
+	fn new(window: HWND, size: (u32, u32), shared: Option<&Shared>) -> Result<Self> {
 		// 显卡用不了时换系统自带的软件渲染。
-		let (device, _) = create_device(&DeviceOptions::default()).or_else(|_| create_device(&DeviceOptions { warp: true, ..Default::default() }))?;
+		let device = match shared {
+			Some(shared) => shared.device.clone(),
+			None => create_device(&DeviceOptions::default()).or_else(|_| create_device(&DeviceOptions { warp: true, ..Default::default() }))?.0,
+		};
 		unsafe {
 			let dxgi: IDXGIDevice = device.cast()?;
 			let factory: IDXGIFactory2 = dxgi.GetAdapter()?.GetParent()?;
@@ -215,7 +262,10 @@ impl Surface {
 				..Default::default()
 			};
 			let chain = factory.CreateSwapChainForComposition(&device, &desc, None)?;
-			let composition: IDCompositionDesktopDevice = DCompositionCreateDevice2(&dxgi)?;
+			let composition = match shared {
+				Some(shared) => shared.composition.clone(),
+				None => DCompositionCreateDevice2(&dxgi)?,
+			};
 			let target = composition.CreateTargetForHwnd(window, true)?;
 			let visual = composition.CreateVisual()?;
 			visual.SetContent(&chain)?;
@@ -282,7 +332,12 @@ struct Host<T: App> {
 	window: HWND,
 	options: Options,
 	surface: Surface,
+	shared: Option<Shared>,
 	canvas: Canvas,
+	/// 正在录入快捷键。
+	recording: bool,
+	/// 内容画到了哪里，外面的鼠标能穿过去。只有浮在最前面的一块才用。
+	covered: Area,
 	/// 客户区多大，DIP。
 	size: (f32, f32),
 	layout: Layout<T>,
@@ -310,8 +365,76 @@ struct Host<T: App> {
 	ready: bool,
 }
 
+/// 开着的窗口。扔掉就关上。
+pub struct Window<T: App> {
+	closer: Closer,
+	host: Box<RefCell<Host<T>>>,
+}
+
+struct Closer(HWND);
+
+impl Drop for Closer {
+	fn drop(&mut self) {
+		// 用户已经关掉的不用再关。
+		if WINDOW.replace(0) != 0 {
+			let _ = unsafe { DestroyWindow(self.0) };
+		}
+	}
+}
+
+impl<T: App> Window<T> {
+	pub const fn handle(&self) -> HWND {
+		self.closer.0
+	}
+
+	/// 改窗口的状态，界面跟着重新搭。
+	pub fn change<R>(&self, act: impl FnOnce(&mut T) -> R) -> R {
+		let mut host = self.host.borrow_mut();
+		let done = act(&mut host.app);
+		host.changed();
+		done
+	}
+
+	pub fn look<R>(&self, act: impl FnOnce(&T) -> R) -> R {
+		act(&self.host.borrow().app)
+	}
+
+	/// 代替真的鼠标和键盘操作一次，返回看到的。
+	pub fn probe(&self, probe: &Probe) -> String {
+		let mut host = self.host.borrow_mut();
+		let answer = host.probe(probe);
+		host.changed();
+		answer
+	}
+
+	pub fn show(&self) {
+		unsafe {
+			let _ = ShowWindow(self.handle(), SW_SHOW);
+			let _ = SetForegroundWindow(self.handle());
+		}
+	}
+}
+
 /// 开一个窗口，关掉以后把状态还回来。`started` 在窗口显示以前调用。
 pub fn run<T: App>(app: T, options: Options, started: impl FnOnce(Poster)) -> Result<T> {
+	let window = open(app, options, None)?;
+	QUITS.set(true);
+	started(Poster(window.handle().0 as isize));
+	window.show();
+	let mut message = MSG::default();
+	unsafe {
+		while GetMessageW(&mut message, None, 0, 0).as_bool() {
+			let _ = TranslateMessage(&message);
+			DispatchMessageW(&message);
+		}
+	}
+	WINDOW.set(0);
+	let Window { host, .. } = window;
+	Ok(host.into_inner().app)
+}
+
+/// 开一个窗口，先不显示。
+pub fn open<T: App>(app: T, options: Options, shared: Option<Shared>) -> Result<Window<T>> {
 	unsafe {
 		let instance = GetModuleHandleW(None)?;
 		let class = WNDCLASSW {
@@ -324,6 +447,7 @@ pub fn run<T: App>(app: T, options: Options, started: impl FnOnce(Poster)) -> Re
 			style: CS_DBLCLKS,
 			..Default::default()
 		};
+		// 同一个进程里再开一次时已经登记过了。
 		RegisterClassW(&class);
 		let mut mouse = POINT::default();
 		let _ = GetCursorPos(&mut mouse);
@@ -337,23 +461,31 @@ pub fn run<T: App>(app: T, options: Options, started: impl FnOnce(Poster)) -> Re
 		let px = |v: f32| (v * scale).round() as i32;
 		let (width, height) = (px(options.size.0).min(info.rcWork.right - info.rcWork.left), px(if fitted { 200.0 } else { options.size.1 }).min(info.rcWork.bottom - info.rcWork.top));
 		let (x, y) = ((info.rcWork.left + info.rcWork.right - width) / 2, (info.rcWork.top + info.rcWork.bottom - height) / 2);
-		let style = if fitted { WS_CAPTION | WS_SYSMENU | WS_POPUP } else { WS_OVERLAPPEDWINDOW };
-		let extended = WS_EX_NOREDIRECTIONBITMAP | if options.topmost { WS_EX_TOPMOST } else { WINDOW_EX_STYLE(0) };
+		let (x, y, width, height) = options.popup.map_or((x, y, width, height), |p| (p.area.left, p.area.top, p.area.width(), p.area.height()));
+		let style = match options.popup {
+			Some(_) => WS_POPUP,
+			None if fitted => WS_CAPTION | WS_SYSMENU | WS_POPUP,
+			None => WS_OVERLAPPEDWINDOW,
+		};
+		let extended = WS_EX_NOREDIRECTIONBITMAP | if options.popup.is_some() { WS_EX_TOPMOST | WS_EX_TOOLWINDOW } else if options.topmost { WS_EX_TOPMOST } else { WINDOW_EX_STYLE(0) };
 		let title = app.title();
 		// 有主人的窗口不出现在任务栏里。主人是自己的、看不见的窗口。
 		let owner = if options.quiet { Some(CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), None, WS_POPUP, 0, 0, 0, 0, None, None, Some(instance.into()), None)?) } else { None };
 		let window = CreateWindowExW(extended, w!("PartitaRustWindow"), &HSTRING::from(&title), style, x, y, width, height, owner, None, Some(instance.into()), None)?;
 		WINDOW.set(window.0 as isize);
-		let scale = GetDpiForWindow(window) as f32 / 96.0;
+		let scale = options.popup.map_or_else(|| GetDpiForWindow(window) as f32 / 96.0, |p| p.scale);
 		let client = client(window);
-		let surface = Surface::new(window, client)?;
-		let canvas = Canvas::new(&surface.device, Palette::read(), scale)?;
+		let surface = Surface::new(window, client, shared.as_ref())?;
+		let canvas = canvas_on(&surface, shared.as_ref(), app.palette(), scale)?;
 		let host = Host {
 			app,
 			window,
 			options,
 			surface,
+			shared,
 			canvas,
+			recording: false,
+			covered: Area::default(),
 			size: (client.0 as f32 / scale, client.1 as f32 / scale),
 			layout: Layout::default(),
 			stale: true,
@@ -383,16 +515,14 @@ pub fn run<T: App>(app: T, options: Options, started: impl FnOnce(Poster)) -> Re
 			host.paint();
 			host.ready = true;
 		}
-		started(Poster(window.0 as isize));
-		let _ = ShowWindow(window, SW_SHOW);
-		let _ = SetForegroundWindow(window);
-		let mut message = MSG::default();
-		while GetMessageW(&mut message, None, 0, 0).as_bool() {
-			let _ = TranslateMessage(&message);
-			DispatchMessageW(&message);
-		}
-		WINDOW.set(0);
-		Ok(host.into_inner().app)
+		Ok(Window { closer: Closer(window), host })
+	}
+}
+
+fn canvas_on(surface: &Surface, shared: Option<&Shared>, palette: Palette, scale: f32) -> Result<Canvas> {
+	match shared {
+		Some(shared) => Canvas::on(&shared.drawing, palette, scale),
+		None => Canvas::new(&surface.device, palette, scale),
 	}
 }
 
@@ -419,7 +549,9 @@ unsafe extern "system" fn procedure<T: App>(window: HWND, message: u32, wparam: 
 		}
 		if message == WM_DESTROY {
 			SetWindowLongPtrW(window, GWLP_USERDATA, 0);
-			PostQuitMessage(0);
+			if QUITS.get() {
+				PostQuitMessage(0);
+			}
 		}
 		DefWindowProcW(window, message, wparam, lparam)
 	}
@@ -483,8 +615,15 @@ impl<T: App> Host<T> {
 				self.fit(false);
 				self.redraw();
 			}
+			WM_NCHITTEST if self.options.popup.is_some() => {
+				let (x, y) = spot(lparam);
+				let mut point = POINT { x, y };
+				let _ = unsafe { ScreenToClient(self.window, &mut point) };
+				let (x, y) = place((point.x, point.y));
+				return Some(if self.covered.contains(x, y) { HTCLIENT as isize } else { HTTRANSPARENT as isize });
+			}
 			WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
-				let palette = Palette::read();
+				let palette = self.app.palette();
 				if palette != self.canvas.palette {
 					self.canvas.renew(palette, scale);
 					self.dress();
@@ -499,6 +638,7 @@ impl<T: App> Host<T> {
 				}
 				let to = place(spot(lparam));
 				if self.mouse != Some(to) {
+					self.app.hovered();
 					self.moved(to);
 				}
 			}
@@ -553,8 +693,11 @@ impl<T: App> Host<T> {
 			WM_ACTIVATE => {
 				if wparam.0 & 0xFFFF != WA_INACTIVE as usize {
 					self.app.activated();
-					self.changed();
+				} else {
+					self.app.deactivated();
 				}
+				self.note_recording(wparam.0 & 0xFFFF != WA_INACTIVE as usize);
+				self.changed();
 				return None;
 			}
 			WM_KILLFOCUS => {
@@ -672,7 +815,14 @@ impl<T: App> Host<T> {
 			return;
 		}
 		self.stale = false;
-		self.layout = lay(self.app.view(), self.size, &self.canvas, &self.offsets);
+		let mut view = self.app.view();
+		if let Some(popup) = self.options.popup {
+			let (_, height) = natural(&view, self.size.0, &self.canvas);
+			let top = popup.top.min(self.size.1 - height).max(0.0);
+			self.covered = Area::new(0.0, top, self.size.0, height).shrink([popup.edge; 4]);
+			view = super::column(vec![super::space(0.0, top), view]);
+		}
+		self.layout = lay(view, self.size, &self.canvas, &self.offsets);
 		for s in &self.layout.scrolls {
 			self.offsets.insert(s.id, s.offset);
 		}
@@ -700,7 +850,7 @@ impl<T: App> Host<T> {
 
 	/// 高度按内容来的窗口，内容变了跟着变。`center` 是放到屏幕中间。
 	fn fit(&mut self, center: bool) {
-		if self.options.size.1 > 0.0 {
+		if self.options.size.1 > 0.0 || self.options.popup.is_some() {
 			return;
 		}
 		let (_, height) = natural(&self.app.view(), self.size.0, &self.canvas);
@@ -736,6 +886,9 @@ impl<T: App> Host<T> {
 
 	/// 标题栏的深浅和云母背景。
 	fn dress(&mut self) {
+		if self.options.popup.is_some() {
+			return;
+		}
 		let set = |what: DWMWINDOWATTRIBUTE, value: i32| unsafe { DwmSetWindowAttribute(self.window, what, (&raw const value).cast(), 4) }.is_ok();
 		set(DWMWA_USE_IMMERSIVE_DARK_MODE, i32::from(self.canvas.palette.dark));
 		// 2 是云母，1 是不要背景。
@@ -750,13 +903,16 @@ impl<T: App> Host<T> {
 		self.settle();
 		let result = (|| unsafe {
 			let surface: IDXGISurface = self.surface.chain.GetBuffer(0)?;
-			self.draw(&surface, self.mica)?;
-			self.surface.chain.Present(1, DXGI_PRESENT(0)).ok()?;
+			let popup = self.options.popup.is_some();
+			self.draw(&surface, self.mica || popup)?;
+			// 浮着的一块和分区的动画用同一个线程，不能停下来等刷新。
+			self.surface.chain.Present(u32::from(!popup), DXGI_PRESENT(0)).ok()?;
 			self.surface.composition.Commit()
 		})();
 		if let Err(error) = result {
 			log(format_args!("画窗口失败，重新建一遍：{error}"));
-			let made = Surface::new(self.window, client(self.window)).and_then(|s| Ok((Canvas::new(&s.device, self.canvas.palette.clone(), self.canvas.scale())?, s)));
+			let shared = self.shared.as_ref();
+			let made = Surface::new(self.window, client(self.window), shared).and_then(|s| Ok((canvas_on(&s, shared, self.canvas.palette.clone(), self.canvas.scale())?, s)));
 			if let Ok((canvas, surface)) = made {
 				(self.canvas, self.surface) = (canvas, surface);
 				self.stale = true;
@@ -1142,12 +1298,21 @@ impl<T: App> Host<T> {
 				self.caret_moved();
 			}
 			self.blink(true);
+			self.note_recording(true);
 		}
 		self.ring = ring;
 		if ring && let Some(item) = self.index(id).map(|i| &self.layout.items[i]) {
 			self.bring(item.area, item.clip);
 		}
 		self.redraw();
+	}
+
+	/// 焦点到了或者离开了录快捷键的框，`active` 是窗口在前台。
+	fn note_recording(&mut self, active: bool) {
+		let on = active && self.focused_keys();
+		if std::mem::replace(&mut self.recording, on) != on {
+			self.app.recording(on);
+		}
 	}
 
 	/// 走到下一个能用键盘操作的。
@@ -1175,6 +1340,10 @@ impl<T: App> Host<T> {
 	fn key(&mut self, stroke: Stroke) -> bool {
 		self.settle();
 		self.hide_tip();
+		if self.app.intercept(stroke) {
+			self.changed();
+			return true;
+		}
 		let code = VIRTUAL_KEY(stroke.code);
 		if self.open.is_some() {
 			return self.list_key(code);
@@ -1423,7 +1592,7 @@ impl<T: App> Host<T> {
 
 	/// 正在编辑的文字怎么排，和左上角画在哪里。
 	fn lay_editing(&self, editing: &Editing, field: &Field, area: Area) -> Result<(windows::Win32::Graphics::DirectWrite::IDWriteTextLayout, Area)> {
-		let room = field_room(area);
+		let room = field_room(field, area);
 		let shown = if field.secret { secret(editing.editor.units()) } else { editing.editor.text() };
 		let mut words = field_words(field, shown);
 		let (width, height) = self.canvas.text(&words, if field.lines > 1 { room.width } else { f32::INFINITY });
@@ -1448,7 +1617,7 @@ impl<T: App> Host<T> {
 
 	/// 光标动过，滚到看得见，让它亮着，输入法的窗口也跟过去。
 	fn caret_moved(&mut self) {
-		if let (Some(caret), Some((multi, room))) = (self.caret(), self.editing.as_ref().and_then(|e| self.field(e.id)).map(|(f, a)| (f.lines > 1, field_room(a)))) {
+		if let (Some(caret), Some((multi, room))) = (self.caret(), self.editing.as_ref().and_then(|e| self.field(e.id)).map(|(f, a)| (f.lines > 1, field_room(f, a)))) {
 			let (from, to, low, high) = if multi { (caret.y, caret.bottom(), room.y, room.bottom()) } else { (caret.x, caret.x + 1.0, room.x, room.right()) };
 			let by = if from < low { from - low } else { (to - high).max(0.0) };
 			let editing = self.editing.as_mut().expect("刚看过有");
@@ -1472,7 +1641,7 @@ impl<T: App> Host<T> {
 			}
 			let form = COMPOSITIONFORM { dwStyle: CFS_POINT, ptCurrentPos: POINT { x: px(caret.x), y: px(caret.y) }, ..Default::default() };
 			let _ = ImmSetCompositionWindow(context, &form);
-			let mut font = windows::Win32::Graphics::Gdi::LOGFONTW { lfHeight: -px(12.0), ..Default::default() };
+			let mut font = windows::Win32::Graphics::Gdi::LOGFONTW { lfHeight: -px(self.editing.as_ref().and_then(|e| self.field(e.id)).map_or(12.0, |(f, _)| field_size(f))), ..Default::default() };
 			for (to, unit) in font.lfFaceName.iter_mut().take(31).zip(self.canvas.palette.font.encode_utf16()) {
 				*to = unit;
 			}
@@ -1499,7 +1668,7 @@ impl<T: App> Host<T> {
 		if unsafe { layout.GetTextAlignment() } == windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_LEADING {
 			words.align = Align::Start;
 		}
-		c.clipped(field_room(area).inflate(1.0), || {
+		c.clipped(field_room(field, area).inflate(1.0), || {
 			let (from, to) = editing.editor.selection();
 			if from != to {
 				let [r, g, b, _] = c.palette.accent;

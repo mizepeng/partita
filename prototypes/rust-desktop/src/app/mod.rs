@@ -21,6 +21,7 @@ mod check_marks;
 mod check_settings;
 mod check_operations;
 mod check_organize;
+mod check_peek;
 mod check_studio;
 mod check_together;
 mod check_welcome;
@@ -42,9 +43,11 @@ mod marks;
 mod operations;
 mod organize;
 mod panels;
+mod peek;
 mod pointer;
 mod restraint;
 mod script;
+mod search_box;
 mod studio;
 mod together;
 mod tray;
@@ -116,6 +119,7 @@ pub use check_marks::{marks, prepare_marks};
 pub use check_drops::drops;
 pub use check_layers::layers;
 pub use check_together::together;
+pub use check_peek::{peek_and_search, prepare_peek};
 pub use check_welcome::{prepare_welcome, welcome};
 pub use check_displays::displays;
 pub use check_commands::commands;
@@ -273,6 +277,12 @@ pub struct App {
 	settle_loose: Option<f64>,
 	/// 正从本程序往外拖东西。
 	dragging_out: bool,
+	/// 正在速览。
+	peeking: Option<peek::Peek>,
+	/// 速览的快捷键被别的程序占用了。
+	peek_taken: bool,
+	/// 正在设置里录入新的快捷键，速览的先停用。
+	recording: bool,
 	/// 鼠标最后的位置，滚动时底下的图标换了，要重新判断停在谁上面。
 	pointer: Option<(HWND, Point)>,
 	/// 鼠标的屏幕位置，玻璃的光跟着它走。离分区远的时候为空。
@@ -564,6 +574,9 @@ impl App {
 			kinds: HashMap::new(),
 			settle_loose: None,
 			dragging_out: false,
+			peeking: None,
+			peek_taken: false,
+			recording: false,
 			pointer: None,
 			cursor: None,
 			lively: 0.0,
@@ -664,6 +677,7 @@ impl App {
 			layers::watch(app.watcher.as_ref().expect("刚放进去").reporter.clone());
 		}
 		app.give_notices();
+		app.apply_peek_hotkey(true);
 		if let Some(desk) = &app.desk {
 			app.veil = Veil::at_start(&desk.settings);
 			if app.veil.any() {
@@ -727,7 +741,7 @@ impl App {
 		}
 		self.tend_panels();
 		self.tend_welcome()?;
-		let tended = [self.tend_displays()?, self.tend_ambience()?, self.screens.iter_mut().filter_map(Screen::tend_acrylic).reduce(f64::min), self.tend_desk()?, self.tend_flights()?, self.tend_fences(), self.tend_smart(), self.tend_catching(), self.tend_rename()?, self.tend_layers(), self.tend_marks(), self.tend_drawing()?, self.tray.as_mut().and_then(Tray::tend), transfer::tend()].into_iter().flatten().reduce(f64::min);
+		let tended = [self.tend_displays()?, self.tend_ambience()?, self.screens.iter_mut().filter_map(Screen::tend_acrylic).reduce(f64::min), self.tend_desk()?, self.tend_flights()?, self.tend_fences(), self.tend_smart(), self.tend_catching(), self.tend_rename()?, self.tend_layers(), self.tend_peek(), self.tend_marks(), self.tend_drawing()?, self.tray.as_mut().and_then(Tray::tend), transfer::tend()].into_iter().flatten().reduce(f64::min);
 		if !self.animating() {
 			self.commit()?;
 		}

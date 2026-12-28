@@ -94,6 +94,15 @@ texts! {
 	column_type: "类型", "Type";
 	column_size: "大小", "Size";
 
+	// 速览和搜索框
+	search_title: "搜索桌面图标", "Search desktop icons";
+	search_placeholder: "搜索桌面图标，可以用拼音或首字母", "Search desktop icons";
+	search_no_result: "没有找到匹配的图标", "No matching icons";
+	search_frequent: "常用", "Frequent";
+	search_all: "全部", "All";
+	search_source_desktop: "桌面", "Desktop";
+	peek_hotkey_not_active: "速览的快捷键没有生效，可以在格律设置里换一个。", "The Peek shortcut isn't working. You can choose another one in Partita settings.";
+
 	// 对话框
 	open_failed_title: "打开失败", "Couldn't open";
 	ok: "确定", "OK";
@@ -607,6 +616,22 @@ pub fn smart_drop_text(hidden: &[String], title: &str) -> String {
 			format!("{names}{more} {verb} match the conditions of \"{title}\", so {they} shown in the zone.")
 		}
 	}
+}
+
+pub fn search_more(more: usize) -> String {
+	match language() {
+		Language::Chinese => format!("还有 {more} 个图标，输入名称或拼音查找"),
+		Language::English if more == 1 => "1 more icon. Type a name to find it.".to_owned(),
+		Language::English => format!("{more} more icons. Type a name to find them."),
+	}
+}
+
+pub fn search_source_fence(title: &str) -> String {
+	pick!("分区：{title}", "Zone: {title}")
+}
+
+pub fn hotkey_taken(hotkey: &str) -> String {
+	pick!("快捷键 {hotkey} 已被其他程序占用", "The shortcut {hotkey} is used by another app")
 }
 
 #[cfg(test)]
