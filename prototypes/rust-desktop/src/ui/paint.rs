@@ -17,6 +17,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 use super::layout::{Measure, Placed, Shape, thumb};
 use super::theme::{Color, Palette, Tone};
 use super::{Align, Area, Back, Face, Field, Mark, Words};
+use crate::clock::pretend_old;
 
 /// 一张图，像素是预乘过透明度的 BGRA，从上往下排。
 pub struct Picture {
@@ -76,7 +77,7 @@ impl Canvas {
 			let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
 			let brush = context.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)?;
 			let new = w!("Segoe Fluent Icons");
-			let symbols = HSTRING::from(if has_family(&write, new) { "Segoe Fluent Icons" } else { "Segoe MDL2 Assets" });
+			let symbols = HSTRING::from(if !pretend_old() && has_family(&write, new) { "Segoe Fluent Icons" } else { "Segoe MDL2 Assets" });
 			Ok(Self { context, write, palette, scale: Cell::new(scale), brush, symbols, laid: RefCell::default(), opacity: Cell::new(1.0) })
 		}
 	}

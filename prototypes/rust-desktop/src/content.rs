@@ -27,6 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
+use crate::clock::pretend_old;
 use crate::frame::{Flow, Frame};
 use crate::gpu::{Gpu, Halo};
 use crate::loose::Layer;
@@ -1517,7 +1518,7 @@ fn glyph_family(write: &IDWriteFactory) -> PCWSTR {
 	let mut fonts = None;
 	let (mut index, mut exists) = (0, BOOL::default());
 	let found = unsafe { write.GetSystemFontCollection(&mut fonts, false).is_ok() && fonts.is_some_and(|f| f.FindFamilyName(new, &mut index, &mut exists).is_ok()) };
-	if found && exists.as_bool() { new } else { old }
+	if found && exists.as_bool() && !pretend_old() { new } else { old }
 }
 
 fn float(r: Rect) -> D2D_RECT_F {

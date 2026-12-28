@@ -27,6 +27,7 @@ use super::layout::{Layout, Measure, Placed, Scrolled, Shape, lay, natural, slid
 use super::paint::{Attention, Canvas, boxes, field_room, field_words, secret};
 use super::theme::Palette;
 use super::{Align, Area, Field, Node, Phase, Role, Sort, Touch, Words};
+use crate::clock::pretend_old;
 use crate::gpu::{DeviceOptions, create_device};
 use crate::hotkey::Hotkey;
 use crate::metrics::log;
@@ -720,7 +721,8 @@ impl<T: App> Host<T> {
 		set(DWMWA_USE_IMMERSIVE_DARK_MODE, i32::from(self.canvas.palette.dark));
 		// 2 是云母，1 是不要背景。
 		let wanted = !self.canvas.palette.contrast;
-		let set = set(DWMWA_SYSTEMBACKDROP_TYPE, if wanted { 2 } else { 1 });
+		// Windows 10 没有云母，画普通的底色。
+		let set = !pretend_old() && set(DWMWA_SYSTEMBACKDROP_TYPE, if wanted { 2 } else { 1 });
 		let edges = if wanted && set { MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 } } else { MARGINS::default() };
 		self.mica = wanted && set && unsafe { DwmExtendFrameIntoClientArea(self.window, &edges) }.is_ok();
 	}

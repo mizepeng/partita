@@ -58,7 +58,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use windows::Win32::Foundation::{COLORREF, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::DirectComposition::{DCompositionBoostCompositorClock, DCompositionWaitForCompositorClock};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWINDOWATTRIBUTE, DwmFlush, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, GetWindowRgnBox, HDC, HMONITOR, MONITORINFO, RGN_ERROR};
 use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, IWICImagingFactory};
@@ -76,6 +75,7 @@ use windows::core::{BOOL, Error, HRESULT, PCWSTR, Result, w};
 
 use crate::ambience::{Ambience, Watch};
 use crate::ask::{Answer, Question};
+use crate::clock;
 use crate::content::Painter;
 use crate::desktop::layout::Monitor;
 use crate::files::{self, Owner, Update, Watcher};
@@ -743,7 +743,7 @@ impl App {
 		if self.animating() {
 			self.set_running(true);
 			let waited = now();
-			wait_for_compositor();
+			clock::wait();
 			self.frame(waited)?;
 			return Ok(Next::Again);
 		}
@@ -817,7 +817,7 @@ impl App {
 	/// 可变刷新率的屏幕平时会降频，动起来时请合成器跑满。
 	fn boost(&mut self, on: bool) {
 		if std::mem::replace(&mut self.boosted, on) != on {
-			let _ = unsafe { DCompositionBoostCompositorClock(on) };
+			clock::boost(on);
 		}
 	}
 
@@ -1090,11 +1090,4 @@ fn demo_plans(options: &Options, monitors: &[Monitor], painter: &mut Painter, wi
 /// 这个标签在这个显示器上用多大的图标。
 fn icon_size(screen: &Screen, tab: &Tab) -> i32 {
 	Frame { size: (0, 0), style: tab.style, metrics: screen.metrics }.icon()
-}
-
-fn wait_for_compositor() {
-	// 返回值大于等于句柄数且不是超时，就是等到了合成器时钟；这里没有传句柄，成功时为 0。
-	if unsafe { DCompositionWaitForCompositorClock(None, 100) } != 0 {
-		let _ = unsafe { DwmFlush() };
-	}
 }

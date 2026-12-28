@@ -12,7 +12,7 @@ use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::Graphics::Capture::{Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
-use windows::Win32::Foundation::{E_ACCESSDENIED, HANDLE, HWND, RECT};
+use windows::Win32::Foundation::{E_ACCESSDENIED, E_NOINTERFACE, HANDLE, HWND, RECT, REGDB_E_CLASSNOTREG};
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11ShaderResourceView, ID3D11Texture2D};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::System::StationsAndDesktops::{CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, OpenDesktopW, OpenInputDesktop, SetThreadDesktop};
@@ -23,6 +23,7 @@ use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Error, Interface, PCWSTR, Result, factory, w};
 
+use crate::clock::pretend_old;
 use crate::film::Film;
 use crate::gpu::{Gpu, Wallpaper};
 use crate::metrics::{log, now};
@@ -275,13 +276,14 @@ impl Worker {
 		let mut told = State::Gone;
 		let mut hold = 0.0;
 		let mut interval = 0;
+		let mut unsupported = false;
 		loop {
 			let wanted_interval = self.shared.interval.load(Ordering::Relaxed);
 			if let Some((_, _, session)) = open.as_ref().filter(|_| wanted_interval != interval) {
 				session.limit(wanted_interval);
 			}
 			interval = wanted_interval;
-			let target = self.find().filter(|_| now() >= hold);
+			let target = self.find().filter(|_| !unsupported && now() >= hold);
 			let wanted = self.shared.wanted.load(Ordering::Relaxed);
 			// 换了分辨率以后壁纸的窗口也变大变小，要重新取景。
 			if open.as_ref().is_some_and(|o| !wanted || target != Some(o.0) || extent(o.0).is_some_and(|size| size != o.1)) {
@@ -294,6 +296,12 @@ impl Worker {
 						open = Some((target, extent(target).unwrap_or_default(), session));
 						told = State::Playing;
 						self.tell(News::Started(stream));
+					}
+					// 再试也一样，当作没有动态壁纸，用静态的那张。
+					Err(error) if [E_NOINTERFACE, REGDB_E_CLASSNOTREG].contains(&error.code()) => {
+						log(format_args!("系统不支持无边框取景，玻璃用静态的壁纸：{error}"));
+						unsupported = true;
+						continue;
 					}
 					Err(error) => {
 						log(format_args!("取景失败，{RETRY} 秒后再试：{error}"));
@@ -371,6 +379,10 @@ impl Worker {
 		}))?;
 		let session = Session { session: pool.CreateCaptureSession(&item)?, pool };
 		session.session.SetIsCursorCaptureEnabled(false)?;
+		// Windows 10 去不掉黄框，那里没有下面这个接口。
+		if pretend_old() {
+			return Err(E_NOINTERFACE.into());
+		}
 		session.session.SetIsBorderRequired(false)?;
 		// 系统可能忽略请求。去不掉黄框就不取景。
 		if session.session.IsBorderRequired()? {

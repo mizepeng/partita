@@ -9,6 +9,7 @@ mod autostart;
 mod background;
 mod badges;
 mod bc7;
+mod clock;
 mod content;
 mod demo;
 #[allow(dead_code)]

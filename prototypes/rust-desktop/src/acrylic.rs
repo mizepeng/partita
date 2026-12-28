@@ -17,6 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, Error, Result, s, w};
 
 use crate::app::layers;
+use crate::clock::pretend_old;
 use crate::metrics::log;
 use crate::model::Rect;
 
@@ -85,7 +86,9 @@ impl Acrylic {
 			SetLayeredWindowAttributes(window, COLORREF(0), 255, LWA_ALPHA)?;
 			// 系统给圆角窗口画的那一圈去掉，边框由分区自己画。
 			let none = DWMWA_COLOR_NONE;
-			let _ = DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR, (&raw const none).cast(), size_of_val(&none) as u32);
+			if !pretend_old() {
+				let _ = DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR, (&raw const none).cast(), size_of_val(&none) as u32);
+			}
 			// 不让系统叠颜色：不论给的透明度是多少，都几乎只剩那个颜色。
 			let mut policy = AccentPolicy { state: ACCENT_ENABLE_ACRYLICBLURBEHIND, flags: 0, color: 0, animation: 0 };
 			let mut attribute = Attribute { attribute: WCA_ACCENT_POLICY, data: (&raw mut policy).cast(), size: size_of::<AccentPolicy>() };
@@ -128,7 +131,10 @@ impl Acrylic {
 		unsafe {
 			if self.corner != corner {
 				self.corner = corner;
-				let _ = DwmSetWindowAttribute(self.window, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const corner).cast(), size_of_val(&corner) as u32);
+				// Windows 10 的窗口没有圆角，设不上就是直角，和 WPF 版一样。
+				if !pretend_old() {
+					let _ = DwmSetWindowAttribute(self.window, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const corner).cast(), size_of_val(&corner) as u32);
+				}
 			}
 			self.fade(alpha);
 			if self.placed == Some((area, front)) {

@@ -8,9 +8,6 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND};
-use windows::Win32::Graphics::DirectComposition::{
-	COMPOSITION_FRAME_ID_CREATED, COMPOSITION_FRAME_STATS, DCompositionGetFrameId, DCompositionGetStatistics,
-};
 use windows::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo};
 use windows::Win32::System::Memory::{
 	MEM_COMMIT, MEM_IMAGE, MEM_PRIVATE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_READWRITE,
@@ -20,6 +17,8 @@ use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerforma
 use windows::Win32::System::ProcessStatus::{GetMappedFileNameW, GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2};
 use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThread, GetProcessTimes, OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ};
 use windows::Win32::System::WindowsProgramming::{QueryProcessCycleTime, QueryThreadCycleTime};
+
+use crate::clock;
 
 const MB: f64 = 1024.0 * 1024.0;
 
@@ -304,17 +303,9 @@ impl FrameLog {
 	}
 }
 
-/// 取合成器最新的帧号和它预计上屏的时刻。
+/// 取合成器最新的帧号和它预计上屏的时刻。取不到时都是 0。
 pub fn compositor_frame() -> (u64, f64) {
-	let Ok(id) = (unsafe { DCompositionGetFrameId(COMPOSITION_FRAME_ID_CREATED) }) else {
-		return (0, 0.0);
-	};
-	let mut stats = COMPOSITION_FRAME_STATS::default();
-	let target = match unsafe { DCompositionGetStatistics(id, &mut stats, 0, None, None) } {
-		Ok(()) => stats.targetTime as f64 / qpc_frequency(),
-		Err(_) => 0.0,
-	};
-	(id, target)
+	clock::frame().map_or((0, 0.0), |(id, target)| (id, target as f64 / qpc_frequency()))
 }
 
 /// 最近一次屏幕刷新的时刻和刷新周期，单位秒。取不到时按 60 Hz。
@@ -343,14 +334,14 @@ pub struct Summary {
 	pub longest_gap: u64,
 	/// 第一阶段的算法记出来的漏帧：按提交时刻归到最近的刷新，处理超过半个周期就会误记。
 	pub missed_by_commit: u64,
-	/// 合成器这段时间合成的次数。它自己少合成时，本程序再快也补不上。
-	pub composed: u64,
+	/// 合成器这段时间合成的次数。它自己少合成时，本程序再快也补不上。旧系统上取不到。
+	pub composed: Option<u64>,
 	/// 以下依次为中位数、99 分位、最大值，单位毫秒。唤醒间隔拉长而处理时间正常，说明线程醒晚了，不是画得慢。
 	pub wake: [f64; 3],
 	pub interval: [f64; 3],
 	pub work: [f64; 3],
 	pub input_to_commit: [f64; 3],
-	pub input_to_screen: [f64; 3],
+	pub input_to_screen: Option<[f64; 3]>,
 }
 
 impl Summary {
@@ -369,7 +360,7 @@ impl Summary {
 		let late = gaps(frames.iter().map(slot).collect());
 		let missed_by_commit = gaps(frames.iter().map(|f| nearest(f.done)).collect()).iter().sum();
 		// 这次唤醒之后提交的内容，最早进入下一个合成帧，用下一次唤醒看到的预计上屏时刻估算。
-		let to_screen = frames.windows(2).filter(|p| p[0].committed && p[1].target > 0.0).map(|p| p[1].target - p[0].input).collect();
+		let to_screen: Vec<f64> = frames.windows(2).filter(|p| p[0].committed && p[1].target > 0.0).map(|p| p[1].target - p[0].input).collect();
 		Self {
 			seconds: last.woke - first.woke,
 			wakes: frames.len(),
@@ -378,12 +369,12 @@ impl Summary {
 			missed: late.iter().sum(),
 			longest_gap: late.iter().copied().max().unwrap_or_default(),
 			missed_by_commit,
-			composed: last.id.saturating_sub(first.id) + 1,
+			composed: (last.id > 0).then(|| last.id.saturating_sub(first.id) + 1),
 			wake: percentiles(frames.windows(2).map(|p| p[1].woke - p[0].woke).collect()),
 			interval: percentiles(commits.windows(2).map(|p| p[1].done - p[0].done).collect()),
 			work: percentiles(commits.iter().map(|f| f.done - f.woke).collect()),
 			input_to_commit: percentiles(commits.iter().map(|f| f.done - f.input).collect()),
-			input_to_screen: percentiles(to_screen),
+			input_to_screen: (!to_screen.is_empty()).then(|| percentiles(to_screen)),
 		}
 	}
 }
@@ -400,6 +391,7 @@ fn percentiles(mut values: Vec<f64>) -> [f64; 3] {
 impl fmt::Display for Summary {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		let row = |v: [f64; 3]| format!("{:.2} / {:.2} / {:.2}", v[0], v[1], v[2]);
+		let missing = || "不可用".to_owned();
 		write!(
 			f,
 			"{:.2} 秒，屏幕刷新 {} 次，漏掉 {} 次（最长连续 {} 次，旧算法 {} 次）；合成器合成 {} 次，唤醒 {} 次，提交 {} 次；毫秒（中位 / 99 分位 / 最大）：唤醒间隔 {}，提交间隔 {}，每帧处理 {}，输入到提交 {}，输入到预计上屏 {}",
@@ -408,14 +400,14 @@ impl fmt::Display for Summary {
 			self.missed,
 			self.longest_gap,
 			self.missed_by_commit,
-			self.composed,
+			self.composed.map_or_else(missing, |n| n.to_string()),
 			self.wakes,
 			self.commits,
 			row(self.wake),
 			row(self.interval),
 			row(self.work),
 			row(self.input_to_commit),
-			row(self.input_to_screen),
+			self.input_to_screen.map_or_else(missing, row),
 		)
 	}
 }
@@ -435,10 +427,19 @@ mod tests {
 	fn steady_run_misses_nothing() {
 		let frames: Vec<Frame> = (0..10).map(|i| frame(100 + i, i as f64 * 0.004, true)).collect();
 		let s = Summary::new(&frames, CLOCK);
-		assert_eq!((s.commits, s.refreshes, s.composed, s.missed, s.longest_gap), (10, 10, 10, 0, 0));
+		assert_eq!((s.commits, s.refreshes, s.composed, s.missed, s.longest_gap), (10, 10, Some(10), 0, 0));
 		assert!((s.interval[0] - 4.0).abs() < 1e-6);
 		// 提交后落到下一帧：4 + 4 - 0.1。
-		assert!((s.input_to_screen[0] - 7.9).abs() < 1e-6);
+		assert!((s.input_to_screen.unwrap()[0] - 7.9).abs() < 1e-6);
+	}
+
+	#[test]
+	fn old_systems_still_count_misses() {
+		// 没有合成器的帧号和预计上屏的时刻，漏帧只看唤醒的时刻，照样数得出来。
+		let frames: Vec<Frame> = [0, 1, 4, 5].map(|i| Frame { id: 0, target: 0.0, ..frame(0, f64::from(i) * 0.004, true) }).into();
+		let s = Summary::new(&frames, CLOCK);
+		assert_eq!((s.missed, s.composed, s.input_to_screen), (2, None, None));
+		assert!(s.to_string().contains("合成器合成 不可用 次"));
 	}
 
 	#[test]
