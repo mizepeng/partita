@@ -349,7 +349,7 @@ impl App {
 		{
 			return Rect::default();
 		}
-		let (width, height) = self.painter.name_size(&self.item(at).name, scale, (stacked || open.is_some()).then_some(room.width()));
+		let (width, height) = self.painter.name_size(&self.item(at).name, at.home == Home::Desktop, scale, (stacked || open.is_some()).then_some(room.width()));
 		let (width, height) = (width.min(room.width()), height.min(room.height()));
 		Rect::new(if stacked { room.left + (room.width() - width) / 2 } else { room.left }, room.top, width, height)
 	}
@@ -400,7 +400,8 @@ impl App {
 		self.anchor.clone_from(&self.lead);
 		self.reveal(at);
 		let (name, folder) = (self.item(at).name.clone(), self.item(at).folder);
-		let look = Look { size: 12.0, wraps: self.stacked(at), chosen: stem(&name, folder) };
+		let face = if at.home == Home::Desktop { &self.painter.faces().desktop } else { &self.painter.faces().fence };
+		let look = Look { face: face.clone(), wraps: self.stacked(at), chosen: stem(&name, folder) };
 		self.open_field(self.name_field(at), self.screens[at.screen].metrics.scale, &name, Purpose::Name(path), look)?;
 		self.set_editing(at, true);
 		Ok(())

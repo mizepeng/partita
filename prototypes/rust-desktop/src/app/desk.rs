@@ -16,6 +16,7 @@ use crate::files::{Listing, Request};
 use crate::content::LooseLook;
 use crate::settings::categories::Categories;
 use crate::settings::store::{BackupReason, Store};
+use crate::skin::Theme;
 use crate::settings::{AppSettings, FenceGroup, FenceSettings, FenceView, LanguagePreference, SortField};
 use crate::sorting::{self, Order};
 use crate::text::{self, fold};
@@ -78,6 +79,8 @@ pub(super) struct Desk {
 	pub(super) folders: Vec<PathBuf>,
 	store: Store,
 	pub(super) settings: AppSettings,
+	/// 系统和字体的情况，算分区的样子时用。
+	pub(super) theme: Theme,
 	save_at: Option<f64>,
 	pub(super) snapshot: Option<Snapshot>,
 	/// 接下来的快照不和以前的比，助手或者资源管理器重启过。
@@ -136,6 +139,7 @@ impl Desk {
 			folders,
 			store,
 			settings,
+			theme: Theme::default(),
 			save_at: (changed || first).then_some(0.0),
 			snapshot: None,
 			fresh: true,
@@ -184,6 +188,11 @@ impl Desk {
 	/// 现有几份备份。
 	pub(super) fn backups(&self) -> usize {
 		self.store.backups().len()
+	}
+
+	/// 最近一份备份是为什么做的，检查用。
+	pub(super) fn last_backup(&self) -> Option<BackupReason> {
+		self.store.backups().first().map(|b| b.reason)
 	}
 
 	pub(super) fn back_up(&self, reason: BackupReason) -> std::io::Result<()> {
@@ -284,6 +293,7 @@ impl Desk {
 			icon: self.icons.get(&(key, size)).copied(),
 			folder: entry.folder,
 			file: entry.file,
+			faint: entry.hidden,
 			away,
 			..Default::default()
 		}
@@ -309,7 +319,7 @@ impl Desk {
 }
 
 /// 按配置建分区，每个显示器一组。标签组按当前标签的位置，`number` 从 0 起依次编号。
-pub(super) fn plans(settings: &AppSettings, monitors: &[Monitor]) -> Vec<Vec<Plan>> {
+pub(super) fn plans(theme: &Theme, settings: &AppSettings, monitors: &[Monitor]) -> Vec<Vec<Plan>> {
 	let mut plans: Vec<Vec<Plan>> = monitors.iter().map(|_| Vec::new()).collect();
 	let mut numbers = 0..;
 	let grouped: HashSet<&String> = settings.groups.iter().flat_map(|g| &g.members).collect();
@@ -321,7 +331,7 @@ pub(super) fn plans(settings: &AppSettings, monitors: &[Monitor]) -> Vec<Vec<Pla
 	});
 	for (fences, active) in single.chain(tabbed) {
 		let shown = fences[active];
-		let tab = |f: &&FenceSettings| tab_of(settings, f, numbers.next().expect("编号用不完"));
+		let tab = |f: &&FenceSettings| tab_of(theme, settings, f, numbers.next().expect("编号用不完"));
 		let mut plan = Plan { tabs: fences.iter().map(tab).collect(), active, bounds: shown.bounds(), rolled_up: shown.rolled_up, locked: shown.locked };
 		let near = nearest(monitors, plan.bounds.middle()).map_or(1.0, |m| m.scale);
 		let (screen, bounds) = seat(plan.bounds, plan.settled(&Metrics::new(near)), monitors);
@@ -332,9 +342,9 @@ pub(super) fn plans(settings: &AppSettings, monitors: &[Monitor]) -> Vec<Vec<Pla
 }
 
 /// 一个分区的标签，内容还没有读进来。
-pub(super) fn tab_of(settings: &AppSettings, fence: &FenceSettings, number: usize) -> Tab {
+pub(super) fn tab_of(theme: &Theme, settings: &AppSettings, fence: &FenceSettings, number: usize) -> Tab {
 	let mut tab = Tab::new(number, group_of(fence), Style::default());
-	fit(settings, fence, &mut tab);
+	fit(theme, settings, fence, &mut tab);
 	tab
 }
 
@@ -484,7 +494,7 @@ impl App {
 		let fenced = members::fenced(&desk.settings.fences);
 		let loose: Vec<usize> = (0..snapshot.items.len()).filter(|&i| !fenced.contains(&fold(&snapshot.items[i].key))).collect();
 		let mut each: Vec<Vec<(Item, Point)>> = self.screens.iter().map(|_| Vec::new()).collect();
-		let looks: Vec<LooseLook> = monitors.iter().map(|m| LooseLook { spacing: snapshot.spacing, icon: (snapshot.icon_size as f32 * m.scale).round() as i32, scale: m.scale }).collect();
+		let looks: Vec<LooseLook> = monitors.iter().map(|m| self.painter.loose_look(snapshot.spacing, snapshot.icon_size, m.scale)).collect();
 		let mut cells = HashMap::new();
 		// 间距比图标大不少，按格子中间偏上的一点看它在哪个显示器上。
 		let screen_of = |cell: Point| {

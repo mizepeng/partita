@@ -605,6 +605,7 @@ impl App {
 				}
 				Event::Displays => self.displays_changed(),
 				Event::Wallpaper => self.wallpaper_changed(),
+				Event::Ambience => self.ambience_changed(),
 				Event::Clipboard => self.clipboard_changed(),
 				Event::Order(order) => self.task(crate::single::Task::Order(order))?,
 				Event::Task(task) => self.task(task)?,

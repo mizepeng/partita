@@ -1,5 +1,7 @@
 //! 一个显示器上的窗口、分区和它们的视觉对象。
 
+use std::collections::HashSet;
+
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::DirectComposition::{IDCompositionSurface, IDCompositionTarget, IDCompositionVisual, IDCompositionVisual2};
@@ -8,17 +10,19 @@ use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRg
 use windows::Win32::UI::WindowsAndMessaging::{HWND_TOP, HWND_TOPMOST, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow};
 use windows::core::{IUnknown, Interface, Result};
 
+use crate::acrylic::{self, Acrylic};
 use crate::app::exactly;
 use crate::content::{Content, Crumb, Highlight, Hint, Painter, Region};
 use crate::frame::{Flow, Frame, Hit, Shape, Style, hit_test, reveal};
-use crate::gpu::{self, Gpu, Stack, Wallpaper};
+use crate::gpu::{self, Backing, Gpu, Panel, Stack, Wallpaper};
 use crate::loose::Layer;
 use crate::marquee::Marquee;
-use crate::metrics::now;
+use crate::metrics::{log, now};
 use crate::model::{Metrics, Point, Rect, Roll, Spot, active_after, layers_below, raise, repaint_order, without};
 use crate::motion::{self, Look, Motion, Scene, Vec4};
 use crate::scene::{Item, Tab, last_chosen};
 use crate::settings::FenceView;
+use crate::skin::{Backdrop, Skin};
 
 pub struct Fence {
 	/// 合并在一起的标签，至少一个。只有当前标签的内容画在表面上。
@@ -89,6 +93,8 @@ pub struct Fence {
 	glass_visual: IDCompositionVisual2,
 	content_visual: IDCompositionVisual2,
 	surfaces: Surfaces,
+	/// 垫在下面的系统亚克力，有标签用它时才有。
+	acrylic: Option<Acrylic>,
 	/// 图标和文字的画面，只在播放动态壁纸、并且压在别的分区下面时才有。
 	kept: Option<gpu::Layer>,
 }
@@ -141,8 +147,9 @@ impl Slide {
 
 /// 一个分区的两张合成表面。
 struct Surfaces {
-	/// 放得下多大的分区。
+	/// 放得下多大的分区，四周另外留多宽给玻璃的投影。
 	room: (i32, i32),
+	margin: i32,
 	glass: IDCompositionSurface,
 	content: IDCompositionSurface,
 	/// 玻璃表面里上次写到的范围，变小时要把多出来的部分清掉。
@@ -154,7 +161,7 @@ struct Surfaces {
 impl Surfaces {
 	fn new(gpu: &Gpu, room: (i32, i32), margin: i32) -> Result<Self> {
 		let outer = (room.0 + 2 * margin, room.1 + 2 * margin);
-		Ok(Self { room, glass: gpu.create_surface(outer.0, outer.1)?, content: gpu.create_surface(room.0, room.1)?, uploaded: outer, blank: true })
+		Ok(Self { room, margin, glass: gpu.create_surface(outer.0, outer.1)?, content: gpu.create_surface(room.0, room.1)?, uploaded: outer, blank: true })
 	}
 }
 
@@ -188,6 +195,11 @@ impl Fence {
 		self.collapsed && self.roll.is_none() && self.style().hides
 	}
 
+	/// 垫在下面的亚克力窗口，检查用。
+	pub const fn acrylic(&self) -> Option<&Acrylic> {
+		self.acrylic.as_ref()
+	}
+
 	/// 画在屏幕上的范围，藏着的放到所有屏幕外面，不和别的分区重叠。
 	fn drawn(&self) -> Rect {
 		if self.away() { Rect::new(-1_000_000, -1_000_000, 0, 0) } else { self.visible() }
@@ -196,7 +208,16 @@ impl Fence {
 	pub fn frame(&self, metrics: &Metrics) -> Frame {
 		let (whole, style) = (self.whole(), *self.style());
 		// 卷起的分区总有标题栏，临时展开时也是。
-		Frame { size: (whole.width(), whole.height()), style: Style { bare: style.bare && !self.rolled_up, ..style }, metrics: *metrics }
+		Frame { size: (whole.width(), whole.height()), style: Style { bare: style.bare && !self.rolled_up, ..style }, metrics: self.metrics(metrics) }
+	}
+
+	pub fn skin(&self) -> &Skin {
+		&self.tab().skin
+	}
+
+	/// 圆角和四周留的边每个分区可以不一样，其余的整个显示器相同。
+	fn metrics(&self, metrics: &Metrics) -> Metrics {
+		Metrics { radius: self.skin().radius * metrics.scale, margin: self.skin().margin(metrics.scale), ..*metrics }
 	}
 
 	pub fn shape(&self, metrics: &Metrics) -> Shape {
@@ -294,12 +315,50 @@ struct Below {
 	parts: Vec<(usize, Rect, u64)>,
 }
 
+/// 读好的壁纸，不用换的是空的。
+pub struct Papers {
+	pub sharp: Option<Wallpaper>,
+	/// 里面是空的说明模糊不了。
+	pub soft: Option<Option<Wallpaper>>,
+}
+
+/// 垫在毛玻璃下面的壁纸。
+struct Soft {
+	paper: Option<Wallpaper>,
+	/// 按多大的半径模糊的。
+	radius: f64,
+	/// 刚换过，原来的那张和换的时刻。
+	before: Option<(Wallpaper, f64)>,
+}
+
+impl Soft {
+	/// 换壁纸时淡入多久。
+	const FADE: f64 = 0.3;
+
+	/// 新的一张淡入了多少。
+	fn shown(&self, at: f64) -> f32 {
+		self.before.as_ref().map_or(1.0, |b| ((at - b.1) / Self::FADE).clamp(0.0, 1.0) as f32)
+	}
+}
+
+/// 这些标签里有没有用玻璃的，有没有要垫模糊壁纸的。
+pub fn needs<'a>(tabs: impl Iterator<Item = &'a Tab>) -> (bool, bool) {
+	tabs.fold((false, false), |found, t| (found.0 || t.skin.glass(), found.1 || softened(&t.skin)))
+}
+
+fn softened(skin: &Skin) -> bool {
+	skin.backdrop == Backdrop::Blur
+}
+
+/// 能接鼠标的范围，相对整个桌面：分区和它们的圆角有多大，还有直角的图标。
+type Reach = (Vec<(Rect, i32)>, Vec<Rect>);
+
 /// 一对置顶的窗口，临时展开的分区搬到这里才能盖住别的程序。平时藏着，第一次用到才建画面。
 struct Front {
 	canvas: HWND,
 	input: HWND,
 	root: Option<(IDCompositionTarget, IDCompositionVisual)>,
-	region: (Vec<Rect>, Vec<Rect>),
+	region: Reach,
 	shown: bool,
 }
 
@@ -316,8 +375,10 @@ pub struct Screen {
 	pub fences: Vec<Fence>,
 	/// 从下到上的叠放顺序。
 	pub order: Vec<usize>,
-	/// 静态壁纸。
-	wallpaper: Wallpaper,
+	/// 静态壁纸，有分区用玻璃时才留着。
+	wallpaper: Option<Wallpaper>,
+	/// 模糊的壁纸，有分区用毛玻璃时才留着。
+	soft: Option<Soft>,
 	/// 动态壁纸现在的画面，没有时用静态的。
 	live: Option<Wallpaper>,
 	/// 内容画过几次，检查播放动态壁纸时有没有多画用。
@@ -330,6 +391,10 @@ pub struct Screen {
 	zones: IDCompositionVisual,
 	/// 分区都藏着。
 	veiled: bool,
+	/// 窗口已经显示出来了，亚克力才能跟着显示。
+	opened: bool,
+	/// 有亚克力的分区一起淡入淡出是从什么时候开始的。
+	misted: Option<f64>,
 	/// 飞行的图标都在这里，里面用屏幕坐标。
 	sky: IDCompositionVisual2,
 	_target: IDCompositionTarget,
@@ -339,7 +404,7 @@ pub struct Screen {
 	/// 上次画出来的范围，用来判断上层玻璃要不要跟着重画。
 	shown: Vec<Rect>,
 	/// 现在能接鼠标的范围是按哪些位置算的，前面是分区，后面是图标。
-	region: (Vec<Rect>, Vec<Rect>),
+	region: Reach,
 	marquee: Option<Marquee>,
 	/// 用置顶的窗口接住整个显示器上的鼠标，等右键松开。
 	catching: bool,
@@ -382,7 +447,7 @@ impl Plan {
 }
 
 impl Screen {
-	pub fn new(gpu: &Gpu, painter: &Painter, setup: Setup, wallpaper: Wallpaper, plans: Vec<Plan>) -> Result<Self> {
+	pub fn new(gpu: &Gpu, painter: &Painter, setup: Setup, papers: Papers, radius: f64, plans: Vec<Plan>) -> Result<Self> {
 		let Setup { canvas, input, front, area, work, metrics, line } = setup;
 		let (target, root) = unsafe {
 			let target = gpu.composition.CreateTargetForHwnd(canvas, true)?;
@@ -411,8 +476,8 @@ impl Screen {
 			order: (0..fences.len()).collect(),
 			shown: fences.iter().map(Fence::drawn).collect(),
 			scratch: {
-				let size = |f: fn(&Fence) -> i32| fences.iter().map(f).max().unwrap_or(1) + 2 * metrics.margin;
-				gpu.create_layer(size(|f| f.bounds.width()), size(|f| f.bounds.height()))?
+				let size = |f: fn(&Surfaces) -> i32| fences.iter().map(|x| f(&x.surfaces)).max().unwrap_or(1);
+				gpu.create_layer(size(|s| s.room.0 + 2 * s.margin), size(|s| s.room.1 + 2 * s.margin))?
 			},
 			below: None,
 			changed: (0..fences.len()).collect(),
@@ -423,12 +488,15 @@ impl Screen {
 			catching: false,
 			loose,
 			fences,
-			wallpaper,
+			wallpaper: papers.sharp,
+			soft: papers.soft.map(|paper| Soft { paper, radius, before: None }),
 			live: None,
 			contents: 0,
 			root,
 			zones,
 			veiled: false,
+			opened: false,
+			misted: None,
 			sky,
 			_target: target,
 			front: Front { canvas: front.0, input: front.1, root: None, region: Default::default(), shown: false },
@@ -467,10 +535,42 @@ impl Screen {
 		Ok(&self.sky)
 	}
 
-	/// 静态壁纸换了，全部玻璃都要重画。
-	pub fn set_wallpaper(&mut self, paper: Wallpaper) {
-		self.wallpaper = paper;
-		for (index, fence) in self.fences.iter_mut().enumerate() {
+	fn needs(&self) -> (bool, bool) {
+		needs(self.fences.iter().flat_map(|f| &f.tabs))
+	}
+
+	/// 有没有分区用玻璃。
+	pub fn glazed(&self) -> bool {
+		self.needs().0
+	}
+
+	/// 要用的壁纸都在，也没有多余的。`radius` 是模糊的半径。
+	pub fn supplied(&self, radius: f64) -> bool {
+		self.needs() == (self.wallpaper.is_some(), self.soft.as_ref().is_some_and(|s| s.radius == radius))
+	}
+
+	/// 要读原样的还是模糊的壁纸，已经有的不用读，除非 `again`。
+	pub fn wanted(&self, radius: f64, again: bool) -> (bool, bool) {
+		let (sharp, soft) = self.needs();
+		(sharp && (again || self.wallpaper.is_none()), soft && (again || self.soft.as_ref().is_none_or(|s| s.radius != radius)))
+	}
+
+	/// 换上读好的壁纸，用到它们的分区都要重画，没有分区用的放掉。`fade` 时模糊的那张慢慢换过去。
+	pub fn set_papers(&mut self, papers: Papers, radius: f64, fade: bool) {
+		let (sharp, soft) = self.needs();
+		let renewed = (papers.sharp.is_some(), papers.soft.is_some());
+		self.wallpaper = papers.sharp.or(self.wallpaper.take()).filter(|_| sharp);
+		if let Some(paper) = papers.soft {
+			let before = self.soft.take().and_then(|s| s.paper).filter(|_| fade).map(|old| (old, now()));
+			self.soft = Some(Soft { paper, radius, before });
+		}
+		self.soft.take_if(|_| !soft);
+		self.renew(|skin| renewed.0 && skin.glass() || renewed.1 && softened(skin));
+	}
+
+	/// 下面垫的画面变了，符合条件的分区都要重画。
+	fn renew(&mut self, which: impl Fn(&Skin) -> bool) {
+		for (index, fence) in self.fences.iter_mut().enumerate().filter(|(_, f)| which(f.skin())) {
 			fence.revision += 1;
 			self.changed.push(index);
 		}
@@ -582,9 +682,25 @@ impl Screen {
 		self.reflow(painter, index);
 	}
 
-	/// 玻璃现在透出的壁纸。
-	pub fn paper(&self) -> &Wallpaper {
-		self.live.as_ref().unwrap_or(&self.wallpaper)
+	/// 玻璃现在透出的壁纸，没有分区用玻璃时是空的。
+	pub fn paper(&self) -> Option<&Wallpaper> {
+		self.live.as_ref().or(self.wallpaper.as_ref())
+	}
+
+	/// 现在垫着的模糊壁纸是哪一张，检查用。
+	pub fn backed(&self) -> Option<usize> {
+		self.soft.as_ref()?.paper.as_ref().map(|p| p.view.as_raw() as usize)
+	}
+
+	/// 模糊的壁纸正在淡入。
+	pub fn fading(&self) -> bool {
+		self.soft.as_ref().is_some_and(|s| s.before.is_some())
+	}
+
+	/// 垫在毛玻璃下面的模糊壁纸。
+	fn backing(&self, skin: &Skin) -> Option<Backing<'_>> {
+		let soft = self.soft.as_ref().filter(|_| softened(skin))?;
+		Some(Backing { paper: soft.paper.as_ref()?, before: soft.before.as_ref().map(|b| (&b.0, soft.shown(now()))) })
 	}
 
 	pub fn live_paper(&self) -> Option<Wallpaper> {
@@ -594,10 +710,7 @@ impl Screen {
 	/// 换动态壁纸的画面，空的是换回静态壁纸，全部玻璃都要重画。
 	pub fn show_live(&mut self, paper: Option<Wallpaper>) {
 		self.live = paper;
-		for (index, fence) in self.fences.iter_mut().enumerate() {
-			fence.revision += 1;
-			self.changed.push(index);
-		}
+		self.renew(Skin::glass);
 	}
 
 	/// 分区都看不见了，把动态壁纸缩成一小张留着，不用重画。露出来以后、新画面来之前万一要画，不会闪回静态壁纸。
@@ -652,10 +765,16 @@ impl Screen {
 	pub fn update_looks(&mut self, painter: &Painter, at: f64, cursor: Option<Point>, over: Option<usize>) -> bool {
 		let areas = self.drawn();
 		let mut running = false;
+		if let Some(soft) = self.soft.as_mut().filter(|s| s.before.is_some()) {
+			soft.before.take_if(|b| at - b.1 >= Soft::FADE);
+			running = soft.before.is_some();
+			self.renew(softened);
+		}
 		for index in 0..self.fences.len() {
 			let scene = self.scene(painter, &areas, index, cursor, over == Some(index));
 			let f = &mut self.fences[index];
-			let (look, moving) = f.motion.look(&scene, at);
+			// 动效都画在玻璃里，别的背景只要知道标题栏在哪里。
+			let (look, moving) = if f.skin().glass() { f.motion.look(&scene, at) } else { (Look { title: scene.title, ..Default::default() }, false) };
 			running |= moving;
 			if look != f.look {
 				f.look = look;
@@ -667,7 +786,7 @@ impl Screen {
 	}
 
 	fn scene(&self, painter: &Painter, areas: &[Rect], index: usize, cursor: Option<Point>, over: bool) -> Scene {
-		let (f, m) = (&self.fences[index], &self.metrics);
+		let (f, m) = (&self.fences[index], &self.fences[index].metrics(&self.metrics));
 		let (frame, scale, scroll) = (f.frame(m), m.scale, f.tab().scroll);
 		let open = f.extent > frame.strip();
 		let most = if open { frame.max_scroll(&f.flow) } else { 0 };
@@ -709,7 +828,8 @@ impl Screen {
 
 	/// 屏幕上的一点在这个分区的玻璃画面里的位置。
 	pub fn local(&self, index: usize, point: Point) -> [f32; 2] {
-		let (shown, margin) = (self.fences[index].visible(), self.metrics.margin);
+		let f = &self.fences[index];
+		let (shown, margin) = (f.visible(), f.metrics(&self.metrics).margin);
 		[(point.x - shown.left + margin) as f32, (point.y - shown.top + margin) as f32]
 	}
 
@@ -735,11 +855,14 @@ impl Screen {
 		for (index, _) in touched {
 			list.extend(repaint_order(&self.order, &self.shown, &after, &[index]).into_iter().filter(|&i| i != index));
 		}
-		let list: Vec<usize> = self.order.iter().copied().filter(|&i| list.contains(&i) && !self.fences[i].away()).collect();
+		// 只有玻璃要自己画出下面的分区，别的透出来就行。
+		let affected = |i: usize| changed.contains(&i) || list.contains(&i) && self.fences[i].skin().glass();
+		let list: Vec<usize> = self.order.iter().copied().filter(|&i| affected(i) && !self.fences[i].away()).collect();
 		self.paint_glasses(gpu, painter, &after, &list)?;
+		let moved: HashSet<usize> = changed.iter().copied().collect();
 		for index in changed {
 			let f = &self.fences[index];
-			let (whole, margin) = (f.whole(), self.metrics.margin);
+			let (whole, margin) = (f.whole(), f.metrics(&self.metrics).margin);
 			let shown = f.visible().offset(-whole.left, -whole.top);
 			unsafe {
 				f.visual.SetOffsetX2((whole.left - self.area.left) as f32)?;
@@ -750,7 +873,67 @@ impl Screen {
 			}
 		}
 		self.shown = after;
+		(0..self.fences.len()).filter(|i| moved.contains(i)).for_each(|i| self.seat(i));
 		Ok(true)
+	}
+
+	/// 摆好一个分区的亚克力。
+	fn seat(&mut self, index: usize) {
+		if !self.opened {
+			return;
+		}
+		let (at, alpha, area) = (now(), self.mist(now()), self.area);
+		let f = &mut self.fences[index];
+		if !f.tabs.iter().any(|t| t.skin.backdrop == Backdrop::Acrylic) {
+			f.acrylic = None;
+			return;
+		}
+		if f.acrylic.is_none() {
+			f.acrylic = Acrylic::new().inspect_err(|error| log(format_args!("建不了亚克力窗口：{error}"))).ok();
+		}
+		let (skin, away, front) = (*f.skin(), f.away(), f.lifted);
+		// 画布只有显示器这么大，露到外面的部分没有画面，不能单独留一块模糊。
+		let shown = (if away { f.whole() } else { f.visible() }).intersect(area);
+		let (Some(acrylic), Some(shown)) = (&mut f.acrylic, shown) else {
+			return;
+		};
+		if skin.backdrop == Backdrop::Acrylic && !away && alpha > 0 {
+			acrylic.show(shown, front, skin.radius, alpha);
+		} else {
+			acrylic.rest(shown, front, skin.radius, at);
+		}
+	}
+
+	/// 分区一起淡入淡出到 `at` 这一刻时有多不透明。
+	fn mist(&self, at: f64) -> u8 {
+		acrylic::alpha(self.veiled, self.misted.map_or(f64::INFINITY, |start| at - start), crate::loose::FADE)
+	}
+
+	/// 亚克力正在淡入淡出，要一帧一帧地推。
+	pub const fn misting(&self) -> bool {
+		self.misted.is_some()
+	}
+
+	/// 窗口显示出来了。
+	pub fn open(&mut self) {
+		self.opened = true;
+		(0..self.fences.len()).for_each(|i| self.seat(i));
+	}
+
+	/// 推进亚克力的淡入淡出，准备好的藏起来。返回什么时候再来看。
+	pub fn tend_acrylic(&mut self) -> Option<f64> {
+		let at = now();
+		if let Some(start) = self.misted {
+			let done = at - start >= crate::loose::FADE;
+			(0..self.fences.len()).for_each(|i| self.seat(i));
+			self.misted.take_if(|_| done);
+		}
+		self.fences.iter_mut().filter_map(|f| f.acrylic.as_mut()?.tend(at)).reduce(f64::min)
+	}
+
+	/// 显示着的亚克力窗口。
+	pub fn backs(&self) -> Vec<HWND> {
+		self.fences.iter().filter_map(|f| f.acrylic.as_ref()).filter(|a| a.layer().is_some()).map(Acrylic::window).collect()
 	}
 
 	/// 刚藏起来的去掉玻璃，刚露出来的放回去。
@@ -778,10 +961,10 @@ impl Screen {
 	fn fit_surfaces(&mut self, gpu: &Gpu) -> Result<()> {
 		/// 拖着调整大小时多留这么多像素。
 		const SPARE: i32 = 160;
-		let margin = self.metrics.margin;
 		for index in 0..self.fences.len() {
+			let margin = self.fences[index].metrics(&self.metrics).margin;
 			let f = &mut self.fences[index];
-			let (size, room) = ((f.whole().width(), f.whole().height()), f.surfaces.room);
+			let (size, room) = ((f.whole().width(), f.whole().height()), if f.surfaces.margin == margin { f.surfaces.room } else { (0, 0) });
 			let fits = size.0 <= room.0 && size.1 <= room.1;
 			if size == room || (fits && (f.roomy || f.fitted.is_some())) {
 				continue;
@@ -794,7 +977,7 @@ impl Screen {
 				}
 				f.content_visual.SetContent(&f.surfaces.content)?;
 			}
-			self.make_scratch(gpu, room)?;
+			self.make_scratch(gpu, room, margin)?;
 			self.mark(index);
 			self.mark_content(index, None);
 		}
@@ -802,8 +985,8 @@ impl Screen {
 	}
 
 	/// 草稿要放得下最大的分区。
-	fn make_scratch(&mut self, gpu: &Gpu, room: (i32, i32)) -> Result<()> {
-		let (width, height) = (room.0 + 2 * self.metrics.margin, room.1 + 2 * self.metrics.margin);
+	fn make_scratch(&mut self, gpu: &Gpu, room: (i32, i32), margin: i32) -> Result<()> {
+		let (width, height) = (room.0 + 2 * margin, room.1 + 2 * margin);
 		if width > self.scratch.width || height > self.scratch.height {
 			self.scratch = gpu.create_layer(width.max(self.scratch.width), height.max(self.scratch.height))?;
 		}
@@ -812,13 +995,13 @@ impl Screen {
 
 	/// 重画几块玻璃，`list` 从下到上排列。
 	fn paint_glasses(&mut self, gpu: &Gpu, painter: &Painter, visible: &[Rect], list: &[usize]) -> Result<()> {
-		let lowers: Vec<Vec<usize>> = list.iter().map(|&i| layers_below(&self.order, visible, i)).collect();
+		let lowers: Vec<Vec<usize>> = list.iter().map(|&i| if self.fences[i].skin().glass() { layers_below(&self.order, visible, i) } else { Vec::new() }).collect();
 		if list.len() == self.fences.iter().filter(|f| !f.away()).count() {
 			// 全部重画时才知道谁不再压在下面，留着的图标和文字可以放掉了。
 			self.fences.iter_mut().enumerate().filter(|(i, _)| !lowers.iter().flatten().any(|l| l == i)).for_each(|(_, f)| f.kept = None);
 		}
 		// 叠放画面一次留够位置，往上的玻璃就能接着叠，不用每块都从头来。
-		let room = lowers.iter().flatten().map(|&i| visible[i].inflate(self.metrics.margin)).reduce(Rect::union).unwrap_or_default();
+		let room = lowers.iter().flatten().map(|&i| visible[i].inflate(self.fences[i].metrics(&self.metrics).margin)).reduce(Rect::union).unwrap_or_default();
 		for (&index, lowers) in list.iter().zip(&lowers) {
 			if !lowers.is_empty() {
 				self.prepare_below(gpu, painter, visible, lowers, room)?;
@@ -829,14 +1012,26 @@ impl Screen {
 	}
 
 	fn paint_glass(&mut self, gpu: &Gpu, bounds: Rect, index: usize, overlapping: bool) -> Result<()> {
-		let margin = self.metrics.margin;
+		let margin = self.fences[index].metrics(&self.metrics).margin;
 		let below = self.below.as_ref().filter(|_| overlapping).map(|b| Stack { view: &b.layer.view, area: b.area });
-		gpu.draw_glass(&self.scratch, bounds, &self.metrics, self.paper(), below.as_ref(), &self.fences[index].look);
+		self.paint_panel(gpu, bounds, index, below.as_ref())?;
 		let fence = &mut self.fences[index];
 		let (size, before) = ((bounds.width() + 2 * margin, bounds.height() + 2 * margin), fence.surfaces.uploaded);
 		gpu.upload(&fence.surfaces.glass, &self.scratch, size.0.max(before.0), size.1.max(before.1))?;
 		fence.surfaces.uploaded = size;
 		fence.painted += 1;
+		Ok(())
+	}
+
+	/// 把一个分区的背景画到草稿上：玻璃或者什么也不垫，再叠上背景颜色和边框。
+	fn paint_panel(&self, gpu: &Gpu, bounds: Rect, index: usize, below: Option<&Stack>) -> Result<()> {
+		let f = &self.fences[index];
+		let panel = Panel { bounds, metrics: f.metrics(&self.metrics), skin: f.skin() };
+		match self.paper().filter(|_| panel.skin.glass()) {
+			Some(paper) => gpu.draw_glass(&self.scratch, &panel, paper, below, &f.look)?,
+			None => gpu.clear(&self.scratch),
+		}
+		gpu.draw_plate(&self.scratch, &panel, f.look.title, self.backing(panel.skin));
 		Ok(())
 	}
 
@@ -887,9 +1082,8 @@ impl Screen {
 		let surface: IDXGISurface = layer.texture.cast()?;
 		for &i in order {
 			let inner = visible[i].offset(-area.left, -area.top);
-			let outer = inner.inflate(self.metrics.margin);
-			let below = Stack { view: &layer.view, area };
-			gpu.draw_glass(&self.scratch, visible[i], &self.metrics, self.paper(), Some(&below), &self.fences[i].look);
+			let outer = inner.inflate(self.fences[i].metrics(&self.metrics).margin);
+			self.paint_panel(gpu, visible[i], i, Some(&Stack { view: &layer.view, area }))?;
 			gpu.draw_layer(layer, &self.scratch.view, (self.scratch.width, self.scratch.height), (outer.left, outer.top), outer);
 			let f = &self.fences[i];
 			// 卷起一半时只画看得见的部分，布局仍按展开时的大小算。
@@ -949,6 +1143,9 @@ impl Screen {
 		for root in std::iter::once(&self.zones).chain(self.front.root.as_ref().map(|r| &r.1)) {
 			crate::loose::fade(gpu, root, hidden, slowly)?;
 		}
+		let slowly = slowly && self.fences.iter().any(|f| f.acrylic.is_some());
+		self.misted = slowly.then(now);
+		(0..self.fences.len()).for_each(|i| self.seat(i));
 		self.update_region();
 		Ok(true)
 	}
@@ -1103,7 +1300,7 @@ impl Screen {
 	/// 新建一个分区，放在最上层。返回它的编号。
 	pub fn add(&mut self, gpu: &Gpu, painter: &Painter, plan: Plan) -> Result<usize> {
 		let fence = create_fence(gpu, painter, &self.metrics, plan)?;
-		self.make_scratch(gpu, fence.surfaces.room)?;
+		self.make_scratch(gpu, fence.surfaces.room, fence.surfaces.margin)?;
 		let new = self.fences.len();
 		self.shown.push(fence.drawn());
 		self.fences.push(fence);
@@ -1131,10 +1328,10 @@ impl Screen {
 
 	/// 接过别的显示器的分区，放在最上层，展开、收着和玻璃的动效都接着原来的。返回它的编号。
 	pub fn receive(&mut self, gpu: &Gpu, painter: &Painter, from: Fence) -> Result<usize> {
-		let Fence { tabs, active, bounds, rolled_up, collapsed, locked, collapse_at, buttons, fade_at, motion, look, lifted, chosen, .. } = from;
+		let Fence { tabs, active, bounds, rolled_up, collapsed, locked, collapse_at, buttons, fade_at, motion, look, lifted, chosen, acrylic, .. } = from;
 		let index = self.add(gpu, painter, Plan { tabs, active, bounds, rolled_up, locked })?;
 		let f = &mut self.fences[index];
-		(f.collapsed, f.collapse_at, f.buttons, f.fade_at, f.motion, f.look, f.chosen) = (collapsed, collapse_at, buttons, fade_at, motion, look, chosen);
+		(f.collapsed, f.collapse_at, f.buttons, f.fade_at, f.motion, f.look, f.chosen, f.acrylic) = (collapsed, collapse_at, buttons, fade_at, motion, look, chosen, acrylic);
 		let frame = f.frame(&self.metrics);
 		f.extent = if collapsed { frame.strip() } else { frame.extent() };
 		if lifted {
@@ -1184,37 +1381,36 @@ impl Screen {
 	/// 按分区和图标当前的位置更新可以接鼠标的范围，其余地方直接落到桌面。位置没变就不动。
 	pub fn update_region(&mut self) {
 		let wanted = if self.capture {
-			(vec![self.area], Vec::new())
+			(vec![(self.area, 0)], Vec::new())
 		} else {
 			let icons = if self.loose.hidden() { Vec::new() } else { self.loose.icons().iter().map(|i| i.bounds).collect() };
 			(self.reach(false), icons)
 		};
 		if self.region != wanted {
-			self.shape_window(self.input, &wanted, !self.capture);
+			self.shape_window(self.input, &wanted);
 			self.region = wanted;
 		}
-		let wanted = if self.catching { (vec![self.area], Vec::new()) } else { (self.reach(true), Vec::new()) };
+		let wanted = if self.catching { (vec![(self.area, 0)], Vec::new()) } else { (self.reach(true), Vec::new()) };
 		if self.front.region != wanted {
-			self.shape_window(self.front.input, &wanted, !self.catching);
+			self.shape_window(self.front.input, &wanted);
 			self.front.region = wanted;
 		}
 	}
 
 	/// 分区能接鼠标的范围。正在展开的先按展开以后算，鼠标追着边走时不会漏到桌面上。
-	fn reach(&self, lifted: bool) -> Vec<Rect> {
+	fn reach(&self, lifted: bool) -> Vec<(Rect, i32)> {
 		if self.veiled {
 			return Vec::new();
 		}
 		let reach = |f: &Fence| f.roll.map_or(f.extent, |r| r.to.max(f.extent));
-		self.fences.iter().filter(|f| f.lifted == lifted).map(|f| reveal(f.whole(), f.style().edge, reach(f))).collect()
+		self.fences.iter().filter(|f| f.lifted == lifted).map(|f| (reveal(f.whole(), f.style().edge, reach(f)), (f.metrics(&self.metrics).radius * 2.0) as i32)).collect()
 	}
 
-	/// 把接鼠标的窗口裁成这些形状，前面的在 `round` 时是圆角，后面的是直角。
-	fn shape_window(&self, window: HWND, (fences, icons): &(Vec<Rect>, Vec<Rect>), round: bool) {
+	/// 把接鼠标的窗口裁成这些形状。
+	fn shape_window(&self, window: HWND, (fences, icons): &Reach) {
 		unsafe {
 			let all = CreateRectRgn(0, 0, 0, 0);
-			let round = if round { (self.metrics.radius * 2.0) as i32 } else { 0 };
-			for (r, corner) in fences.iter().map(|r| (r, round)).chain(icons.iter().map(|r| (r, 0))) {
+			for (r, corner) in fences.iter().copied().chain(icons.iter().map(|&r| (r, 0))) {
 				let r = r.offset(-self.area.left, -self.area.top);
 				// 圆角区域的右边和下边不含在内，要多给一像素。
 				let one = if corner > 0 { CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, corner, corner) } else { CreateRectRgn(r.left, r.top, r.right, r.bottom) };
@@ -1228,11 +1424,17 @@ impl Screen {
 		}
 	}
 
-	/// 把一个分区的内容单独画在深色底上，不碰壁纸和屏幕，只用来看画得对不对。
-	pub fn sketch(&self, gpu: &Gpu, painter: &Painter, fence: usize) -> Result<gpu::Layer> {
+	/// 把一个分区单独画在深色底上，不碰屏幕，只用来看画得对不对。`backed` 时连背景一起画。
+	pub fn sketch(&self, gpu: &Gpu, painter: &Painter, fence: usize, backed: bool) -> Result<gpu::Layer> {
 		let f = &self.fences[fence];
 		let layer = gpu.create_layer(f.whole().width(), f.whole().height())?;
 		unsafe { gpu.context.ClearRenderTargetView(&layer.target, &[0.16, 0.2, 0.28, 1.0]) };
+		if backed {
+			let (whole, shown, margin) = (f.whole(), f.visible(), f.metrics(&self.metrics).margin);
+			self.paint_panel(gpu, shown, fence, None)?;
+			let outer = shown.offset(-whole.left, -whole.top).inflate(margin);
+			gpu.draw_layer(&layer, &self.scratch.view, (self.scratch.width, self.scratch.height), (outer.left, outer.top), outer);
+		}
 		let clip = Rect::new(0, 0, layer.width, layer.height);
 		painter.paint(&layer.texture.cast()?, &Region { at: (0, 0), clip }, false, &f.content(&self.metrics, self.line))?;
 		Ok(layer)
@@ -1247,8 +1449,9 @@ impl Screen {
 		let order: Vec<usize> = self.order.iter().copied().filter(|&i| !self.fences[i].away()).collect();
 		self.stack(gpu, painter, &self.visible(), &order, (&fences, self.area), false)?;
 		let picture = gpu.create_layer(size.0, size.1)?;
-		let paper = self.paper();
-		gpu.draw_layer(&picture, &paper.view, (paper.width, paper.height), (paper.left - self.area.left, paper.top - self.area.top), whole);
+		if let Some(paper) = self.paper() {
+			gpu.draw_layer(&picture, &paper.view, (paper.width, paper.height), (paper.left - self.area.left, paper.top - self.area.top), whole);
+		}
 		self.loose.compose(painter, &picture.texture.cast()?)?;
 		gpu.draw_layer(&picture, &fences.view, size, (0, 0), whole);
 		Ok(picture)
@@ -1266,7 +1469,7 @@ fn reserve(gpu: &Gpu, old: Option<gpu::Layer>, width: i32, height: i32) -> Resul
 
 fn create_fence(gpu: &Gpu, painter: &Painter, metrics: &Metrics, plan: Plan) -> Result<Fence> {
 	let Plan { tabs, active, bounds, rolled_up, locked } = plan;
-	let surfaces = Surfaces::new(gpu, (bounds.width(), bounds.height()), metrics.margin)?;
+	let surfaces = Surfaces::new(gpu, (bounds.width(), bounds.height()), tabs[active].skin.margin(metrics.scale))?;
 	let (visual, glass_visual, content_visual) = unsafe {
 		let visual = gpu.composition.CreateVisual()?;
 		let glass_visual = gpu.composition.CreateVisual()?;
@@ -1317,6 +1520,7 @@ fn create_fence(gpu: &Gpu, painter: &Painter, metrics: &Metrics, plan: Plan) -> 
 		glass_visual,
 		content_visual,
 		surfaces,
+		acrylic: None,
 		kept: None,
 	};
 	let frame = fence.frame(metrics);

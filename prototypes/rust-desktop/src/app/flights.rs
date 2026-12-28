@@ -1,7 +1,6 @@
 //! 图标的起飞和落地：整理时飞进分区，删除分区时飞回桌面，启动时从资源管理器排的原处飞到各自的位置。
 
 use super::*;
-use crate::content::LooseLook;
 use crate::desktop::layout;
 use crate::flight::{DURATION, Flight, GROUP_STAGGER, SHADOW, STAGGER, Sprite, centered};
 use crate::text::fold;
@@ -234,7 +233,7 @@ impl App {
 			.map(|entry| {
 				let cell = snapshot.cell(&monitors, entry.at);
 				let scale = layout::nearest(&monitors, cell).map_or(1.0, |m| m.scale);
-				let look = LooseLook { spacing: snapshot.spacing, icon: (snapshot.icon_size as f32 * scale).round() as i32, scale };
+				let look = self.painter.loose_look(snapshot.spacing, snapshot.icon_size, scale);
 				(fold(&entry.key), look.picture().offset(cell.x, cell.y))
 			})
 			.collect();

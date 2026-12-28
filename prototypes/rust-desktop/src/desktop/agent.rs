@@ -14,14 +14,12 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
-use windows::Win32::Foundation::{CloseHandle, E_FAIL, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Foundation::{E_FAIL, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Storage::FileSystem::GetFileAttributesW;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Registry::{
-	HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET, REG_OPTION_NON_VOLATILE, RegCloseKey, RegCreateKeyExW, RegNotifyChangeKeyValue, RegOpenKeyExW,
-};
-use windows::Win32::System::Threading::{CREATE_NO_WINDOW, CreateEventW, ExitProcess, ResetEvent, SetEvent, WaitForSingleObject};
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+use windows::Win32::System::Threading::{CREATE_NO_WINDOW, CreateEventW, ExitProcess, SetEvent, WaitForSingleObject};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Controls::LVM_CANCELEDITLABEL;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
@@ -39,6 +37,7 @@ use super::view::{Source, View, desktop_folders};
 use crate::badges::Stale;
 use crate::metrics::{self, log, now};
 use crate::model::Point;
+use crate::registry::KeyWatch;
 use crate::text::fold;
 
 /// 主程序让助手做的事，一行一条。
@@ -209,46 +208,6 @@ fn listen_for_taskbar() -> Result<HWND> {
 		let instance = GetModuleHandleW(None)?.into();
 		RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(procedure), hInstance: instance, lpszClassName: w!("PartitaRustDesktopAgent"), ..Default::default() });
 		CreateWindowExW(WS_EX_TOOLWINDOW, w!("PartitaRustDesktopAgent"), None, WS_POPUP, 0, 0, 0, 0, None, None, Some(instance), None)
-	}
-}
-
-/// 盯着一个注册表键里的值。
-struct KeyWatch {
-	key: HKEY,
-	ready: HANDLE,
-}
-
-impl KeyWatch {
-	/// `create` 为真时没有这个键就建一个。
-	fn open(root: HKEY, path: PCWSTR, create: bool) -> Result<Self> {
-		unsafe {
-			let mut key = HKEY::default();
-			if create {
-				RegCreateKeyExW(root, path, None, None, REG_OPTION_NON_VOLATILE, KEY_NOTIFY, None, &mut key, None).ok()?;
-			} else {
-				RegOpenKeyExW(root, path, None, KEY_NOTIFY, &mut key).ok()?;
-			}
-			// 要手动复位：等待时会把自动复位的清掉，回头就看不出是它了。
-			let watch = Self { key, ready: CreateEventW(None, true, false, None)? };
-			watch.listen()?;
-			Ok(watch)
-		}
-	}
-
-	fn listen(&self) -> Result<()> {
-		unsafe {
-			ResetEvent(self.ready)?;
-			RegNotifyChangeKeyValue(self.key, false, REG_NOTIFY_CHANGE_LAST_SET, Some(self.ready), true).ok()
-		}
-	}
-}
-
-impl Drop for KeyWatch {
-	fn drop(&mut self) {
-		unsafe {
-			let _ = RegCloseKey(self.key);
-			let _ = CloseHandle(self.ready);
-		}
 	}
 }
 

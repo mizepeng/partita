@@ -2,14 +2,15 @@
 //!
 //! 只做不会等待对方的查询和异步调用。绝不能把自己的窗口挂到这些窗口名下，否则两个进程会互相等待而死锁。
 
-use windows::Win32::Foundation::{ERROR_SUCCESS, HANDLE, HWND, LPARAM, RECT, WPARAM};
-use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::System::StationsAndDesktops::{GetThreadDesktop, GetUserObjectInformationW, UOI_NAME};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, PCWSTR, w};
 
 use crate::model::Rect;
+use crate::registry;
 
 /// 「显示桌面图标」「隐藏的项目」「文件扩展名」等设置都在这个键里。
 pub const ADVANCED: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced");
@@ -132,10 +133,7 @@ impl Desktop {
 
 /// 用户在系统里关掉了「显示桌面图标」。
 pub fn icons_turned_off() -> bool {
-	let mut value = 0u32;
-	let mut size = size_of::<u32>() as u32;
-	let status = unsafe { RegGetValueW(HKEY_CURRENT_USER, ADVANCED, w!("HideIcons"), RRF_RT_REG_DWORD, None, Some((&raw mut value).cast()), Some(&mut size)) };
-	status == ERROR_SUCCESS && value != 0
+	registry::number(HKEY_CURRENT_USER, ADVANCED, w!("HideIcons")).is_some_and(|v| v != 0)
 }
 
 /// 恢复系统图标。用户自己关掉的不去打开。

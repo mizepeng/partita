@@ -71,6 +71,15 @@ thread_local! {
 const LOW: isize = 1;
 const FRONT: isize = 2;
 
+/// 垫在它们下面的亚克力窗口。
+const LOW_BACK: isize = 3;
+const FRONT_BACK: isize = 4;
+
+/// 亚克力窗口垫在哪一对下面。
+pub fn back(window: HWND, front: bool) {
+	unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, if front { FRONT_BACK } else { LOW_BACK }) };
+}
+
 /// 记下窗口属于哪一种，并告诉任务栏它们不是全屏的程序：窗口和显示器一样大，拿到焦点时任务栏会以为有全屏程序而躲到下面。
 pub(super) fn enroll(window: HWND, front: bool) {
 	unsafe {
@@ -181,16 +190,41 @@ fn lowest_topmost() -> HWND {
 	found
 }
 
+/// 盖住应用的那几个窗口里最下面的一个。
+fn lowest_front() -> Option<HWND> {
+	let mut found = None;
+	let mut next = unsafe { GetTopWindow(None) };
+	while let Ok(window) = next {
+		if !extended(window).contains(WS_EX_TOPMOST) {
+			break;
+		}
+		if process_of(window) == std::process::id() && role(window) == FRONT {
+			found = Some(window);
+		}
+		next = unsafe { GetWindow(window, GW_HWNDNEXT) };
+	}
+	found
+}
+
+/// 贴着桌面的窗口里最下面的一个。
+fn lowest_low() -> Option<HWND> {
+	stack(desktop()?).into_iter().find(|w| matches!(w.1, Kind::Own { .. })).map(|w| w.0)
+}
+
 /// 窗口的层级要变了，改写成该在的位置。
 ///
 /// 不能直接把别的窗口交给 `SetWindowPos`：普通窗口插在置顶窗口下面会原地不动，插在以管理员身份运行的程序下面会被拒绝。
 /// 先说放到最上面，在这个消息里改写就都对。
-pub(super) fn keep_in_place(window: HWND, position: &mut WINDOWPOS) {
+pub fn keep_in_place(window: HWND, position: &mut WINDOWPOS) {
 	if EXACT.get() || position.flags.contains(SWP_NOZORDER) {
 		return;
 	}
 	match role(window) {
 		FRONT => position.hwndInsertAfter = lowest_topmost(),
+		role @ (LOW_BACK | FRONT_BACK) => match if role == LOW_BACK { lowest_low() } else { lowest_front() } {
+			Some(canvas) => position.hwndInsertAfter = canvas,
+			None => position.flags |= SWP_NOZORDER,
+		},
 		LOW => {
 			let Some(desktop) = desktop() else {
 				return;
@@ -217,6 +251,9 @@ pub fn exactly<T>(act: impl FnOnce() -> T) -> T {
 
 /// 一起挪这些窗口，中间的样子不会显示出来。先挪的在下面。
 fn restack(windows: &[HWND]) {
+	if windows.is_empty() {
+		return;
+	}
 	let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
 	let moved = || unsafe {
 		let mut batch = BeginDeferWindowPos(windows.len() as i32)?;
@@ -324,6 +361,8 @@ impl App {
 		for screen in &self.screens {
 			restack(&screen.front_windows());
 		}
+		// 画布摆好了，亚克力才知道垫在谁下面。
+		restack(&self.screens.iter().flat_map(Screen::backs).collect::<Vec<_>>());
 	}
 
 	/// 前台或者层级变了。

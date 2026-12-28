@@ -7,6 +7,7 @@ use crate::frame::{Shape, Sides, Style};
 use crate::placement::{self, Lines, auto_edge, expanded, free_spot, hover_extent, least_size, pull_inside, snap_move, stop_at_neighbors, strip_edge};
 use crate::screen::Slide;
 use crate::settings::{AppSettings, FenceSettings, FenceView, RollEdge, TabAlignment, parse_color};
+use crate::skin::{Skin, Theme};
 
 /// 鼠标离开分区以后，标题栏的按钮再留这么久，然后分几步淡出。
 const BUTTONS_STAY: f64 = 0.6;
@@ -48,8 +49,8 @@ impl Habits {
 }
 
 /// 分区的排布，自己没有设的跟随全局设置。
-pub(super) fn style_of(settings: &AppSettings, fence: &FenceSettings) -> Style {
-	let standard = Style::default().columns;
+pub(super) fn style_of(theme: &Theme, settings: &AppSettings, fence: &FenceSettings) -> Style {
+	let standard = theme.columns.unwrap_or(Style::default().columns);
 	let bare = !fence.show_title_bar.unwrap_or(settings.show_title_bars);
 	let details = fence.view == FenceView::Details;
 	let widths = [fence.details_date_width, fence.details_type_width, fence.details_size_width];
@@ -72,9 +73,10 @@ pub(super) fn style_of(settings: &AppSettings, fence: &FenceSettings) -> Style {
 }
 
 /// 按设置定一个标签的样子。子文件夹里和筛选时不自由摆放，子文件夹里要不要按条件筛选也看设置。
-pub(super) fn fit(settings: &AppSettings, fence: &FenceSettings, tab: &mut Tab) {
-	let (style, inside) = (style_of(settings, fence), tab.root.is_some());
+pub(super) fn fit(theme: &Theme, settings: &AppSettings, fence: &FenceSettings, tab: &mut Tab) {
+	let (style, inside) = (style_of(theme, settings, fence), tab.root.is_some());
 	tab.style = Style { back: inside, free: style.free && !inside && !tab.filtered(), ..style };
+	tab.skin = Skin::new(settings, fence, &theme.around);
 	tab.smart = fence.smart.as_ref().is_some_and(|s| !inside || s.filter_subfolders);
 }
 
@@ -310,8 +312,8 @@ impl App {
 		};
 		let f = &mut self.screens[screen].fences[fence];
 		let t = &mut f.tabs[tab];
-		match self.desk.as_ref().and_then(|d| Some((&d.settings, d.settings.fence(&t.group.id)?))) {
-			Some((settings, own)) => fit(settings, own, t),
+		match self.desk.as_ref().and_then(|d| Some((d, d.settings.fence(&t.group.id)?))) {
+			Some((desk, own)) => fit(&desk.theme, &desk.settings, own, t),
 			None => t.style.back = t.root.is_some(),
 		}
 		if f.active == tab {
@@ -322,27 +324,31 @@ impl App {
 
 	/// 配置改过以后，重新核对每个标签的样子、标题、锁定和文件夹，变了的才重画。
 	pub(super) fn restyle(&mut self) {
+		let refaced = self.renew_theme();
 		let Some(desk) = &self.desk else {
 			return;
 		};
-		let settings = desk.settings.clone();
-		let line = hidden_line(&settings);
+		let (settings, theme) = (desk.settings.clone(), desk.theme);
+		let (line, name_line) = (hidden_line(&settings), self.painter.fence_line());
 		for screen in 0..self.screens.len() {
 			let s = &mut self.screens[screen];
-			s.metrics = s.metrics.with_gap(settings.snap_gap);
+			s.metrics = s.metrics.with_gap(settings.snap_gap).with_line(name_line);
 			let line_changed = std::mem::replace(&mut s.line, line) != line;
 			for fence in 0..self.screens[screen].fences.len() {
 				let s = &mut self.screens[screen];
 				let scale = s.metrics;
 				let f = &mut s.fences[fence];
-				let (mut changed, mut watch) = (false, Vec::new());
+				let (mut changed, mut watch) = (refaced, Vec::new());
 				for (i, tab) in f.tabs.iter_mut().enumerate() {
 					let Some(wanted) = settings.fence(&tab.group.id) else {
 						continue;
 					};
 					let group = group_of(wanted);
-					let before = tab.style;
-					fit(&settings, wanted, tab);
+					let (before, skin) = (tab.style, tab.skin);
+					if refaced {
+						tab.measured = 0;
+					}
+					fit(&theme, &settings, wanted, tab);
 					let size = |style: Style| Frame { size: (0, 0), style, metrics: scale }.icon();
 					let resized = size(tab.style) != size(before);
 					if resized {
@@ -355,12 +361,12 @@ impl App {
 						tab.group.items.clear();
 						(tab.scroll, tab.listed, tab.root) = (0, false, None);
 						tab.group.folder = group.folder;
-						fit(&settings, wanted, tab);
+						fit(&theme, &settings, wanted, tab);
 					}
 					if tab.group.folder.is_some() && (resized || moved || tab.style.view != before.view) {
 						watch.push(i);
 					}
-					changed |= moved || tab.style != before || group.title != tab.group.title;
+					changed |= moved || tab.style != before || tab.skin != skin || group.title != tab.group.title;
 					(tab.group.title, tab.group.desktop) = (group.title, group.desktop);
 				}
 				if let Some(own) = settings.fence(&f.tab().group.id) {

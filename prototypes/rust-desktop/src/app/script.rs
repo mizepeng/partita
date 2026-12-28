@@ -704,7 +704,7 @@ impl App {
 	/// 测试画面不动时，取景得到的壁纸和直接画出来的壁纸，各叠一遍全部分区，逐像素比较。
 	pub(super) fn compare_glass(&mut self) -> Result<()> {
 		let screen = &mut self.screens[0];
-		let live = screen.paper().clone();
+		let live = screen.paper().expect("用着玻璃").clone();
 		let captured = snapshot::read(&self.gpu, &screen.compose(&self.gpu, &self.painter)?)?;
 		let drawn = film::paint(&self.gpu, (live.width, live.height))?;
 		screen.show_live(Some(Wallpaper { view: drawn.view, ..live.clone() }));

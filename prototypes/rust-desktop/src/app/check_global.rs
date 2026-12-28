@@ -34,7 +34,7 @@ fn double(app: &App) -> Result<()> {
 fn hidden(app: &App, icons: bool, fences: bool) -> bool {
 	let zone = fence(app, "工作").bounds;
 	let screens = app.screens.iter().all(|s| s.loose.hidden() == icons && s.veiled() == fences);
-	(app.veil.icons, app.veil.fences) == (icons, fences) && screens && ours(app, middle(zone)) != fences
+	(app.veil.icons, app.veil.fences) == (icons, fences) && screens && ours(app, middle(zone)) != fences && fence(app, "工作").acrylic().is_some_and(|a| a.shown().map(|s| s.1) == (!fences).then_some(255))
 }
 
 /// 当作在托盘图标上做了这个动作。

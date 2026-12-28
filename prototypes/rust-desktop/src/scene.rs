@@ -7,6 +7,7 @@ use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 
 use crate::frame::Style;
+use crate::skin::Skin;
 use crate::text::{self, file_size};
 
 #[derive(Clone, Default)]
@@ -31,6 +32,8 @@ pub struct Item {
 	pub editing: bool,
 	/// 剪切了还没粘贴，图标半透明。
 	pub dim: bool,
+	/// 文件有隐藏属性，图标也是半透明的。
+	pub faint: bool,
 	/// 拖着东西停在它上面，松手会交给它处理。
 	pub aimed: bool,
 	/// 自由摆放时记下的列和行。
@@ -103,6 +106,7 @@ pub struct Tab {
 	/// 内容向下滚了多少。
 	pub scroll: i32,
 	pub style: Style,
+	pub skin: Skin,
 	/// 名称的行数是按多宽量的。
 	pub measured: i32,
 	/// 映射的文件夹不在了。
@@ -112,7 +116,7 @@ pub struct Tab {
 impl Tab {
 	pub fn new(number: usize, group: Group, style: Style) -> Self {
 		let (root, typed, filter, rest) = (None, None, String::new(), Vec::new());
-		Self { number, group, root, typed, filter, rest, smart: false, listed: false, scroll: 0, style, measured: 0, missing: false }
+		Self { number, group, root, typed, filter, rest, smart: false, listed: false, scroll: 0, style, skin: Skin::DEMO, measured: 0, missing: false }
 	}
 
 	/// 这些项目先不画，或者重新画出来。返回正显示着的里面变了的是第几个。

@@ -8,7 +8,7 @@ use crate::jobs::Menu;
 use crate::launch::Opening;
 use crate::menu::{Choice, Request, Subject};
 use crate::operate::{Task, clipboard_has_files};
-use crate::settings::{FenceSettings, FenceView, HideTarget, IconSizeMode, RollEdge, SortField};
+use crate::settings::{BackgroundEffect, FenceSettings, FenceView, HideTarget, IconSizeMode, RollEdge, SortField};
 use crate::sorting::order_key;
 use crate::text;
 
@@ -21,6 +21,10 @@ pub(super) enum Command {
 	NewFolder(usize),
 	Refresh(usize),
 	Set(usize, Change),
+	/// 自己挑背景颜色，后一项是一开始选中的。
+	PickColor(usize, [u8; 3]),
+	/// 把这个分区的外观照搬到其他全部分区。
+	ApplyToAll(usize),
 	/// 单独改过的外观都改回跟随全局设置。
 	FollowGlobal(usize),
 	Rename(usize),
@@ -74,6 +78,11 @@ pub(super) enum Change {
 	Compact,
 	View(FenceView, Option<IconSizeMode>),
 	Names(Option<bool>),
+	Color(Option<[u8; 3]>),
+	Effect(Option<BackgroundEffect>),
+	Border(Option<bool>),
+	/// 玻璃不再单独设材质。
+	GlobalMaterial,
 	/// 空的是自动。
 	Roll(Option<RollEdge>),
 	AutoHide(Option<bool>),
@@ -102,7 +111,7 @@ impl Offer {
 	}
 
 	/// 跟随全局或者单独设成 `choices` 里的一项。
-	fn overriding<const N: usize>(&mut self, now: Option<bool>, choices: [(&str, bool); N], global: &str, command: impl Fn(Option<bool>) -> Command) -> Vec<Entry> {
+	pub(super) fn overriding<const N: usize>(&mut self, now: Option<bool>, choices: [(&str, bool); N], global: &str, command: impl Fn(Option<bool>) -> Command) -> Vec<Entry> {
 		let mut entries: Vec<Entry> = choices.into_iter().map(|(text, value)| self.radio(text, now == Some(value), command(Some(value)))).collect();
 		entries.push(Entry::default());
 		entries.push(self.radio(global, now.is_none(), command(None)));
@@ -193,9 +202,7 @@ impl App {
 		view.push(Entry { checked: own.icon_size.is_none(), ..o.item(text::menu_icon_size_global(), set(Change::View(own.view, None))) });
 		entries.push(open(text::menu_view(), view));
 
-		// 颜色、不透明度、背景效果和边框在画面支持以后再放进来。
-		let names = o.overriding(own.show_icon_names, [(text::menu_show(), true), (text::menu_hide(), false)], text::menu_follow_global(), |v| set(Change::Names(v)));
-		entries.extend([open(text::menu_appearance(), vec![open(text::menu_icon_names(), names)]), line(), o.item(text::menu_rename_fence(), Command::Rename(number))]);
+		entries.extend([open(text::menu_appearance(), self.appearance_entries(o, number, own)), line(), o.item(text::menu_rename_fence(), Command::Rename(number))]);
 
 		if f.tabs.len() > 1 {
 			let (at, last, vertical) = (f.active, f.tabs.len() - 1, self.screens[screen].frame(fence).vertical());
@@ -390,6 +397,8 @@ impl App {
 			Command::NewFolder(number) => return self.new_folder(number),
 			Command::Refresh(number) => self.refresh_fence(number),
 			Command::Set(number, change) => self.set(number, change),
+			Command::PickColor(number, start) => return self.pick_color(number, start),
+			Command::ApplyToAll(number) => return self.apply_to_all(number),
 			Command::FollowGlobal(number) => return self.follow_global(number),
 			Command::Rename(number) => return self.edit_title(number),
 			Command::MoveTab(number, to) => self.move_tab(number, to),
@@ -460,7 +469,7 @@ impl App {
 		}
 	}
 
-	fn set(&mut self, number: usize, change: Change) {
+	pub(super) fn set(&mut self, number: usize, change: Change) {
 		let Some((screen, fence, tab)) = self.find_tab(number) else {
 			return;
 		};
@@ -484,6 +493,10 @@ impl App {
 			}),
 			Change::Compact => self.change_settings(number, false, |own| own.free_cells.clear()),
 			Change::View(view, size) => self.change_settings(number, false, |own| (own.view, own.icon_size) = (view, size)),
+			Change::Color(color) => self.change_settings(number, false, |own| own.color = color.map(|[r, g, b]| format!("#{r:02X}{g:02X}{b:02X}"))),
+			Change::Effect(effect) => self.change_settings(number, false, |own| own.set_effect(effect)),
+			Change::Border(shown) => self.change_settings(number, false, |own| own.border = shown),
+			Change::GlobalMaterial => self.change_settings(number, false, |own| own.glass_material = None),
 			Change::Names(shown) => self.change_settings(number, false, |own| own.show_icon_names = shown),
 			Change::Roll(direction) => {
 				let s = &self.screens[screen];

@@ -37,7 +37,7 @@ impl Loose {
 
 	/// 看上去和 `other` 一模一样。
 	fn same(&self, other: &Self) -> bool {
-		self.bounds == other.bounds && self.item.name == other.item.name && self.item.icon == other.item.icon && self.item.selected == other.item.selected && self.item.away == other.item.away && self.item.editing == other.item.editing && self.item.aimed == other.item.aimed && self.item.dim == other.item.dim && self.item.mark == other.item.mark
+		self.bounds == other.bounds && self.item.name == other.item.name && self.item.icon == other.item.icon && self.item.selected == other.item.selected && self.item.away == other.item.away && self.item.editing == other.item.editing && self.item.aimed == other.item.aimed && self.item.dim == other.item.dim && self.item.faint == other.item.faint && self.item.mark == other.item.mark
 	}
 }
 
@@ -129,7 +129,7 @@ impl Layer {
 		}
 		if let Some(index) = want {
 			let icon = &mut self.icons[index];
-			let lines = painter.fence_lines(&icon.item.name, self.look.scale, self.look.label().width());
+			let lines = painter.open_lines(&icon.item.name, &self.look);
 			icon.bounds = self.look.open_face(lines).offset(icon.cell.x, icon.cell.y);
 			self.dirty.push(icon.painted());
 			self.open = Some((index, lines));

@@ -1,12 +1,12 @@
 //! 在隔离桌面和替身桌面上检查显示器组合、缩放比例变化和跨显示器拖动。显示器是假装的，只动自己生成的测试文件夹。
 
 use windows::Win32::UI::WindowsAndMessaging::{IsWindow, SPI_SETDESKWALLPAPER, SPI_SETWORKAREA, SendMessageW, WM_DISPLAYCHANGE, WM_SETTINGCHANGE};
-use windows::core::Interface;
 
 use super::check::*;
 use super::check_fences::*;
 use super::*;
 use crate::desktop::layout::Monitor;
+use crate::settings::BackgroundEffect;
 
 thread_local! {
 	/// 变化之前各个分区的范围，和当时的窗口。
@@ -206,13 +206,20 @@ pub fn displays() -> VecDeque<Step> {
 		check("只拉回那一个", |a| arranged(a) && NOTED.get() == 1, 3.0),
 		act("变回一个显示器", |a| pretend(a, vec![whole()])),
 		check("全部收回来，图标一个不少", |a| arranged(a) && a.screens.len() == 1 && count_loose(a) + a.screens[0].fences.iter().flat_map(|f| &f.tabs).filter(|t| t.group.desktop).map(|t| t.group.items.len()).sum::<usize>() == 36, 10.0),
+		// 默认背景是系统亚克力，不读壁纸。
+		act("改用毛玻璃", |a| {
+			a.desk.as_mut().expect("检查接管时一定有").settings.set_effect(BackgroundEffect::Blur);
+			a.restyle();
+			Ok(())
+		}),
+		check("垫上了模糊的壁纸", |a| a.screens[0].backed().is_some(), 3.0),
 		act("系统通知换了壁纸", |a| {
-			NOTED.set(a.screens[0].paper().view.as_raw() as u64);
+			NOTED.set(a.screens[0].backed().expect("用着毛玻璃") as u64);
 			let window = a.screens[0].canvas;
 			unsafe { SendMessageW(window, WM_SETTINGCHANGE, Some(WPARAM(SPI_SETDESKWALLPAPER.0 as usize)), Some(LPARAM(0))) };
 			Ok(())
 		}),
-		check("重新读了壁纸", |a| a.screens[0].paper().view.as_raw() as u64 != NOTED.get(), 3.0),
+		check("重新读了壁纸", |a| a.screens[0].backed().expect("用着毛玻璃") as u64 != NOTED.get(), 3.0),
 		Step::Quiet(6.0, 2.0),
 		Step::Quit,
 	]);

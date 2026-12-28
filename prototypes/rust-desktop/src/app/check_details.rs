@@ -45,6 +45,11 @@ fn sorted(app: &App, field: SortField, down: bool, first: &str) -> bool {
 	(own.sort_by, own.sort_descending) == (field, down) && names(app, "清单").first().is_some_and(|n| n == first) && fence(app, "清单").style().sorted == details::column_of(field).map(|c| (c, down))
 }
 
+/// 修改日期没调过时有多宽，按字体量出来的。
+fn automatic(app: &App) -> i32 {
+	desk(app).theme.columns.expect("接管时都量过")[0] as i32
+}
+
 fn columns(app: &App) -> [i32; 3] {
 	fence(app, "清单").style().columns.map(|w| w.round() as i32)
 }
@@ -94,14 +99,14 @@ pub fn details() -> VecDeque<Step> {
 			let from = header(a, 2, true);
 			pull(a, from, shift(from, 30, 0))
 		}),
-		check("左边变宽、右边变窄，合起来不变", |a| columns(a) == [160, 90, 80] && fence(a, "清单").grabbed == Some(Spot::Divider(2)), 1.0),
+		check("左边变宽、右边变窄，合起来不变", |a| columns(a) == [automatic(a) + 20, 90, 80] && fence(a, "清单").grabbed == Some(Spot::Divider(2)), 1.0),
 		act("松手", |a| {
 			sketch(a, "清单", "拖分隔线")?;
 			let_go(a)
 		}),
 		check("列宽写进配置，没碰过的还是自动", |a| {
 			let own = saved(a).fences.into_iter().find(|f| f.title == "清单").expect("还在");
-			(own.details_date_width, own.details_type_width, own.details_size_width) == (Some(160.0), Some(90.0), None) && untouched(a)
+			(own.details_date_width, own.details_type_width, own.details_size_width) == (Some(f64::from(automatic(a) + 20)), Some(90.0), None) && untouched(a)
 		}, 3.0),
 		act("把名称和修改日期之间的分隔线一直往左拖", |a| {
 			let from = header(a, 1, true);

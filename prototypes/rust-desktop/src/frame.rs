@@ -288,7 +288,7 @@ impl Frame {
 
 	/// 列表里一行有多高。
 	fn row_height(&self) -> i32 {
-		3 * self.metrics.border + 2 * self.px(3.0) + self.px(20.0)
+		3 * self.metrics.border + 2 * self.px(3.0) + self.px(20.0).max(self.metrics.line)
 	}
 
 	/// 列表视图排成几列，每列至少 200 DIP。

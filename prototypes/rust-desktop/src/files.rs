@@ -10,7 +10,7 @@ use std::time::SystemTime;
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, FILE_FLAGS_AND_ATTRIBUTES};
-use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::System::Threading::{CreateEventW, GetCurrentThread, INFINITE, SetEvent, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL, WaitForMultipleObjects};
 use windows::Win32::UI::Shell::StrCmpLogicalW;
 use windows::core::{HSTRING, Result, w};
@@ -27,6 +27,7 @@ use crate::menu::Choice;
 use crate::metrics::{log, now};
 use crate::operate::Outcome;
 use crate::motion::main_color;
+use crate::registry;
 use crate::scene::Group;
 use crate::settings::AppSettings;
 use crate::settings::rules::SmartFilter;
@@ -49,6 +50,8 @@ pub struct Entry {
 	pub folder: bool,
 	pub size: u64,
 	pub modified: SystemTime,
+	/// 有隐藏属性。
+	pub hidden: bool,
 }
 
 /// 界面线程让后台线程做的事。
@@ -114,9 +117,7 @@ impl Listing {
 
 /// 资源管理器设成了显示受保护的系统文件。
 fn shows_protected() -> bool {
-	let (mut value, mut size) = (0u32, 4u32);
-	let read = unsafe { RegGetValueW(HKEY_CURRENT_USER, w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"), w!("ShowSuperHidden"), RRF_RT_REG_DWORD, None, Some((&raw mut value).cast()), Some(&mut size)) };
-	read.is_ok() && value != 0
+	registry::number(HKEY_CURRENT_USER, w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"), w!("ShowSuperHidden")).is_some_and(|v| v != 0)
 }
 
 /// 不指哪一个，只说是文件夹。
@@ -424,7 +425,7 @@ impl Worker {
 					self.known.insert(f.path.clone(), name);
 				}
 			}
-			let entries = files.iter().map(|f| Entry { name: self.known[&f.path].clone(), path: f.path.clone(), folder: f.folder, size: f.size, modified: f.modified }).collect();
+			let entries = files.iter().map(|f| Entry { name: self.known[&f.path].clone(), path: f.path.clone(), folder: f.folder, size: f.size, modified: f.modified, hidden: f.hidden }).collect();
 			self.reporter.send(Update::Listing { group, folder: folder.clone(), entries, missing })?;
 			let icons = &self.folders[&group].icons;
 			wanted.extend(files.into_iter().filter(|f| icons.get(&f.path) != Some(&f.modified)).map(|f| Wanted {
@@ -525,6 +526,7 @@ impl Worker {
 struct File {
 	path: PathBuf,
 	modified: SystemTime,
+	hidden: bool,
 	folder: bool,
 	size: u64,
 }
@@ -535,7 +537,7 @@ fn list(folder: &Path, listing: &Listing) -> Option<Vec<File>> {
 	let (protected, now) = (listing.hidden && shows_protected(), SystemTime::now());
 	let file = |e: std::fs::DirEntry| {
 		let data = e.metadata().ok().filter(|m| listing.shows(m, protected))?;
-		let file = File { path: e.path(), modified: data.modified().unwrap_or(SystemTime::UNIX_EPOCH), folder: data.is_dir(), size: data.len() };
+		let file = File { path: e.path(), modified: data.modified().unwrap_or(SystemTime::UNIX_EPOCH), folder: data.is_dir(), size: data.len(), hidden: data.file_attributes() & FILE_ATTRIBUTE_HIDDEN.0 != 0 };
 		let fits = listing.smart.as_ref().is_none_or(|s| s.matches(&file.path, (!file.folder).then_some(file.size), file.modified, now));
 		fits.then_some(file)
 	};

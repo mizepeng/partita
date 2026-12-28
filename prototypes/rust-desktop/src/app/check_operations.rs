@@ -95,7 +95,7 @@ fn mix(app: &mut App) {
 	let snapshot = app.desk.as_mut().and_then(|d| d.snapshot.as_mut()).expect("已经接管");
 	if snapshot.find(SYSTEM).is_none() {
 		let at = snapshot.items[0].at;
-		snapshot.items.push(Entry { key: SYSTEM.to_owned(), name: "虚构的系统图标".to_owned(), file: false, folder: false, at, icon: None, can_rename: true, can_delete: true });
+		snapshot.items.push(Entry { key: SYSTEM.to_owned(), name: "虚构的系统图标".to_owned(), file: false, folder: false, at, icon: None, can_rename: true, can_delete: true, hidden: false });
 	}
 	app.lay_out();
 	app.select(None, false);

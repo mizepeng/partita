@@ -62,10 +62,22 @@ fn taskbar() -> HWND {
 	unsafe { windows::Win32::UI::WindowsAndMessaging::FindWindowW(w!("Shell_TrayWnd"), None) }.expect("有替身任务栏")
 }
 
-/// 平时那一对窗口都在桌面上面，是不是在置顶那一层。
+/// 贴着桌面的，或者盖住应用的那几个分区下面都垫着亚克力，正好和分区一样大，夹在 `above` 和 `below` 两个窗口之间。
+fn backed(app: &App, front: bool, above: HWND, below: HWND) -> bool {
+	app.screens[0].fences.iter().filter(|f| f.lifted == front && !f.away()).all(|f| {
+		f.acrylic().is_some_and(|a| {
+			let (mut area, window) = (RECT::default(), a.window());
+			let placed = unsafe { GetWindowRect(window, &mut area) }.is_ok() && Rect { left: area.left, top: area.top, right: area.right, bottom: area.bottom } == f.visible();
+			placed && a.shown() == Some((f.visible(), 255)) && a.layer() == Some(front) && unsafe { IsWindowVisible(window) }.as_bool() && (rank(below) + 1..rank(above)).contains(&rank(window)) && on_top(window) == on_top(below)
+		})
+	})
+}
+
+/// 平时那一对窗口都在桌面上面，亚克力在它们和桌面之间，是不是在置顶那一层。
 fn above_desktop(app: &App, topmost: bool) -> bool {
-	let desktop = rank(host::find().expect("有替身桌面").host);
-	app.screens[0].windows()[..2].iter().all(|&w| rank(w) < desktop && on_top(w) == topmost && rank(w) > rank(taskbar()))
+	let desktop = host::find().expect("有替身桌面").host;
+	let windows = app.screens[0].windows();
+	windows[..2].iter().all(|&w| rank(w) < rank(desktop) && on_top(w) == topmost && rank(w) > rank(taskbar())) && backed(app, false, desktop, windows[0])
 }
 
 fn under_window(app: &App) -> bool {
@@ -75,7 +87,7 @@ fn under_window(app: &App) -> bool {
 /// 盖住应用的那一对在应用上面、任务栏下面。
 fn front_shown(app: &App) -> bool {
 	let front = &app.screens[0].windows()[2..];
-	front.iter().all(|&w| unsafe { IsWindowVisible(w) }.as_bool() && rank(w) < rank(WINDOW.get()) && rank(w) > rank(taskbar()))
+	front.iter().all(|&w| unsafe { IsWindowVisible(w) }.as_bool() && rank(w) < rank(WINDOW.get()) && rank(w) > rank(taskbar())) && backed(app, true, WINDOW.get(), front[0])
 }
 
 /// 「工作」露在应用外面的一处空白。

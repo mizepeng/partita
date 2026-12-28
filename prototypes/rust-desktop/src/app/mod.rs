@@ -3,6 +3,7 @@
 mod band;
 mod browse;
 mod check;
+mod check_appearance;
 mod check_browse;
 mod check_cells;
 mod check_commands;
@@ -29,7 +30,8 @@ mod fences;
 mod flights;
 mod global;
 mod keyboard;
-mod layers;
+pub mod layers;
+mod looks;
 mod manage;
 mod marks;
 mod operations;
@@ -65,6 +67,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, Error, HRESULT, PCWSTR, Result, w};
 
+use crate::ambience::{Ambience, Watch};
 use crate::ask::{Answer, Question};
 use crate::content::Painter;
 use crate::desktop::layout::Monitor;
@@ -81,7 +84,8 @@ use crate::frame::{Frame, Hit, Sides, Style, arrange, hit_test, merge_target};
 use crate::model::{Button, Metrics, Point, Rect, Roll, Spot, circle, covered};
 use crate::motion::{self, Look, approach};
 use crate::scene::{self, Group, Item, Tab};
-use crate::screen::{Plan, Screen, Setup};
+use crate::screen::{Papers, Plan, Screen, Setup, needs};
+use crate::skin::Faces;
 use crate::transfer;
 use crate::sorting;
 use crate::menu::Request;
@@ -94,6 +98,7 @@ pub use check_browse::{browse, prepare_browse};
 pub use check_details::{details, prepare_details};
 pub use check_cells::free_cells;
 pub use check_badges::badges;
+pub use check_appearance::{appearance, prepare_appearance};
 pub use check_marks::{marks, prepare_marks};
 pub use check_drops::drops;
 pub use check_layers::layers;
@@ -351,6 +356,15 @@ pub struct App {
 	/// 显示器或者壁纸变了，到这个时刻再处理。
 	displays_at: Option<f64>,
 	wallpaper_at: Option<f64>,
+	/// 盯着系统里影响外观的设置，接管时才有。
+	watch: Option<Watch>,
+	ambience: Ambience,
+	/// 系统设置变了，到这个时刻重新看一遍。
+	ambience_at: Option<f64>,
+	/// 上次读壁纸时的壁纸设置。
+	paper_signature: String,
+	/// 显卡画得动玻璃。
+	drawable: bool,
 	/// 自动测试时假装有这些显示器。
 	pretend: Option<Vec<Monitor>>,
 	/// 下一个标签的编号。
@@ -431,7 +445,7 @@ fn run_loop(app: &RefCell<App>) -> Result<()> {
 }
 
 impl App {
-	fn new(options: Options) -> Result<Self> {
+	fn new(mut options: Options) -> Result<Self> {
 		let stage = |name: &str| {
 			if options.stages {
 				log(format_args!("〔{name}〕{}", own_breakdown()));
@@ -439,6 +453,9 @@ impl App {
 			}
 		};
 		stage("进程启动");
+		let mut desk = options.takeover.as_ref().map(Desk::new).transpose()?;
+		// 用户关了硬件加速的，用系统自带的软件渲染。
+		options.device.warp |= desk.as_ref().is_some_and(|d| !d.settings.hardware_acceleration);
 		let (device, context) = create_device(&options.device)?;
 		stage("Direct3D 设备");
 		let gpu = Gpu::new(device, context, &options.device)?;
@@ -450,20 +467,21 @@ impl App {
 		}
 		let pretend = options.split.then(|| monitors.clone());
 		register_classes()?;
-		let mut painter = Painter::new(&gpu, &monitors.iter().map(|m| m.scale).collect::<Vec<_>>())?;
-		let mut desk = options.takeover.as_ref().map(Desk::new).transpose()?;
+		let ambience = Ambience::read();
+		let mut painter = Painter::new(&gpu, &monitors.iter().map(|m| m.scale).collect::<Vec<_>>(), Faces::plain(&ambience.font))?;
+		if let Some(desk) = &mut desk {
+			looks::dress(desk, &mut painter, &ambience, false, !options.device.warp)?;
+		}
 		// 没运行时换过显示器或者缩放比例的，先按现在的换算好。
 		let remapped = desk.as_mut().map_or_else(HashSet::new, |d| d.adapt(&monitors));
 		let mut plans = match &desk {
-			Some(desk) => desk::plans(&desk.settings, &monitors),
+			Some(desk) => desk::plans(&desk.theme, &desk.settings, &monitors),
 			None => demo_plans(&options, &monitors, &mut painter, &wic)?,
 		};
 		stage("Direct2D、DirectWrite 和图标");
 		let mut screens: Vec<Screen> = Vec::new();
 		for (i, monitor) in monitors.iter().enumerate() {
-			let gap = desk.as_ref().map_or(0.0, |d| d.settings.snap_gap);
-			let line = desk.as_ref().and_then(|d| manage::hidden_line(&d.settings));
-			screens.push(displays::create_screen(&gpu, &painter, &wic, monitor, gap, line, std::mem::take(&mut plans[i]))?);
+			screens.push(displays::create_screen(&gpu, &painter, &wic, monitor, desk.as_ref().map(|d| &d.settings), std::mem::take(&mut plans[i]))?);
 			stage("壁纸和分区");
 		}
 		unsafe { gpu.composition.Commit()? };
@@ -510,6 +528,7 @@ impl App {
 			answered: 0,
 			listing: false,
 			watcher: None,
+			watch: desk.is_some().then(Watch::new),
 			desk,
 			kinds: HashMap::new(),
 			settle_loose: None,
@@ -575,6 +594,10 @@ impl App {
 			smart_at: None,
 			displays_at: None,
 			wallpaper_at: None,
+			ambience,
+			ambience_at: None,
+			paper_signature: wallpaper::signature(),
+			drawable: !options.device.warp,
 			pretend,
 			numbers,
 			titled: false,
@@ -619,11 +642,12 @@ impl App {
 		Ok(app)
 	}
 
-	fn show_windows(&self) -> Result<()> {
-		for screen in &self.screens {
+	fn show_windows(&mut self) -> Result<()> {
+		for screen in &mut self.screens {
 			for window in [screen.canvas, screen.input] {
 				unsafe { SetWindowPos(window, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)? };
 			}
+			screen.open();
 		}
 		Ok(())
 	}
@@ -661,7 +685,7 @@ impl App {
 			self.receive(usize::MAX)?;
 			self.play()?;
 		}
-		let tended = [self.tend_displays()?, self.tend_desk()?, self.tend_flights()?, self.tend_fences(), self.tend_smart(), self.tend_catching(), self.tend_rename()?, self.tend_layers(), self.tend_marks(), self.tend_drawing()?, self.tray.as_mut().and_then(Tray::tend), transfer::tend()].into_iter().flatten().reduce(f64::min);
+		let tended = [self.tend_displays()?, self.tend_ambience()?, self.screens.iter_mut().filter_map(Screen::tend_acrylic).reduce(f64::min), self.tend_desk()?, self.tend_flights()?, self.tend_fences(), self.tend_smart(), self.tend_catching(), self.tend_rename()?, self.tend_layers(), self.tend_marks(), self.tend_drawing()?, self.tray.as_mut().and_then(Tray::tend), transfer::tend()].into_iter().flatten().reduce(f64::min);
 		if !self.animating() {
 			self.commit()?;
 		}
@@ -697,7 +721,7 @@ impl App {
 		let glance = (!self.isolated && self.pointer.is_none()).then_some(self.glance_at);
 		let deadline = [deadline, tended, self.tend_menu(), glance, look].into_iter().flatten().reduce(f64::min);
 		let timeout = deadline.map_or(u32::MAX, |at| ((at - now()).max(0.0) * 1000.0).ceil() as u32);
-		Ok(Next::Wait(timeout, self.watcher.iter().map(|w| w.ready).chain(self.live.iter().map(|l| l.ready)).collect()))
+		Ok(Next::Wait(timeout, self.watcher.iter().map(|w| w.ready).chain(self.live.iter().map(|l| l.ready)).chain(self.watch.iter().flat_map(Watch::ready)).collect()))
 	}
 
 	fn live_state(&self) -> State {
@@ -738,15 +762,16 @@ impl App {
 			// 置顶的那一对平时藏着，也排在别的窗口上面，不能拿来当终点。
 			let own: Vec<HWND> = self.screens.iter().flat_map(|s| [s.canvas, s.input]).collect();
 			let covers = windows_above(&own);
+			let unused = !self.screens.iter().any(Screen::glazed);
 			let hidden = live::locked() || self.veil.fences || self.screens.iter().flat_map(|s| s.fences.iter()).all(|f| !f.lifted && covered(f.visible(), &covers));
 			self.hidden_since = hidden.then(|| self.hidden_since.unwrap_or(at));
-			live.want(self.hidden_since.is_none_or(|since| at - since < HIDDEN));
+			live.want(!unused && self.hidden_since.is_none_or(|since| at - since < HIDDEN));
 		}
 		Some(self.look_at)
 	}
 
 	fn animating(&self) -> bool {
-		now() < self.lively || self.banding() || self.drag.is_some() || self.tab_drag.is_some() || self.screens.iter().flat_map(|s| &s.fences).any(|f| f.roll.is_some() || f.scrolling.is_some() || f.slide.is_some())
+		now() < self.lively || self.banding() || self.drag.is_some() || self.tab_drag.is_some() || self.screens.iter().flat_map(|s| &s.fences).any(|f| f.roll.is_some() || f.scrolling.is_some() || f.slide.is_some()) || self.screens.iter().any(Screen::misting)
 	}
 
 	/// 可变刷新率的屏幕平时会降频，动起来时请合成器跑满。
@@ -950,6 +975,7 @@ impl App {
 	/// 算出玻璃这一刻的样子，连同之前画过的东西统一提交一次。没有变化就不提交。
 	fn commit(&mut self) -> Result<bool> {
 		let at = now();
+		self.fit_papers(false)?;
 		for i in 0..self.screens.len() {
 			let over = self.fence_under_cursor(i);
 			let screen = &mut self.screens[i];

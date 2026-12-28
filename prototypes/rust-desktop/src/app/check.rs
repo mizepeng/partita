@@ -112,11 +112,20 @@ pub(super) fn fence<'a>(app: &'a App, title: &str) -> &'a crate::screen::Fence {
 
 /// 要求过的话，把一个分区现在的样子存成图片。
 pub(super) fn sketch(app: &App, title: &str, name: &str) -> Result<()> {
+	draw(app, title, name, false)
+}
+
+/// 和 [`sketch`] 一样，连背景一起画。
+pub(super) fn portrait(app: &App, title: &str, name: &str) -> Result<()> {
+	draw(app, title, name, true)
+}
+
+fn draw(app: &App, title: &str, name: &str, backed: bool) -> Result<()> {
 	let Some(folder) = &app.sketches else {
 		return Ok(());
 	};
 	let (screen, fence, _) = app.locate(tab(app, title).number);
-	crate::snapshot::save(&app.gpu, &app.screens[screen].sketch(&app.gpu, &app.painter, fence)?, &folder.join(name).with_extension("png"))
+	crate::snapshot::save(&app.gpu, &app.screens[screen].sketch(&app.gpu, &app.painter, fence, backed)?, &folder.join(name).with_extension("png"))
 }
 
 pub(super) fn saved(app: &App) -> AppSettings {

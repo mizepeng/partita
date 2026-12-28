@@ -10,7 +10,7 @@ use windows::Win32::Foundation::{E_FAIL, HWND, POINT, RPC_E_DISCONNECTED};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
 use windows::Win32::System::Com::Marshal::CoUnmarshalInterface;
 use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, CoCreateInstance, CoTaskMemFree, IServiceProvider, STREAM_SEEK_SET};
-use windows::Win32::System::SystemServices::{SFGAO_CANDELETE, SFGAO_CANRENAME, SFGAO_FILESYSTEM, SFGAO_FOLDER, SFGAO_STREAM};
+use windows::Win32::System::SystemServices::{SFGAO_CANDELETE, SFGAO_CANRENAME, SFGAO_FILESYSTEM, SFGAO_FOLDER, SFGAO_HIDDEN, SFGAO_STREAM};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::Common::{ITEMIDLIST, STRRET};
@@ -214,7 +214,7 @@ impl View {
 				continue;
 			};
 			let at = unsafe { self.view.GetItemPosition(id.get()) }.unwrap_or_default();
-			let mut attributes = SFGAO_FILESYSTEM.0 | SFGAO_FOLDER.0 | SFGAO_STREAM.0 | SFGAO_CANRENAME.0 | SFGAO_CANDELETE.0;
+			let mut attributes = SFGAO_FILESYSTEM.0 | SFGAO_FOLDER.0 | SFGAO_STREAM.0 | SFGAO_CANRENAME.0 | SFGAO_CANDELETE.0 | SFGAO_HIDDEN.0;
 			let _ = unsafe { self.folder.GetAttributesOf(&[id.get()], &mut attributes) };
 			let has = |flag: u32| attributes & flag != 0;
 			let file = has(SFGAO_FILESYSTEM.0) && self.is_on_desktop(&key);
@@ -228,6 +228,7 @@ impl View {
 				at: Point { x: at.x, y: at.y },
 				can_rename: has(SFGAO_CANRENAME.0),
 				can_delete: has(SFGAO_CANDELETE.0),
+				hidden: has(SFGAO_HIDDEN.0),
 			});
 		}
 		let icon_size = if icon_size > 0 { icon_size } else { 48 };

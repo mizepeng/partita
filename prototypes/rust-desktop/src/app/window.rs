@@ -18,6 +18,8 @@ pub(super) const WM_MOUSELEAVE: u32 = 0x02A3;
 pub(super) enum Event {
 	Move(HWND, Point),
 	Leave(HWND),
+	/// 系统里影响外观的设置变了。
+	Ambience,
 	Down(HWND, Point, MODIFIERKEYS_FLAGS),
 	Wheel(HWND, Point, i32),
 	Up(Point),
@@ -219,11 +221,13 @@ unsafe fn common(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> 
 			layers::keep_in_place(window, unsafe { &mut *(lparam.0 as *mut WINDOWPOS) });
 			LRESULT(0)
 		}
-		WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
+		WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED => {
 			let event = match SYSTEM_PARAMETERS_INFO_ACTION(wparam.0 as u32) {
+				_ if message == WM_SYSCOLORCHANGE || message == WM_THEMECHANGED => Some(Event::Ambience),
 				_ if message != WM_SETTINGCHANGE => Some(Event::Displays),
 				SPI_SETWORKAREA => Some(Event::Displays),
 				SPI_SETDESKWALLPAPER => Some(Event::Wallpaper),
+				SPI_SETHIGHCONTRAST | SPI_SETCLIENTAREAANIMATION | SPI_SETNONCLIENTMETRICS => Some(Event::Ambience),
 				_ => None,
 			};
 			if let Some(event) = event {

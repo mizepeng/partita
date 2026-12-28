@@ -1,7 +1,9 @@
 //! Direct3D 11 设备、液态玻璃着色器和 DirectComposition。
 //!
-//! 着色器用 WPF 版的源码，玻璃按 5.0 重新编译，见 `shaders/Build-Shaders.py`。
+//! 玻璃着色器用 WPF 版的源码按 5.0 重新编译，分区背景的是自己写的，见 `shaders/Build-Shaders.py`。
 //! 常量布局与 `src/MyDesktop/Native/GlassDevice.cs` 的 `DrawRegion` 逐项对应。
+
+use std::cell::{OnceCell, RefCell};
 
 use windows::Win32::Foundation::{HMODULE, POINT, RECT};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_11_0, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST};
@@ -15,14 +17,22 @@ use windows::core::{Interface, Result};
 
 use crate::model::{Metrics, Rect};
 use crate::motion::{Look, WAVES};
+use crate::settings::glass::GlassQuality;
+use crate::skin::Skin;
 
 const VERTEX: &[u8] = include_bytes!("../../../src/MyDesktop/Assets/Shaders/LiquidGlass.vs");
 const GLASS: &[u8] = include_bytes!("../shaders/LiquidGlass.ps");
+/// 换了画质或者高光强度时用的，里面没有固定这些。
+const FLEXIBLE_GLASS: &[u8] = include_bytes!("../shaders/LiquidGlassFull.ps");
 const FULL_GLASS: &[u8] = include_bytes!("../../../src/MyDesktop/Assets/Shaders/LiquidGlass.ps");
+const PLATE: &[u8] = include_bytes!("../shaders/Plate.ps");
 const LAYER: &[u8] = include_bytes!("../../../src/MyDesktop/Assets/Shaders/GlassLayer.ps");
 
 /// 着色器里 `Glass` 常量缓冲的浮点数个数：120 个参数、24 道波纹、8 个飞行光源。
 const GLASS_FLOATS: usize = 120 + 24 * 4 + 16 * 4;
+
+/// `Plate` 常量缓冲的浮点数个数。
+const PLATE_FLOATS: usize = 32;
 
 /// 建设备时的可选项，用来比较显卡驱动的固定开销。
 #[derive(Clone, Debug, Default)]
@@ -62,6 +72,22 @@ pub struct Stack<'a> {
 	pub area: Rect,
 }
 
+/// 要画背景的一个分区。
+pub struct Panel<'a> {
+	/// 现在的屏幕范围，画面比它四周各多出 `metrics.margin`。
+	pub bounds: Rect,
+	pub metrics: Metrics,
+	pub skin: &'a Skin,
+}
+
+/// 垫在背景颜色下面的模糊壁纸。
+#[derive(Clone, Copy)]
+pub struct Backing<'a> {
+	pub paper: &'a Wallpaper,
+	/// 刚换过壁纸时，原来的那张和新的淡入了多少。
+	pub before: Option<(&'a Wallpaper, f32)>,
+}
+
 pub struct Gpu {
 	pub device: ID3D11Device,
 	pub context: ID3D11DeviceContext,
@@ -69,9 +95,16 @@ pub struct Gpu {
 	pub composition: IDCompositionDesktopDevice,
 	vertex: ID3D11VertexShader,
 	glass: ID3D11PixelShader,
+	/// 第一次用到才建。
+	flexible: OnceCell<ID3D11PixelShader>,
+	plate: ID3D11PixelShader,
 	layer: ID3D11PixelShader,
 	glass_constants: ID3D11Buffer,
+	plate_constants: ID3D11Buffer,
 	layer_constants: ID3D11Buffer,
+	/// 玻璃不按原尺寸画时的中间画面。
+	resized: RefCell<Option<Layer>>,
+	pub quality: GlassQuality,
 	sampler: ID3D11SamplerState,
 	blend: ID3D11BlendState,
 }
@@ -98,11 +131,12 @@ impl Gpu {
 			let dxgi: IDXGIDevice = device.cast()?;
 			let adapter = dxgi.GetAdapter()?.cast()?;
 			let composition: IDCompositionDesktopDevice = DCompositionCreateDevice2(&dxgi)?;
-			let (mut vertex, mut glass, mut layer) = (None, None, None);
+			let (mut vertex, mut glass, mut plate, mut layer) = (None, None, None, None);
 			device.CreateVertexShader(VERTEX, None, Some(&mut vertex))?;
 			let other = options.glass_file.as_ref().map(|path| std::fs::read(path).expect("读不到着色器文件"));
 			let code = other.as_deref().unwrap_or(if options.full_glass { FULL_GLASS } else { GLASS });
 			device.CreatePixelShader(code, None, Some(&mut glass))?;
+			device.CreatePixelShader(PLATE, None, Some(&mut plate))?;
 			device.CreatePixelShader(LAYER, None, Some(&mut layer))?;
 			let sampler_desc = D3D11_SAMPLER_DESC {
 				Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
@@ -131,11 +165,16 @@ impl Gpu {
 			device.CreateBlendState(&blend_desc, Some(&mut blend))?;
 			let gpu = Self {
 				glass_constants: constant_buffer(&device, GLASS_FLOATS)?,
+				plate_constants: constant_buffer(&device, PLATE_FLOATS)?,
 				layer_constants: constant_buffer(&device, 8)?,
+				resized: RefCell::new(None),
+				quality: GlassQuality::STANDARD,
 				adapter,
 				composition,
 				vertex: vertex.unwrap(),
 				glass: glass.unwrap(),
+				flexible: OnceCell::new(),
+				plate: plate.unwrap(),
 				layer: layer.unwrap(),
 				sampler: sampler.unwrap(),
 				blend: blend.unwrap(),
@@ -270,14 +309,81 @@ impl Gpu {
 		unsafe { self.context.ClearRenderTargetView(&layer.target, &color) };
 	}
 
-	/// 画一个分区的玻璃。`bounds` 是分区当前的屏幕范围，画面比它四周各多出 `metrics.margin`。
-	pub fn draw_glass(&self, layer: &Layer, bounds: Rect, metrics: &Metrics, wallpaper: &Wallpaper, stack: Option<&Stack>, look: &Look) {
-		let values = glass_constants(bounds, metrics, wallpaper, stack.map(|s| s.area), look);
+	/// 画一个分区的玻璃。
+	pub fn draw_glass(&self, layer: &Layer, panel: &Panel, wallpaper: &Wallpaper, stack: Option<&Stack>, look: &Look) -> Result<()> {
+		let q = &self.quality;
+		let standard = GlassQuality::STANDARD;
+		let plain = (q.percent, q.samples, q.antialias, q.lighting, panel.skin.material.shine) == (standard.percent, standard.samples, standard.antialias, standard.lighting, 100);
+		let shader = if plain { &self.glass } else { self.flexible()? };
+		let outer = panel.bounds.inflate(panel.metrics.margin);
+		let (width, height) = (outer.width(), outer.height());
 		self.clear(layer);
-		unsafe { self.context.UpdateSubresource(&self.glass_constants, 0, None, values.as_ptr().cast(), 0, 0) };
-		self.prepare(&layer.target, &self.glass, &self.glass_constants, false);
+		let paint = |target: &Layer, (w, h): (i32, i32)| {
+			let ratio = [width as f32 / w as f32, height as f32 / h as f32];
+			let values = glass_constants(panel, q, ratio, wallpaper, stack.map(|s| s.area), look);
+			unsafe { self.context.UpdateSubresource(&self.glass_constants, 0, None, values.as_ptr().cast(), 0, 0) };
+			self.prepare(&target.target, shader, &self.glass_constants, false);
+			self.draw(Rect::new(0, 0, w, h), [Some(&wallpaper.view), stack.map(|s| s.view)]);
+			self.unbind();
+		};
+		if q.percent == 100 {
+			paint(layer, (width, height));
+			return Ok(());
+		}
+		// 先按画质的比例画，再缩放到原来的大小。
+		let scaled = |v: i32| (v * q.percent / 100).max(1);
+		let small = (scaled(width), scaled(height));
+		let mut resized = self.resized.borrow_mut();
+		if resized.as_ref().is_none_or(|r| r.width < small.0 || r.height < small.1) {
+			let room = resized.as_ref().map_or((0, 0), |r| (r.width, r.height));
+			*resized = Some(self.create_layer(small.0.max(room.0), small.1.max(room.1))?);
+		}
+		let resized = resized.as_ref().expect("刚建好");
+		self.clear(resized);
+		paint(resized, small);
+		let whole = |v: i32, part: i32, all: i32| (i64::from(v) * i64::from(all) / i64::from(part)) as i32;
+		self.draw_layer(layer, &resized.view, (whole(resized.width, small.0, width), whole(resized.height, small.1, height)), (0, 0), Rect::new(0, 0, width, height));
+		Ok(())
+	}
+
+	fn flexible(&self) -> Result<&ID3D11PixelShader> {
+		if let Some(shader) = self.flexible.get() {
+			return Ok(shader);
+		}
+		let mut made = None;
+		unsafe { self.device.CreatePixelShader(FLEXIBLE_GLASS, None, Some(&mut made))? };
+		Ok(self.flexible.get_or_init(|| made.unwrap()))
+	}
+
+	/// 在已有的画面上叠一个分区的背景颜色、边框和标题栏的压暗，有 `backing` 时先垫上模糊的壁纸。
+	///
+	/// 位置和 [`Self::draw_glass`] 一样，`title` 是标题栏在画面里的范围。
+	pub fn draw_plate(&self, layer: &Layer, panel: &Panel, title: [f32; 4], backing: Option<Backing>) {
+		let Panel { bounds, metrics, skin } = panel;
+		if backing.is_none() && (skin.surface[3], skin.edge[3], skin.shade) == (0.0, 0.0, 0.0) {
+			return;
+		}
 		let outer = bounds.inflate(metrics.margin);
-		self.draw(Rect::new(0, 0, outer.width(), outer.height()), [Some(&wallpaper.view), stack.map(|s| s.view)]);
+		let margin = metrics.margin as f32;
+		// 屏幕上的一点在壁纸里的位置。
+		let map = |paper: &Wallpaper| {
+			let (w, h) = (paper.width as f32, paper.height as f32);
+			[1.0 / w, 1.0 / h, (outer.left - paper.left) as f32 / w, (outer.top - paper.top) as f32 / h]
+		};
+		let before = backing.and_then(|b| b.before);
+		let rows: [[f32; 4]; 8] = [
+			[margin, margin, margin + bounds.width() as f32, margin + bounds.height() as f32],
+			title,
+			skin.surface,
+			skin.edge,
+			[metrics.radius, metrics.border as f32, skin.shade, if backing.is_some() { 1.0 } else { 0.0 }],
+			backing.map_or([0.0; 4], |b| map(b.paper)),
+			before.map_or([0.0; 4], |b| map(b.0)),
+			[before.map_or(1.0, |b| b.1), 0.0, 0.0, 0.0],
+		];
+		unsafe { self.context.UpdateSubresource(&self.plate_constants, 0, None, rows.as_ptr().cast(), 0, 0) };
+		self.prepare(&layer.target, &self.plate, &self.plate_constants, true);
+		self.draw(Rect::new(0, 0, outer.width(), outer.height()), [backing.map(|b| &b.paper.view), before.map(|b| &b.0.view)]);
 		self.unbind();
 	}
 
@@ -343,8 +449,12 @@ fn constant_buffer(device: &ID3D11Device, floats: usize) -> Result<ID3D11Buffer>
 	Ok(buffer.unwrap())
 }
 
-/// 玻璃着色器的全部参数。材质取 `GlassStyle.Standard`，画质取 `GlassQuality.Standard`，动效取 `look`。
-fn glass_constants(bounds: Rect, metrics: &Metrics, wallpaper: &Wallpaper, stack: Option<Rect>, look: &Look) -> [f32; GLASS_FLOATS] {
+/// 玻璃着色器的全部参数。`ratio` 是屏幕上的像素比画面里的大多少倍。
+fn glass_constants(panel: &Panel, quality: &GlassQuality, ratio: [f32; 2], wallpaper: &Wallpaper, stack: Option<Rect>, look: &Look) -> [f32; GLASS_FLOATS] {
+	let Panel { bounds, metrics, skin } = panel;
+	let m = &skin.material;
+	let row = |values: [i16; 4]| values.map(f32::from);
+	let part = |value: i16| f32::from(value) * 0.01;
 	let outer = bounds.inflate(metrics.margin);
 	let margin = metrics.margin as f32;
 	let (width, height) = (outer.width() as f32, outer.height() as f32);
@@ -359,49 +469,49 @@ fn glass_constants(bounds: Rect, metrics: &Metrics, wallpaper: &Wallpaper, stack
 		// pixel、radius、scale
 		[1.0 / screen_width, 1.0 / screen_height, metrics.radius, metrics.scale],
 		// strength、softness、dispersion、shine
-		[0.85, 2.0, 0.08, 1.0],
+		[part(m.refraction), f32::from(m.softness), part(m.dispersion), part(m.shine)],
 		// pointer、hover、hasImage
 		[look.pointer[0], look.pointer[1], look.hover, 1.0],
 		// inverseRatio、margin、advanced
-		[1.0, 1.0, margin, 1.0],
+		[ratio[0], ratio[1], margin, 1.0],
 		// samples、aa、lighting、hdr
-		[2.0, 1.0, 2.0, 0.0],
+		[quality.samples as f32, quality.antialias as f32, quality.lighting as f32, 0.0],
 		look.travel,
 		look.landing,
 		// mState：拖放目标、标签胶囊、全屏、可读性
-		[if look.target { 1.0 } else { 0.0 }, 0.8, 0.0, 0.38],
+		[if look.target { 1.0 } else { 0.0 }, part(m.tab), 0.0, part(m.readability)],
 		look.title,
 		look.scroll,
 		look.icon,
-		// mGlow，最后一项是浅色文字
-		[look.tint[0], look.tint[1], look.tint[2], 1.0],
+		// mGlow，最后一项小于 0 时是深色文字
+		[look.tint[0], look.tint[1], look.tint[2], if skin.light { -1.0 } else { 1.0 }],
 		// mLink，两个分区之间的液桥，没有做
 		[0.0; 4],
 		look.elastic,
 		look.capsule,
 		look.near,
 		// Width、Thickness、Curve、Magnify
-		[18.0, 100.0, 100.0, 0.0],
+		row([m.width, m.thickness, m.curve, m.magnify]),
 		// Compress、Double、Caustics、Continuity
-		[20.0, 6.0, 32.0, 30.0],
+		row([m.compress, m.double, m.caustics, m.continuity]),
 		// EdgeBlur、Grain、Ice、IceScale
-		[0.0, 0.0, 0.0, 28.0],
+		row([m.edge_blur, m.grain, m.ice, m.ice_scale]),
 		// Saturation、Brightness、Contrast、Tint
-		[112.0, 100.0, 100.0, 0.0],
+		row([m.saturation, m.brightness, m.contrast, m.tint]),
 		// TintHue、Iridescence、ShineWidth、Angle
-		[205.0, 6.0, 24.0, 230.0],
+		row([m.tint_hue, m.iridescence, m.shine_width, m.angle]),
 		// LightHue、LightColor、Fill、Fresnel
-		[34.0, 12.0, 55.0, 68.0],
+		row([m.light_hue, m.light_color, m.fill, m.fresnel]),
 		// Reflection、Clarity、InnerLight、Ambient
-		[45.0, 80.0, 42.0, 28.0],
+		row([m.reflection, m.clarity, m.inner_light, m.ambient]),
 		// Bloom、InnerShadow、Shadow、Elevation
-		[22.0, 35.0, 32.0, 6.0],
+		row([m.bloom, m.inner_shadow, m.shadow, m.elevation]),
 		// ShadowSoftness、Occlusion、Pointer、Lift
-		[12.0, 30.0, 80.0, 55.0],
+		row([m.shadow_softness, m.occlusion, m.pointer, m.lift]),
 		// Readability、liveDisplay、CenterZoom、FillAngle
-		[38.0, 0.0, 0.0, 50.0],
+		row([m.readability, 0, m.center_zoom, m.fill_angle]),
 		// FillHue、FillColor、rippleCount、lampCount
-		[202.0, 18.0, look.wave_count as f32, 0.0],
+		[f32::from(m.fill_hue), f32::from(m.fill_color), look.wave_count as f32, 0.0],
 		// liveClip
 		[0.0; 4],
 		layer,

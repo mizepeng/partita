@@ -165,6 +165,25 @@ texts! {
 	menu_background_color: "背景颜色", "Background color";
 	menu_opacity: "不透明度", "Opacity";
 	menu_background_effect: "背景效果", "Background effect";
+	effect_translucent: "半透明", "Translucent";
+	effect_blur: "毛玻璃", "Frosted glass";
+	effect_blur_live: "毛玻璃（检测到动态壁纸）", "Frosted glass (live wallpaper)";
+	effect_glass: "液态玻璃", "Liquid glass";
+	effect_acrylic: "系统亚克力", "System acrylic";
+	color_graphite: "石墨黑", "Graphite";
+	color_space_gray: "深空灰", "Space gray";
+	color_navy: "海军蓝", "Navy";
+	color_sky: "天空蓝", "Sky blue";
+	color_teal: "湖水青", "Teal";
+	color_forest: "森林绿", "Forest green";
+	color_twilight: "暮光紫", "Twilight purple";
+	color_rose: "玫瑰红", "Rose";
+	color_amber: "琥珀橙", "Amber";
+	color_cloud: "云朵白", "Cloud white";
+	menu_global_material: "使用全局材质", "Use global material";
+	menu_apply_to_all: "应用到所有分区…", "Apply to all zones…";
+	apply_appearance_title: "外观应用到所有分区", "Apply appearance to all zones";
+	apply: "应用", "Apply";
 	menu_border: "边框", "Border";
 	menu_icon_names: "图标名称", "Icon names";
 	menu_icon_size: "图标大小", "Icon size";
@@ -232,6 +251,14 @@ pub fn delete_fence_confirm(title: &str, portal: bool) -> String {
 }
 
 /// 备份没写成，要做的事已经停下。
+pub fn apply_appearance_confirm(title: &str, others: usize) -> String {
+	let zones = if others == 1 { "zone".to_owned() } else { format!("{others} zones") };
+	pick!(
+		"把分区「{title}」的外观应用到其他 {others} 个分区？\n\n会照搬背景颜色、不透明度、背景效果、边框、图标大小和是否显示图标名称；各分区的位置、大小、名称和里面的内容不变。\n\n应用前会自动备份当前配置，可以在设置里恢复。",
+		"Apply the appearance of \"{title}\" to the other {zones}?\n\nThis copies the background color, opacity, background effect, border, icon size and whether icon names are shown. Each zone keeps its position, size, name and contents.\n\nYour current settings are backed up first, and you can restore them in settings."
+	)
+}
+
 pub fn backup_failed_stopped(error: &str, folder: &str) -> String {
 	pick!(
 		"自动备份当前配置失败，为了安全这次没有继续：{error}\n\n可以检查数据目录 {folder} 是否可写，或先在设置 →「备份」里用「导出当前配置」另存一份。",

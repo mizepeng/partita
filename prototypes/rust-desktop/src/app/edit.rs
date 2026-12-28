@@ -10,6 +10,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{SetActiveWindow, SetFocus, VK_
 use windows::core::HSTRING;
 
 use super::*;
+use crate::skin::Face;
 use crate::text;
 
 const CLASS: PCWSTR = w!("PartitaRustField");
@@ -38,10 +39,10 @@ pub(super) enum Purpose {
 }
 
 /// 输入框里的字怎么排。
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Look {
-	/// 字号，DIP。
-	pub(super) size: f32,
+	/// 字体和字号。
+	pub(super) face: Face,
 	/// 居中，写不下时换行，输入框跟着变高。
 	pub(super) wraps: bool,
 	/// 一开始选中前面几个 UTF-16 单元，空的是全部。
@@ -89,7 +90,7 @@ impl Field {
 			// 第二次会因为已经注册过而失败，不用管。
 			RegisterClassW(&class);
 			let window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, CLASS, None, WS_POPUP, area.left, area.top, area.width(), area.height(), None, None, Some(instance), None)?;
-			let height = px(look.size);
+			let height = px(look.face.size);
 			let style = WS_CHILD | WS_VISIBLE | WINDOW_STYLE(if look.wraps { ES_MULTILINE | ES_CENTER | ES_AUTOVSCROLL } else { ES_AUTOHSCROLL } as u32);
 			// 换行的上下留白由外框的高度给出，左右只留一点，好多放几个字。
 			let (left, inner) = if look.wraps { (px(1.0) + px(1.0), area.height() - 2) } else { (px(1.0) + px(3.0), height + px(4.0)) };
@@ -97,8 +98,8 @@ impl Field {
 				WINDOW_EX_STYLE(0), w!("EDIT"), &HSTRING::from(content), style, left, (area.height() - inner) / 2, area.width() - 2 * left, inner, Some(window), None, Some(instance), None,
 			);
 			let edit = edit.inspect_err(|_| _ = DestroyWindow(window))?;
-			let family = w!("Microsoft YaHei UI");
-			let font = CreateFontW(-height, 0, 0, 0, FW_NORMAL.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, u32::from(FF_DONTCARE.0), family);
+			let family = HSTRING::from(&look.face.family);
+			let font = CreateFontW(-height, 0, 0, 0, FW_NORMAL.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, u32::from(FF_DONTCARE.0), &family);
 			SendMessageW(edit, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(0)));
 			let original = SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_procedure as *const () as isize);
 			ORIGINAL.set(std::mem::transmute::<isize, WNDPROC>(original));
@@ -264,7 +265,10 @@ impl App {
 		if let Some((screen, fence, tab)) = self.find_tab(number) {
 			self.switch_tab(screen, fence, tab);
 			let area = self.field_area(screen, fence);
-			self.open_field(area, self.screens[screen].metrics.scale, text, purpose, Look { size: 13.0, wraps: false, chosen: None })?;
+			let fence = &self.painter.faces().fence;
+			// 和标题一样大一号。
+			let face = Face { size: (fence.size + 1.0).min(16.0), ..fence.clone() };
+			self.open_field(area, self.screens[screen].metrics.scale, text, purpose, Look { face, wraps: false, chosen: None })?;
 		}
 		Ok(())
 	}

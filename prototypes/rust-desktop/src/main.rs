@@ -1,6 +1,8 @@
 //! 格律的 Rust 最小原型。用来量内存和拖动，不读写正式配置。
 #![windows_subsystem = "windows"]
 
+mod acrylic;
+mod ambience;
 mod app;
 mod ask;
 mod autostart;
@@ -38,12 +40,14 @@ mod operate;
 mod pinyin;
 mod placement;
 mod plans;
+mod registry;
 mod scene;
 mod screen;
 // 写好了还没有全部接上，接完再去掉。
 #[allow(dead_code)]
 mod settings;
 mod single;
+mod skin;
 mod snapshot;
 mod sorting;
 #[allow(dead_code)]
@@ -164,6 +168,7 @@ fn main() -> ExitCode {
 			Suite::Takeover | Suite::Free => app::prepare(&root, suite == Suite::Free),
 			Suite::Fences | Suite::Commands | Suite::Displays | Suite::Operations | Suite::Drops | Suite::Layers | Suite::Together | Suite::Cells | Suite::Badges => app::prepare_fences(&root),
 			Suite::Marks => app::prepare_marks(&root),
+			Suite::Appearance => app::prepare_appearance(&root),
 			Suite::Global => app::prepare_global(&root),
 			Suite::Browse => app::prepare_browse(&root),
 			Suite::Details => app::prepare_details(&root),
@@ -192,6 +197,7 @@ fn main() -> ExitCode {
 			Suite::Together => app::together(),
 			Suite::Cells => app::free_cells(),
 			Suite::Marks => app::marks(),
+			Suite::Appearance => app::appearance(),
 			Suite::Badges => app::badges(),
 			Suite::Global => app::global(),
 		};
@@ -391,6 +397,7 @@ enum Suite {
 	Cells,
 	/// 高亮、展开完整名称、从图标添加规则。
 	Marks,
+	Appearance,
 	Badges,
 	/// 双击隐藏、框选新建、托盘、命令行和通知。
 	Global,
@@ -411,7 +418,7 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 			"--fences" => options.fences = value()?.parse::<usize>().map_err(|_| argument.clone())?.clamp(1, scene::FENCES.len()),
 			"--folder" => options.folder = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
 			"--make-folder" => made = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
-			"--check-takeover" | "--check-takeover-free" | "--check-fences" | "--check-commands" | "--check-browse" | "--check-displays" | "--check-details" | "--check-organize" | "--check-keyboard" | "--check-operations" | "--check-drops" | "--check-layers" | "--check-together" | "--check-cells" | "--check-marks" | "--check-badges" | "--check-global" => {
+			"--check-takeover" | "--check-takeover-free" | "--check-fences" | "--check-commands" | "--check-browse" | "--check-displays" | "--check-details" | "--check-organize" | "--check-keyboard" | "--check-operations" | "--check-drops" | "--check-layers" | "--check-together" | "--check-cells" | "--check-marks" | "--check-badges" | "--check-global" | "--check-appearance" => {
 				let suite = match argument.as_str() {
 					"--check-takeover" => Suite::Takeover,
 					"--check-takeover-free" => Suite::Free,
@@ -427,6 +434,7 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 					"--check-together" => Suite::Together,
 					"--check-cells" => Suite::Cells,
 					"--check-marks" => Suite::Marks,
+					"--check-appearance" => Suite::Appearance,
 					"--check-badges" => Suite::Badges,
 					"--check-global" => Suite::Global,
 					_ => Suite::Organize,

@@ -103,6 +103,11 @@ impl Metrics {
 	pub fn with_gap(self, dip: f64) -> Self {
 		Self { gap: (dip * f64::from(self.scale)).round() as i32, ..self }
 	}
+
+	/// 名称一行有多高，跟着字体走。
+	pub fn with_line(self, dip: f32) -> Self {
+		Self { line: (dip * self.scale - 0.01).ceil() as i32, ..self }
+	}
 }
 
 /// 大图里第 `index` 个小格的位置，每行 `columns` 个。

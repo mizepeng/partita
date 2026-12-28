@@ -123,7 +123,8 @@ impl App {
 	/// 等系统安静下来，再按新的显示器重新摆放。返回下次要看的时刻。
 	pub(super) fn tend_displays(&mut self) -> Result<Option<f64>> {
 		if self.wallpaper_at.take_if(|t| now() >= *t).is_some() {
-			self.load_wallpaper()?;
+			self.paper_signature = wallpaper::signature();
+			self.fit_papers(true)?;
 		}
 		if self.displays_at.take_if(|t| now() >= *t).is_some() {
 			let found = match &self.pretend {
@@ -199,11 +200,9 @@ impl App {
 		}
 		let live = old.first().and_then(Screen::live_paper);
 		self.painter.set_scales(&monitors.iter().map(|m| m.scale).collect::<Vec<_>>())?;
-		let gap = self.desk.as_ref().map_or(0.0, |d| d.settings.snap_gap);
-		let line = self.desk.as_ref().and_then(|d| manage::hidden_line(&d.settings));
 		let wic: IWICImagingFactory = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)? };
 		for (monitor, plans) in monitors.iter().zip(plans) {
-			let mut screen = create_screen(&self.gpu, &self.painter, &wic, monitor, gap, line, plans)?;
+			let mut screen = create_screen(&self.gpu, &self.painter, &wic, monitor, self.desk.as_ref().map(|d| &d.settings), plans)?;
 			if live.is_some() {
 				screen.show_live(live.clone());
 			}
@@ -354,24 +353,44 @@ impl App {
 		self.wallpaper_at = Some(now() + QUIET);
 	}
 
-	fn load_wallpaper(&mut self) -> Result<()> {
+	/// 备好各个分区要用的壁纸：玻璃用原样的，毛玻璃用模糊的，没有分区用的就放掉。`again` 是壁纸换了，都要重读。
+	pub(super) fn fit_papers(&mut self, again: bool) -> Result<()> {
+		let radius = softness(self.desk.as_ref().map(|d| &d.settings));
+		if !again && self.screens.iter().all(|s| s.supplied(radius)) {
+			return Ok(());
+		}
 		let wic: IWICImagingFactory = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)? };
 		for screen in &mut self.screens {
-			let paper = wallpaper::load(&self.gpu, &wic, screen.area)?;
-			screen.set_wallpaper(paper);
+			let papers = papers(&self.gpu, &wic, screen.area, radius, screen.wanted(radius, again))?;
+			screen.set_papers(papers, radius, again);
 		}
 		self.dirty = true;
 		Ok(())
 	}
 }
 
+fn softness(settings: Option<&AppSettings>) -> f64 {
+	settings.map_or(6.0, |s| s.blur_radius.max(1.0))
+}
+
+/// 读出原样的和模糊的壁纸，不要的不读。
+fn papers(gpu: &Gpu, wic: &IWICImagingFactory, area: Rect, radius: f64, (sharp, soft): (bool, bool)) -> Result<Papers> {
+	let blurred = |radius| {
+		// 读不出来时毛玻璃就是半透明的。
+		wallpaper::blurred(gpu, wic, area, radius).inspect_err(|error| log(format_args!("壁纸没有模糊成：{error}"))).ok()
+	};
+	Ok(Papers { sharp: sharp.then(|| wallpaper::load(gpu, wic, area)).transpose()?, soft: soft.then(|| blurred(radius)) })
+}
+
 /// 建一个显示器的窗口和画面，先不显示。
-pub(super) fn create_screen(gpu: &Gpu, painter: &Painter, wic: &IWICImagingFactory, monitor: &Monitor, gap: f64, line: Option<[f32; 4]>, plans: Vec<Plan>) -> Result<Screen> {
-	let paper = wallpaper::load(gpu, wic, monitor.area)?;
+pub(super) fn create_screen(gpu: &Gpu, painter: &Painter, wic: &IWICImagingFactory, monitor: &Monitor, settings: Option<&AppSettings>, plans: Vec<Plan>) -> Result<Screen> {
+	let radius = softness(settings);
+	let papers = papers(gpu, wic, monitor.area, radius, needs(plans.iter().flat_map(|p| &p.tabs)))?;
 	let (canvas, input) = create_windows(monitor.area, false)?;
 	let front = create_windows(monitor.area, true)?;
-	let setup = Setup { canvas, input, front, area: monitor.area, work: monitor.work, metrics: Metrics::new(monitor.scale).with_gap(gap), line };
-	Screen::new(gpu, painter, setup, paper, plans)
+	let metrics = Metrics::new(monitor.scale).with_gap(settings.map_or(0.0, |s| s.snap_gap)).with_line(painter.fence_line());
+	let setup = Setup { canvas, input, front, area: monitor.area, work: monitor.work, metrics, line: settings.and_then(manage::hidden_line) };
+	Screen::new(gpu, painter, setup, papers, radius, plans)
 }
 
 #[cfg(test)]

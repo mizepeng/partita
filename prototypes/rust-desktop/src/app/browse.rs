@@ -142,7 +142,7 @@ impl App {
 			return self.navigate(number, None);
 		}
 		(t.missing, t.listed) = (missing, true);
-		let entry = |e: files::Entry| Item { name: e.name, path: Some(e.path), folder: e.folder, file: true, size: e.size, modified: Some(e.modified), ..Default::default() };
+		let entry = |e: files::Entry| Item { name: e.name, path: Some(e.path), folder: e.folder, file: true, size: e.size, modified: Some(e.modified), faint: e.hidden, ..Default::default() };
 		let mut items: Vec<Item> = entries.into_iter().map(entry).collect();
 		sorting::sort(&mut items, &self.order_of(&self.screens[screen].fences[fence].tabs[tab]));
 		let arrival = self.arriving.take_if(|a| a.number == number);
