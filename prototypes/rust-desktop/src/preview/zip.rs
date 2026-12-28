@@ -123,26 +123,26 @@ fn read_name(bytes: &[u8]) -> String {
 	text.unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned())
 }
 
+/// 拼一个不压缩的包，自动检查用。
+pub fn pack(parts: &[(&str, &[u8])]) -> Vec<u8> {
+	let (mut out, mut index) = (Vec::new(), Vec::new());
+	for (name, data) in parts {
+		let at = out.len() as u32;
+		let facts = [&inflate::crc(data).to_le_bytes()[..], &(data.len() as u32).to_le_bytes(), &(data.len() as u32).to_le_bytes(), &(name.len() as u16).to_le_bytes(), &[0, 0]].concat();
+		out.extend([&b"PK\x03\x04\x14\0\0\0\0\0\0\0\0\0"[..], &facts, name.as_bytes(), data].concat());
+		index.extend([&b"PK\x01\x02\x14\0\x14\0\0\0\0\0\0\0\0\0"[..], &facts, &[0; 10], &at.to_le_bytes(), name.as_bytes()].concat());
+	}
+	let count = (parts.len() as u16).to_le_bytes();
+	let (at, size) = (out.len() as u32, index.len() as u32);
+	out.extend([&index[..], b"PK\x05\x06\0\0\0\0", &count, &count, &size.to_le_bytes(), &at.to_le_bytes(), &[0, 0]].concat());
+	out
+}
+
 #[cfg(test)]
-pub mod tests {
+mod tests {
 	use std::io::Cursor;
 
 	use super::*;
-
-	/// 拼一个不压缩的包，给别的检查用。
-	pub fn pack(parts: &[(&str, &[u8])]) -> Vec<u8> {
-		let (mut out, mut index) = (Vec::new(), Vec::new());
-		for (name, data) in parts {
-			let at = out.len() as u32;
-			let facts = [&inflate::crc(data).to_le_bytes()[..], &(data.len() as u32).to_le_bytes(), &(data.len() as u32).to_le_bytes(), &(name.len() as u16).to_le_bytes(), &[0, 0]].concat();
-			out.extend([&b"PK\x03\x04\x14\0\0\0\0\0\0\0\0\0"[..], &facts, name.as_bytes(), data].concat());
-			index.extend([&b"PK\x01\x02\x14\0\x14\0\0\0\0\0\0\0\0\0"[..], &facts, &[0; 10], &at.to_le_bytes(), name.as_bytes()].concat());
-		}
-		let count = (parts.len() as u16).to_le_bytes();
-		let (at, size) = (out.len() as u32, index.len() as u32);
-		out.extend([&index[..], b"PK\x05\x06\0\0\0\0", &count, &count, &size.to_le_bytes(), &at.to_le_bytes(), &[0, 0]].concat());
-		out
-	}
 
 	fn open(data: &[u8]) -> Result<Option<Zip<Cursor<&[u8]>>>> {
 		Zip::open(Cursor::new(data), data.len() as u64)

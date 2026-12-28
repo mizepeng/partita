@@ -1,17 +1,50 @@
-//! 读注册表里的数字，和等某个键里的值变化。
+//! 读注册表里的数字和文字，和等某个键里的值变化。
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::Registry::{
-	HKEY, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET, REG_OPTION_NON_VOLATILE, RRF_RT_REG_DWORD, RegCloseKey, RegCreateKeyExW, RegGetValueW, RegNotifyChangeKeyValue, RegOpenKeyExW,
+	HKEY, KEY_ENUMERATE_SUB_KEYS, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET, REG_OPTION_NON_VOLATILE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW, RegEnumKeyExW, RegGetValueW,
+	RegNotifyChangeKeyValue, RegOpenKeyExW,
 };
 use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
-use windows::core::{PCWSTR, Result};
+use windows::core::{HSTRING, PCWSTR, PWSTR, Result};
 
 /// 键里一个数字类型的值，没有就是空的。
 pub fn number(root: HKEY, path: PCWSTR, name: PCWSTR) -> Option<u32> {
 	let (mut value, mut size) = (0u32, size_of::<u32>() as u32);
 	let read = unsafe { RegGetValueW(root, path, name, RRF_RT_REG_DWORD, None, Some((&raw mut value).cast()), Some(&mut size)) };
 	read.is_ok().then_some(value)
+}
+
+/// 键里一个文字类型的值，里面的环境变量已经换好。名称为空时读默认值。
+pub fn text(root: HKEY, path: &str, name: &str) -> Option<String> {
+	let (path, name) = (HSTRING::from(path), HSTRING::from(name));
+	let mut size = 0u32;
+	unsafe { RegGetValueW(root, &path, &name, RRF_RT_REG_SZ, None, None, Some(&mut size)) }.ok().ok()?;
+	let mut value = vec![0u16; (size as usize).div_ceil(2)];
+	unsafe { RegGetValueW(root, &path, &name, RRF_RT_REG_SZ, None, Some(value.as_mut_ptr().cast()), Some(&mut size)) }.ok().ok()?;
+	let length = value.iter().position(|&c| c == 0).unwrap_or(value.len());
+	Some(String::from_utf16_lossy(&value[..length]))
+}
+
+/// 键下面的各个子键叫什么，读不了就是空的。
+pub fn children(root: HKEY, path: &str) -> Vec<String> {
+	let mut names = Vec::new();
+	unsafe {
+		let mut key = HKEY::default();
+		if RegOpenKeyExW(root, &HSTRING::from(path), None, KEY_ENUMERATE_SUB_KEYS, &mut key).is_err() {
+			return names;
+		}
+		loop {
+			let mut name = [0u16; 256];
+			let mut length = name.len() as u32;
+			if RegEnumKeyExW(key, names.len() as u32, Some(PWSTR(name.as_mut_ptr())), &mut length, None, None, None, None).is_err() {
+				break;
+			}
+			names.push(String::from_utf16_lossy(&name[..length as usize]));
+		}
+		let _ = RegCloseKey(key);
+	}
+	names
 }
 
 /// 盯着一个注册表键里的值。

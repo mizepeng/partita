@@ -10,7 +10,7 @@ mod slides;
 mod tar;
 pub mod worker;
 mod xml;
-mod zip;
+pub mod zip;
 
 use serde::{Deserialize, Serialize};
 

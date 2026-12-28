@@ -22,7 +22,7 @@ const RECHECK: f64 = 1.0;
 
 /// 预览的文件从哪里来。
 #[derive(Clone, Debug, PartialEq)]
-struct Origin {
+pub(super) struct Origin {
 	/// 哪个标签，空的是散放在桌面上的。
 	tab: Option<usize>,
 	/// 当时显示着哪个文件夹、筛选着什么，换了就不算了。
@@ -68,19 +68,32 @@ impl App {
 		if self.preview.is_some() {
 			return self.close_preview(true);
 		}
+		// 还在找工具，再按一次是不看了。
+		if self.seeking.take().is_some() {
+			return;
+		}
 		let Some(tool) = self.desk.as_ref().map(|d| d.settings.preview()).filter(|&t| t != PreviewProvider::None) else {
 			return;
 		};
-		let Some((origin, paths, at)) = self.preview_source() else {
-			return;
-		};
 		if tool == PreviewProvider::BuiltIn {
-			self.open_preview(origin, paths, at);
+			if let Some((origin, paths, at)) = self.preview_source() {
+				self.open_preview(origin, paths, at);
+			}
+		} else if let Some((origin, files)) = self.preview_files() {
+			self.ask_tool(origin, files);
 		}
 	}
 
+	/// 选中的、能预览的全部文件，键盘正停着的排在最前面。
+	pub(super) fn preview_files(&self) -> Option<(Origin, Vec<PathBuf>)> {
+		let (origin, paths, at) = self.preview_source()?;
+		let first = paths[at].clone();
+		let chosen: Vec<PathBuf> = self.ordered().into_iter().filter(|&at| self.item(at).selected && self.previewable(at)).filter_map(|at| self.item(at).path.clone()).collect();
+		Some((origin, std::iter::once(first.clone()).chain(chosen.into_iter().filter(|p| *p != first)).collect()))
+	}
+
 	/// 这个图标能不能预览。打了码的不能，不然一按空格就看见了。
-	fn previewable(&self, at: At) -> bool {
+	pub(super) fn previewable(&self, at: At) -> bool {
 		let (item, mask) = (self.item(at), self.mask_at(at));
 		item.file && !item.away && !item.editing && !mask.icons && !mask.names && item.path.as_ref().is_some_and(|p| p.is_absolute())
 	}

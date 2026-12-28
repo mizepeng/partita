@@ -32,6 +32,8 @@ pub enum Seen {
 	/// 松开了。
 	Released { right: bool, at: Point, alt: bool },
 	Key(Key, Mods),
+	/// 空格没有接下来，留给了资源管理器。
+	Spared,
 	Letter(char),
 	/// 有分区浮在应用上面时，在别的程序的窗口上按下了鼠标。
 	Outside(Point),
@@ -39,6 +41,9 @@ pub enum Seen {
 
 /// 有分区浮在应用上面，要知道鼠标按在了哪里。
 pub static OUTSIDE: AtomicBool = AtomicBool::new(false);
+
+/// 选中了能预览的文件，预览工具也能用，桌面在前台时的空格归本程序。不然留给资源管理器。
+pub static SPACE: AtomicBool = AtomicBool::new(false);
 
 /// 鼠标在桌面空白处按下以后到松开之前。
 #[derive(Default)]
@@ -234,11 +239,13 @@ impl Hooked {
 		if !desktop_has_focus() {
 			return false;
 		}
-		let again = seen == Seen::Key(Key::Preview, mods) && std::mem::replace(&mut self.space, true);
+		let space = seen == Seen::Key(Key::Preview, mods);
+		let again = space && std::mem::replace(&mut self.space, true);
+		let taken = !space || SPACE.load(Ordering::Relaxed);
 		if !again {
-			let _ = self.reporter.send(Update::Seen(seen));
+			let _ = self.reporter.send(Update::Seen(if taken { seen } else { Seen::Spared }));
 		}
-		true
+		taken
 	}
 }
 

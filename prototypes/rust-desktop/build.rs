@@ -8,6 +8,9 @@ use std::{env, fs, io};
 /// 图标和 WPF 版用同一个文件。
 const ICON: &str = "../../src/MyDesktop/Assets/app.ico";
 
+/// 给 Pulse 用的预览插件，由 `src/PulsePreview/Build-PulsePreview.ps1` 生成。指明在哪里才带上，不带也能编译。
+const EXTENSION: &str = "PARTITA_PULSE_EXT";
+
 const RT_ICON: u16 = 3;
 const RT_GROUP_ICON: u16 = 14;
 const RT_VERSION: u16 = 16;
@@ -22,8 +25,12 @@ fn main() -> io::Result<()> {
 	let mut all = entry(0, 0, &[]);
 	icons(&fs::read(ICON)?, &mut all);
 	all.extend(entry(RT_VERSION, 1, &version(&env::var("CARGO_PKG_VERSION").expect("cargo 会给"))));
-	let to = Path::new(&env::var("OUT_DIR").expect("cargo 会给")).join("partita.res");
+	let out = env::var("OUT_DIR").expect("cargo 会给");
+	let to = Path::new(&out).join("partita.res");
 	fs::write(&to, all)?;
+	println!("cargo:rerun-if-env-changed={EXTENSION}");
+	let extension = env::var_os(EXTENSION).map(fs::read).transpose()?.unwrap_or_default();
+	fs::write(Path::new(&out).join("pulse-ext"), extension)?;
 	println!("cargo:rustc-link-arg-bins={}", to.display());
 	Ok(())
 }

@@ -142,6 +142,8 @@ pub enum Owner {
 
 /// 后台线程交给界面线程的结果。
 pub enum Update {
+	/// 第三方的预览工具查得怎么样。
+	Tools(crate::tools::Heard),
 	/// `folder` 里的内容，`missing` 是文件夹不在了。
 	Listing { group: usize, folder: PathBuf, entries: Vec<Entry>, missing: bool },
 	/// 一种类型的名称。

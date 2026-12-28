@@ -105,7 +105,7 @@ pub(super) fn cloaked(window: HWND) -> bool {
 	unsafe { DwmGetWindowAttribute(window, DWMWA_CLOAKED, (&raw mut cloaked).cast(), size_of_val(&cloaked) as u32) }.is_ok() && cloaked != 0
 }
 
-pub(super) fn process_of(window: HWND) -> u32 {
+pub fn process_of(window: HWND) -> u32 {
 	let mut process = 0;
 	unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
 	process
@@ -411,7 +411,9 @@ impl App {
 			return;
 		}
 		self.interrupt_raise();
-		if !is_desktop(window) && self.yields() {
+		if is_desktop(window) {
+			self.check_tool();
+		} else if self.yields() && !self.is_tool_window(window) {
 			self.yielding = Some(now());
 		}
 	}

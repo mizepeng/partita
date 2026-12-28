@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, FILETIME, HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{CloseHandle, E_FAIL, ERROR_CANCELLED, FILETIME, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IDispatch, IPersistFile, STGM_READ};
 use windows::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetWindowsDirectoryW};
@@ -25,12 +25,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
 	ASFW_ANY, AllowSetForegroundWindow, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
 	IsWindowVisible, SW_SHOWNORMAL, SetForegroundWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
-use windows::core::{BOOL, BSTR, HSTRING, Interface, PCWSTR, PWSTR, Result};
+use windows::core::{BOOL, BSTR, Error, HRESULT, HSTRING, Interface, PCWSTR, PWSTR, Result};
 
 use crate::files::{Reporter, Update};
 use crate::digest::{keyed, random};
 use crate::jobs::spawn;
 use crate::metrics::{log, now};
+use crate::operate::exact;
 use crate::usage::FileUsage;
 
 /// 慢的程序冷启动要十来秒。
@@ -245,19 +246,64 @@ fn open_one(one: &Opening) -> Result<()> {
 		// 资源管理器没在运行或者正在重启，自己来打开。
 		Err(error) => {
 			log(format_args!("没有找到资源管理器的桌面，由本程序打开：{error}"));
-			let (path, folder) = (HSTRING::from(&path), HSTRING::from(&folder));
-			let mut info = SHELLEXECUTEINFOW {
-				cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-				// 本进程马上就退出，要等启动交接完。
-				fMask: SEE_MASK_NOASYNC,
-				lpFile: PCWSTR(path.as_ptr()),
-				lpDirectory: PCWSTR(folder.as_ptr()),
-				nShow: SW_SHOWNORMAL.0,
-				..Default::default()
-			};
-			unsafe { ShellExecuteExW(&mut info) }
+			by_itself(&path, "", &folder)
 		}
 	}
+}
+
+fn by_itself(path: &str, arguments: &str, folder: &str) -> Result<()> {
+	let [path, arguments, folder] = [path, arguments, folder].map(HSTRING::from);
+	let mut info = SHELLEXECUTEINFOW {
+		cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+		// 本进程马上就退出，要等启动交接完。
+		fMask: SEE_MASK_NOASYNC,
+		lpFile: PCWSTR(path.as_ptr()),
+		lpParameters: PCWSTR(arguments.as_ptr()),
+		lpDirectory: PCWSTR(folder.as_ptr()),
+		nShow: SW_SHOWNORMAL.0,
+		..Default::default()
+	};
+	unsafe { ShellExecuteExW(&mut info) }
+}
+
+/// 一个程序，和启动它的参数。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Program {
+	#[serde(with = "exact")]
+	pub path: PathBuf,
+	pub arguments: String,
+	#[serde(with = "exact")]
+	pub folder: PathBuf,
+	/// 资源管理器没能启动时，由本程序自己来。
+	pub alone: bool,
+}
+
+/// 让资源管理器启动它，等到有了结果。连资源管理器要用到外壳，在子进程里做。
+pub fn start(program: &Program) -> Result<()> {
+	let mut child = spawn(&["--launch"], true, true)?;
+	serde_json::to_writer(child.stdin.take().expect("已要求建管道"), program).map_err(std::io::Error::from)?;
+	let mut answer = String::new();
+	child.stdout.take().expect("已要求建管道").read_to_string(&mut answer)?;
+	child.wait()?;
+	match serde_json::from_str(&answer) {
+		Ok(0) => Ok(()),
+		Ok(code) => Err(HRESULT(code).into()),
+		Err(_) => Err(Error::new(E_FAIL, "启动程序的进程没有回答")),
+	}
+}
+
+/// 子进程这一侧，回答一个错误码。
+pub fn serve_program() -> Result<()> {
+	let mut text = String::new();
+	std::io::stdin().lock().read_to_string(&mut text)?;
+	let program: Program = serde_json::from_str(&text).map_err(std::io::Error::from)?;
+	let [path, folder] = [&program.path, &program.folder].map(|p| p.to_string_lossy().into_owned());
+	let done = through_explorer(&path, &program.arguments, &folder).or_else(|error| {
+		log(format_args!("资源管理器没能启动程序：{error}"));
+		if program.alone { by_itself(&path, &program.arguments, &folder) } else { Err(error) }
+	});
+	print!("{}", done.map_or_else(|error| error.code().0, |()| 0));
+	Ok(())
 }
 
 /// 打开这些项目，马上返回。打不开的由 [`Update::Unopened`] 告诉界面。
@@ -409,7 +455,7 @@ pub fn image_of(process: u32) -> Option<PathBuf> {
 	}
 }
 
-fn started_at(process: u32) -> Option<u64> {
+pub fn started_at(process: u32) -> Option<u64> {
 	unsafe {
 		let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process).ok()?;
 		let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];

@@ -24,6 +24,7 @@ mod check_organize;
 mod check_finder;
 mod check_locks;
 mod check_preview;
+mod check_tools;
 mod check_peek;
 mod check_privacy;
 mod check_studio;
@@ -59,6 +60,7 @@ mod search_box;
 mod studio;
 mod tips;
 mod together;
+mod tools;
 mod tray;
 mod veil;
 mod welcome;
@@ -107,6 +109,7 @@ use crate::motion::{self, Look, approach};
 use crate::scene::{self, Group, Item, Tab};
 use crate::screen::{Papers, Plan, Screen, Setup, needs};
 use crate::skin::Faces;
+use crate::tools::Tools;
 use crate::transfer;
 use crate::sorting;
 use crate::menu::Request;
@@ -131,6 +134,7 @@ pub use check_together::together;
 pub use check_finder::{finder_search, prepare_finder};
 pub use check_locks::{locks, prepare_locks};
 pub use check_preview::{file_preview, prepare_preview};
+pub use check_tools::{prepare_tools, third_party};
 pub use check_peek::{peek_and_search, prepare_peek};
 pub use check_privacy::{prepare_privacy, privacy};
 pub use check_welcome::{prepare_welcome, welcome};
@@ -428,6 +432,11 @@ pub struct App {
 	/// 开着的文件预览，一共开过几次。
 	preview: Option<preview::Preview>,
 	previews: u64,
+	/// 第三方的预览工具：和它们打交道的一头、现在能不能用、正在等哪一次的回话，和一共问过几次。
+	tools: Option<Tools>,
+	readiness: tools::Readiness,
+	seeking: Option<tools::Seeking>,
+	sought: u64,
 	/// 液态玻璃编辑器正在分区上预览的。
 	trial: Option<studio::Trial>,
 	/// 自动测试时窗口报告的结果。
@@ -683,6 +692,10 @@ impl App {
 			opened_panels: 0,
 			preview: None,
 			previews: 0,
+			tools: None,
+			readiness: tools::Readiness::default(),
+			seeking: None,
+			sought: 0,
 			replies: Vec::new(),
 			strange: Vec::new(),
 			numbers,
@@ -777,7 +790,7 @@ impl App {
 		}
 		self.tend_panels();
 		self.tend_welcome()?;
-		let tended = [self.tend_displays()?, self.tend_ambience()?, self.screens.iter_mut().filter_map(Screen::tend_acrylic).reduce(f64::min), self.tend_desk()?, self.tend_flights()?, self.tend_fences(), self.tend_locks(), self.tend_tips(), self.tend_smart(), self.tend_catching(), self.tend_rename()?, self.tend_layers(), self.tend_peek(), self.tend_preview(), self.tend_marks(), self.tend_drawing()?, self.tray.as_mut().and_then(Tray::tend), transfer::tend()].into_iter().flatten().reduce(f64::min);
+		let tended = [self.tend_displays()?, self.tend_ambience()?, self.screens.iter_mut().filter_map(Screen::tend_acrylic).reduce(f64::min), self.tend_desk()?, self.tend_flights()?, self.tend_fences(), self.tend_locks(), self.tend_tips(), self.tend_smart(), self.tend_catching(), self.tend_rename()?, self.tend_layers(), self.tend_peek(), self.tend_preview(), self.tend_tools(), self.tend_marks(), self.tend_drawing()?, self.tray.as_mut().and_then(Tray::tend), transfer::tend()].into_iter().flatten().reduce(f64::min);
 		if !self.animating() {
 			self.commit()?;
 		}
@@ -976,6 +989,7 @@ impl App {
 				}
 				Update::Panel(number, said) => self.panel_said(number, said)?,
 				Update::Preview(number, said) => self.preview_said(number, said)?,
+				Update::Tools(heard) => self.tools_heard(heard),
 				Update::Listing { group, folder, entries, missing } => self.listed(group, &folder, entries, missing),
 				Update::Icon { owner, path, size, key, pixels, tint } => {
 					let place = self.painter.add_icon(size, key, &pixels, tint)?;

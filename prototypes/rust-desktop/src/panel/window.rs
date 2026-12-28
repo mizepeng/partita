@@ -7,6 +7,7 @@ mod appearance;
 mod backup;
 mod badges;
 mod general;
+mod preview;
 mod rules;
 mod search;
 
@@ -78,6 +79,7 @@ pub struct Window {
 	rules: rules::Table,
 	badges: badges::Survey,
 	search: search::Search,
+	previews: preview::Previews,
 	credits: OnceCell<std::result::Result<Vec<about::Person>, String>>,
 	/// 已经问过要不要重启的几条原因。
 	reasons: Vec<&'static str>,
@@ -114,6 +116,7 @@ pub fn open(page: Page, settings: AppSettings, state: State, listen: impl FnOnce
 		rules: rules::Table::default(),
 		badges: badges::Survey::default(),
 		search: search::Search::default(),
+		previews: preview::Previews::default(),
 		credits: OnceCell::new(),
 		reasons: Vec::new(),
 	};
@@ -292,7 +295,10 @@ impl Window {
 	/// 到了一页，或者又切回窗口：这一页要看的情况重新读一遍。
 	fn arrive(&mut self) {
 		match self.page {
-			Page::General => self.scan_search(),
+			Page::General => {
+				self.scan_search();
+				self.look_for_tools();
+			}
 			Page::Backup => self.list_backups(),
 			Page::Rules => self.read_categories(),
 			Page::Overlays => self.look_for_handlers(),
@@ -459,6 +465,14 @@ impl App for Window {
 		};
 		let what = match what.downcast::<search::Scanned>() {
 			Ok(scanned) => return self.scanned(*scanned),
+			Err(what) => what,
+		};
+		let what = match what.downcast::<preview::Found>() {
+			Ok(found) => return self.found_tools(*found),
+			Err(what) => what,
+		};
+		let what = match what.downcast::<preview::Installed>() {
+			Ok(installed) => return self.installed_pulse(*installed),
 			Err(what) => what,
 		};
 		match what.downcast::<search::Acted>() {

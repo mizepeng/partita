@@ -51,7 +51,7 @@ impl Drop for Owned {
 }
 
 /// 当前用户的安全标识，写成文字。
-fn user() -> Result<String> {
+pub fn user() -> Result<String> {
 	owner(unsafe { GetCurrentProcess() })
 }
 
@@ -121,6 +121,11 @@ pub fn quote(argument: &str) -> String {
 	if !argument.is_empty() && !argument.contains([' ', '\t', '"']) {
 		return argument.to_owned();
 	}
+	enclosed(argument)
+}
+
+/// 和 [`quote`] 一样，没有空白也括起来。
+pub fn enclosed(argument: &str) -> String {
 	let mut text = String::from("\"");
 	let mut slashes = 0;
 	for c in argument.chars() {

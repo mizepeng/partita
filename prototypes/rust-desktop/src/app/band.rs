@@ -194,6 +194,8 @@ impl App {
 				self.focus = None;
 				self.key(key, mods)?;
 			}
+			// 工具可能刚装好、刚启动，看一下，下次就能接下来。
+			Seen::Spared => self.check_tool(),
 			Seen::Letter(letter) => {
 				self.focus = None;
 				self.type_ahead(letter);

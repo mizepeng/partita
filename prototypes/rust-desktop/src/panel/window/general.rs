@@ -133,6 +133,8 @@ impl Window {
 			}),
 			usable(tick(t::peek_search_locked_label(), t::peek_search_locked_hint(), s.peek_search_locked_zones, Self::search_locked), s.peek_show_search),
 			self.search_card(),
+			section(t::section_preview()),
+			self.preview_card(),
 			section(t::section_performance()),
 			switch(t::hardware_acceleration_label(), t::hardware_acceleration_hint(), s.hardware_acceleration, |s, on| s.hardware_acceleration = on),
 			self.restore_row(),

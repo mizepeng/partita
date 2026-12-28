@@ -45,7 +45,7 @@ pub mod exact {
 }
 
 /// 和 [`exact`] 一样，一次好几个。
-mod exact_all {
+pub mod exact_all {
 	use std::ffi::OsString;
 	use std::path::PathBuf;
 
