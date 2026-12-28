@@ -29,8 +29,8 @@ impl Window {
 		.named(name)
 	}
 
-	fn font_card(&self, label: &str, about: &str, font: Option<&str>, size: f64, pick: fn(&mut AppSettings, Option<String>), resize: fn(&mut AppSettings, f64)) -> N {
-		let slider = slider(9.0, 16.0, 1.0, size, move |w: &mut Self, (v, _)| w.change(|s| resize(s, v))).named(format!("{label} · {size:.0}"));
+	fn font_card(&self, [label, sized, about]: [&str; 3], font: Option<&str>, size: f64, pick: fn(&mut AppSettings, Option<String>), resize: fn(&mut AppSettings, f64)) -> N {
+		let slider = slider(9.0, 16.0, 1.0, size, move |w: &mut Self, (v, _)| w.change(|s| resize(s, v))).named(sized);
 		card(column(vec![
 			beside(words(label, about), self.font_box(label, font, pick).fixed(220.0)),
 			measured(slider, format!("{size:.0}"), 52.0).margin(0.0, 8.0, 0.0, 0.0),
@@ -51,7 +51,7 @@ impl Window {
 	}
 
 	/// 用着液态玻璃的地方，全局的或者某个分区单独设的。
-	fn uses_glass(&self) -> bool {
+	pub(super) fn uses_glass(&self) -> bool {
 		let glass = Some(BackgroundEffect::LiquidGlass);
 		Some(self.settings.effect()) == glass || self.settings.fences.iter().map(FenceSettings::effect).any(|e| e == glass)
 	}
@@ -68,7 +68,7 @@ impl Window {
 		let on = self.settings.glass_auto_capture;
 		let capture = row(vec![
 			text(&self.state.capture).fill().at(Align::Center),
-			button(if on { text::glass_stop() } else { text::glass_connect() }, move |w: &mut Self| w.deed(Deed::Capture(!on))).margin(10.0, 0.0, 0.0, 0.0),
+			button(if on { text::glass_stop() } else { text::glass_connect() }, move |w: &mut Self| w.deed(Deed::Capture(!on))).enabled(on || self.state.hardware).margin(10.0, 0.0, 0.0, 0.0),
 		]);
 		card(column(vec![
 			beside(text(text::menu_background_effect()), picked.named(text::menu_background_effect()).fixed(220.0)),
@@ -148,6 +148,18 @@ impl Window {
 		card(column(vec![words(label, t::thumbnail_extensions_hint()), edit.margin(0.0, 8.0, 0.0, 0.0)]))
 	}
 
+	/// 设置窗口自己的外观。
+	fn own_look(&self) -> N {
+		let s = &self.settings;
+		let follow = s.settings_follows_appearance;
+		let choose = self.backgrounds(t::settings_system_default(), s.settings_background, |s, effect| s.settings_background = effect);
+		card(column(vec![
+			mark(t::settings_follow(), t::settings_follow_hint(), follow, |s, on| s.settings_follows_appearance = on),
+			beside(text(t::settings_background()), choose.named(t::settings_background()).fixed(204.0)).margin(0.0, 10.0, 0.0, 0.0).when(!follow),
+			coat::hint(s).map_or_else(nothing, |words| hint(words).margin(0.0, 8.0, 0.0, 0.0)),
+		]))
+	}
+
 	pub(super) fn appearance(&self) -> Vec<N> {
 		let s = &self.settings;
 		let percent = (s.default_opacity * 100.0).round();
@@ -171,10 +183,12 @@ impl Window {
 			card(mark(t::show_border_label(), "", s.default_border, |s, on| s.default_border = on)),
 			section(t::section_corner_radius()),
 			self.corners(),
+			section(t::settings_appearance_title()),
+			self.own_look(),
 			section(t::section_icons_and_text()),
 			self.icon_sizes(),
-			self.font_card(t::fence_font_label(), t::fence_font_hint(), s.fence_font_family.as_deref(), s.fence_font_size, |s, f| s.fence_font_family = f, |s, v| s.fence_font_size = v),
-			self.font_card(t::desktop_font_label(), t::desktop_font_hint(), s.desktop_font_family.as_deref(), s.desktop_font_size, |s, f| s.desktop_font_family = f, |s, v| s.desktop_font_size = v),
+			self.font_card([t::fence_font_label(), find::fence_font_size(), t::fence_font_hint()], s.fence_font_family.as_deref(), s.fence_font_size, |s, f| s.fence_font_family = f, |s, v| s.fence_font_size = v),
+			self.font_card([t::desktop_font_label(), find::desktop_font_size(), t::desktop_font_hint()], s.desktop_font_family.as_deref(), s.desktop_font_size, |s, f| s.desktop_font_family = f, |s, v| s.desktop_font_size = v),
 			switch(t::follow_text_scale_label(), t::follow_text_scale_hint(), s.follow_text_scale, |s, on| s.follow_text_scale = on),
 			switch(t::show_icon_names_label(), t::show_icon_names_hint(), s.show_icon_names, |s, on| s.show_icon_names = on),
 			self.thumbnails(),

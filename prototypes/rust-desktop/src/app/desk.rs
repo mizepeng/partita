@@ -1012,7 +1012,7 @@ impl App {
 				desk.save();
 			}
 			desk.link = None;
-			if self.engine_started.is_some() || desk.settings.file_search_enabled {
+			if self.engine_started.is_some() || desk.settings.file_search_enabled && !desk.settings.use_external_everything {
 				crate::finder::stop(desk.store_folder(), self.fake_engine);
 			}
 		}

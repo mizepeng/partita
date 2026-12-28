@@ -44,6 +44,7 @@ mod loose;
 mod marquee;
 mod menu;
 mod metrics;
+mod mirror;
 mod model;
 mod moment;
 mod motion;
@@ -229,6 +230,8 @@ fn main() -> ExitCode {
 			Suite::Explorer => app::prepare_explorer(&root),
 			Suite::Update => app::prepare_update(&root),
 			Suite::Align => app::prepare_align(&root),
+			Suite::Find => app::prepare_find(&root),
+			Suite::Coat => app::prepare_coat(&root),
 			Suite::Icons => app::prepare_icons(&root),
 			Suite::Global => app::prepare_global(&root),
 			Suite::Browse => app::prepare_browse(&root),
@@ -274,6 +277,8 @@ fn main() -> ExitCode {
 			Suite::Explorer => app::explorer(),
 			Suite::Update => app::updating(),
 			Suite::Align => app::aligning(),
+			Suite::Find => app::setting_search(),
+			Suite::Coat => app::window_looks(),
 			Suite::Icons => app::icon_layout(),
 			Suite::Badges => app::badges(),
 			Suite::Global => app::global(),
@@ -555,6 +560,10 @@ enum Suite {
 	/// 吸附的提示线，一次排好几个分区。
 	Align,
 	Icons,
+	/// 设置窗口里的搜索。
+	Find,
+	/// 设置窗口自己的外观。
+	Coat,
 }
 
 impl Suite {
@@ -594,6 +603,8 @@ impl Suite {
 			"--check-explorer" => Self::Explorer,
 			"--check-update" => Self::Update,
 			"--check-align" => Self::Align,
+			"--check-find" => Self::Find,
+			"--check-coat" => Self::Coat,
 			"--check-icons" => Self::Icons,
 			_ => return None,
 		})

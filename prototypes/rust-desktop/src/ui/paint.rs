@@ -5,9 +5,9 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem::ManuallyDrop;
 
-use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT};
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D_RECT_U, D2D_SIZE_U, D2D1_BORDER_MODE_HARD, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT};
 use windows::Win32::Graphics::Direct2D::*;
-use windows::Win32::Graphics::Direct3D11::ID3D11Device;
+use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGISurface};
@@ -169,7 +169,6 @@ impl Canvas {
 		result
 	}
 
-	/// 整体变淡以后画。
 	/// 只画在圆角的一块里。
 	pub fn rounded(&self, clip: Area, corner: f32, draw: impl FnOnce() -> Result<()>) -> Result<()> {
 		let clip = self.snapped(clip);
@@ -195,6 +194,7 @@ impl Canvas {
 		}
 	}
 
+	/// 整体变淡以后画。
 	pub fn faded(&self, opacity: f32, draw: impl FnOnce() -> Result<()>) -> Result<()> {
 		let before = self.opacity.replace(self.opacity.get() * opacity);
 		let result = draw();
@@ -537,7 +537,7 @@ impl Canvas {
 			}
 			Shape::Edit(field) => {
 				if !field.bare {
-					self.frame_field(item.area, item.enabled, hover, at.focus == item.id);
+					self.frame_field(item.area, item.enabled, hover, at.focus == item.id, field.secret);
 				}
 				self.idle_field(field, item.area, item.enabled)?;
 			}
@@ -570,11 +570,16 @@ impl Canvas {
 		Ok(())
 	}
 
-	/// 文本框的底和边。正在输入时下缘换成强调色。
-	fn frame_field(&self, area: Area, enabled: bool, hover: bool, focused: bool) {
+	/// 文本框的底和边。正在输入时下缘换成强调色。密码框的底一直不透明，后面的画面不会混进圆点里。
+	fn frame_field(&self, area: Area, enabled: bool, hover: bool, focused: bool, secret: bool) {
 		let p = &self.palette;
+		if secret && !p.contrast {
+			let shade = |v: u8| f32::from(v) / 255.0;
+			self.fill(area, 4.0, if p.dark { [shade(45), shade(47), shade(53), 1.0] } else { [1.0; 4] });
+		}
 		let fill = match (enabled, focused, hover) {
 			(false, ..) => p.control[3],
+			_ if secret && !p.contrast => [0.0; 4],
 			(_, true, _) => p.writing,
 			(_, _, true) => p.control[1],
 			_ => p.control[0],
@@ -666,12 +671,122 @@ impl Canvas {
 		}
 	}
 
-	/// 浮在上面的一块，四周有淡淡的影子。
-	pub fn popup(&self, area: Area, corner: f32) {
+	/// 浮在上面的一块四周淡淡的影子。
+	pub fn shadow(&self, area: Area, corner: f32) {
 		for (grow, dark) in [(8.0, 0.02), (5.0, 0.03), (3.0, 0.04), (1.0, 0.06)] {
 			let shade = area.inflate(grow);
 			self.fill(Area { y: shade.y + 3.0, ..shade }, corner + grow, [0.0, 0.0, 0.0, dark]);
 		}
+	}
+
+	/// 从上到下变色的圆角块。
+	pub fn falling(&self, area: Area, corner: f32, stops: &[(f32, Color)]) -> Result<()> {
+		let area = self.snapped(area);
+		let brush = self.linear((0.0, area.y), (0.0, area.bottom()), stops)?;
+		unsafe { self.context.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: float(area), radiusX: corner, radiusY: corner }, &brush) };
+		Ok(())
+	}
+
+	/// 同上，左右再按 `across` 变淡，各项是位置和留几成。
+	pub fn vignette(&self, area: Area, down: &[(f32, Color)], across: &[(f32, f32)]) -> Result<()> {
+		let area = self.snapped(area);
+		let across: Vec<(f32, Color)> = across.iter().map(|&(at, part)| (at, [1.0, 1.0, 1.0, part])).collect();
+		unsafe {
+			let mask = self.linear((area.x, 0.0), (area.right(), 0.0), &across)?;
+			let parameters = D2D1_LAYER_PARAMETERS1 {
+				contentBounds: float(area),
+				geometricMask: ManuallyDrop::new(None),
+				maskAntialiasMode: D2D1_ANTIALIAS_MODE_ALIASED,
+				maskTransform: Matrix3x2::identity(),
+				opacity: 1.0,
+				opacityBrush: ManuallyDrop::new(Some(mask.cast()?)),
+				layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+			};
+			self.context.PushLayer(&parameters, None);
+			let result = self.falling(area, 0.0, down);
+			self.context.PopLayer();
+			drop(ManuallyDrop::into_inner(parameters.opacityBrush));
+			result
+		}
+	}
+
+	/// 直接换掉圆角的一块，不和原来的混在一起。
+	fn replace(&self, area: Area, corner: f32, brush: &ID2D1Brush) {
+		let shape = D2D1_ROUNDED_RECT { rect: float(self.snapped(area)), radiusX: corner, radiusY: corner };
+		unsafe {
+			self.context.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+			self.context.FillRoundedRectangle(&shape, brush);
+			self.context.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+		}
+	}
+
+	/// 挖开圆角的一块，露出窗口底下。
+	pub fn punch(&self, area: Area, corner: f32) {
+		self.replace(area, corner, self.ink([0.0; 4]));
+	}
+
+	/// 把已经画好的一块取下来，四周多取一些，模糊的时候要用。
+	pub fn behind(&self, area: Area) -> Result<(ID2D1Bitmap1, Area)> {
+		let (scale, c) = (self.scale(), &self.context);
+		unsafe {
+			let whole = c.GetSize();
+			let taken = self.snapped(area.inflate(48.0).intersect(Area::new(0.0, 0.0, whole.width, whole.height)));
+			let px = |v: f32| (v * scale).round() as u32;
+			let properties = D2D1_BITMAP_PROPERTIES1 {
+				pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+				dpiX: 96.0 * scale,
+				dpiY: 96.0 * scale,
+				bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+				colorContext: ManuallyDrop::new(None),
+			};
+			let bitmap = c.CreateBitmap(D2D_SIZE_U { width: px(taken.width), height: px(taken.height) }, None, 0, &properties)?;
+			let from = D2D_RECT_U { left: px(taken.x), top: px(taken.y), right: px(taken.right()), bottom: px(taken.bottom()) };
+			bitmap.CopyFromRenderTarget(None, c, Some(&from))?;
+			Ok((bitmap, taken))
+		}
+	}
+
+	/// 把取下来的画回圆角的一块里，`blur` 是模糊多少。
+	pub fn restore(&self, (bitmap, taken): &(ID2D1Bitmap1, Area), area: Area, corner: f32, blur: f32) -> Result<()> {
+		unsafe {
+			let image: ID2D1Image = if blur > 0.0 {
+				let effect = self.context.CreateEffect(&CLSID_D2D1GaussianBlur)?;
+				effect.SetInput(0, bitmap, true);
+				effect.SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &blur.to_ne_bytes())?;
+				effect.SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32, D2D1_PROPERTY_TYPE_ENUM, &D2D1_BORDER_MODE_HARD.0.to_ne_bytes())?;
+				effect.GetOutput()?
+			} else {
+				bitmap.cast()?
+			};
+			let picture = D2D1_IMAGE_BRUSH_PROPERTIES {
+				sourceRectangle: D2D_RECT_F { left: 0.0, top: 0.0, right: taken.width, bottom: taken.height },
+				extendModeX: D2D1_EXTEND_MODE_CLAMP,
+				extendModeY: D2D1_EXTEND_MODE_CLAMP,
+				interpolationMode: D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+			};
+			let place = D2D1_BRUSH_PROPERTIES { opacity: 1.0, transform: Matrix3x2::translation(taken.x, taken.y) };
+			let brush = self.context.CreateImageBrush(&image, &picture, Some(&place))?;
+			self.replace(area, corner, &brush.cast()?);
+		}
+		Ok(())
+	}
+
+	/// 显卡上的一张纹理，能直接拿来画。
+	pub fn wrap(&self, texture: &ID3D11Texture2D) -> Result<ID2D1Bitmap1> {
+		let dpi = 96.0 * self.scale();
+		let properties = D2D1_BITMAP_PROPERTIES1 {
+			pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+			dpiX: dpi,
+			dpiY: dpi,
+			bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+			colorContext: ManuallyDrop::new(None),
+		};
+		unsafe { self.context.CreateBitmapFromDxgiSurface(&texture.cast::<IDXGISurface>()?, Some(&properties)) }
+	}
+
+	/// 浮在上面的一块，四周有淡淡的影子。
+	pub fn popup(&self, area: Area, corner: f32) {
+		self.shadow(area, corner);
 		self.fill(area, corner, self.palette.popup);
 		self.outline(area, corner, self.palette.popup_edge, self.hair());
 	}
@@ -694,6 +809,11 @@ impl Canvas {
 		self.outline(area, corner, self.palette.popup_edge, self.hair());
 	}
 
+	/// 圈住刚找到的一项。
+	pub fn halo(&self, area: Area) {
+		self.outline(area, 6.0, self.palette.accent, 2.0);
+	}
+
 	/// 键盘走到的控件外面的框。
 	pub fn focus(&self, area: Area, corner: f32) {
 		let [outer, inner] = self.palette.focus;
@@ -709,7 +829,7 @@ pub fn secret(units: usize) -> String {
 
 /// 文本框里放字的地方。
 pub fn field_room(field: &Field, area: Area) -> Area {
-	if field.bare { area } else { area.shrink([12.0, 5.0, 8.0, 6.0]) }
+	if field.bare { area } else { area.shrink([12.0 + field.inset.0, 5.0, 8.0 + field.inset.1, 6.0]) }
 }
 
 /// 文本框里的字多大。

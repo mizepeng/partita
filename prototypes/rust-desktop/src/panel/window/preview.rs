@@ -6,7 +6,7 @@ use super::*;
 use crate::settings::{BackgroundEffect, PreviewProvider};
 use crate::tools::Tool;
 use crate::tools::extension::{self, Extension};
-use crate::tools::find;
+use crate::tools::find as tools;
 
 /// 查到的几个工具，前面是第几次查的。
 pub(super) struct Found(u64, Vec<Tool>);
@@ -59,7 +59,7 @@ impl Window {
 		let turn = self.previews.turn;
 		// 隔离桌面上看到的是这台电脑真的装了什么，没有准备替身时就当作什么也没有。
 		let blind = self.state.sandbox && crate::tools::stand_in::folder().is_none();
-		std::thread::spawn(move || poster.send(Found(turn, if blind { Vec::new() } else { find::all() })));
+		std::thread::spawn(move || poster.send(Found(turn, if blind { Vec::new() } else { tools::all() })));
 	}
 
 	pub(super) fn found_tools(&mut self, Found(turn, tools): Found) {
@@ -68,7 +68,7 @@ impl Window {
 		}
 	}
 
-	fn tool(&self, kind: PreviewProvider) -> Option<&Tool> {
+	pub(super) fn tool(&self, kind: PreviewProvider) -> Option<&Tool> {
 		self.previews.tools.iter().find(|t| t.kind == kind)
 	}
 
@@ -82,15 +82,28 @@ impl Window {
 		radio(now == kind, words, move |w: &mut Self| w.change(|s| s.set_preview(kind))).named(name).enabled(can)
 	}
 
+	/// 选着 Pulse，它的插件又没装好时，那个工具。
+	fn pulse_waiting(&self) -> Option<&Tool> {
+		self.tool(PreviewProvider::Pulse).filter(|t| self.settings.preview() == PreviewProvider::Pulse && advice(t).is_some())
+	}
+
+	/// 有没有安装和导出插件的按钮。
+	pub(super) fn can_install_pulse(&self) -> bool {
+		self.pulse_waiting().is_some_and(|t| t.extension == Extension::Installable)
+	}
+
+	pub(super) fn can_export_pulse(&self) -> bool {
+		self.pulse_waiting().is_some_and(|t| matches!(t.extension, Extension::Installable | Extension::Manual)) && extension::available()
+	}
+
 	/// Pulse 的插件要怎么装。
 	fn pulse_panel(&self) -> N {
-		let Some((tool, advice)) = self.tool(PreviewProvider::Pulse).filter(|_| self.settings.preview() == PreviewProvider::Pulse).and_then(|t| Some((t, advice(t)?))) else {
+		let Some(advice) = self.pulse_waiting().and_then(advice) else {
 			return nothing();
 		};
 		let install = button(t::pulse_install(), Self::install_pulse).enabled(!self.previews.installing).margin(0.0, 6.0, 8.0, 0.0);
 		let export = button(t::pulse_export(), Self::export_pulse).margin(0.0, 6.0, 0.0, 0.0);
-		let can_export = extension::available() && matches!(tool.extension, Extension::Installable | Extension::Manual);
-		column(vec![hint(advice), row(vec![install.when(tool.extension == Extension::Installable), export.when(can_export)])]).margin(30.0, 0.0, 0.0, 10.0)
+		column(vec![hint(advice), row(vec![install.when(self.can_install_pulse()), export.when(self.can_export_pulse())])]).margin(30.0, 0.0, 0.0, 10.0)
 	}
 
 	/// 插件在 Pulse 里以用户的权限运行，装之前要说清楚。
@@ -125,11 +138,8 @@ impl Window {
 
 	/// 内置预览的窗口用什么外观。不跟着格律时可以另选一种，也可以用它自己的默认外观。
 	fn preview_looks(&self) -> N {
-		let (s, live) = (&self.settings, self.state.live);
-		let mut items = vec![Item { text: t::preview_default().to_owned(), ..Default::default() }];
-		items.extend(BackgroundEffect::ALL.map(|e| Item { text: text::effect_name(e, live).to_owned(), disabled: live && e == BackgroundEffect::Blur, family: None }));
-		let chosen = s.preview_background.map_or(Some(0), |effect| BackgroundEffect::ALL.iter().position(|&e| e == effect).map(|i| i + 1));
-		let choose = combo_of(items, chosen, |w: &mut Self, i| w.change(|s| s.preview_background = i.checked_sub(1).map(|i| BackgroundEffect::ALL[i])));
+		let s = &self.settings;
+		let choose = self.backgrounds(t::preview_default(), s.preview_background, |s, effect| s.preview_background = effect);
 		column(vec![
 			mark(t::preview_follow(), "", s.preview_follows_appearance, |s, on| s.preview_follows_appearance = on).margin(0.0, 10.0, 0.0, 0.0),
 			beside(text(t::preview_background()), choose.named(t::preview_background()).fixed(220.0)).margin(24.0, 8.0, 0.0, 0.0).when(!s.preview_follows_appearance),
@@ -137,14 +147,23 @@ impl Window {
 		])
 	}
 
+	/// 给窗口单独选一种背景。第一项 `standard` 是不选。
+	pub(super) fn backgrounds(&self, standard: &str, now: Option<BackgroundEffect>, set: fn(&mut AppSettings, Option<BackgroundEffect>)) -> N {
+		let live = self.state.live;
+		let mut items = vec![Item { text: standard.to_owned(), ..Default::default() }];
+		items.extend(BackgroundEffect::ALL.map(|e| Item { text: text::effect_name(e, live).to_owned(), disabled: live && e == BackgroundEffect::Blur, family: None }));
+		let chosen = now.map_or(Some(0), |effect| BackgroundEffect::ALL.iter().position(|&e| e == effect).map(|i| i + 1));
+		combo_of(items, chosen, move |w: &mut Self, i| w.change(|s| set(s, i.checked_sub(1).map(|i| BackgroundEffect::ALL[i]))))
+	}
+
 	/// 自己指定的程序和它的参数。
 	fn custom_preview(&self) -> N {
 		let s = &self.settings;
-		let path = self.late("preview-path", t::preview_custom(), s.custom_preview_path.as_deref().unwrap_or_default(), |w, text| {
+		let path = self.late("preview-path", find::preview_path(), s.custom_preview_path.as_deref().unwrap_or_default(), |w, text| {
 			let text = text.trim().to_owned();
 			w.change(|s| s.custom_preview_path = (!text.is_empty()).then_some(text));
 		});
-		let arguments = self.late("preview-arguments", t::preview_args_hint(), &s.custom_preview_args, |w, text| {
+		let arguments = self.late("preview-arguments", find::preview_args(), &s.custom_preview_args, |w, text| {
 			let text = if text.trim().is_empty() { AppSettings::default().custom_preview_args } else { text.to_owned() };
 			w.change(|s| s.custom_preview_args = text);
 		});

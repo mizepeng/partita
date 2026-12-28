@@ -26,6 +26,8 @@ const GLASS: &[u8] = include_bytes!("../shaders/LiquidGlass.ps");
 /// 换了画质或者高光强度时用的，里面没有固定这些。
 const FLEXIBLE_GLASS: &[u8] = include_bytes!("../shaders/LiquidGlassFull.ps");
 const FULL_GLASS: &[u8] = include_bytes!("../../../src/MyDesktop/Assets/Shaders/LiquidGlass.ps");
+/// 毛玻璃，边长缩小以后模糊。
+const FROST: &[u8] = include_bytes!("../../../src/MyDesktop/Assets/Shaders/Frosted.ps");
 const PLATE: &[u8] = include_bytes!("../shaders/Plate.ps");
 const GLOW: &[u8] = include_bytes!("../shaders/Glow.ps");
 const LAYER: &[u8] = include_bytes!("../../../src/MyDesktop/Assets/Shaders/GlassLayer.ps");
@@ -120,6 +122,7 @@ pub struct Gpu {
 	glass: ID3D11PixelShader,
 	/// 第一次用到才建。
 	flexible: OnceCell<ID3D11PixelShader>,
+	frost: OnceCell<ID3D11PixelShader>,
 	/// 光晕的着色器和它的参数，也是用到才建。
 	glow: OnceCell<(ID3D11PixelShader, ID3D11Buffer)>,
 	plate: ID3D11PixelShader,
@@ -202,6 +205,7 @@ impl Gpu {
 				vertex: vertex.unwrap(),
 				glass: glass.unwrap(),
 				flexible: OnceCell::new(),
+				frost: OnceCell::new(),
 				glow: OnceCell::new(),
 				plate: plate.unwrap(),
 				layer: layer.unwrap(),
@@ -362,8 +366,27 @@ impl Gpu {
 			return Ok(());
 		}
 		// 先按画质的比例画，再缩放到原来的大小。
-		let scaled = |v: i32| (v * q.percent / 100).max(1);
-		let small = (scaled(width), scaled(height));
+		self.draw_resized(layer, (width, height), |v| v * q.percent / 100, paint)
+	}
+
+	/// 画一块毛玻璃，模糊的是 `paper` 在它后面的部分。`scale` 是缩小到几成再模糊。
+	pub fn draw_frost(&self, layer: &Layer, panel: &Panel, paper: &Wallpaper, scale: f64) -> Result<()> {
+		let shader = shader(&self.device, &self.frost, FROST)?;
+		let (width, height) = (panel.bounds.width(), panel.bounds.height());
+		self.clear(layer);
+		self.draw_resized(layer, (width, height), |v| (f64::from(v) * scale).round() as i32, |target, (w, h)| {
+			let ratio = [width as f32 / w as f32, height as f32 / h as f32];
+			let values = glass_constants(panel, &panel.skin.material, &self.quality, ratio, paper, None, &Look::default());
+			unsafe { self.context.UpdateSubresource(&self.glass_constants, 0, None, values.as_ptr().cast(), 0, 0) };
+			self.prepare(&target.target, shader, &self.glass_constants, false);
+			self.draw(Rect::new(0, 0, w, h), [Some(&paper.view), None]);
+			self.unbind();
+		})
+	}
+
+	/// 先画小一些的一张，再放大到 `layer` 里原来的大小。
+	fn draw_resized(&self, layer: &Layer, (width, height): (i32, i32), scaled: impl Fn(i32) -> i32, paint: impl Fn(&Layer, (i32, i32))) -> Result<()> {
+		let small = (scaled(width).max(1), scaled(height).max(1));
 		let mut resized = self.resized.borrow_mut();
 		if resized.as_ref().is_none_or(|r| r.width < small.0 || r.height < small.1) {
 			let room = resized.as_ref().map_or((0, 0), |r| (r.width, r.height));
@@ -378,12 +401,7 @@ impl Gpu {
 	}
 
 	fn flexible(&self) -> Result<&ID3D11PixelShader> {
-		if let Some(shader) = self.flexible.get() {
-			return Ok(shader);
-		}
-		let mut made = None;
-		unsafe { self.device.CreatePixelShader(FLEXIBLE_GLASS, None, Some(&mut made))? };
-		Ok(self.flexible.get_or_init(|| made.unwrap()))
+		shader(&self.device, &self.flexible, FLEXIBLE_GLASS)
 	}
 
 	/// 在已有的画面上叠一个分区的背景颜色、边框和标题栏的压暗，有 `backing` 时先垫上模糊的壁纸。
@@ -512,6 +530,16 @@ fn constant_buffer(device: &ID3D11Device, floats: usize) -> Result<ID3D11Buffer>
 	let mut buffer = None;
 	unsafe { device.CreateBuffer(&desc, None, Some(&mut buffer))? };
 	Ok(buffer.unwrap())
+}
+
+/// 用到才建的着色器。
+fn shader<'a>(device: &ID3D11Device, slot: &'a OnceCell<ID3D11PixelShader>, code: &[u8]) -> Result<&'a ID3D11PixelShader> {
+	if let Some(shader) = slot.get() {
+		return Ok(shader);
+	}
+	let mut made = None;
+	unsafe { device.CreatePixelShader(code, None, Some(&mut made))? };
+	Ok(slot.get_or_init(|| made.unwrap()))
 }
 
 /// 玻璃着色器的全部参数。`ratio` 是屏幕上的像素比画面里的大多少倍。

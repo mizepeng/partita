@@ -331,7 +331,7 @@ mod tests {
 	}
 
 	fn list(entries: Vec<Entry>, archive: bool) -> List {
-		let look = Look { tint: [0.1; 3], opacity: 1.0, light: false, through: None, border: true, corner: 8.0, staff: false, family: None, size: 13.0 };
+		let look = Look { tint: [0.1; 3], opacity: 1.0, light: false, under: None, border: true, corner: 8.0, staff: false, family: None, size: 13.0 };
 		List::new(entries, archive, &look, &Ink::new(&look, &Palette::plain(true, [[0; 3]; 7])))
 	}
 

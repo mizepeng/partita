@@ -2,8 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::settings::glass::GlassStyle;
 use crate::settings::{AppSettings, BackgroundEffect, FenceSettings, parse_color};
 use crate::skin::{Faces, Surroundings, luminance, radius, rim, suppressed, surface, title_shade};
+use crate::ui::backdrop::{Fill, Glass};
 use crate::ui::theme::{Color, Palette};
 
 /// 主程序算好交过来的。
@@ -13,10 +15,10 @@ pub struct Look {
 	pub opacity: f32,
 	/// 背景是浅色的，用深色的文字。
 	pub light: bool,
-	/// 能透出后面，空的是不透明。后一层是垫不垫系统的亚克力。
-	pub through: Option<bool>,
+	/// 底下垫什么，空的是不透明。
+	pub under: Option<Fill>,
 	pub border: bool,
-	/// 圆角，直角、4 和 8 三档。
+	/// 圆角。垫着系统的亚克力时，实际最大是 8。
 	pub corner: f32,
 	/// 标题后面画五线谱。
 	pub staff: bool,
@@ -27,8 +29,8 @@ pub struct Look {
 }
 
 impl Look {
-	/// `own` 是来源分区，从桌面打开的没有。`dark` 是应用用深色。
-	pub fn new(all: &AppSettings, own: Option<&FenceSettings>, around: &Surroundings, dark: bool, faces: &Faces, text_scale: f32) -> Self {
+	/// `own` 是来源分区，从桌面打开的没有。`dark` 是应用用深色，`live` 是可以取屏幕上的画面，`animated` 是系统开着动画效果。
+	pub fn new(all: &AppSettings, own: Option<&FenceSettings>, around: &Surroundings, (dark, live, animated): (bool, bool, bool), faces: &Faces, text_scale: f32) -> Self {
 		let follow = all.preview_follows_appearance;
 		let effect = if follow { Some(own.and_then(FenceSettings::effect).unwrap_or(all.effect())) } else { all.preview_background };
 		let neutral = if dark { [30.0, 32.0, 38.0] } else { [245.0, 246.0, 249.0] }.map(|c: f32| c / 255.0);
@@ -47,14 +49,26 @@ impl Look {
 		}
 		let face = if own.is_some() { &faces.fence } else { &faces.desktop };
 		let family = if own.is_some() { &all.fence_font_family } else { &all.desktop_font_family };
+		let light = luminance(tint) > 0.6 && (!follow || opacity >= 0.35);
+		let style = if follow { own.and_then(|o| o.glass_material).unwrap_or(all.glass_material) } else { GlassStyle::STANDARD };
+		let acrylic = if around.acrylic { Fill::Acrylic } else { Fill::Bare };
+		let sampled = all.hardware_acceleration && !all.privacy_mode;
+		let under = effect.filter(|_| !around.contrast).map(|effect| match effect {
+			BackgroundEffect::Translucent => Fill::Bare,
+			_ if plain => Fill::Bare,
+			BackgroundEffect::Blur if sampled && live => Fill::Frost(if follow { all.blur_radius } else { 6.0 }.clamp(1.0, 12.0)),
+			// 取不到后面的画面就垫系统的亚克力，不用静态的壁纸。
+			BackgroundEffect::LiquidGlass if sampled => Fill::Glass(Glass { style, quality: all.glass_quality, light, live, backup: false, animated }),
+			BackgroundEffect::Blur | BackgroundEffect::Acrylic | BackgroundEffect::LiquidGlass => acrylic,
+		});
+		let material = if matches!(under, Some(Fill::Glass(_))) { style.radius } else { -1 };
 		Self {
 			tint,
 			opacity,
-			light: luminance(tint) > 0.6 && (!follow || opacity >= 0.35),
-			// 毛玻璃和液态玻璃要取后面的画面，这里还没有做，用系统的亚克力代替。
-			through: effect.filter(|_| !around.contrast).map(|e| e != BackgroundEffect::Translucent && !plain && around.acrylic),
+			light,
+			under,
 			border: !follow || own.and_then(|o| o.border).unwrap_or(all.default_border),
-			corner: radius(if follow { all.corner_radius as f32 } else { 8.0 }, true, -1),
+			corner: radius(if follow { all.corner_radius as f32 } else { 8.0 }, under == Some(Fill::Acrylic), material),
 			staff: follow && all.staff_in_title_bar && !around.contrast,
 			family: family.clone().filter(|f| follow && !f.trim().is_empty()),
 			size: if follow { face.size } else { 13.0 * if all.follow_text_scale { text_scale } else { 1.0 } },
@@ -147,15 +161,15 @@ impl Ink {
 		let accent = if light { mix(accent, rgb(0, 43, 81), 0.65) } else { mix(accent, rgb(200, 237, 255), 0.7) };
 		let mut tool = mix(stage, tint, 0.22);
 		let solid = stage;
-		if look.through.is_some() {
+		if look.under.is_some() {
 			tool = faded(tool, if light { 154 } else { 125 });
 		}
-		if look.through == Some(true) {
+		if look.under.is_some_and(|u| u != Fill::Bare) {
 			stage = faded(stage, if light { 177 } else { 145 });
 		}
 		// 浅色而且很透的分区用白字，按钮的底要跟着用深色，不然看不清。
 		let base = if light == (luminance(look.tint) > 0.6) { surface } else { solid };
-		let shade = look.through.map_or(0.0, |_| title_shade(light, look.opacity, false));
+		let shade = look.under.map_or(0.0, |u| title_shade(light, look.opacity, matches!(u, Fill::Glass(_))));
 		Self {
 			surface,
 			shade: [0.0, 0.0, 0.0, shade],
@@ -243,7 +257,7 @@ mod tests {
 		let (mut all, mut own) = (AppSettings::default(), FenceSettings::default());
 		edit(&mut all, &mut own);
 		let faces = Faces::new(&all, "Segoe UI", 1.0);
-		Look::new(&all, Some(&own), &Surroundings::default(), true, &faces, 1.0)
+		Look::new(&all, Some(&own), &Surroundings { acrylic: true, transparency: true, ..Default::default() }, (true, true, true), &faces, 1.0)
 	}
 
 	#[test]
@@ -255,7 +269,7 @@ mod tests {
 			own.opacity = Some(0.6);
 			own.border = Some(false);
 		});
-		assert_eq!((from.opacity, from.light, from.through, from.border, from.corner), (0.6, true, Some(true), false, 8.0));
+		assert_eq!((from.opacity, from.light, from.under, from.border, from.corner), (0.6, true, Some(Fill::Acrylic), false, 8.0));
 		// 太透明时不算浅色。
 		assert!(!look(|_, own| (own.color, own.opacity) = (Some("#F5F5F5".to_owned()), Some(0.2))).light);
 	}
@@ -269,17 +283,42 @@ mod tests {
 			})
 		};
 		let solid = plain(None);
-		assert_eq!((solid.opacity, solid.through, solid.staff, solid.size), (1.0, None, false, 13.0));
+		assert_eq!((solid.opacity, solid.under, solid.staff, solid.size), (1.0, None, false, 13.0));
 		assert_eq!(solid.tint, [30.0 / 255.0, 32.0 / 255.0, 38.0 / 255.0]);
-		assert_eq!((plain(Some(BackgroundEffect::Translucent)).through, plain(Some(BackgroundEffect::Acrylic)).opacity), (Some(false), 0.42));
+		assert_eq!((plain(Some(BackgroundEffect::Translucent)).under, plain(Some(BackgroundEffect::Acrylic)).opacity), (Some(Fill::Bare), 0.42));
+	}
+
+	#[test]
+	fn frost_and_glass_show_what_is_behind() {
+		let frost = look(|all, own| {
+			(all.blur_radius, all.corner_radius) = (40.0, 12.0);
+			own.set_effect(Some(BackgroundEffect::Blur));
+		});
+		// 模糊的程度有上限，自己裁的圆角不受系统那三档的限制。
+		assert_eq!((frost.under, frost.corner), (Some(Fill::Frost(12.0)), 12.0));
+		let made = |edit: fn(&mut AppSettings, &mut GlassStyle)| {
+			look(move |all, own| {
+				let mut style = GlassStyle { refraction: 77, radius: 20, ..GlassStyle::STANDARD };
+				own.set_effect(Some(BackgroundEffect::LiquidGlass));
+				edit(all, &mut style);
+				own.glass_material = Some(style);
+			})
+		};
+		let glass = made(|_, _| {});
+		let Some(Fill::Glass(under)) = glass.under else { panic!("要是玻璃") };
+		assert_eq!((under.style.refraction, under.live, under.backup, glass.corner), (77, true, false, 20.0));
+		// 关了硬件加速或者开着隐私模式，用系统的亚克力，圆角也回到那三档。
+		for made in [made(|all, _| all.hardware_acceleration = false), made(|all, _| all.privacy_mode = true)] {
+			assert_eq!((made.under, made.corner), (Some(Fill::Acrylic), 8.0));
+		}
 	}
 
 	#[test]
 	fn high_contrast_is_solid() {
 		let (all, own) = (AppSettings::default(), FenceSettings::default());
 		let around = Surroundings { contrast: true, ..Default::default() };
-		let made = Look::new(&all, Some(&own), &around, true, &Faces::new(&all, "Segoe UI", 1.0), 1.0);
-		assert_eq!((made.through, made.staff), (None, false));
+		let made = Look::new(&all, Some(&own), &around, (true, true, true), &Faces::new(&all, "Segoe UI", 1.0), 1.0);
+		assert_eq!((made.under, made.staff), (None, false));
 	}
 
 	#[test]

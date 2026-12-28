@@ -4,6 +4,7 @@
 //! 配置两边各有一份，窗口只把改过的几项交过去，主程序那边变了再整份发过来。
 
 mod brand;
+mod coat;
 mod dialogs;
 mod icons;
 mod lock;
@@ -28,11 +29,12 @@ use crate::settings::rules::SmartFilter;
 use crate::settings::{AppSettings, FenceLockMethod, Pairs};
 use crate::text::settings::Page;
 use crate::text::{self, Language};
-use crate::ui::window::{Poster, Probe};
+use crate::ui::window::{Poster, Probe, Restyle};
 use crate::update::View;
 
 pub use dialogs::{message, welcome};
 pub use sync::apply;
+pub use window::finder::searchable;
 
 /// 开哪个窗口。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -113,6 +115,10 @@ pub struct State {
 	pub sizing: bool,
 	/// 开着隐私模式，或者正调着的分区锁着，不能在分区上预览玻璃。
 	pub covered: bool,
+	/// 窗口的玻璃可以折射屏幕上的画面。
+	pub mirror: bool,
+	/// 编辑器正在分区上预览的全局材质和画质。
+	pub draft: Option<(GlassStyle, GlassQuality)>,
 	/// 自动检查：不动系统的设置，不打开别的程序，也不弹系统的对话框。
 	pub sandbox: bool,
 }
@@ -216,11 +222,16 @@ struct Gone;
 /// 主程序说的话，断开就是它不在了。
 type Heard = Receiver<Sent>;
 
-/// 窗口开着的时候，把主程序说的话交给它。
+/// 窗口开着的时候，把主程序说的话交给它。配置变了，窗口的外衣跟着变。
 fn relay(heard: Heard) -> impl FnOnce(Poster) {
 	move |poster| {
 		std::thread::spawn(move || {
 			for sent in heard {
+				if let Sent::State { settings, state, .. } = &sent
+					&& coat::follow(settings, state)
+				{
+					poster.send(Restyle);
+				}
 				match sent {
 					Sent::Probe(probe) => poster.send(probe),
 					sent => poster.send(sent),
@@ -258,12 +269,15 @@ pub fn serve() -> windows::core::Result<()> {
 			}
 		}
 	});
-	match which {
+	coat::put_on(&settings, &state, matches!(which, Which::Settings(_)));
+	let result = match which {
 		Which::Settings(page) => window::open(page, settings, state, relay(heard)),
 		Which::Glass { style, local, quiet } => studio::open(style, local, quiet, settings, state, relay(heard)),
 		Which::Opacity(start) => dialogs::opacity(start, relay(heard)),
 		Which::Icons { options, standard, local } => icons::open(options, standard, local, relay(heard)),
 		Which::Smart { form, new, desktops } => dialogs::smart(form, new, desktops, state.sandbox, relay(heard)),
 		Which::Lock { errand, zone } => lock::open(errand, &zone, settings, state.sandbox, heard),
-	}
+	};
+	crate::ui::window::undress();
+	result
 }

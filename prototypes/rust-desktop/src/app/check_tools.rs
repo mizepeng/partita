@@ -272,8 +272,8 @@ pub fn third_party() -> VecDeque<Step> {
 		check("设置里去掉了", |a| desk(a).settings.preview_background.is_none(), 2.0),
 		act("改用自己指定的程序", |a| {
 			tap(a, t::preview_custom())?;
-			fill(a, t::preview_custom(), "  D:\\工具\\看图.exe ")?;
-			fill(a, t::preview_args_hint(), " ")?;
+			fill(a, text::find::preview_path(), "  D:\\工具\\看图.exe ")?;
+			fill(a, text::find::preview_args(), " ")?;
 			look(a)
 		}),
 		check("路径去了空白，参数空着就用原来的", |a| {

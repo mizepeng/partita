@@ -5,7 +5,7 @@
 
 mod http;
 mod notes;
-mod verify;
+pub mod verify;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};

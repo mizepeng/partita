@@ -7,6 +7,7 @@ use windows::Win32::UI::Shell::FOLDERID_Downloads;
 use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 
 use super::fences::{folder_title, known_folder, unique_title};
+use super::studio::Trial;
 use super::*;
 use crate::badges::Looks;
 use crate::panel::{self, Conditions, Deed, Errand, Said, Sent, State as Situation, Which};
@@ -93,6 +94,9 @@ impl App {
 			privacy_taken: self.privacy_taken,
 			editing: self.panels.iter().any(|p| p.aim == Aim::Glass(None)),
 			sizing: self.panels.iter().any(|p| p.aim == Aim::Icons(None)),
+			// 只借用动态壁纸已经开着的取景，打开设置窗口不会自己开始取。
+			mirror: self.live_state() != State::Gone && self.may_mirror(),
+			draft: self.trial.as_ref().and_then(Trial::global),
 			covered: self.private() || matches!(aim, Aim::Glass(Some(number)) if self.sealed(number)),
 			sandbox: self.isolated,
 		}

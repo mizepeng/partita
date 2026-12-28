@@ -21,6 +21,11 @@ impl App {
 		self.auto_capture() && !self.private() && !self.screens.iter().flat_map(|s| &s.fences).any(|f| f.skin().glass() && f.tab().sealed && !f.away())
 	}
 
+	/// 设置窗口和预览窗口能不能取屏幕上的画面。分区锁着时，它们底下可能有分区的内容，一律不取。
+	pub(super) fn may_mirror(&self) -> bool {
+		self.hardware && self.auto_capture() && !self.private() && !self.screens.iter().flat_map(|s| &s.fences).any(|f| f.tab().sealed && !f.away())
+	}
+
 	/// 按设置换开关隐私模式的快捷键。`report` 是被占用时要不要弹通知。
 	pub(super) fn apply_privacy_hotkey(&mut self, report: bool) {
 		let (Some(desk), Some(tray)) = (&self.desk, &self.tray) else {

@@ -1,5 +1,6 @@
 //! 界面文字的中英对照，措辞与 WPF 版的 `Core/L*.cs` 一致。别处不写界面文字，也不拿界面文字当判断依据。
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
@@ -26,7 +27,20 @@ pub fn set_language(language: Language) {
 }
 
 pub fn language() -> Language {
-	if ENGLISH.load(Ordering::Relaxed) { Language::English } else { Language::Chinese }
+	READING.get().unwrap_or_else(|| if ENGLISH.load(Ordering::Relaxed) { Language::English } else { Language::Chinese })
+}
+
+thread_local! {
+	/// 这个线程正在读另一种语言的文字。
+	static READING: Cell<Option<Language>> = const { Cell::new(None) };
+}
+
+/// 按指定的语言读一段文字，界面语言不变。
+pub fn read<T>(language: Language, text: impl FnOnce() -> T) -> T {
+	let before = READING.replace(Some(language));
+	let text = text();
+	READING.set(before);
+	text
 }
 
 /// 给用户看的出错原因，去掉标准库加在后面的错误编号。
@@ -64,6 +78,7 @@ macro_rules! texts {
 #[allow(dead_code)]
 pub mod settings;
 pub mod arrange;
+pub mod find;
 pub mod icons;
 pub mod lock;
 

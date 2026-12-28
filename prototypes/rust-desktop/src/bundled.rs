@@ -1,16 +1,17 @@
 //! 格律自带的 Everything 便携版：检测、启动、停止、配置和索引服务。规则与 WPF 版 `BundledEverything`、`EverythingStartup`、
 //! `EverythingIndexService` 和 `FileSearch.Detect` 一致。
 //!
-//! 实例名、配置、索引和服务都是自己的，不碰用户另外装的 Everything。
+//! 实例名、配置、索引和服务都是自己的。用户另外装的 Everything 只在选了用它时拿来查询，不启动、不退出，也不改它的设置，见 [`External`]。
 
 use std::io::{Error, ErrorKind};
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, FILETIME, HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM};
-use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+use windows::Win32::Storage::FileSystem::{FILE_SHARE_READ, GetDriveTypeW};
 use windows::Win32::System::Registry::{HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegCloseKey, RegGetValueW, RegOpenKeyExW};
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::{
@@ -24,9 +25,12 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::autostart::owner;
 use crate::digest::{hex, sha256, signed};
+use crate::guard::local;
 use crate::launch::image_of;
 use crate::metrics::log;
-use crate::text::{same, settings as t};
+use crate::text::{fold, same, settings as t};
+use crate::tools::described;
+use crate::update::verify::publisher;
 
 /// 和 `installer/EverythingBundle.ps1` 是同一批官方文件。
 const PROGRAM: &str = "F191F756996A14A11E5445FA7103D302EFD510CF2FBF920E6C0C8ED51D512E36";
@@ -257,25 +261,12 @@ impl Bundle {
 
 	/// 别的程序可以注册同名的窗口，要确认真是自己启动的那一个，再把搜索词交给它。
 	fn inspect(&self, window: HWND) -> Result<State, Issue> {
-		let mut process = 0;
-		unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
-		if session(process).is_none() || session(process) != session(std::process::id()) {
-			return Err(Issue::OtherSession);
-		}
-		let handle = open(process).ok_or(Issue::Access)?;
-		if owner(handle.0).map_err(|_| Issue::Access)? != owner(unsafe { GetCurrentProcess() }).map_err(|_| Issue::Access)? {
-			return Err(Issue::OtherUser);
-		}
-		if !image_of(process).is_some_and(|image| same(&image.to_string_lossy(), &self.program.to_string_lossy())) {
-			return Err(Issue::OtherPath);
-		}
-		if !self.available() {
-			return Err(Issue::Invalid);
-		}
-		let endpoint = Endpoint { process, started: started(&handle).ok_or(Issue::Access)?, window: window.0 as isize };
-		if !endpoint.alive() {
-			return Err(Issue::Changed);
-		}
+		let endpoint = verified(window, |image| {
+			if !same(&image.to_string_lossy(), &self.program.to_string_lossy()) {
+				return Err(Issue::OtherPath);
+			}
+			self.available().then_some(()).ok_or(Issue::Invalid)
+		})?;
 		Ok(endpoint.readiness().map_or_else(|issue| State::Busy(endpoint, issue), |()| State::Ready(endpoint)))
 	}
 
@@ -459,6 +450,96 @@ impl Bundle {
 	fn pretended(&self) -> PathBuf {
 		self.data.join("服务.txt")
 	}
+}
+
+/// 窗口所在的进程是自己这个用户、这次登录启动的，程序文件也对。
+fn verified(window: HWND, trusted: impl FnOnce(&Path) -> Result<(), Issue>) -> Result<Endpoint, Issue> {
+	let mut process = 0;
+	unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
+	if session(process).is_none() || session(process) != session(std::process::id()) {
+		return Err(Issue::OtherSession);
+	}
+	let handle = open(process).ok_or(Issue::Access)?;
+	if owner(handle.0).map_err(|_| Issue::Access)? != owner(unsafe { GetCurrentProcess() }).map_err(|_| Issue::Access)? {
+		return Err(Issue::OtherUser);
+	}
+	trusted(&image_of(process).ok_or(Issue::OtherPath)?)?;
+	let endpoint = Endpoint { process, started: started(&handle).ok_or(Issue::Access)?, window: window.0 as isize };
+	if endpoint.alive() { Ok(endpoint) } else { Err(Issue::Changed) }
+}
+
+/// 用户自己装的 Everything。只认默认的实例和 1.5a，不去找别的程序带着的，也只用来查询。
+#[derive(Clone, Debug)]
+pub struct External {
+	/// 自动检查用替身，后面是它的实例名。
+	stand_in: Option<String>,
+}
+
+/// 官方的程序是谁签的名。
+const PUBLISHERS: [&str; 3] = ["voidtools PTY LTD", "voidtools", "David Carpenter"];
+
+impl External {
+	pub const fn new() -> Self {
+		Self { stand_in: None }
+	}
+
+	/// 自动检查用：由本程序冒充用户自己装的那一份。
+	pub fn stand_in(store: &Path) -> Self {
+		Self { stand_in: Some(format!("{}外部", Bundle::stand_in(store).instance)) }
+	}
+
+	/// 要找的窗口类名，前一个没有再找后一个。
+	fn classes(&self) -> Vec<String> {
+		self.stand_in.as_ref().map_or_else(|| vec!["EVERYTHING_TASKBAR_NOTIFICATION".to_owned(), class("1.5a")], |instance| vec![class(instance)])
+	}
+
+	pub fn detect(&self) -> Result<Endpoint, Issue> {
+		let find = |class: String| unsafe { FindWindowExW(None, None, &HSTRING::from(class), None) }.ok().filter(|w| !w.is_invalid());
+		let window = self.classes().into_iter().find_map(find).ok_or(Issue::NotRunning)?;
+		let own = |image: &Path| std::env::current_exe().is_ok_and(|exe| exe == image);
+		let endpoint = verified(window, |image| if self.stand_in.is_some() && own(image) || official(image) { Ok(()) } else { Err(Issue::Invalid) })?;
+		endpoint.readiness().map(|()| endpoint)
+	}
+
+	/// 设置窗口里显示的状态。
+	pub fn status(found: Result<Endpoint, Issue>) -> &'static str {
+		match found {
+			Ok(_) => t::external_search_ready(),
+			Err(Issue::NotRunning) => t::external_search_missing(),
+			Err(Issue::Loading | Issue::Silent) => t::search_everything_unavailable(),
+			Err(_) => t::external_search_restricted(),
+		}
+	}
+
+	/// 自动检查用：启动替身，不会自己退出的要由检查叫它退出。
+	pub fn start_stand_in(&self, folder: &Path) -> std::io::Result<()> {
+		let instance = self.stand_in.as_deref().unwrap_or_default();
+		let mut command = Command::new(std::env::current_exe()?);
+		command.args(["--fake-search", "-instance", instance]).current_dir(folder).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0);
+		command.spawn().map(|_| ())
+	}
+
+	/// 自动检查用：叫替身退出，只认替身。
+	pub fn stop_stand_in(&self) {
+		if let Some(endpoint) = self.stand_in.as_ref().and_then(|_| self.detect().ok()) {
+			let _ = unsafe { PostMessageW(Some(endpoint.window()), WM_USER, WPARAM(EXIT), LPARAM(0)) };
+		}
+	}
+}
+
+/// 是官方签过名的 Everything。别的程序可以用同样的窗口类名和文件名，格律自带的那一份也不算用户装的。
+fn official(program: &Path) -> bool {
+	let path = program.to_string_lossy();
+	let ours = std::env::current_exe().is_ok_and(|exe| exe.parent().is_some_and(|f| same(&f.join(r"Components\Everything\Everything.exe").to_string_lossy(), &path)));
+	let named = program.file_name().is_some_and(|name| same(&name.to_string_lossy(), "Everything.exe"));
+	if ours || !named || !local(&path) || fold(&path).ends_with(&fold(r"\Components\Everything\Everything.exe")) {
+		return false;
+	}
+	// 核对的时候占着它，不让别人换掉。
+	let Ok(_guard) = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ.0).open(program) else {
+		return false;
+	};
+	described(program).is_some_and(|d| same(&d.original, "Everything.exe")) && signed(program) && publisher(program).is_some_and(|name| PUBLISHERS.contains(&&*name))
 }
 
 /// 它的通知窗口的类名，带着实例名。

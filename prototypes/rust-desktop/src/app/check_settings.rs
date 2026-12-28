@@ -205,7 +205,7 @@ pub fn settings_window() -> VecDeque<Step> {
 		check("分区的玻璃跟着变", |a| fence(a, "工作").skin().material.refraction == -50, 2.0),
 		act("改底色、字号、图标大小", |a| {
 			fill(a, text::menu_background_color(), "#203040")?;
-			slide(a, &format!("{} · 12", t::fence_font_label()), 15.0)?;
+			slide(a, text::find::fence_font_size(), 15.0)?;
 			pick(a, t::default_icon_size_label(), text::icon_size_name(IconSizeMode::Large))
 		}),
 		check("都用上了", |a| now(a).default_color == "#203040" && now(a).fence_font_size == 15.0 && now(a).default_icon_size == IconSizeMode::Large, 2.0),

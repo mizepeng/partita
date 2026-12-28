@@ -1,6 +1,8 @@
 //! 速览里搜本机文件的子进程：找到内置的 Everything，核对加锁分区的保护范围，发出查询，排好次序再交回主程序。
 //! 规则与 WPF 版 `SearchWindow.Files` 一致。
 //!
+//! 选了用户自己装的 Everything 时，只问它，不启动也不退出它。它没在运行时照样能搜桌面图标，每次输入都再看一眼它回来了没有。
+//!
 //! 开着文件搜索时，进入速览才启动，退出速览就结束。主程序因此不用加载核对签名、加密和 Shell 的模块。
 
 use std::cell::RefCell;
@@ -25,7 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
-use crate::bundled::{Bundle, Endpoint, Issue, Startup, class};
+use crate::bundled::{Bundle, Endpoint, External, Issue, Startup, class};
 use crate::digest::{keyed, random};
 use crate::everything::{self, EXTRA, LIMIT};
 use crate::files::{Reporter, Update};
@@ -68,6 +70,8 @@ pub struct Begin {
 	pub locked: Vec<String>,
 	/// 上次启动 Everything 是多少秒以前。
 	pub started: Option<f64>,
+	/// 用用户自己装的那一份。
+	pub external: bool,
 	/// 自动检查用替身。
 	pub stand_in: bool,
 }
@@ -80,8 +84,8 @@ pub enum Said {
 	Started,
 	/// 正在搜。
 	Looking(u64),
-	/// 搜完了。`served` 是真的问过它，不是没有启动起来。
-	Found { number: u64, files: Vec<Found>, more: bool, served: bool },
+	/// 搜完了。`served` 是真的问过它，不是没有启动起来。`lost` 是用户自己装的那一份现在用不了。
+	Found { number: u64, files: Vec<Found>, more: bool, served: bool, lost: bool },
 	Checked { number: u64, path: String, locate: bool, allowed: bool },
 }
 
@@ -194,6 +198,8 @@ struct Search {
 	startup: Startup,
 	usage: FileUsage,
 	endpoint: Option<Endpoint>,
+	/// 用户自己装的那一份在这次搜索里用不了。
+	lost: bool,
 	/// 这次速览里已经试着启动过了。
 	tried: bool,
 	/// 同一种原因一次速览只记一次。
@@ -240,6 +246,7 @@ pub fn serve() -> Result<()> {
 		usage: FileUsage::load(&begin.store, keyed, random),
 		begin: Begin::default(),
 		endpoint: None,
+		lost: false,
 		tried: false,
 		told: HashSet::new(),
 		stage: "",
@@ -318,7 +325,27 @@ impl Search {
 
 	/// 只在自己启动过它，或者它已经在运行、只是还没准备好时，才接着看它好了没有。
 	fn may_start(&self) -> bool {
-		!self.tried || self.startup.started.is_some() || self.startup.running
+		self.begin.external || !self.tried || self.startup.started.is_some() || self.startup.running
+	}
+
+	/// 看看用户自己装的那一份能不能用，不启动它。
+	fn detect_external(&mut self) -> bool {
+		let external = if self.begin.stand_in { External::stand_in(&self.begin.store) } else { External::new() };
+		match external.detect() {
+			Ok(endpoint) => self.endpoint = Some(endpoint),
+			Err(issue) => {
+				self.endpoint = None;
+				self.report("external", format_args!("外部实例不可用：{}", issue.describe()));
+			}
+		}
+		self.endpoint.is_some()
+	}
+
+	/// 用户自己装的那一份用不了了，下一次输入再找它。
+	fn lose(&mut self) {
+		if self.begin.external {
+			(self.lost, self.endpoint) = (true, None);
+		}
 	}
 
 	fn follow(&mut self, order: Order) {
@@ -327,7 +354,11 @@ impl Search {
 				self.begin = begin;
 				self.tried = false;
 				self.told.clear();
-				self.endpoint = self.startup.probe();
+				if self.begin.external {
+					self.detect_external();
+				} else {
+					self.endpoint = self.startup.probe();
+				}
 				if self.endpoint.is_some() {
 					say(&Said::Ready);
 				}
@@ -337,23 +368,26 @@ impl Search {
 				if !search::searchable(&text) || self.endpoint.is_none() && !self.may_start() {
 					return;
 				}
+				self.lost = false;
 				say(&Said::Looking(number));
 				let found = self.find(&text, &desktop);
 				let (files, more) = match found {
 					Err(Stop::Replaced) => return,
 					Err(Stop::Late) => {
+						self.lose();
 						let stage = self.stage;
 						self.report("timeout", format_args!("{stage}超过 {} 毫秒，保留桌面结果", BUDGET.as_millis()));
 						Default::default()
 					}
 					Err(Stop::Failed) => {
+						self.lose();
 						let stage = self.stage;
 						self.report("error", format_args!("{stage}失败，保留桌面结果"));
 						Default::default()
 					}
 					Ok(found) => found,
 				};
-				say(&Said::Found { number, more: more && !files.is_empty(), files, served: self.endpoint.is_some() });
+				say(&Said::Found { number, more: more && !files.is_empty(), files, served: self.endpoint.is_some(), lost: self.lost });
 			}
 			Order::Open { number, path, locate } => {
 				let allowed = self.endpoint.is_some_and(|e| e.alive()) && self.guard().is_some_and(|g| g.allows(&path));
@@ -375,7 +409,14 @@ impl Search {
 			self.report("scope", format_args!("保护范围无法确认，跳过文件查询（{count} 个受保护位置）"));
 			return Ok(Default::default());
 		};
-		if self.endpoint.is_none() {
+		if self.begin.external {
+			// 可能是速览打开以后才启动的，也可能重新启动过。
+			self.stage = "检测外部实例";
+			if !self.endpoint.is_some_and(|e| e.alive()) && !self.detect_external() {
+				self.lose();
+				return Ok(Default::default());
+			}
+		} else if self.endpoint.is_none() {
 			if self.tried {
 				self.stage = "检测";
 				self.endpoint = self.startup.probe();
@@ -400,6 +441,7 @@ impl Search {
 		found = search::files(found, text, desktop, |path| guard.allows(path), |path| self.usage.score(path));
 		if !endpoint.alive() {
 			(found, more, self.endpoint) = (Vec::new(), false, None);
+			self.lose();
 		}
 		Ok((found, more))
 	}

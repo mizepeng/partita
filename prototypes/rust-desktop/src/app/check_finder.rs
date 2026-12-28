@@ -2,10 +2,10 @@
 
 use super::check::*;
 use super::check_peek::*;
-use super::check_settings::{finds, look, now as current, rest, tap};
+use super::check_settings::{finds, look, now as current, rest, shows, tap};
 use super::search_box::Files;
 use super::*;
-use crate::bundled::{Bundle, State};
+use crate::bundled::{Bundle, External, Service, State};
 use crate::settings::AppSettings;
 use crate::text::settings as t;
 
@@ -30,7 +30,30 @@ pub fn prepare_finder(root: &Path) -> Result<Takeover> {
 	// 最后一个已经不在了，索引还没更新。
 	let listed: String = FILES.iter().chain(&[r"可以搜\季度报告 删掉的.txt"]).map(|f| format!("{}\n", folder.join(f).display())).collect();
 	std::fs::write(bundle.data.join("文件.txt"), listed).map_err(failed)?;
+	// 冒充用户自己装的那一份，索引里的文件不一样，看得出是问了谁。
+	let own = takeover.data.join("外部索引");
+	std::fs::create_dir_all(&own).map_err(failed)?;
+	let listed: String = [FILES[1], FILES[3]].map(|f| format!("{}\n", folder.join(f).display())).concat();
+	std::fs::write(own.join("文件.txt"), listed).map_err(failed)?;
 	Ok(takeover)
+}
+
+fn external(app: &App) -> External {
+	External::stand_in(desk(app).store_folder())
+}
+
+fn start_external(app: &App) -> Result<()> {
+	external(app).start_stand_in(&desk(app).store_folder().join("外部索引")).map_err(failed)
+}
+
+/// 用不了用户自己装的那一份，下面说只搜了桌面。
+fn lost(app: &App) -> bool {
+	finder(app, |f| f.look(|b| b.lost())).unwrap_or_default()
+}
+
+/// 内置的没有在运行。
+fn stopped(app: &App) -> bool {
+	bundle(app).detect(false).control().is_none()
 }
 
 fn bundle(app: &App) -> Bundle {
@@ -138,12 +161,45 @@ pub fn finder_search() -> VecDeque<Step> {
 		}),
 		act("它没有在运行时搜索", |a| toggle(a).and_then(|()| kind(a, "别的"))),
 		check("把它启动起来，再给出结果", |a| found(a) == ["别的.txt"] && a.engine_started.is_some(), 6.0),
-		act("在设置里移除索引服务", |a| {
+		// 换成用户自己装的那一份。它也由本程序冒充，不碰真的。
+		act("在设置里换成自己装的 Everything", |a| {
 			toggle(a)?;
 			a.open_settings(None);
+			tap(a, t::use_external_search())
+		}),
+		check("记下了，内置的退出，服务留着", |a| current(a).use_external_everything && stopped(a) && bundle(a).service() == Service::Installed, 5.0),
+		check("没有在运行，说清楚", |a| finds(a, |l| l == format!("文字：{} · {}", t::external_search_missing(), t::search_desktop_fallback())), 3.0),
+		act("存图", |a| rest(a, "外部搜索")),
+		act("进速览搜索", |a| toggle(a).and_then(|()| kind(a, "季度"))),
+		check("只搜桌面，说明外部的用不了", |a| lost(a) && found(a).is_empty() && rows(a).len() == 1, 4.0),
+		act("存图", |a| picture(a, "搜索框-外部不可用")),
+		check("没有把内置的启动起来", stopped, 0.0),
+		act("这时它启动了", |a| start_external(a)),
+		Step::Wait(0.8),
+		act("接着输入", |a| kind(a, "季度报告")),
+		check("自动接上，搜的是它的索引，锁着的不列", |a| !lost(a) && found(a) == ["季度报告 旧.txt"], 4.0),
+		act("它退出了，再输入", |a| {
+			external(a).stop_stand_in();
+			kind(a, "季度报")
+		}),
+		check("又只搜桌面，不启动它，也不启动内置的", |a| lost(a) && found(a).is_empty() && external(a).detect().is_err() && stopped(a), 4.0),
+		act("再启动它，在设置里重新检测", |a| {
+			start_external(a)?;
+			toggle(a)?;
+			a.open_settings(None);
+			Ok(())
+		}),
+		Step::Wait(0.8),
+		act("重新检测", |a| tap(a, crate::text::find::detect_everything())),
+		check("连上了", |a| shows(a, &format!("文字：{}", t::external_search_ready())), 3.0),
+		act("换回内置的", |a| tap(a, t::built_in_search())),
+		check("不用再授权，内置的又启动了", |a| !current(a).use_external_everything && current(a).file_search_enabled && !stopped(a), 8.0),
+		check("自己装的那一份不去动它", |a| external(a).detect().is_ok(), 0.0),
+		act("在设置里移除索引服务", |a| {
+			external(a).stop_stand_in();
 			look(a)
 		}),
-		check("看得到移除的按钮", |a| finds(a, |l| l.contains(t::search_service_remove())), 5.0),
+		check("移除的按钮能用了", |a| shows(a, &format!("{}：按钮", t::search_service_remove())), 5.0),
 		act("点移除", |a| tap(a, t::search_service_remove())),
 		check("再确认一次", |a| finds(a, |l| l.contains(t::search_remove_service())), 3.0),
 		act("确认", |a| tap(a, t::search_remove_service())),

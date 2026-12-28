@@ -18,6 +18,13 @@ pub(super) struct Trial {
 	pub(super) quality: GlassQuality,
 }
 
+impl Trial {
+	/// 正调着全局的材质。
+	pub(super) const fn global(&self) -> Option<(GlassStyle, GlassQuality)> {
+		if self.id.is_none() { Some((self.style, self.quality)) } else { None }
+	}
+}
+
 /// 套上正在预览的材质、图标大小和间距以后的配置，分区的样子照它算。
 pub(super) fn tried<'a>(trial: Option<&Trial>, icons: Option<&IconTrial>, settings: &'a AppSettings) -> Cow<'a, AppSettings> {
 	if trial.is_none() && icons.is_none() {

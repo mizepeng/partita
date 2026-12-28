@@ -1,6 +1,7 @@
 //! 设置窗口和各个对话框共用的几种排法，尺寸和 WPF 版一致。
 
 use crate::ui::theme::Tone;
+use crate::ui::window;
 use crate::ui::*;
 
 /// 页面最上面的大标题。
@@ -27,7 +28,7 @@ pub fn words<T>(label: &str, about: &str) -> Node<T> {
 }
 
 pub fn card<T>(content: Node<T>) -> Node<T> {
-	column(vec![content]).back(Back::Card).corner(6.0).padding(16.0, 12.0, 16.0, 12.0).margin(0.0, 0.0, 0.0, 4.0)
+	column(vec![content]).back(Back::Card).corner(window::card_corner()).padding(16.0, 12.0, 16.0, 12.0).margin(0.0, 0.0, 0.0, 4.0)
 }
 
 /// 不能用的时候整张变淡，变多淡由排版来定。

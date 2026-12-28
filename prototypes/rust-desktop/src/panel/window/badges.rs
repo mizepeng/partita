@@ -25,6 +25,11 @@ impl Survey {
 		self.handlers.as_ref()?.iter().find(|h| text::same(&h.id, id))
 	}
 
+	/// 已经查到本机装了哪些。
+	pub fn ready(&self) -> bool {
+		self.handlers.is_some()
+	}
+
 	/// 能不能勾上。处理程序要真的提供了角标才行。
 	fn usable(&self, id: &str) -> bool {
 		id == SYSTEM || self.find(id).is_some_and(Installed::provides)
@@ -104,6 +109,12 @@ impl Window {
 
 	fn set_built_in(&mut self, on: bool) {
 		self.change(|s| (s.show_shortcut_arrows, s.show_share_overlay, s.show_other_system_overlays) = (on, on, on));
+	}
+
+	/// 还有没有能勾上的，或者能去掉的。
+	pub(super) fn can_select(&self, on: bool) -> bool {
+		let others = self.settings.custom_overlay_handlers.iter().filter(|h| h.id != SYSTEM);
+		self.badges.ready() && (self.built_in().iter().any(|&shown| shown != on) || others.into_iter().any(|h| h.enabled != on && (!on || self.badges.usable(&h.id))))
 	}
 
 	fn set_all(&mut self, on: bool) {
@@ -192,18 +203,14 @@ impl Window {
 
 	fn order_card(&self) -> N {
 		let handlers = &self.settings.custom_overlay_handlers;
-		let ready = self.badges.handlers.is_some();
 		let rows: Vec<N> = match &self.badges.drag {
-			_ if !ready => vec![hint(t::overlay_checking())],
+			_ if !self.badges.ready() => vec![hint(t::overlay_checking())],
 			Some((_, order)) => order.iter().filter_map(|id| handlers.iter().find(|h| h.id == *id)).map(|h| self.handler_row(h)).collect(),
 			None => handlers.iter().map(|h| self.handler_row(h)).collect(),
 		};
-		let (states, others) = (self.built_in(), || handlers.iter().filter(|h| h.id != SYSTEM));
-		let more = states.iter().any(|&on| !on) || others().any(|h| !h.enabled && self.badges.usable(&h.id));
-		let less = states.iter().any(|&on| on) || others().any(|h| h.enabled);
 		let buttons = row(vec![
-			button(t::select_all(), |w: &mut Self| w.set_all(true)).enabled(ready && more),
-			button(t::select_none(), |w: &mut Self| w.set_all(false)).enabled(ready && less).margin(8.0, 0.0, 0.0, 0.0),
+			button(t::select_all(), |w: &mut Self| w.set_all(true)).enabled(self.can_select(true)),
+			button(t::select_none(), |w: &mut Self| w.set_all(false)).enabled(self.can_select(false)).margin(8.0, 0.0, 0.0, 0.0),
 		]);
 		card(column(vec![words(t::overlay_custom_order_label(), t::overlay_custom_order_hint()), buttons.margin(0.0, 8.0, 0.0, 0.0), column(rows).margin(0.0, 8.0, 0.0, 0.0)]))
 	}

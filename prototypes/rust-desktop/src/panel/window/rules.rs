@@ -119,13 +119,12 @@ impl Window {
 		}
 		let more = row(vec![
 			self.rule_field(index, "names", t::rule_name_placeholder(), t::rule_name_tip(), &rule.name_patterns, |r| &mut r.name_patterns).fill().margin(0.0, 0.0, 6.0, 0.0),
-			self.rule_field(index, "targets", t::rule_target_placeholder(), t::rule_target_tip(), &rule.target_patterns, |r| &mut r.target_patterns).fill().margin(0.0, 0.0, 6.0, 0.0),
-			self.rule_field(index, "category", t::rule_category_placeholder(), t::rule_category_tip(), &rule.shortcut_category, |r| &mut r.shortcut_category).fixed(140.0),
+			self.rule_field(index, "targets", t::rule_target_placeholder(), t::rule_target_tip(), &rule.target_patterns, |r| &mut r.target_patterns).share(1.15).margin(0.0, 0.0, 6.0, 0.0),
+			self.rule_field(index, "category", t::rule_category_placeholder(), t::rule_category_tip(), &rule.shortcut_category, |r| &mut r.shortcut_category).share(1.15),
 		]);
 		let category = rule.shortcut_category.trim();
 		let lost = !category.is_empty() && self.rules.known.as_ref().is_some_and(|known| !known.iter().any(|k| text::same(k, category)));
-		// 第二行和扩展名那一格对齐，右边空出删除按钮的宽度。
-		card(column(vec![first, more.margin(148.0, 6.0, 44.0, 0.0), caution(t::category_missing_hint()).aligned(Align::End).margin(148.0, 4.0, 44.0, 0.0).when(lost)]))
+		card(column(vec![first, more.margin(0.0, 6.0, 0.0, 0.0), caution(t::category_missing_hint()).aligned(Align::End).margin(0.0, 4.0, 0.0, 0.0).when(lost)]))
 	}
 
 	pub(super) fn rules_page(&self) -> Vec<N> {

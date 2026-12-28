@@ -6,8 +6,8 @@ use std::path::Path;
 use windows::Win32::Foundation::CERT_E_UNTRUSTEDROOT;
 use windows::Win32::Security::Cryptography::{
 	BCRYPT_ALG_HANDLE, BCRYPT_KEY_HANDLE, BCRYPT_PAD_PKCS1, BCRYPT_PKCS1_PADDING_INFO, BCRYPT_RSA_ALG_HANDLE, BCRYPT_RSAPUBLIC_BLOB, BCRYPT_SHA1_ALG_HANDLE, BCRYPT_SHA256_ALGORITHM, BCryptDestroyKey, BCryptHash,
-	BCryptImportKeyPair, BCryptVerifySignature, CERT_CONTEXT, CERT_FIND_SUBJECT_CERT, CERT_INFO, CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED, CERT_QUERY_FORMAT_FLAG_BINARY, CERT_QUERY_OBJECT_FILE,
-	CMSG_SIGNER_CERT_INFO_PARAM, CRYPT_IMPORT_PUBLIC_KEY_FLAGS, CertCloseStore, CertCreateCertificateContext, CertFindCertificateInStore, CertFreeCertificateContext, CryptImportPublicKeyInfoEx2, CryptMsgClose,
+	BCryptImportKeyPair, BCryptVerifySignature, CERT_CONTEXT, CERT_FIND_SUBJECT_CERT, CERT_INFO, CERT_NAME_SIMPLE_DISPLAY_TYPE, CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED, CERT_QUERY_FORMAT_FLAG_BINARY, CERT_QUERY_OBJECT_FILE,
+	CMSG_SIGNER_CERT_INFO_PARAM, CRYPT_IMPORT_PUBLIC_KEY_FLAGS, CertCloseStore, CertCreateCertificateContext, CertFindCertificateInStore, CertFreeCertificateContext, CertGetNameStringW, CryptImportPublicKeyInfoEx2, CryptMsgClose,
 	CryptMsgGetParam, CryptQueryObject, HCERTSTORE, PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
 };
 use windows::core::{HRESULT, HSTRING};
@@ -73,8 +73,22 @@ fn sha1(data: &[u8]) -> [u8; 20] {
 	digest(BCRYPT_SHA1_ALG_HANDLE, data)
 }
 
-/// 签了这个文件的证书的指纹，只看里面写的，不管签名对不对。
+/// 签了这个文件的证书的指纹。
 fn signer(file: &Path) -> Option<[u8; 20]> {
+	certificate_of(file, |certificate| sha1(unsafe { std::slice::from_raw_parts(certificate.pbCertEncoded, certificate.cbCertEncoded as usize) }))
+}
+
+/// 签了这个文件的证书写的是谁。
+pub fn publisher(file: &Path) -> Option<String> {
+	certificate_of(file, |certificate| {
+		let mut name = [0u16; 256];
+		let length = unsafe { CertGetNameStringW(certificate, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, None, Some(&mut name)) } as usize;
+		String::from_utf16_lossy(&name[..length.saturating_sub(1)])
+	})
+}
+
+/// 看一眼签了这个文件的证书，只看里面写的，不管签名对不对。
+fn certificate_of<T>(file: &Path, look: impl FnOnce(&CERT_CONTEXT) -> T) -> Option<T> {
 	unsafe {
 		let path = HSTRING::from(file);
 		let (mut store, mut message) = (HCERTSTORE::default(), std::ptr::null_mut::<c_void>());
@@ -101,9 +115,9 @@ fn signer(file: &Path) -> Option<[u8; 20]> {
 			if certificate.is_null() {
 				return None;
 			}
-			let print = sha1(std::slice::from_raw_parts((*certificate).pbCertEncoded, (*certificate).cbCertEncoded as usize));
+			let seen = look(&*certificate);
 			let _ = CertFreeCertificateContext(Some(certificate));
-			Some(print)
+			Some(seen)
 		});
 		let _ = CryptMsgClose(Some(message));
 		let _ = CertCloseStore(Some(store), 0);

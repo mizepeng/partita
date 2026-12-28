@@ -8,6 +8,7 @@ use windows::Win32::UI::WindowsAndMessaging::GW_OWNER;
 
 use super::check::*;
 use super::*;
+use crate::settings::BackgroundEffect;
 use crate::ui::window::{Probe, Stroke};
 use crate::viewer::Sent;
 
@@ -418,6 +419,36 @@ pub fn file_preview() -> VecDeque<Step> {
 		Step::Wait(0.3),
 		act("存图", |a| draw(a, "浅色")),
 		check("还开着", |a| shows(a, &["文字：说明.md"]), 1.0),
+		// 底下的画面用生成的条纹代替，不取用户的屏幕。
+		act("分区换成毛玻璃，圆角 14", |a| {
+			change(a, |s| {
+				(s.default_opacity, s.corner_radius) = (0.4, 14.0);
+				s.set_effect(BackgroundEffect::Blur);
+			})
+		}),
+		check("预览模糊后面的画面，圆角跟着分区", |a| shows(a, &["底下：实时画面 圆角 14"]), 2.0),
+		act("存图", |a| draw(a, "毛玻璃")),
+		act("换成深色的液态玻璃", |a| {
+			change(a, |s| {
+				s.default_color = "#1E2026".to_owned();
+				s.set_effect(BackgroundEffect::LiquidGlass);
+			})
+		}),
+		check("折射后面的画面", |a| shows(a, &["底下：实时画面 圆角 14"]), 8.0),
+		act("存图", |a| draw(a, "液态玻璃")),
+		act("材质自己定圆角", |a| change(a, |s| s.glass_material.radius = 30)),
+		check("用材质的圆角", |a| shows(a, &["底下：实时画面 圆角 30"]), 2.0),
+		act("不许取景", |a| change(a, |s| s.glass_auto_capture = false)),
+		check("改垫系统的亚克力，圆角最多 8", |a| shows(a, &["底下：系统亚克力 圆角 8"]), 2.0),
+		act("可以取景，不跟随格律，选半透明", |a| {
+			change(a, |s| {
+				(s.glass_auto_capture, s.preview_follows_appearance) = (true, false);
+				s.preview_background = Some(BackgroundEffect::Translucent);
+			})
+		}),
+		check("什么也不垫，圆角是默认的", |a| shows(a, &["底下：没有画面 圆角 8"]), 2.0),
+		act("跟随格律", |a| change(a, |s| s.preview_follows_appearance = true)),
+		check("又折射后面的画面", |a| shows(a, &["底下：实时画面 圆角 30"]), 2.0),
 		act("按「打开」", |a| tap(a, "打开")),
 		check("交给默认程序，预览收起", |a| a.opened == 2 && a.preview.is_none(), 2.0),
 		act("再看「说明.md」", |a| see(a, "说明.md")),

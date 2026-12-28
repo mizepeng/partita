@@ -90,6 +90,13 @@ fn topmost(app: &App) -> bool {
 	unsafe { IsWindowVisible(app.screens[0].windows()[3]) }.as_bool()
 }
 
+/// 「工作」正好放得下整列、又比原来宽的一个宽度，和那时有几列。
+fn wide_enough(app: &App) -> (i32, usize) {
+	let (s, f) = (&app.screens[0], index(app, "工作"));
+	let (widths, _) = s.frame(f).grid_sizes(&s.fences[f].flow, (s.work.width(), s.work.height()));
+	widths.into_iter().zip(1..).find(|w| w.0 > 700).expect("工作区比这宽得多")
+}
+
 pub fn fences() -> VecDeque<Step> {
 	let check = Step::Check;
 	let act = Step::Do;
@@ -97,14 +104,14 @@ pub fn fences() -> VecDeque<Step> {
 	steps.extend(settled());
 	steps.extend([
 		act("拖右边调整大小", |a| {
+			// 离整列差一点，差得多了不吸。
+			let width = wide_enough(a).0 + 9 - fence(a, "工作").bounds.width();
 			let from = right_edge(a, "工作");
-			pull(a, from, shift(from, 170, 0))
+			pull(a, from, shift(from, width, 0))
 		}),
 		check("吸到整列，中央显示几列几行", |a| {
-			let (s, f) = (&a.screens[0], index(a, "工作"));
-			let (widths, _) = s.frame(f).grid_sizes(&s.fences[f].flow, (s.work.width(), s.work.height()));
-			let width = s.fences[f].bounds.width();
-			width > 700 && widths.contains(&width) && s.fences[f].hint.is_some_and(|h| h.columns == Some((s.frame(f).icon_columns(), true)))
+			let (width, columns) = wide_enough(a);
+			fence(a, "工作").bounds.width() == width && fence(a, "工作").hint.is_some_and(|h| h.columns == Some((columns, true)))
 		}, 1.0),
 		act("拖到旁边的分区上面", |a| send(a, WM_MOUSEMOVE, Point { x: 2000, y: 400 })),
 		check("停在旁边的分区前面，留着空隙", |a| fence(a, "工作").bounds.right == fence(a, "映射").bounds.left - a.screens[0].metrics.gap && a.screens[0].metrics.gap == 15, 1.0),

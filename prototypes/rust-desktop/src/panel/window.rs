@@ -6,6 +6,7 @@ mod about;
 mod appearance;
 mod backup;
 mod badges;
+pub mod finder;
 mod general;
 mod preview;
 mod rules;
@@ -20,11 +21,12 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use windows::Win32::Graphics::DirectWrite::{DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory, IDWriteFactory, IDWriteLocalizedStrings};
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_ESCAPE, VK_F, VK_RETURN, VK_UP};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
+use super::coat;
 use super::parts::covering;
 use super::sync::Sync;
 use super::{Deed, Gone, Reply, Said, Sent, State, say};
@@ -33,7 +35,7 @@ use crate::metrics::log;
 use crate::settings::store::{Backup, Store};
 use crate::settings::{AppSettings, LanguagePreference};
 use crate::text::settings::{self as t, Page};
-use crate::text::{self, Language};
+use crate::text::{self, Language, find};
 use crate::ui::window::{self, App, Fresh, Options, Poster, Stroke};
 use crate::ui::*;
 use crate::update::View;
@@ -82,6 +84,7 @@ pub struct Window {
 	rules: rules::Table,
 	badges: badges::Survey,
 	search: search::Search,
+	finder: finder::Finder,
 	previews: preview::Previews,
 	credits: OnceCell<std::result::Result<Vec<about::Person>, String>>,
 	support: support::Support,
@@ -122,6 +125,7 @@ pub fn open(page: Page, settings: AppSettings, state: State, listen: impl FnOnce
 		rules: rules::Table::default(),
 		badges: badges::Survey::default(),
 		search: search::Search::default(),
+		finder: finder::Finder::default(),
 		previews: preview::Previews::default(),
 		credits: OnceCell::new(),
 		support,
@@ -191,6 +195,14 @@ impl Window {
 	fn publish(&mut self) {
 		if let Some((number, changes)) = self.sync.changes(&self.settings) {
 			say(&Said::Set(number, changes));
+		}
+		self.refit();
+	}
+
+	/// 窗口自己的外衣跟着配置变。
+	fn refit(&self) {
+		if coat::measure(&self.settings, &self.state) {
+			window::restyle();
 		}
 	}
 
@@ -296,6 +308,7 @@ impl Window {
 
 	fn go(&mut self, page: Page) {
 		self.settle();
+		self.finder.clear();
 		if self.page != page {
 			self.page = page;
 			self.show_support();
@@ -375,6 +388,7 @@ impl Window {
 				self.publish();
 				self.settings = self.sync.merge(*settings, heard);
 				self.state = state;
+				self.refit();
 			}
 			Sent::Open(page) => {
 				if let Some(page) = page {
@@ -400,10 +414,15 @@ impl Window {
 		let pages = Page::ALL.map(|page| {
 			let on = page == self.page;
 			let name = stack(vec![text(page.name()).unwrapped().at(Align::Center)]);
-			press(row(vec![name.at(Align::Center)]), move |w: &mut Self| w.go(page)).back(Back::Item(on)).corner(6.0).padding(12.0, 0.0, 12.0, 0.0).tall(41.0).margin(0.0, 1.0, 16.0, 1.0).named(page.name())
+			press(row(vec![name.at(Align::Center)]), move |w: &mut Self| w.go(page)).back(Back::Item(on)).corner(window::card_corner()).padding(12.0, 0.0, 12.0, 0.0).tall(41.0).margin(0.0, 1.0, 16.0, 1.0).named(page.name())
 		});
 		let list = scroll(column(pages.into())).growing();
-		column(vec![brand.margin(8.0, 0.0, 0.0, 18.0), list, self.support_button()]).padding(12.0, 18.0, 0.0, 16.0).fixed(210.0).at(Align::Stretch)
+		column(vec![brand.margin(8.0, 0.0, 0.0, 18.0), self.find_box(), self.results().unwrap_or(list), self.support_button()]).padding(12.0, 18.0, 0.0, 16.0).fixed(210.0).at(Align::Stretch)
+	}
+
+	/// 「关于」页里写着版本的那一行。
+	fn version_place(&self) -> String {
+		t::version_label(env!("CARGO_PKG_VERSION"))
 	}
 
 	fn contents(&self) -> Vec<N> {
@@ -516,7 +535,32 @@ impl App for Window {
 	}
 
 	fn recording(&mut self, on: bool) {
+		self.finder.recording = on;
 		say(&Said::Do(Deed::Recording(on)));
+	}
+
+	fn focused(&mut self, name: &str) -> bool {
+		self.focus_moved(name)
+	}
+
+	fn ringed(&self) -> Option<&str> {
+		self.finder.ringed()
+	}
+
+	fn describe(&self) -> String {
+		self.finder.guidance().map_or_else(String::new, |hint| format!("提示：{hint}"))
+	}
+
+	fn due(&self) -> Option<f64> {
+		self.finder.due()
+	}
+
+	fn tick(&mut self) {
+		self.finder.tick();
+	}
+
+	fn intercept(&mut self, stroke: Stroke) -> bool {
+		self.find_key(stroke)
 	}
 
 	/// 有新的原因要重启才完全生效时，先问一句。
@@ -541,7 +585,7 @@ impl App for Window {
 
 	fn key(&mut self, stroke: Stroke) -> bool {
 		let Some(dialog) = &self.dialog else {
-			return false;
+			return self.result_key(stroke);
 		};
 		let last = dialog.buttons.len() - 1;
 		if stroke.is(VK_RETURN) {

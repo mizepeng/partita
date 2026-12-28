@@ -16,6 +16,8 @@ pub(super) struct Quest {
 	number: u64,
 	/// 开始时要保护的。
 	locked: Vec<String>,
+	/// 问的是用户自己装的那一份。
+	external: bool,
 }
 
 impl App {
@@ -39,28 +41,32 @@ impl App {
 
 	/// 弹出搜索框以后，还有开关或者保护范围变了的时候：重新开始。
 	pub(super) fn renew_quest(&mut self) {
+		let external = self.desk.as_ref().is_some_and(|d| d.settings.use_external_everything);
 		let wanted = self.seeks_files().then(|| self.locked_paths());
 		let begin = wanted.clone().and_then(|locked| {
 			let started = self.engine_started.map(|at| at.elapsed().as_secs_f64());
-			Some(Begin { store: self.desk.as_ref()?.store_folder().to_owned(), locked, started, stand_in: self.fake_engine })
+			Some(Begin { store: self.desk.as_ref()?.store_folder().to_owned(), locked, started, external, stand_in: self.fake_engine })
 		});
 		let reporter = self.watcher.as_ref().map(|w| w.reporter.clone());
 		let Some(peek) = self.peeking.as_mut().filter(|p| p.finder.is_some()) else {
 			return;
 		};
-		if peek.quest.as_ref().map(|q| &q.locked) == wanted.as_ref() {
+		if peek.quest.as_ref().map(|q| (&q.locked, q.external)) == wanted.as_ref().map(|w| (w, external)) {
 			return;
 		}
 		peek.quest = match (begin, reporter, peek.quest.take()) {
 			(Some(begin), _, Some(old)) => {
 				old.finder.send(Order::Begin(begin));
-				Some(Quest { number: old.number + 1, locked: wanted.unwrap_or_default(), ..old })
+				Some(Quest { number: old.number + 1, locked: wanted.unwrap_or_default(), external, ..old })
 			}
-			(Some(begin), Some(reporter), None) => Some(Quest { finder: Finder::start(begin, reporter), number: 0, locked: wanted.unwrap_or_default() }),
+			(Some(begin), Some(reporter), None) => Some(Quest { finder: Finder::start(begin, reporter), number: 0, locked: wanted.unwrap_or_default(), external }),
 			_ => None,
 		};
 		if let Some(finder) = &peek.finder {
-			finder.change(|b| b.arrive(Vec::new(), false, false));
+			finder.change(|b| {
+				b.set_external(external);
+				b.arrive(Vec::new(), false, false, false);
+			});
 		}
 		self.seek();
 	}
@@ -94,7 +100,7 @@ impl App {
 			Said::Started => {}
 			Said::Ready => finder.change(|b| b.set_state(search_box::Files::Ready)),
 			Said::Looking(number) if number == quest.number => finder.change(|b| b.set_state(search_box::Files::Waiting)),
-			Said::Found { number, files, more, served } if number == quest.number => finder.change(|b| b.arrive(files, more, served)),
+			Said::Found { number, files, more, served, lost } if number == quest.number => finder.change(|b| b.arrive(files, more, served, lost)),
 			Said::Checked { number, path, locate, allowed } if number == quest.number && finder.look(|b| b.finds(&path)) => {
 				if !allowed {
 					return self.notify(t::file_search_title(), t::search_file_failed().to_owned(), None);

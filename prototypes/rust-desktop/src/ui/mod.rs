@@ -3,6 +3,8 @@
 //! 界面的状态变了，就按状态重新搭一棵 [`Node`]。[`layout`] 把它摊平成从下到上的一列 [`layout::Placed`]，
 //! 绘制、点击和键盘焦点都照这一列来，所以不用逐个控件去改。尺寸和颜色与 WPF 的 Fluent 主题一致，单位都是 DIP。
 
+pub mod backdrop;
+pub mod coat;
 pub mod edit;
 pub mod layout;
 pub mod paint;
@@ -284,6 +286,8 @@ pub struct Field {
 	pub mono: bool,
 	/// 能写几行，但是回车直接用上，Shift+回车才换行。
 	pub submits: bool,
+	/// 字的左右再让出多少，给叠在上面的图标和按钮。
+	pub inset: (f32, f32),
 }
 
 /// 一次按下、移动或者松开，也可能只是鼠标移过，位置相对这一块的左上角。

@@ -1214,7 +1214,7 @@ fn staff(ink: Color, light: bool) -> Node<Viewer> {
 impl App for Viewer {
 	fn view(&self) -> Node<Self> {
 		let (width, _) = window::size();
-		let (ink, corner) = (self.ink, self.look.corner);
+		let (ink, corner) = (self.ink, window::corner());
 		let border = self.look.border;
 		let body = column(vec![
 			self.header(width).margin(18.0, 0.0, 13.0, 0.0),
@@ -1338,7 +1338,7 @@ impl App for Viewer {
 	}
 
 	fn under(&self) -> Under {
-		Under { acrylic: self.look.through == Some(true), corner: self.look.corner }
+		Under { fill: self.look.under.unwrap_or_default(), corner: self.look.corner }
 	}
 
 	fn caption(&self) -> f32 {

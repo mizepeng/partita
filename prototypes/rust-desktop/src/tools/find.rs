@@ -213,6 +213,8 @@ pub struct Described {
 	pub company: String,
 	/// 产品版本，写的是什么就是什么。
 	pub version: String,
+	/// 本来的文件名。
+	pub original: String,
 }
 
 pub fn described(program: &Path) -> Option<Described> {
@@ -240,7 +242,7 @@ pub fn described(program: &Path) -> Option<Described> {
 			let text = std::slice::from_raw_parts(at.cast::<u16>(), length);
 			Some(String::from_utf16_lossy(text).trim_end_matches('\0').to_owned())
 		};
-		Some(Described { product: word("ProductName").unwrap_or_default(), company: word("CompanyName").unwrap_or_default(), version: word("ProductVersion").unwrap_or_default() })
+		Some(Described { product: word("ProductName").unwrap_or_default(), company: word("CompanyName").unwrap_or_default(), version: word("ProductVersion").unwrap_or_default(), original: word("OriginalFilename").unwrap_or_default() })
 	}
 }
 

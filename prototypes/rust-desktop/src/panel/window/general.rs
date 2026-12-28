@@ -316,12 +316,18 @@ impl Window {
 	}
 
 	/// 设置、修改和清除分区密码锁的密码。
+	/// 设置或者修改密码的那个按钮写着什么。
+	pub(super) fn password_button(&self) -> &'static str {
+		let s = &self.settings;
+		t::fence_lock_password_button(s.fence_lock_password.is_some(), s.fence_lock_method == FenceLockMethod::WindowsHello)
+	}
+
 	fn password_row(&self) -> N {
 		let s = &self.settings;
 		let (set, by_hello) = (s.fence_lock_password.is_some(), s.fence_lock_method == FenceLockMethod::WindowsHello);
 		let locked = s.fences.iter().filter(|f| f.password_locked).count();
 		let buttons = row(vec![
-			button(t::fence_lock_password_button(set, by_hello), |w: &mut Self| w.deed(Deed::Lock(Errand::Change))),
+			button(self.password_button(), |w: &mut Self| w.deed(Deed::Lock(Errand::Change))),
 			button(t::clear_password(), |w: &mut Self| w.deed(Deed::Lock(Errand::Clear))).enabled(set).margin(8.0, 0.0, 0.0, 0.0),
 		]);
 		card(beside(column(vec![words(t::password_lock_label(), t::password_lock_hint()), hint(t::fence_lock_status(by_hello, set, locked))]), buttons))
@@ -338,7 +344,7 @@ pub(super) fn reset(s: &mut AppSettings, page: Page) {
 	}
 	match page {
 		Page::General => {
-			put!(language, peek_hotkey, peek_show_search, peek_search_locked_zones, file_search_enabled, preview_follows_appearance, preview_background, custom_preview_path, custom_preview_args, hardware_acceleration);
+			put!(language, peek_hotkey, peek_show_search, peek_search_locked_zones, file_search_enabled, use_external_everything, resume_bundled_folder_search, preview_follows_appearance, preview_background, custom_preview_path, custom_preview_args, hardware_acceleration);
 			s.set_preview(new.preview());
 		}
 		Page::Desktop => put!(double_click_to_hide, double_click_target, startup_visibility, startup_hide_target, draw_to_create, desktop_single_click_open, desktop_context_menu),
@@ -350,7 +356,7 @@ pub(super) fn reset(s: &mut AppSettings, page: Page) {
 		Page::Appearance => {
 			put!(
 				default_color, default_opacity, content_follows_opacity, staff_in_title_bar, bar_lines_between_tabs, staff_behind_icons, glass_material, glass_quality, glass_auto_capture,
-				blur_radius, default_border, corner_radius, default_icon_size, default_icon_size_dip, default_icon_horizontal_spacing, default_icon_vertical_spacing, fence_font_family, fence_font_size, desktop_font_family, desktop_font_size, show_icon_names, follow_text_scale,
+				blur_radius, default_border, corner_radius, settings_follows_appearance, settings_background, default_icon_size, default_icon_size_dip, default_icon_horizontal_spacing, default_icon_vertical_spacing, fence_font_family, fence_font_size, desktop_font_family, desktop_font_size, show_icon_names, follow_text_scale,
 				text_shadow, flight_animation, thumbnail_extensions,
 			);
 			s.set_effect(new.effect());

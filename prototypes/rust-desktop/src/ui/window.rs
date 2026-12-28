@@ -5,12 +5,13 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Direct2D::ID2D1Device;
-use windows::Win32::Graphics::Direct3D11::ID3D11Device;
-use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice2, IDCompositionDesktopDevice, IDCompositionTarget};
+use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap1, ID2D1Device};
+use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
+use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice2, IDCompositionClip, IDCompositionDesktopDevice, IDCompositionTarget, IDCompositionVisual2};
 use windows::Win32::Graphics::Dwm::{
 	DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWINDOWATTRIBUTE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
 };
@@ -25,11 +26,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result, w};
 
+use super::backdrop::{Backdrop, Fill, Shown};
+use super::coat::{BAR as COAT_BAR, Coat};
 use super::edit::{Editor, Go};
 use super::layout::{Layout, Measure, Placed, Scrolled, Shape, lay, natural, slid, stepped};
 use super::paint::{Attention, Canvas, boxes, field_room, field_size, field_words, secret};
 use super::theme::Palette;
-use super::{Align, Area, Field, Node, Phase, Role, Sort, Touch, Words};
+use super::{Align, Area, Field, Node, Phase, Picture, Role, Sort, Touch, Words};
 use crate::clock::pretend_old;
 use crate::gpu::{DeviceOptions, create_device};
 use crate::hotkey::Hotkey;
@@ -93,6 +96,16 @@ pub trait App: Sized + 'static {
 	/// 真的鼠标在窗口里动了。
 	fn hovered(&mut self) {}
 
+	/// 焦点到了叫这个名字的控件上。返回真就重新搭界面。
+	fn focused(&mut self, _name: &str) -> bool {
+		false
+	}
+
+	/// 主要的滚动区里，圈起来给用户看的控件叫什么。
+	fn ringed(&self) -> Option<&str> {
+		None
+	}
+
 	fn palette(&self) -> Palette {
 		Palette::read()
 	}
@@ -142,9 +155,8 @@ pub enum Fresh {
 /// 没有系统标题栏的窗口底下垫什么。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Under {
-	/// 系统的亚克力。不要的话，没画到的地方直接透出后面。
-	pub acrylic: bool,
-	/// 圆角多大，系统只有直角、4 和 8 三档。
+	pub fill: Fill,
+	/// 圆角多大，DIP。
 	pub corner: f32,
 }
 
@@ -232,6 +244,11 @@ pub struct Stroke {
 pub struct Poster(isize);
 
 const POSTED: u32 = WM_APP + 1;
+/// 窗口后面的画面送来了新的一帧。
+pub(super) const MIRRORED: u32 = WM_APP + 2;
+
+/// 交给窗口，让它重新算一遍外衣和底下垫的东西。
+pub struct Restyle;
 
 impl Poster {
 	pub fn send(&self, what: impl Any + Send) {
@@ -281,16 +298,66 @@ thread_local! {
 	static DEVICE: RefCell<Option<ID3D11Device>> = const { RefCell::new(None) };
 	/// 正在处理的按键是按住不放重复来的。
 	static REPEATED: Cell<bool> = const { Cell::new(false) };
+	static COAT: RefCell<Option<Rc<Wardrobe>>> = const { RefCell::new(None) };
+	/// 窗口底下垫着什么，圆角多大，卡片的圆角多大。
+	static SHOWN: Cell<Shown> = const { Cell::new(Shown::Nothing) };
+	static CORNER: Cell<f32> = const { Cell::new(0.0) };
+	static CARD: Cell<f32> = const { Cell::new(6.0) };
+}
+
+/// 这个进程的窗口都穿同一种外衣：怎么算，标题栏里放什么图标。
+struct Wardrobe {
+	cut: Box<dyn Fn() -> Coat>,
+	icon: Option<Rc<Picture>>,
+}
+
+/// 从现在起开的窗口都自己画标题栏和底。系统的主题变了，或者有人叫了 [`restyle`]，就再算一遍。
+pub fn wear(cut: impl Fn() -> Coat + 'static, icon: Option<Rc<Picture>>) {
+	COAT.set(Some(Rc::new(Wardrobe { cut: Box::new(cut), icon })));
+}
+
+/// 窗口都关了。图标里有显卡上的东西，留到进程退出时才放会出错。
+pub fn undress() {
+	COAT.set(None);
+}
+
+fn coat() -> Option<Coat> {
+	let coat = COAT.with_borrow(|coat| coat.as_ref().map(|c| (c.cut)()));
+	if let Some(coat) = &coat {
+		CARD.set(coat.card_corner());
+	}
+	coat
+}
+
+/// 卡片和导航里各项的圆角。
+pub fn card_corner() -> f32 {
+	CARD.get()
+}
+
+/// 没有系统标题栏的窗口现在的圆角，DIP。
+pub fn corner() -> f32 {
+	CORNER.get()
+}
+
+/// 窗口底下现在垫着什么。
+pub fn shown() -> Shown {
+	SHOWN.get()
 }
 
 /// 控件的动作里想对窗口做的事，做完动作再办。
 enum Wish {
 	Close,
+	/// 用户点了关闭按钮，先问一声。
+	Ask,
+	/// 最小化、最大化或者还原。
+	Show(SHOW_WINDOW_CMD),
 	Focus(String),
 	/// 主要的滚动区回到最上面。
 	Top,
 	/// 滚到这个名字的控件或者文字。
 	Reveal(String),
+	/// 主要的滚动区滚一下，让这个名字的控件在中间。
+	Center(String),
 	/// 颜色和底变了。
 	Restyle,
 	/// 放到屏幕上的这里。
@@ -318,7 +385,24 @@ pub fn close() {
 	wish(Wish::Close);
 }
 
-/// 重新问一遍 [`App::palette`] 和 [`App::under`]。
+/// 和点系统标题栏的关闭按钮一样，要问 [`App::closing`]。
+pub(super) fn ask_to_close() {
+	wish(Wish::Ask);
+}
+
+pub(super) fn minimize() {
+	wish(Wish::Show(SW_MINIMIZE));
+}
+
+pub(super) fn maximize() {
+	wish(Wish::Show(SW_MAXIMIZE));
+}
+
+pub(super) fn restore() {
+	wish(Wish::Show(SW_RESTORE));
+}
+
+/// 重新算一遍颜色、外衣和底下垫的东西。
 pub fn restyle() {
 	wish(Wish::Restyle);
 }
@@ -350,8 +434,12 @@ pub fn size() -> (f32, f32) {
 
 /// 窗口在屏幕上哪里。
 pub fn area() -> Rect {
+	area_of(handle())
+}
+
+pub(super) fn area_of(window: HWND) -> Rect {
 	let mut area = RECT::default();
-	let _ = unsafe { GetWindowRect(handle(), &mut area) };
+	let _ = unsafe { GetWindowRect(window, &mut area) };
 	Rect { left: area.left, top: area.top, right: area.right, bottom: area.bottom }
 }
 
@@ -409,13 +497,45 @@ pub fn reveal(name: impl Into<String>) {
 	wish(Wish::Reveal(name.into()));
 }
 
+/// 主要的滚动区滚到让叫这个名字的控件在中间。
+pub fn center(name: impl Into<String>) {
+	wish(Wish::Center(name.into()));
+}
+
 /// 窗口的画面。
 struct Surface {
 	device: ID3D11Device,
 	composition: IDCompositionDesktopDevice,
 	chain: IDXGISwapChain1,
 	_target: IDCompositionTarget,
+	/// 下面两层都挂在它上面，圆角也裁在它上面。
+	root: IDCompositionVisual2,
+	face: IDCompositionVisual2,
+	/// 窗口底下的一层，用到才有。
+	back: Option<Backdrop>,
 	size: (u32, u32),
+	/// 圆角，像素。
+	corner: f32,
+}
+
+/// 透明的画面，界面和它底下的一层各一个。
+pub(super) fn swap_chain(device: &ID3D11Device, size: (u32, u32)) -> Result<IDXGISwapChain1> {
+	unsafe {
+		let factory: IDXGIFactory2 = device.cast::<IDXGIDevice>()?.GetAdapter()?.GetParent()?;
+		let desc = DXGI_SWAP_CHAIN_DESC1 {
+			Width: size.0,
+			Height: size.1,
+			Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+			SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+			BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+			BufferCount: 2,
+			Scaling: DXGI_SCALING_STRETCH,
+			SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+			AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+			..Default::default()
+		};
+		factory.CreateSwapChainForComposition(device, &desc, None)
+	}
 }
 
 impl Surface {
@@ -430,31 +550,18 @@ impl Surface {
 		};
 		DEVICE.set(Some(device.clone()));
 		unsafe {
-			let dxgi: IDXGIDevice = device.cast()?;
-			let factory: IDXGIFactory2 = dxgi.GetAdapter()?.GetParent()?;
-			let desc = DXGI_SWAP_CHAIN_DESC1 {
-				Width: size.0,
-				Height: size.1,
-				Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-				SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-				BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-				BufferCount: 2,
-				Scaling: DXGI_SCALING_STRETCH,
-				SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-				AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
-				..Default::default()
-			};
-			let chain = factory.CreateSwapChainForComposition(&device, &desc, None)?;
-			let composition = match shared {
+			let chain = swap_chain(&device, size)?;
+			let composition: IDCompositionDesktopDevice = match shared {
 				Some(shared) => shared.composition.clone(),
-				None => DCompositionCreateDevice2(&dxgi)?,
+				None => DCompositionCreateDevice2(&device.cast::<IDXGIDevice>()?)?,
 			};
 			let target = composition.CreateTargetForHwnd(window, true)?;
-			let visual = composition.CreateVisual()?;
-			visual.SetContent(&chain)?;
-			target.SetRoot(&visual)?;
+			let (root, face) = (composition.CreateVisual()?, composition.CreateVisual()?);
+			face.SetContent(&chain)?;
+			root.AddVisual(&face, true, None)?;
+			target.SetRoot(&root)?;
 			composition.Commit()?;
-			Ok(Self { device, composition, chain, _target: target, size })
+			Ok(Self { device, composition, chain, _target: target, root, face, back: None, size, corner: 0.0 })
 		}
 	}
 
@@ -462,8 +569,57 @@ impl Surface {
 		if size != self.size {
 			unsafe { self.chain.ResizeBuffers(0, size.0, size.1, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SWAP_CHAIN_FLAG(0))? };
 			self.size = size;
+			if let Some(back) = &mut self.back {
+				back.resize(size)?;
+			}
+			self.clip()?;
 		}
 		Ok(())
+	}
+
+	/// 圆角多大，像素。系统的圆角最大是 8 DIP，再大的要自己裁。
+	fn round(&mut self, corner: f32) -> Result<()> {
+		if self.corner != corner {
+			self.corner = corner;
+			self.clip()?;
+		}
+		Ok(())
+	}
+
+	fn clip(&self) -> Result<()> {
+		unsafe {
+			if self.corner <= 0.0 {
+				return self.root.SetClip(None::<&IDCompositionClip>);
+			}
+			let clip = self.composition.CreateRectangleClip()?;
+			clip.SetRight2(self.size.0 as f32)?;
+			clip.SetBottom2(self.size.1 as f32)?;
+			clip.SetTopLeftRadiusX2(self.corner)?;
+			clip.SetTopLeftRadiusY2(self.corner)?;
+			clip.SetTopRightRadiusX2(self.corner)?;
+			clip.SetTopRightRadiusY2(self.corner)?;
+			clip.SetBottomLeftRadiusX2(self.corner)?;
+			clip.SetBottomLeftRadiusY2(self.corner)?;
+			clip.SetBottomRightRadiusX2(self.corner)?;
+			clip.SetBottomRightRadiusY2(self.corner)?;
+			self.root.SetClip(&clip)
+		}
+	}
+
+	/// 在界面下面挂上一层，已经有了就用它。
+	fn hang(&mut self) -> Result<&mut Backdrop> {
+		if self.back.is_none() {
+			let back = Backdrop::new(&self.device, &self.composition, self.size)?;
+			unsafe { self.root.AddVisual(&back.visual, false, &self.face)? };
+			self.back = Some(back);
+		}
+		Ok(self.back.as_mut().expect("刚挂上"))
+	}
+
+	fn unhang(&mut self) {
+		if let Some(back) = self.back.take() {
+			let _ = unsafe { self.root.RemoveVisual(&back.visual) };
+		}
 	}
 }
 
@@ -545,8 +701,13 @@ struct Host<T: App> {
 	wheel: f32,
 	/// 连着点了几下、在哪里、什么时候。
 	clicks: (u32, (f32, f32), i32),
-	/// 底下有系统的云母背景。
+	/// 底下有系统的云母背景，或者自己垫了东西。
 	mica: bool,
+	coat: Option<Coat>,
+	/// 这种垫法画不出来，换一种以前不再试。
+	broken: Option<Fill>,
+	/// 界面要重画，不只是底下的一层。
+	fresh: Cell<bool>,
 	ready: bool,
 }
 
@@ -645,6 +806,7 @@ pub fn open<T: App>(app: T, options: Options, shared: Option<Shared>) -> Result<
 		let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut other);
 		let scale = dpi as f32 / 96.0;
 		let fitted = options.size.1 == 0.0 && options.frame.is_none();
+		let coat = if options.popup.is_some() || options.frame.is_some() { None } else { coat() };
 		let px = |v: f32| (v * scale).round() as i32;
 		let (width, height) = (px(options.size.0).min(info.rcWork.right - info.rcWork.left), px(if fitted { 200.0 } else { options.size.1 }).min(info.rcWork.bottom - info.rcWork.top));
 		let (x, y) = ((info.rcWork.left + info.rcWork.right - width) / 2, (info.rcWork.top + info.rcWork.bottom - height) / 2);
@@ -652,6 +814,9 @@ pub fn open<T: App>(app: T, options: Options, shared: Option<Shared>) -> Result<
 		let style = match options.popup {
 			Some(_) => WS_POPUP,
 			None if options.frame.is_some() => WS_POPUP | WS_THICKFRAME | WS_MAXIMIZEBOX,
+			// 带着系统标题栏的样式，底是透明的时候会看到系统画的按钮。
+			None if coat.is_some() && fitted => WS_POPUP | WS_SYSMENU,
+			None if coat.is_some() => WS_POPUP | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX,
 			None if fitted => WS_CAPTION | WS_SYSMENU | WS_POPUP,
 			None => WS_OVERLAPPEDWINDOW,
 		};
@@ -662,14 +827,14 @@ pub fn open<T: App>(app: T, options: Options, shared: Option<Shared>) -> Result<
 		let window = CreateWindowExW(extended, w!("PartitaRustWindow"), &HSTRING::from(&title), style, x, y, width, height, owner, None, Some(instance.into()), None)?;
 		WINDOW.set(window.0 as isize);
 		let scale = options.popup.map_or_else(|| GetDpiForWindow(window) as f32 / 96.0, |p| p.scale);
-		if options.frame.is_some() {
+		if options.frame.is_some() || coat.is_some() {
 			// 边框是建窗口的时候算进去的，再算一遍才去掉。
 			SetWindowPos(window, None, x, y, width, height, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE)?;
 		}
 		let client = client(window);
 		SIZE.set((client.0 as f32 / scale, client.1 as f32 / scale));
 		let surface = Surface::new(window, client, shared.as_ref(), options.video)?;
-		let canvas = canvas_on(&surface, shared.as_ref(), app.palette(), scale)?;
+		let canvas = canvas_on(&surface, shared.as_ref(), palette_of(&app, coat.as_ref()), scale)?;
 		let host = Host {
 			app,
 			window,
@@ -696,6 +861,9 @@ pub fn open<T: App>(app: T, options: Options, shared: Option<Shared>) -> Result<
 			wheel: 0.0,
 			clicks: (0, (0.0, 0.0), 0),
 			mica: false,
+			coat,
+			broken: None,
+			fresh: Cell::new(true),
 			ready: false,
 		};
 		let host = Box::new(RefCell::new(host));
@@ -711,6 +879,18 @@ pub fn open<T: App>(app: T, options: Options, shared: Option<Shared>) -> Result<
 		}
 		Ok(Window { closer: Closer(window), host })
 	}
+}
+
+/// 外衣定深浅，没有外衣的由窗口自己定。
+fn palette_of(app: &impl App, coat: Option<&Coat>) -> Palette {
+	let Some(coat) = coat else {
+		return app.palette();
+	};
+	let mut palette = Palette::read_as(!coat.light);
+	if let Some(card) = coat.card {
+		palette.card = card;
+	}
+	palette
 }
 
 fn canvas_on(surface: &Surface, shared: Option<&Shared>, palette: Palette, scale: f32) -> Result<Canvas> {
@@ -776,34 +956,35 @@ impl<T: App> Host<T> {
 		let place = |(x, y): (i32, i32)| (x as f32 / scale, y as f32 / scale);
 		match message {
 			WM_PAINT => {
-				if self.ready && !self.stale && self.app.moving() {
-					match self.app.fresh() {
-						Fresh::Same => {
-							let _ = unsafe { ValidateRect(Some(self.window), None) };
-							crate::clock::wait();
-							self.redraw();
-							return Some(0);
-						}
-						Fresh::Draw => {}
-						Fresh::Layout => self.stale = true,
-					}
-				}
-				let start = now();
-				self.paint();
 				let _ = unsafe { ValidateRect(Some(self.window), None) };
-				if self.app.moving() {
-					// 交画面时会等到下一次刷新。看不见的窗口不等，那时用定时器，免得空转。
-					if now() - start > 0.002 {
-						self.redraw();
-					} else {
-						unsafe { SetTimer(Some(self.window), FLOW, 10, None) };
-					}
-				}
+				self.flow();
+				self.catch_up();
 			}
+			MIRRORED => {
+				let window = self.window;
+				if self.surface.back.as_mut().is_some_and(|b| b.arrived(window)) {
+					self.fit_under();
+					self.changed();
+				}
+				self.stir();
+			}
+			WM_WINDOWPOSCHANGED => {
+				let window = self.window;
+				if let Some(back) = &mut self.surface.back {
+					back.moved(window);
+					self.stir();
+				}
+				return None;
+			}
+			// 一直当作在前台，不然切走以后系统的亚克力会变成实色。
+			WM_NCACTIVATE if self.bare() => return Some(unsafe { DefWindowProcW(self.window, message, WPARAM(1), LPARAM(-1)) }.0),
+			WM_SIZE if wparam.0 == SIZE_MINIMIZED as usize => self.rest(true),
 			WM_ERASEBKGND => return Some(1),
-			WM_SIZE if wparam.0 != SIZE_MINIMIZED as usize => {
+			WM_SIZE => {
+				self.rest(false);
 				self.resized();
-				if self.options.frame.is_some() && self.ready {
+				if self.bare() && self.ready {
+					self.dress();
 					self.changed();
 				}
 				self.paint();
@@ -813,6 +994,12 @@ impl<T: App> Host<T> {
 					let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
 					let px = |v: f32| (v * scale).round() as i32;
 					info.ptMinTrackSize = POINT { x: px(self.options.least.0), y: px(self.options.least.1) };
+					if self.bare() {
+						// 没有系统标题栏的窗口，最大化默认会盖住任务栏。
+						let (work, whole) = around(self.window);
+						info.ptMaxPosition = POINT { x: work.left - whole.left, y: work.top - whole.top };
+						info.ptMaxSize = POINT { x: work.width(), y: work.height() };
+					}
 				}
 			}
 			WM_DPICHANGED => {
@@ -825,7 +1012,7 @@ impl<T: App> Host<T> {
 				self.redraw();
 			}
 			// 整个窗口都是客户区，边和标题栏自己画。
-			WM_NCCALCSIZE if self.options.frame.is_some() && wparam.0 != 0 => {
+			WM_NCCALCSIZE if self.bare() && wparam.0 != 0 => {
 				if maximized() {
 					// 最大化时系统给的范围比屏幕大一圈。
 					let to = unsafe { &mut *(lparam.0 as *mut RECT) };
@@ -833,21 +1020,26 @@ impl<T: App> Host<T> {
 					*to = RECT { left: work.left, top: work.top, right: work.right, bottom: work.bottom };
 				}
 			}
-			WM_NCHITTEST if self.options.frame.is_some() => {
+			WM_NCHITTEST if self.bare() => {
 				let (x, y) = spot(lparam);
 				let mut point = POINT { x, y };
 				let _ = unsafe { ScreenToClient(self.window, &mut point) };
 				let at = place((point.x, point.y));
 				if !maximized()
+					&& self.sizable()
 					&& let Some(edge) = edge(at, self.size)
 				{
 					return Some(edge as isize);
 				}
 				self.settle();
 				let free = !self.under(at).is_some_and(|i| !matches!(self.layout.items[i].role, Role::None));
-				return Some(if at.1 < self.app.caption() && free { HTCAPTION } else { HTCLIENT } as isize);
+				return Some(if at.1 < self.caption() && free { HTCAPTION } else { HTCLIENT } as isize);
 			}
 			WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE | WM_SIZING => {
+				if let Some(back) = &mut self.surface.back {
+					back.moving = message != WM_EXITSIZEMOVE;
+					back.dirty = true;
+				}
 				self.app.sizing(match message {
 					WM_ENTERSIZEMOVE => Sizing::Start,
 					WM_SIZING => Sizing::Edge,
@@ -864,12 +1056,8 @@ impl<T: App> Host<T> {
 				return Some(if self.covered.contains(x, y) { HTCLIENT as isize } else { HTTRANSPARENT as isize });
 			}
 			WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
-				let palette = self.app.palette();
-				if palette != self.canvas.palette {
-					self.canvas.renew(palette, scale);
-					self.dress();
-					self.changed();
-				}
+				self.restyle();
+				self.changed();
 				return None;
 			}
 			WM_MOUSEMOVE => {
@@ -878,6 +1066,7 @@ impl<T: App> Host<T> {
 					let _ = unsafe { TrackMouseEvent(&mut track) };
 				}
 				let to = place(spot(lparam));
+				self.glide(Some(spot(lparam)));
 				if self.mouse != Some(to) {
 					self.app.hovered();
 					self.moved(to);
@@ -885,6 +1074,7 @@ impl<T: App> Host<T> {
 			}
 			WM_MOUSELEAVE => {
 				self.mouse = None;
+				self.glide(None);
 				self.hide_tip();
 				if self.grab == Grab::None {
 					self.hover(0);
@@ -894,6 +1084,11 @@ impl<T: App> Host<T> {
 			}
 			WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
 				unsafe { SetCapture(self.window) };
+				let (x, y) = spot(lparam);
+				if let Some(back) = &mut self.surface.back {
+					back.press((x as f32, y as f32), scale);
+					self.stir();
+				}
 				self.pressed(place(spot(lparam)), down(VK_SHIFT));
 			}
 			WM_LBUTTONUP => {
@@ -983,7 +1178,7 @@ impl<T: App> Host<T> {
 				}
 				FLOW => {
 					let _ = unsafe { KillTimer(Some(self.window), FLOW) };
-					self.redraw();
+					if self.app.moving() { self.redraw() } else { self.stir() }
 				}
 				TICK => {
 					let _ = unsafe { KillTimer(Some(self.window), TICK) };
@@ -992,27 +1187,156 @@ impl<T: App> Host<T> {
 				}
 				_ => return None,
 			},
-			WM_CLOSE => {
-				if self.app.closing() {
-					let _ = unsafe { DestroyWindow(self.window) };
-				} else {
-					self.changed();
-				}
-			}
+			WM_CLOSE => self.leave(),
 			POSTED => {
 				let what = unsafe { *Box::from_raw(lparam.0 as *mut Box<dyn Any + Send>) };
-				match what.downcast::<Probe>() {
+				match what.downcast::<Probe>().map_err(|what| what.downcast::<Restyle>()) {
 					Ok(probe) => {
 						let answer = self.probe(&probe);
 						self.app.probed(answer);
 					}
-					Err(what) => self.app.heard(what),
+					Err(Ok(_)) => self.restyle(),
+					Err(Err(what)) => self.app.heard(what),
 				}
 				self.changed();
 			}
 			_ => return None,
 		}
 		Some(0)
+	}
+
+	/// 用户要关窗口。
+	fn leave(&mut self) {
+		if self.app.closing() {
+			let _ = unsafe { DestroyWindow(self.window) };
+		} else {
+			self.changed();
+		}
+	}
+
+	/// 标题栏和边框都自己画，整个窗口都是客户区。
+	const fn bare(&self) -> bool {
+		self.options.frame.is_some() || self.coat.is_some()
+	}
+
+	fn sizable(&self) -> bool {
+		self.options.frame.is_some() || self.options.size.1 > 0.0
+	}
+
+	/// 上面多高的一条能拖着窗口走。
+	fn caption(&self) -> f32 {
+		if self.coat.is_some() { COAT_BAR } else { self.app.caption() }
+	}
+
+	/// 底下垫什么，圆角多大。最大化时是直角。
+	fn under_all(&self) -> Under {
+		match &self.coat {
+			Some(coat) => Under { fill: coat.fill, corner: if maximized() || coat.contrast { 0.0 } else { coat.corner } },
+			None => self.app.under(),
+		}
+	}
+
+	/// 重新算颜色和外衣，变了才换。
+	fn restyle(&mut self) {
+		if self.coat.is_some() {
+			self.coat = coat();
+		}
+		let palette = palette_of(&self.app, self.coat.as_ref());
+		if palette != self.canvas.palette {
+			self.canvas.renew(palette, self.canvas.scale());
+		}
+		self.dress();
+		self.stale = true;
+	}
+
+	/// 窗口看不见了，或者又看得见了。
+	fn rest(&mut self, asleep: bool) {
+		let window = self.window;
+		if let Some(back) = &mut self.surface.back {
+			back.sleep(asleep, window);
+		}
+	}
+
+	/// 鼠标到了客户区的这个像素上，玻璃的光跟着走。
+	fn glide(&mut self, to: Option<(i32, i32)>) {
+		if let Some(back) = &mut self.surface.back {
+			back.point(to.map(|(x, y)| (x as f32, y as f32)));
+			self.stir();
+		}
+	}
+
+	/// 只重画底下的一层。
+	fn stir(&self) {
+		if self.surface.back.as_ref().is_some_and(|b| b.dirty) {
+			let _ = unsafe { InvalidateRect(Some(self.window), None, false) };
+		}
+	}
+
+	/// 画这一次刷新，还在动就接着要下一次。
+	fn flow(&mut self) {
+		let below = self.surface.back.as_ref().is_some_and(|b| b.dirty);
+		// 玻璃的下拉列表折射着底下的一层，要一起画。
+		let mut face = self.fresh.replace(false) || !below || self.open.is_some() && self.coat.as_ref().is_some_and(|c| c.fading);
+		let moving = self.ready && self.app.moving();
+		if moving && !self.stale {
+			match self.app.fresh() {
+				Fresh::Same if below => face = false,
+				Fresh::Same => {
+					crate::clock::wait();
+					return self.redraw();
+				}
+				Fresh::Draw => {}
+				Fresh::Layout => self.stale = true,
+			}
+		}
+		let start = now();
+		if face {
+			self.paint();
+		} else {
+			self.paint_below();
+			crate::clock::wait();
+		}
+		if self.app.moving() {
+			// 交画面时会等到下一次刷新。看不见的窗口不等，那时用定时器，免得空转。
+			if now() - start > 0.002 {
+				self.redraw();
+			} else {
+				unsafe { SetTimer(Some(self.window), FLOW, 10, None) };
+			}
+		} else if let Some(back) = self.surface.back.as_ref().filter(|b| b.dirty) {
+			match back.wait() {
+				Some(left) => {
+					unsafe { SetTimer(Some(self.window), FLOW, (left * 1000.0).ceil() as u32, None) };
+				}
+				None => self.stir(),
+			}
+		}
+	}
+
+	/// 一直在画的时候系统不送定时器，到点的在这里办。
+	fn catch_up(&mut self) {
+		let mut message = MSG::default();
+		if unsafe { PeekMessageW(&mut message, Some(self.window), WM_TIMER, WM_TIMER, PM_REMOVE) }.as_bool() {
+			self.message(WM_TIMER, message.wParam, message.lParam);
+		}
+	}
+
+	/// 画底下的一层。
+	fn paint_below(&mut self) {
+		let (window, scale) = (self.window, self.canvas.scale());
+		let Some(back) = self.surface.back.as_mut().filter(|b| b.dirty && b.wait().is_none()) else {
+			return;
+		};
+		match back.draw(window, scale) {
+			Ok(running) => back.dirty |= running,
+			Err(error) => {
+				log(format_args!("画不出窗口底下的一层，改用半透明：{error}"));
+				self.broken = Some(self.under_all().fill);
+				self.dress();
+				self.stale = true;
+				self.redraw();
+			}
+		}
 	}
 
 	/// 状态变了，要重新搭界面。
@@ -1031,6 +1355,10 @@ impl<T: App> Host<T> {
 				Wish::Close => {
 					let _ = unsafe { DestroyWindow(self.window) };
 					return;
+				}
+				Wish::Ask => return self.leave(),
+				Wish::Show(how) => {
+					let _ = unsafe { PostMessageW(Some(self.window), WM_SYSCOMMAND, WPARAM(match how { SW_MINIMIZE => SC_MINIMIZE, SW_MAXIMIZE => SC_MAXIMIZE, _ => SC_RESTORE } as usize), LPARAM(0)) };
 				}
 				Wish::Leave(to) => {
 					let to = HWND(to as *mut c_void);
@@ -1058,14 +1386,7 @@ impl<T: App> Host<T> {
 						self.stale = true;
 					}
 				}
-				Wish::Restyle => {
-					let palette = self.app.palette();
-					if palette != self.canvas.palette {
-						self.canvas.renew(palette, self.canvas.scale());
-					}
-					self.dress();
-					self.stale = true;
-				}
+				Wish::Restyle => self.restyle(),
 				Wish::Put(area) => {
 					let _ = unsafe { SetWindowPos(self.window, None, area.left, area.top, area.width(), area.height(), SWP_NOZORDER | SWP_NOACTIVATE) };
 					self.resized();
@@ -1077,13 +1398,31 @@ impl<T: App> Host<T> {
 						self.bring(area, clip);
 					}
 				}
+				Wish::Center(name) => {
+					self.settle();
+					if let Some((scroll, area)) = self.main_scroll().zip(self.aimed(&name).map(|i| i.area)) {
+						self.scroll_to(scroll.id, scroll.offset + area.middle().1 - scroll.view.middle().1);
+					}
+				}
 			}
 		}
 		self.fit(false);
 		self.redraw();
 	}
 
+	/// 搭出整个窗口，穿着外衣的连标题栏。
+	fn built(&self) -> Node<T> {
+		let view = self.app.view();
+		let Some(coat) = &self.coat else {
+			return view;
+		};
+		let icon = COAT.with_borrow(|c| c.as_ref().and_then(|c| c.icon.clone()));
+		let p = &self.canvas.palette;
+		super::column(vec![coat.bar(&self.title, icon, self.sizable(), maximized(), [p.accent, p.on_accent]), view.growing()])
+	}
+
 	fn redraw(&self) {
+		self.fresh.set(true);
 		let _ = unsafe { InvalidateRect(Some(self.window), None, false) };
 	}
 
@@ -1093,7 +1432,7 @@ impl<T: App> Host<T> {
 			return;
 		}
 		self.stale = false;
-		let mut view = self.app.view();
+		let mut view = self.built();
 		if let Some(popup) = self.options.popup {
 			let (_, height) = natural(&view, self.size.0, &self.canvas);
 			let top = popup.top.min(self.size.1 - height).max(0.0);
@@ -1131,7 +1470,7 @@ impl<T: App> Host<T> {
 		if self.options.size.1 > 0.0 || self.options.popup.is_some() || self.options.frame.is_some() {
 			return;
 		}
-		let (_, height) = natural(&self.app.view(), self.size.0, &self.canvas);
+		let (_, height) = natural(&self.built(), self.size.0, &self.canvas);
 		let wanted = (height * self.canvas.scale()).ceil() as i32;
 		let inside = client(self.window);
 		if wanted == inside.1 as i32 && !center {
@@ -1170,16 +1509,27 @@ impl<T: App> Host<T> {
 		}
 		let set = |what: DWMWINDOWATTRIBUTE, value: i32| unsafe { DwmSetWindowAttribute(self.window, what, (&raw const value).cast(), 4) }.is_ok();
 		set(DWMWA_USE_IMMERSIVE_DARK_MODE, i32::from(self.canvas.palette.dark));
-		if self.options.frame.is_some() {
-			let under = self.app.under();
-			// 1 是直角，2 是大圆角，3 是小圆角。边线自己画。
-			set(DWMWA_WINDOW_CORNER_PREFERENCE, if under.corner <= 0.0 { 1 } else if under.corner <= 4.0 { 3 } else { 2 });
+		if self.bare() {
 			set(DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE as i32);
-			// 3 是亚克力。没有这个接口的系统上，透过自己画的半透明底色直接看到后面。
-			let set = !pretend_old() && set(DWMWA_SYSTEMBACKDROP_TYPE, if under.acrylic { 3 } else { 1 });
-			let edge = if under.acrylic && set { -1 } else { 0 };
-			let _ = unsafe { DwmExtendFrameIntoClientArea(self.window, &MARGINS { cxLeftWidth: edge, cxRightWidth: edge, cyTopHeight: edge, cyBottomHeight: edge }) };
 			self.mica = true;
+			let Under { fill, corner } = self.under_all();
+			let (window, caption) = (self.window, self.caption());
+			if matches!(fill, Fill::Bare | Fill::Acrylic) || self.broken == Some(fill) {
+				self.surface.unhang();
+			} else {
+				self.broken = None;
+				match self.surface.hang() {
+					Ok(back) => {
+						back.caption = caption;
+						back.wear(fill, corner, window);
+					}
+					Err(error) => {
+						log(format_args!("建不了窗口底下的一层：{error}"));
+						self.broken = Some(fill);
+					}
+				}
+			}
+			self.fit_under();
 			return;
 		}
 		// 2 是云母，1 是不要背景。
@@ -1190,8 +1540,41 @@ impl<T: App> Host<T> {
 		self.mica = wanted && set && unsafe { DwmExtendFrameIntoClientArea(self.window, &edges) }.is_ok();
 	}
 
+	/// 系统的圆角和亚克力，跟着底下现在有没有画面。
+	fn fit_under(&mut self) {
+		let Under { fill, mut corner } = self.under_all();
+		let shown = self.surface.back.as_ref().map(Backdrop::shown).unwrap_or_default();
+		let acrylic = match fill {
+			_ if self.broken == Some(fill) => false,
+			Fill::Bare | Fill::Paper(_) => false,
+			Fill::Acrylic => true,
+			Fill::Frost(_) => shown == Shown::Nothing,
+			// 玻璃拖动时会变形，边上露出来的是亚克力。系统的圆角没有那么大，会从角上伸出来，那就不垫。
+			Fill::Glass(_) => shown == Shown::Nothing || corner <= 8.0,
+		};
+		if acrylic && shown == Shown::Nothing {
+			corner = corner.min(8.0);
+		}
+		let set = |what: DWMWINDOWATTRIBUTE, value: i32| unsafe { DwmSetWindowAttribute(self.window, what, (&raw const value).cast(), 4) }.is_ok();
+		// 1 是直角，2 是大圆角，3 是小圆角。边线自己画。
+		set(DWMWA_WINDOW_CORNER_PREFERENCE, if corner <= 0.0 { 1 } else if corner <= 4.0 { 3 } else { 2 });
+		// 3 是亚克力。没有这个接口的系统上，透过自己画的半透明底色直接看到后面。
+		let set = !pretend_old() && set(DWMWA_SYSTEMBACKDROP_TYPE, if acrylic { 3 } else { 1 });
+		let edge = if acrylic && set { -1 } else { 0 };
+		let _ = unsafe { DwmExtendFrameIntoClientArea(self.window, &MARGINS { cxLeftWidth: edge, cxRightWidth: edge, cyTopHeight: edge, cyBottomHeight: edge }) };
+		if let Err(error) = self.surface.round(corner * self.canvas.scale()) {
+			log(format_args!("裁不了窗口的圆角：{error}"));
+		}
+		CORNER.set(corner);
+		// 模糊的壁纸要是有，早就读出来了。
+		let failed = self.broken == Some(fill) || matches!(fill, Fill::Paper(_)) && shown == Shown::Nothing;
+		SHOWN.set(if failed { Shown::Failed } else { shown });
+	}
+
 	fn paint(&mut self) {
 		self.settle();
+		self.paint_below();
+		self.fresh.set(false);
 		let result = (|| unsafe {
 			let surface: IDXGISurface = self.surface.chain.GetBuffer(0)?;
 			let popup = self.options.popup.is_some();
@@ -1206,15 +1589,45 @@ impl<T: App> Host<T> {
 			let made = Surface::new(self.window, client(self.window), shared, self.options.video).and_then(|s| Ok((canvas_on(&s, shared, self.canvas.palette.clone(), self.canvas.scale())?, s)));
 			if let Ok((canvas, surface)) = made {
 				(self.canvas, self.surface) = (canvas, surface);
+				self.dress();
 				self.stale = true;
 			}
 		}
 	}
 
-	fn draw(&self, surface: &IDXGISurface, bare: bool) -> Result<()> {
+	fn draw(&mut self, surface: &IDXGISurface, bare: bool) -> Result<()> {
+		let scale = self.canvas.scale();
+		let Some((open, coat)) = self.open.as_ref().zip(self.coat.as_ref()).filter(|(_, c)| c.fading) else {
+			if self.open.is_none() && let Some(back) = &mut self.surface.back {
+				back.forget_list();
+			}
+			return self.canvas.frame(surface, || {
+				self.draw_face(bare)?;
+				self.draw_top(None)
+			});
+		};
+		// 玻璃的下拉列表折射的是画好的界面，要分两次画。
+		let (area, corner) = (self.canvas.snapped(open.area), coat.list.0);
+		self.canvas.frame(surface, || self.draw_face(bare))?;
+		let px = |v: f32| (v * scale).round() as i32;
+		let place = Rect { left: px(area.x), top: px(area.y), right: px(area.right()), bottom: px(area.bottom()) };
+		let lens = match &mut self.surface.back {
+			Some(back) => back.lens(&surface.cast::<ID3D11Texture2D>()?, place, corner, scale)?,
+			None => None,
+		};
+		let lens = lens.map(|l| self.canvas.wrap(&l)).transpose()?;
+		self.canvas.frame(surface, || self.draw_top(lens.as_ref()))
+	}
+
+	/// 界面里除了浮在最上面的。
+	fn draw_face(&self, bare: bool) -> Result<()> {
 		let c = &self.canvas;
-		c.frame(surface, || {
+		let all = Area::new(0.0, 0.0, self.size.0, self.size.1);
+		{
 			c.clear((!bare).then_some(c.palette.base));
+			if let Some(coat) = &self.coat {
+				coat.lay(c, all)?;
+			}
 			let attention = Attention { focus: if self.editing.is_some() || self.focused_keys() { self.at.focus } else { 0 }, ..self.at };
 			for item in &self.layout.items {
 				if let (Shape::Edit(field), Some(editing)) = (&item.shape, self.editing.as_ref().filter(|e| e.id == item.id)) {
@@ -1239,7 +1652,24 @@ impl<T: App> Host<T> {
 					Ok(())
 				})?;
 			}
-			self.draw_list()?;
+			if let Some(item) = self.app.ringed().and_then(|name| self.aimed(name)) {
+				c.clipped(item.clip, || {
+					c.halo(item.area.shrink([-4.0, -3.0, -4.0, -3.0]));
+					Ok(())
+				})?;
+			}
+			if let Some(coat) = &self.coat {
+				coat.edge(c, all, self.surface.corner / c.scale());
+			}
+			Ok(())
+		}
+	}
+
+	/// 下拉列表和提示。
+	fn draw_top(&self, glass: Option<&ID2D1Bitmap1>) -> Result<()> {
+		let c = &self.canvas;
+		{
+			self.draw_list(glass)?;
 			if let Some((text, at)) = &self.tip {
 				let words = Words::new(&**text, 12.0);
 				let (width, height) = c.text(&words, 300.0);
@@ -1251,7 +1681,7 @@ impl<T: App> Host<T> {
 				c.words(&words, area.shrink([10.0, 7.0, 9.0, 0.0]), c.palette.text)?;
 			}
 			Ok(())
-		})
+		}
 	}
 
 	fn focused_keys(&self) -> bool {
@@ -1580,6 +2010,15 @@ impl<T: App> Host<T> {
 		self.layout.scrolls.iter().max_by(|a, b| (a.view.width * a.view.height).total_cmp(&(b.view.width * b.view.height))).copied()
 	}
 
+	/// 主要的滚动区里叫这个名字的，先找控件，没有再找文字。
+	fn aimed(&self, name: &str) -> Option<&Placed<T>> {
+		let view = self.main_scroll()?.view.inflate(0.5);
+		let inside = |i: &&Placed<T>| i.clip.x >= view.x && i.clip.right() <= view.right() && i.clip.y >= view.y && i.clip.bottom() <= view.bottom();
+		let live = |i: &&Placed<T>| i.name == name && !matches!(i.role, Role::None);
+		let items = || self.layout.items.iter().filter(inside);
+		items().find(live).or_else(|| items().find(|i| matches!(&i.shape, Shape::Text(w) if w.text == name)))
+	}
+
 	/// 滚到看得见这一块。
 	fn bring(&mut self, area: Area, clip: Area) {
 		let Some(s) = self.layout.scrolls.iter().find(|s| s.view == clip).copied() else {
@@ -1618,6 +2057,10 @@ impl<T: App> Host<T> {
 			}
 			self.blink(true);
 			self.note_recording(true);
+			let name = self.index(id).map_or(String::new(), |i| self.layout.items[i].name.clone());
+			if self.app.focused(&name) {
+				self.changed();
+			}
 		}
 		self.ring = ring;
 		if ring && let Some(item) = self.index(id).map(|i| &self.layout.items[i]) {
@@ -1841,7 +2284,7 @@ impl<T: App> Host<T> {
 		if let Grab::Bar(id, _) = self.grab { Some(id) } else { None }
 	}
 
-	fn draw_list(&self) -> Result<()> {
+	fn draw_list(&self, glass: Option<&ID2D1Bitmap1>) -> Result<()> {
 		let Some(open) = &self.open else {
 			return Ok(());
 		};
@@ -1849,7 +2292,10 @@ impl<T: App> Host<T> {
 			return Ok(());
 		};
 		let (c, p) = (&self.canvas, &self.canvas.palette);
-		c.popup(open.area, 8.0);
+		match &self.coat {
+			Some(coat) => coat.sheet(c, open.area, glass)?,
+			None => c.popup(open.area, 8.0),
+		}
 		c.clipped(open.area.shrink([1.0; 4]), || {
 			for (i, item) in items.iter().enumerate() {
 				let slot = Area::new(open.area.x + LIST_EDGE, open.area.y + LIST_EDGE + i as f32 * ROW - open.offset, open.area.width - 2.0 * LIST_EDGE, ROW - 2.0);
@@ -2320,6 +2766,21 @@ impl<T: App> Host<T> {
 			};
 			lines.push(format!("{}{}：{value}", if i.enabled { "" } else { "×" }, i.name));
 		}
+		if let Some(name) = self.app.ringed() {
+			let seen = |i: &Placed<T>| if i.area.y >= i.clip.y && i.area.bottom() <= i.clip.bottom() { "看得见" } else { "看不全" };
+			lines.push(format!("圈着：{name} {}", self.aimed(name).map_or("没有找到", seen)));
+		}
+		if self.bare() {
+			let fill = self.under_all().fill;
+			let kind = match SHOWN.get() {
+				Shown::Failed => "画不出来",
+				Shown::Nothing if matches!(fill, Fill::Bare | Fill::Paper(_)) => "没有画面",
+				Shown::Nothing => "系统亚克力",
+				Shown::Still => "静态画面",
+				Shown::Live => "实时画面",
+			};
+			lines.push(format!("底下：{kind} 圆角 {}", CORNER.get()));
+		}
 		let more = self.app.describe();
 		if !more.is_empty() {
 			lines.push(more);
@@ -2328,8 +2789,13 @@ impl<T: App> Host<T> {
 	}
 
 	/// 不经过屏幕，另画一张存起来。
-	fn sketch(&self, path: &std::path::Path) -> Result<()> {
+	fn sketch(&mut self, path: &std::path::Path) -> Result<()> {
 		use windows::Win32::Graphics::Direct3D11::*;
+		let (window, scale) = (self.window, self.canvas.scale());
+		if let Some(back) = self.surface.back.as_mut().filter(|b| b.dirty) {
+			// 忙着回答问题时还没有轮到重画。
+			back.dirty = back.draw(window, scale)?;
+		}
 		let (width, height) = self.surface.size;
 		let desc = D3D11_TEXTURE2D_DESC {
 			Width: width,
@@ -2342,17 +2808,18 @@ impl<T: App> Host<T> {
 			BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
 			..Default::default()
 		};
+		let device = self.surface.device.clone();
 		let made = |desc: &D3D11_TEXTURE2D_DESC| {
 			let mut texture: Option<ID3D11Texture2D> = None;
-			unsafe { self.surface.device.CreateTexture2D(desc, None, Some(&mut texture))? };
+			unsafe { device.CreateTexture2D(desc, None, Some(&mut texture))? };
 			Ok::<_, windows::core::Error>(texture.expect("系统报告成功却没有返回纹理"))
 		};
 		let texture = made(&desc)?;
-		self.draw(&texture.cast()?, false)?;
+		self.draw(&texture.cast()?, self.surface.back.is_some())?;
 		let staging = made(&D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, ..desc })?;
 		let mut pixels = vec![0u8; (width * height * 4) as usize];
 		unsafe {
-			let context = self.surface.device.GetImmediateContext()?;
+			let context = device.GetImmediateContext()?;
 			context.CopyResource(&staging, &texture);
 			let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
 			context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
@@ -2361,8 +2828,25 @@ impl<T: App> Host<T> {
 			}
 			context.Unmap(&staging, 0);
 		}
+		if let Some(back) = &self.surface.back {
+			// 底下的一层合进去，看到的才是整个窗口。
+			for (upper, lower) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(back.picture()?.as_chunks::<4>().0) {
+				let clear = 255 - u32::from(upper[3]);
+				for (u, l) in upper.iter_mut().zip(lower) {
+					*u = (u32::from(*u) + (u32::from(*l) * clear + 127) / 255).min(255) as u8;
+				}
+			}
+		}
 		crate::snapshot::encode(&pixels, width, height, path)
 	}
+}
+
+/// 窗口所在显示器的工作区和整个范围。
+fn around(window: HWND) -> (Rect, Rect) {
+	let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+	let _ = unsafe { GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut info) };
+	let rect = |r: RECT| Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+	(rect(info.rcWork), rect(info.rcMonitor))
 }
 
 /// 四边多宽能拖着改大小。

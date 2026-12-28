@@ -82,7 +82,7 @@ impl Window {
 		]);
 		let brand = row(vec![
 			self.icon.as_ref().map_or_else(nothing, |icon| picture(icon.clone(), 56.0, 56.0)).at(Align::Center),
-			column(vec![text(t::product_full_name()).size(18.0).bold(), hint(t::version_label(env!("CARGO_PKG_VERSION"))), links.margin(0.0, 4.0, 0.0, 0.0)]).fill().margin(16.0, 0.0, 0.0, 0.0).at(Align::Center),
+			column(vec![text(t::product_full_name()).size(18.0).bold(), hint(self.version_place()), links.margin(0.0, 4.0, 0.0, 0.0)]).fill().margin(16.0, 0.0, 0.0, 0.0).at(Align::Center),
 		]);
 		let folder = self.state.folder.to_string_lossy().into_owned();
 		let mut page = vec![

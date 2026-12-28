@@ -7,6 +7,7 @@ use std::time::SystemTime;
 use windows::Win32::UI::Input::KeyboardAndMouse::{KEYEVENTF_KEYUP, VK_NONAME, keybd_event};
 use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 
+use super::studio::tried;
 use super::*;
 use crate::launch::Opening;
 use crate::scene::local_time;
@@ -169,9 +170,12 @@ impl App {
 
 	fn preview_look(&self, origin: &Origin) -> Option<Look> {
 		let desk = self.desk.as_ref()?;
-		let own = origin.tab.and_then(|n| self.settings_of(n));
-		let faces = Faces::new(&desk.settings, &self.ambience.font, self.ambience.text_scale);
-		Some(Look::new(&desk.settings, own, &desk.theme.around, is_dark(), &faces, self.ambience.text_scale))
+		// 编辑器里正调着的材质也算上。
+		let all = tried(self.trial.as_ref(), None, &desk.settings);
+		let own = origin.tab.and_then(|n| self.settings_of(n)).and_then(|own| all.fences.iter().find(|f| f.id == own.id));
+		let faces = Faces::new(&all, &self.ambience.font, self.ambience.text_scale);
+		let ways = (is_dark(), self.may_mirror(), self.ambience.animations);
+		Some(Look::new(&all, own, &desk.theme.around, ways, &faces, self.ambience.text_scale))
 	}
 
 	fn open_preview(&mut self, origin: Origin, paths: Vec<PathBuf>, at: usize) {

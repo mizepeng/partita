@@ -68,22 +68,36 @@ pub fn signature() -> String {
 	format!("{}|{written:?}", values.join("|"))
 }
 
-/// 和显示器一样大的壁纸，给玻璃折射用。
+/// 和显示器一样大的壁纸，给玻璃折射用。读不出来时换成渐变。
 pub fn load(gpu: &Gpu, wic: &IWICImagingFactory, monitor: Rect) -> Result<Wallpaper> {
+	sharp(gpu, wic, monitor).or_else(|error| {
+		log(format_args!("壁纸读取失败，改用渐变底图：{error}"));
+		let (texture, size) = blank(gpu, monitor)?;
+		upload(gpu, &texture, size, |top, rows| {
+			gradient(top, size, rows);
+			Ok(())
+		})?;
+		Ok(Wallpaper { view: gpu.view(&texture)?, left: monitor.left, top: monitor.top, width: size.0, height: size.1 })
+	})
+}
+
+/// 和显示器一样大的空纹理，压缩格式。
+fn blank(gpu: &Gpu, monitor: Rect) -> Result<(ID3D11Texture2D, (i32, i32))> {
 	// 压缩纹理的边长必须是 4 的倍数，多出来的几像素在屏幕外。
 	let round = |v: i32| (v + 3) / 4 * 4;
 	let (width, height) = (round(monitor.width()), round(monitor.height()));
 	// 不压缩的 4K 纹理会让私有内存多 32 MB，因为系统给每张显存纹理都留了同样大的后备空间。
 	let texture = gpu.create_formatted(DXGI_FORMAT_BC7_UNORM, width, height, D3D11_BIND_SHADER_RESOURCE.0 as u32, D3D11_USAGE_DEFAULT, 0, 0)?;
+	Ok((texture, (width, height)))
+}
+
+/// 和显示器一样大的壁纸，读不出来时返回错误。
+pub fn sharp(gpu: &Gpu, wic: &IWICImagingFactory, monitor: Rect) -> Result<Wallpaper> {
 	let started = now();
-	let made = setting(monitor).and_then(|s| Ok((open(wic, &s, 1.0)?, s.color)));
-	if let Err(error) = made.and_then(|(picture, color)| upload(gpu, &texture, (width, height), |top, rows| read(&picture, color, top, width, 1.0, rows))) {
-		log(format_args!("壁纸读取失败，改用渐变底图：{error}"));
-		upload(gpu, &texture, (width, height), |top, rows| {
-			gradient(top, (width, height), rows);
-			Ok(())
-		})?;
-	}
+	let setting = setting(monitor)?;
+	let picture = open(wic, &setting, 1.0)?;
+	let (texture, (width, height)) = blank(gpu, monitor)?;
+	upload(gpu, &texture, (width, height), |top, rows| read(&picture, setting.color, top, width, 1.0, rows))?;
 	log(format_args!("壁纸解码、压缩和上传用了 {:.0} 毫秒", (now() - started) * 1000.0));
 	Ok(Wallpaper { view: gpu.view(&texture)?, left: monitor.left, top: monitor.top, width, height })
 }
@@ -106,7 +120,7 @@ pub fn blurred(gpu: &Gpu, wic: &IWICImagingFactory, monitor: Rect, radius: f64) 
 }
 
 /// 模糊得越重缩得越小，最多缩成一半。默认的 6 是八分之一。
-fn blur_scale(radius: f64) -> f64 {
+pub fn blur_scale(radius: f64) -> f64 {
 	(BLUR / (radius * 8.0)).min(0.5)
 }
 

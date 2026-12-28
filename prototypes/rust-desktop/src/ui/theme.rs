@@ -112,8 +112,13 @@ pub fn is_dark() -> bool {
 impl Palette {
 	/// 跟随系统现在的样子。
 	pub fn read() -> Self {
+		Self::read_as(is_dark())
+	}
+
+	/// 深浅由窗口自己定，别的跟随系统。
+	pub fn read_as(dark: bool) -> Self {
 		let around = Ambience::read();
-		let mut palette = if around.contrast { Self::contrast() } else { Self::plain(is_dark(), accents()) };
+		let mut palette = if around.contrast { Self::contrast() } else { Self::plain(dark, accents()) };
 		palette.font = around.font;
 		palette
 	}

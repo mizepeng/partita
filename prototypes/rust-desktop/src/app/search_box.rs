@@ -106,6 +106,10 @@ pub(super) struct SearchBox {
 	state: Files,
 	/// 搜文件时还有没给出来的。
 	truncated: bool,
+	/// 文件来自用户自己装的 Everything。
+	external: bool,
+	/// 它现在用不了，只搜了桌面图标。
+	lost: bool,
 	/// 桌面和文件两组各自展开了没有。
 	opened: [bool; 2],
 	/// Tab 换组时回到原来选中的。
@@ -127,6 +131,8 @@ impl SearchBox {
 			files: Vec::new(),
 			state: Files::Off,
 			truncated: false,
+			external: false,
+			lost: false,
 			opened: [false; 2],
 			last: [None, None],
 			lines: Vec::new(),
@@ -169,9 +175,20 @@ impl SearchBox {
 		}
 	}
 
-	/// 文件搜到了。`served` 是真的问过，不是用不了。
-	pub(super) fn arrive(&mut self, files: Vec<Found>, truncated: bool, served: bool) {
+	/// 文件来自哪一份 Everything。
+	/// 用户自己装的那一份用不了，下面写着只搜了桌面。
+	pub(super) const fn lost(&self) -> bool {
+		self.lost
+	}
+
+	pub(super) fn set_external(&mut self, external: bool) {
+		self.external = external;
+	}
+
+	/// 文件搜到了。`served` 是真的问过，不是用不了。`lost` 是用户自己装的那一份用不了。
+	pub(super) fn arrive(&mut self, files: Vec<Found>, truncated: bool, served: bool, lost: bool) {
 		let before = self.chosen_key();
+		self.lost = lost;
 		self.truncated = truncated && !files.is_empty();
 		(self.files, self.state) = (files, if served { Files::Ready } else { Files::Off });
 		self.lay(before, true, true);
@@ -185,7 +202,7 @@ impl SearchBox {
 	fn forget(&mut self) {
 		// 各行按序号指着这些结果，要一起去掉。
 		self.lines.clear();
-		(self.matched, self.files, self.truncated, self.opened, self.last) = (Vec::new(), Vec::new(), false, [false; 2], [None, None]);
+		(self.matched, self.files, self.truncated, self.lost, self.opened, self.last) = (Vec::new(), Vec::new(), false, false, [false; 2], [None, None]);
 		if self.state == Files::Waiting {
 			self.state = Files::Ready;
 		}
@@ -346,7 +363,7 @@ impl SearchBox {
 		let which = usize::from(group == Group::Files);
 		let label = if self.opened[which] { t::search_collapse().to_owned() } else { t::search_expand(more) };
 		let unfold = press(words(label).size(12.0).unwrapped(), move |b: &mut Self| b.unfold(group)).padding(8.0, 2.0, 8.0, 2.0).margin(12.0, 0.0, 0.0, 0.0).back(Back::Subtle).aside();
-		row(vec![faint(title(group)).bold(), space(0.0, 0.0).fill(), faint(t::built_in_search()).when(group == Group::Files), unfold.when(more > 0)]).margin(6.0, 1.0, 6.0, 1.0).padding(12.0, 8.0, 12.0, 2.0)
+		row(vec![faint(title(group)).bold(), space(0.0, 0.0).fill(), faint(if self.external { t::external_search() } else { t::built_in_search() }).when(group == Group::Files), unfold.when(more > 0)]).margin(6.0, 1.0, 6.0, 1.0).padding(12.0, 8.0, 12.0, 2.0)
 	}
 
 	fn line(&self, at: usize) -> Node<Self> {
@@ -436,11 +453,17 @@ impl ui::window::App for SearchBox {
 			Files::Waiting => t::searching_files(),
 		};
 		let list = scroll(column((0..self.lines.len()).map(|i| self.line(i)).collect())).at_most(f32::INFINITY, self.room);
-		let note = if self.truncated { t::refine_file_search().to_owned() } else { text::search_more(self.more) };
+		let note = if self.lost {
+			t::external_search_fallback().to_owned()
+		} else if self.truncated {
+			t::refine_file_search().to_owned()
+		} else {
+			text::search_more(self.more)
+		};
 		let results = column(vec![
 			list.when(!empty),
 			words(nothing).size(14.0).tone(Tone::Secondary).margin(18.0, 8.0, 18.0, 8.0).when(empty),
-			words(note).size(12.0).tone(Tone::Secondary).margin(18.0, 6.0, 18.0, 4.0).when(self.truncated || self.more > 0),
+			words(note).size(12.0).tone(Tone::Secondary).margin(18.0, 6.0, 18.0, 4.0).when(self.lost || self.truncated || self.more > 0),
 		]);
 		// 桌面上一个图标都没有，又没输入时，只剩输入框。
 		let below = column(vec![ui::line(), results.margin(0.0, 5.0, 0.0, 6.0)]).when(!empty || !self.text().is_empty());
@@ -559,7 +582,7 @@ mod tests {
 		let chosen = b.chosen_row();
 		b.set_state(Files::Waiting);
 		assert_eq!((b.rows().len(), b.chosen_row()), (4, chosen.clone()));
-		b.arrive((0..6).map(|i| file(&format!("文件{i}.txt"))).collect(), true, true);
+		b.arrive((0..6).map(|i| file(&format!("文件{i}.txt"))).collect(), true, true, false);
 		assert_eq!((b.rows().len(), b.chosen_row(), b.truncated), (10, chosen, true));
 		b.unfold(Group::Files);
 		assert_eq!(b.rows().len(), 12);
@@ -580,7 +603,7 @@ mod tests {
 		b.typed("别处".to_owned());
 		b.set_state(Files::Waiting);
 		assert_eq!(b.chosen, None);
-		b.arrive(vec![file("别处.txt")], false, true);
+		b.arrive(vec![file("别处.txt")], false, true, false);
 		assert_eq!(b.rows(), ["#文件", r"D:\资料\别处.txt"]);
 		assert_eq!(b.chosen, Some(1));
 	}
@@ -591,14 +614,14 @@ mod tests {
 		let mut b = SearchBox::new(many(1), 500.0);
 		b.set_state(Files::Ready);
 		b.typed("别处".to_owned());
-		b.arrive(vec![file("别处 1.txt"), file("别处 2.txt")], false, true);
+		b.arrive(vec![file("别处 1.txt"), file("别处 2.txt")], false, true, false);
 		b.step(false);
-		b.arrive(vec![file("别处 2.txt"), file("别处 3.txt"), file("别处 1.txt")], false, true);
+		b.arrive(vec![file("别处 2.txt"), file("别处 3.txt"), file("别处 1.txt")], false, true, false);
 		assert_eq!(b.chosen_row().unwrap(), r"D:\资料\别处 2.txt");
 		b.typed("别处 3".to_owned());
 		assert_eq!((b.rows().len(), b.chosen), (0, None));
-		b.arrive(vec![file("别处 3.txt")], false, true);
-		b.arrive(Vec::new(), false, false);
+		b.arrive(vec![file("别处 3.txt")], false, true, false);
+		b.arrive(Vec::new(), false, false, false);
 		assert_eq!((b.rows().len(), b.chosen), (0, None));
 	}
 
