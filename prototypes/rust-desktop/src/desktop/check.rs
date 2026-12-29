@@ -1,18 +1,21 @@
 //! 在隔离桌面里用替身桌面检查助手进程。扮演主程序的角色，不建界面。
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as Program, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use windows::Win32::UI::Shell::{SVSI_EDIT, SVSI_FOCUSED, SVSI_SELECT};
-use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWNA, ShowWindowAsync};
+use windows::Win32::UI::WindowsAndMessaging::{GetPropW, SW_SHOWNA, ShowWindowAsync};
 use windows::core::Result;
 
 use super::agent::{Command, Event, Link, bridge_for};
 use super::host;
 use super::layout::{Monitor, Snapshot};
+use super::stand_in::ERASED;
 use super::view::{Source, View};
+use crate::clock::is_windows_10;
 use crate::metrics::{self, log, now};
 use crate::model::{Point, Rect};
 use crate::text::same;
@@ -38,6 +41,13 @@ impl StandIn {
 		let child = program.stdin(Stdio::piped()).spawn()?;
 		let result = Self { child, bridge };
 		if wait(10.0, || result.bridge.exists()) { Ok(result) } else { Err(std::io::Error::other("替身桌面没有准备好")) }
+	}
+}
+
+impl StandIn {
+	/// 让它学 Windows 10 的资源管理器做一件事，见 `stand_in::TRICKS`。
+	fn play(&mut self, trick: &str) {
+		let _ = writeln!(self.child.stdin.as_ref().expect("建了管道"), "{trick}");
 	}
 }
 
@@ -187,6 +197,7 @@ pub fn run(root: &Path) -> Result<bool> {
 	check.expect("重启后重新藏起来", 3.0, |_| !visible());
 	check.expect("重启后重新读到图标", 5.0, |c| !c.last.auto_arrange && c.last.items.len() == count);
 	move_icons(&mut check);
+	wander(&mut check, &mut stand_in);
 
 	idle(&mut check);
 	// 主程序正常退出：管道断开。
@@ -242,6 +253,37 @@ fn move_icons(check: &mut Check) {
 			log(format_args!("要挪到 ({}, {})，实际在 ({}, {})，间距 {} × {}", to.x, to.y, at.x, at.y, spacing.x, spacing.y));
 		}
 	}
+}
+
+/// 图标视图搬到 `WorkerW` 里再搬回来，Windows 10 上换壁纸就会这样。
+fn wander(check: &mut Check, stand_in: &mut StandIn) {
+	let at = |class: &'static str| move |_: &mut Check| host::find().is_some_and(|d| host::class_is(d.host, class));
+	check.heard.clear();
+	stand_in.play("move");
+	check.expect("图标视图搬进 WorkerW 也找得到", 2.0, at("WorkerW"));
+	std::thread::sleep(Duration::from_secs(1));
+	check.expect("不当成资源管理器重启，图标还藏着", 0.0, |c| !c.heard.contains(&Event::Replaced) && !visible());
+	let started = now();
+	let same = (0..1000).filter_map(|_| host::find()).count();
+	log(format_args!("在 WorkerW 里找桌面 {same} 次用了 {:.1} 毫秒", (now() - started) * 1000.0));
+	check.expect("里面的窗口都算桌面", 0.0, |_| host::find().is_some_and(|d| [d.host, d.view, d.list].into_iter().all(host::is_desktop)) && host::progman().is_some_and(|p| host::is_desktop(p.0)));
+
+	let erased = || host::find().map_or(0, |d| unsafe { GetPropW(d.host, ERASED) }.0.addr());
+	stand_in.play("cover");
+	// 临时的窗口撤走时系统自己也可能让它重画，等那一下过去再数。
+	std::thread::sleep(Duration::from_millis(250));
+	let before = erased();
+	std::thread::sleep(Duration::from_millis(700));
+	log(format_args!("临时的壁纸窗口撤走后，桌面背景画了 {} 次", erased() - before));
+	if is_windows_10() {
+		check.expect("临时的壁纸窗口撤走以后重画背景", 0.0, |_| erased() > before);
+	} else {
+		check.expect("不是 Windows 10 时不去重画", 0.0, |_| erased() == before);
+	}
+	stand_in.play("back");
+	check.expect("搬回 Progman 也找得到", 2.0, at("Progman"));
+	std::thread::sleep(Duration::from_secs(1));
+	check.expect("搬回来以后照样藏着", 0.0, |c| !c.heard.contains(&Event::Replaced) && !visible());
 }
 
 /// 静止时助手占多少。

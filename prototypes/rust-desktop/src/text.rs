@@ -301,6 +301,21 @@ texts! {
 	smart_all_items: "全部项目", "All items";
 }
 
+/// 名称或者标题打了码，屏幕阅读器念这个。
+pub fn hidden_name() -> &'static str {
+	choose("名称已隐藏", "Hidden name")
+}
+
+pub fn fence_window_title() -> String {
+	let product = product();
+	pick!("{product}分区", "{product} zone")
+}
+
+pub fn desktop_layer_title() -> String {
+	let product = product();
+	pick!("{product}桌面图标", "{product} desktop icons")
+}
+
 /// 停在卷起按钮上的提示。
 pub fn roll_tip(rolled_up: bool) -> &'static str {
 	if rolled_up { choose("固定展开", "Keep expanded") } else { choose("卷起", "Roll up") }

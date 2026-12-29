@@ -114,9 +114,9 @@ pub(super) struct Desk {
 	/// 归入了分区、还没起飞的图标，和它在桌面上原来的格子，起飞之前仍画在那里。
 	pub(super) departing: HashMap<String, Point>,
 	/// 取到的图标，键是项目和边长。
-	icons: HashMap<(String, i32), usize>,
+	pub(super) icons: HashMap<(String, i32), usize>,
 	/// 已经要求过、还没取到的图标。
-	asked: HashSet<(String, i32)>,
+	pub(super) asked: HashSet<(String, i32)>,
 	pub(super) carried: Option<Carried>,
 	/// 本程序刚改过名的，资源管理器的列表可能还没跟上。
 	pub(super) renames: Vec<layout::Renamed>,

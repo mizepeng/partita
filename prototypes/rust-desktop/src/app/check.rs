@@ -207,7 +207,7 @@ pub(super) fn list_visible() -> bool {
 }
 
 /// 第一个散放的文件，名称以 `kind` 结尾。
-fn first(app: &App, kind: &str) -> String {
+pub(super) fn first(app: &App, kind: &str) -> String {
 	let mut found: Vec<String> = app.screens.iter().flat_map(|s| s.loose.icons()).filter_map(|i| i.item.path.as_ref()?.file_name()).map(|n| n.to_string_lossy().into_owned()).filter(|n| n.ends_with(kind)).collect();
 	found.sort();
 	found.first().cloned().unwrap_or_default()

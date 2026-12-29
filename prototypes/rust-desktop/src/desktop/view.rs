@@ -257,8 +257,12 @@ impl View {
 			(Interface::vtable(&self.view).base__.GetAutoArrange)(self.view.as_raw()).0 == 0
 		};
 		let mut items = Vec::new();
-		let mut letters = HashSet::new();
+		let (mut letters, mut seen) = (HashSet::new(), HashSet::new());
 		for (index, id, key) in self.keys()? {
+			// 视图里偶尔同一个项目列了两遍，只要第一个。
+			if !seen.insert(fold(&key)) {
+				continue;
+			}
 			let at = unsafe { self.view.GetItemPosition(id.get()) }.unwrap_or_default();
 			if let Some(letter) = disk::letter(&key) {
 				if letters.insert(letter) {

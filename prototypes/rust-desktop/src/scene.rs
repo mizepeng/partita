@@ -67,7 +67,7 @@ pub fn local_time(time: SystemTime) -> String {
 }
 
 /// 一个分区的内容。
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Group {
 	/// 在配置里的编号，演示和测试文件夹没有。
 	pub id: String,
@@ -80,6 +80,7 @@ pub struct Group {
 }
 
 /// 一个标签。不显示的标签只有这些，没有画面。
+#[derive(Clone)]
 pub struct Tab {
 	/// 是全部分区里的第几个，后台线程用这个编号。
 	pub number: usize,

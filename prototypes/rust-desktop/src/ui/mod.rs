@@ -12,6 +12,7 @@ pub mod theme;
 pub mod window;
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::hotkey::Hotkey;
 pub use paint::{Canvas, Picture, boxes};
@@ -229,6 +230,53 @@ pub struct Node<T> {
 	pub aside: bool,
 	/// 同一层里的次序会变时，用它认出是同一个。
 	pub key: Option<u64>,
+	/// 里面的各项是一个列表，`name` 是它的名字。只给屏幕阅读器看。
+	pub list: bool,
+	/// 文字变了，屏幕阅读器马上念出来。
+	pub live: bool,
+	/// 自己画、自己处理鼠标的一块里有什么。只给屏幕阅读器看。
+	pub voice: Option<Voice<T>>,
+}
+
+/// 自己画的一块怎么告诉屏幕阅读器。
+pub struct Voice<T> {
+	pub say: fn(&T) -> Aloud,
+	/// 选中第几个列表的第几项，最后一个是要不要接着打开它。
+	pub pick: fn(&mut T, (usize, usize), bool),
+}
+
+impl<T> Clone for Voice<T> {
+	fn clone(&self) -> Self {
+		*self
+	}
+}
+
+impl<T> Copy for Voice<T> {}
+
+/// 自己画的一块里有什么。
+#[derive(Clone, Debug, Default)]
+pub struct Aloud {
+	/// 能逐字读的正文，UTF-16。
+	pub words: Option<Arc<[u16]>>,
+	pub lists: Vec<Lines>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Lines {
+	pub name: String,
+	/// 按上下键走的是它，选着的一项算有焦点。
+	pub main: bool,
+	/// 在窗口里的哪里，超出去的看不见。
+	pub area: Area,
+	pub lines: Vec<Line>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Line {
+	pub name: String,
+	pub help: String,
+	pub area: Area,
+	pub chosen: bool,
 }
 
 pub enum Kind<T> {
@@ -320,8 +368,6 @@ pub enum Sort {
 	Item(bool),
 	Tab(bool),
 	Link,
-	/// 只用鼠标点，键盘的焦点不过来。
-	Aside,
 }
 
 /// 滑块的范围。
@@ -392,6 +438,9 @@ impl<T> Default for Node<T> {
 			name: None,
 			aside: false,
 			key: None,
+			list: false,
+			live: false,
+			voice: None,
 		}
 	}
 }
@@ -618,6 +667,16 @@ impl<T> Node<T> {
 		Self { aside: true, ..self }
 	}
 
+	/// 里面的各项是叫这个名字的列表。
+	pub fn list(self, name: impl Into<String>) -> Self {
+		Self { list: true, ..self.named(name) }
+	}
+
+	pub fn live(self) -> Self {
+		Self { live: true, ..self }
+	}
+
+
 	pub fn keyed(self, key: u64) -> Self {
 		Self { key: Some(key), ..self }
 	}
@@ -638,7 +697,7 @@ impl<T> Node<T> {
 		self
 	}
 
-	fn words(mut self, change: impl FnOnce(&mut Words)) -> Self {
+	fn write(mut self, change: impl FnOnce(&mut Words)) -> Self {
 		if let Kind::Text(words, _) = &mut self.kind {
 			change(words);
 		}
@@ -646,45 +705,45 @@ impl<T> Node<T> {
 	}
 
 	pub fn size(self, size: f32) -> Self {
-		self.words(|w| w.size = size)
+		self.write(|w| w.size = size)
 	}
 
 	/// 半粗。
 	pub fn bold(self) -> Self {
-		self.words(|w| w.weight = 600)
+		self.write(|w| w.weight = 600)
 	}
 
 	pub fn tone(self, tone: Tone) -> Self {
-		self.words(|w| w.tone = tone)
+		self.write(|w| w.tone = tone)
 	}
 
 	pub fn line_height(self, line: f32) -> Self {
-		self.words(|w| w.line = Some(line))
+		self.write(|w| w.line = Some(line))
 	}
 
 	/// 只有一行，放不下时加省略号。
 	pub fn trimmed(self) -> Self {
-		self.words(|w| (w.wrap, w.trim) = (false, true))
+		self.write(|w| (w.wrap, w.trim) = (false, true))
 	}
 
 	pub fn unwrapped(self) -> Self {
-		self.words(|w| w.wrap = false)
+		self.write(|w| w.wrap = false)
 	}
 
 	pub fn aligned(self, align: Align) -> Self {
-		self.words(|w| w.align = align)
+		self.write(|w| w.align = align)
 	}
 
 	pub fn spaced(self, spacing: f32) -> Self {
-		self.words(|w| w.spacing = spacing)
+		self.write(|w| w.spacing = spacing)
 	}
 
 	pub fn gilded(self, size: (f32, f32)) -> Self {
-		self.words(|w| w.gilded = Some(size))
+		self.write(|w| w.gilded = Some(size))
 	}
 
 	/// 里面的链接用这种颜色，鼠标指着才有下划线。
 	pub fn quiet_links(self, tone: Tone) -> Self {
-		self.words(|w| w.spans.iter_mut().for_each(|s| (s.tone, s.underline) = (Some(tone), false)))
+		self.write(|w| w.spans.iter_mut().for_each(|s| (s.tone, s.underline) = (Some(tone), false)))
 	}
 }

@@ -668,6 +668,10 @@ impl App {
 					}
 				}
 				Event::Quit => self.quit = true,
+				Event::Asked(window, ask) => {
+					self.obey(window, &ask)?;
+					ask.finish();
+				}
 			}
 		}
 		// 动画期间留给下一帧一起提交，每次刷新只提交一次。

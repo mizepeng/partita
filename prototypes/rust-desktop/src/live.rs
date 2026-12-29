@@ -24,6 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Error, Interface, PCWSTR, Result, factory, w};
 
 use crate::clock::pretend_old;
+use crate::desktop::host;
 use crate::film::Film;
 use crate::gpu::{Gpu, Wallpaper};
 use crate::metrics::{log, now};
@@ -425,22 +426,21 @@ impl Drop for Session {
 	}
 }
 
+/// 桌面上铺着动态壁纸。
+pub fn is_animated() -> bool {
+	find_wallpaper().is_some()
+}
+
 /// 找动态壁纸所在的顶层窗口，判断方法和 WPF 版的 `WallpaperBlur.WallpaperWindows` 一样：
 /// 桌面窗口和它的工作窗口下面平时只有资源管理器自己的窗口，出现别的程序的可见窗口就是动态壁纸。
 fn find_wallpaper() -> Option<Target> {
 	let next = |parent: Option<HWND>, after: Option<HWND>, class: PCWSTR| unsafe { FindWindowExW(parent, after, class, None).ok() };
 	let children = |parent: Option<HWND>, class: PCWSTR| std::iter::successors(next(parent, None, class), move |&w| next(parent, Some(w), class));
-	let owner = |window: HWND| {
-		let mut process = 0;
-		unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
-		process
-	};
 	let visible = |window: HWND| unsafe { IsWindowVisible(window) }.as_bool();
-	let desktop = next(None, None, w!("Progman"))?;
-	let explorer = owner(desktop);
-	let foreign = |host: HWND| children(Some(host), PCWSTR::null()).any(|w| visible(w) && owner(w) != explorer);
+	let (desktop, explorer) = host::progman()?;
+	let foreign = |host: HWND| children(Some(host), PCWSTR::null()).any(|w| visible(w) && host::process_of(w) != explorer);
 	if foreign(desktop) || children(Some(desktop), w!("WorkerW")).any(foreign) {
 		return Some(Target::Window(desktop));
 	}
-	children(None, w!("WorkerW")).find(|&w| visible(w) && owner(w) == explorer && foreign(w)).map(Target::Window)
+	children(None, w!("WorkerW")).find(|&w| visible(w) && host::process_of(w) == explorer && foreign(w)).map(Target::Window)
 }

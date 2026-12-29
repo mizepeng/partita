@@ -33,7 +33,7 @@ use crate::text::settings as t;
 use crate::text::{file_size, menu_select_all};
 use crate::ui::theme::{Color, Palette};
 use crate::ui::window::{self, App, Fresh, Options, Poster, Sizing as Drag, Stroke, Turn, Under};
-use crate::ui::{Align, Area, Back, Canvas, Node, Picture, Role, Sort, Tone, column, glyph, nothing, press, row, sketch, slider, space, stack, text, wrap};
+use crate::ui::{Align, Area, Back, Canvas, Node, Picture, Role, Sort, Tone, Voice, column, glyph, nothing, press, row, sketch, slider, space, stack, text, wrap};
 
 /// 主程序不在了。
 pub struct Gone;
@@ -140,6 +140,8 @@ pub struct Viewer {
 	/// 静音以前的音量。
 	louder: f64,
 	movies: u32,
+	/// 换了显卡设备要重新打开，原来播到第几秒、是不是正播着。
+	resume: Option<(f64, bool)>,
 	/// 正拖着进度，拖到了第几秒。
 	seeking: Option<f64>,
 	/// 上次更新播放进度的时刻。
@@ -205,6 +207,7 @@ pub fn open(start: Start, started: impl FnOnce(Poster)) -> Result<()> {
 		volume: 50.0,
 		louder: 50.0,
 		movies: 0,
+		resume: None,
 		seeking: None,
 		beat: 0.0,
 		manual: false,
@@ -355,7 +358,7 @@ impl Viewer {
 		stage.movie = None;
 		stage.put(Content::None);
 		stage.notice = None;
-		(self.reading, self.pictures, self.seeking) = (None, None, None);
+		(self.reading, self.pictures, self.seeking, self.resume) = (None, None, None, None);
 	}
 
 	fn reset_side(&mut self) {
@@ -632,6 +635,10 @@ impl Viewer {
 		match signal {
 			Signal::Ready => {
 				movie.ready = true;
+				if let Some((time, playing)) = self.resume.take() {
+					movie.seek(time);
+					movie.play(playing);
+				}
 				if self.kind == Kind::Video && !movie.has_video() {
 					drop(stage);
 					self.name_only();
@@ -643,6 +650,10 @@ impl Viewer {
 				movie.seek(0.0);
 			}
 			Signal::Failed => {
+				// 显卡设备丢了的话，等窗口换好新的再打开。
+				if window::device().is_some_and(|d| unsafe { d.GetDeviceRemovedReason() }.is_err()) {
+					return;
+				}
 				stage.movie = None;
 				drop(stage);
 				self.notice('\u{E8A5}', t::file_preview_no_media(), "");
@@ -1152,6 +1163,17 @@ impl Viewer {
 		footer.margin(2.0, 11.0, 2.0, 11.0)
 	}
 
+	fn touched(&mut self, act: Act) {
+		match act {
+			Act::None => {}
+			Act::Section(at) => self.section(at),
+			Act::Enter => self.activate(),
+		}
+		self.crawl = self.crawling().then(|| self.crawl.unwrap_or(now() + CRAWL));
+		self.follow();
+		self.fetch();
+	}
+
 	/// 中间的一块，自己画、自己处理鼠标。
 	fn paper(&self) -> Node<Self> {
 		let stage = Rc::clone(&self.stage);
@@ -1159,15 +1181,15 @@ impl Viewer {
 		let node = Node {
 			role: Role::Touch(Rc::new(|v: &mut Self, touch| {
 				let act = v.stage.borrow_mut().touch(touch);
-				match act {
-					Act::None => {}
-					Act::Section(at) => v.section(at),
-					Act::Enter => v.activate(),
-				}
-				v.crawl = v.crawling().then(|| v.crawl.unwrap_or(now() + CRAWL));
-				v.follow();
-				v.fetch();
+				v.touched(act);
 			})),
+			voice: Some(Voice {
+				say: |v| v.stage.borrow().aloud(),
+				pick: |v, at, open| {
+					let act = v.stage.borrow_mut().pick(at, open);
+					v.touched(act);
+				},
+			}),
 			..draw
 		};
 		match self.stage.borrow().tip() {
@@ -1331,6 +1353,16 @@ impl App for Viewer {
 			return Fresh::Layout;
 		}
 		if drawn { Fresh::Draw } else { Fresh::Same }
+	}
+
+	fn renewed(&mut self) {
+		let Some(movie) = self.stage.borrow_mut().movie.take() else {
+			return;
+		};
+		// 还没打开就又换了的，仍照最早的来。
+		self.resume = self.resume.or_else(|| Some((movie.time()?.0, movie.playing)));
+		drop(movie);
+		self.put_movie(self.kind == Kind::Audio);
 	}
 
 	fn palette(&self) -> Palette {

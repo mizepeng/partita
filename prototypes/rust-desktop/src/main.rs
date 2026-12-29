@@ -57,6 +57,7 @@ mod preview;
 mod privacy;
 mod registry;
 mod scene;
+mod reader;
 mod score;
 mod screen;
 mod search;
@@ -226,6 +227,8 @@ fn main() -> ExitCode {
 			Suite::Align => app::prepare_align(&root),
 			Suite::Find => app::prepare_find(&root),
 			Suite::Coat => app::prepare_coat(&root),
+			Suite::Lost => app::prepare_lost(&root),
+			Suite::Reader => app::prepare_reader(&root),
 			Suite::Icons => app::prepare_icons(&root),
 			Suite::Global => app::prepare_global(&root),
 			Suite::Browse => app::prepare_browse(&root),
@@ -251,6 +254,8 @@ fn main() -> ExitCode {
 			Suite::Keyboard => app::keyboard(),
 			Suite::Operations => app::operations(),
 			Suite::Disks => app::disks(),
+			Suite::Lost => app::lost(),
+			Suite::Reader => app::read_aloud(),
 			Suite::Drops => app::drops(),
 			Suite::Layers => app::layers(),
 			Suite::Together => app::together(),
@@ -536,6 +541,8 @@ enum Suite {
 	Drops,
 	/// Windhawk 模组放的磁盘图标。
 	Disks,
+	Lost,
+	Reader,
 	/// 窗口层级、点击浮起和让位。
 	Layers,
 	/// 框选分区、一起移动。
@@ -578,6 +585,8 @@ impl Suite {
 			"--check-operations" => Self::Operations,
 			"--check-drops" => Self::Drops,
 			"--check-disks" => Self::Disks,
+			"--check-lost" => Self::Lost,
+			"--check-reader" => Self::Reader,
 			"--check-layers" => Self::Layers,
 			"--check-together" => Self::Together,
 			"--check-cells" => Self::Cells,

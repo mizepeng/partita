@@ -127,6 +127,7 @@ impl App {
 			self.fit_papers(true)?;
 		}
 		if self.displays_at.take_if(|t| now() >= *t).is_some() {
+			self.follow_adapter();
 			let found = match &self.pretend {
 				Some(pretend) => pretend.clone(),
 				// 切换途中可能一个显示器都查不到，等下一次通知。
@@ -181,10 +182,14 @@ impl App {
 	}
 
 	fn rebuild(&mut self, monitors: &[Monitor]) -> Result<()> {
+		let plans = self.take_plans(monitors);
+		self.raise(monitors, plans)
+	}
+
+	/// 把全部分区从画面上拿下来，按新的显示器分好。画面留着，等新的好了再撤。
+	pub(super) fn take_plans(&mut self, monitors: &[Monitor]) -> Vec<Vec<Plan>> {
 		let mut plans: Vec<Vec<Plan>> = monitors.iter().map(|_| Vec::new()).collect();
-		let old_scales: Vec<f32> = self.screens.iter().map(|s| s.metrics.scale).collect();
-		let mut old = std::mem::take(&mut self.screens);
-		for (screen, scale) in old.iter_mut().zip(old_scales) {
+		for screen in &mut self.screens {
 			let metrics = screen.metrics;
 			for mut plan in screen.plans() {
 				if let Some(own) = self.desk.as_ref().and_then(|d| d.settings.fence(&plan.tabs[plan.active].group.id)) {
@@ -193,24 +198,47 @@ impl App {
 				let visible = plan.settled(&metrics);
 				let (to, bounds) = seat(plan.bounds, visible, monitors);
 				plan.bounds = bounds;
-				if monitors[to].scale != scale {
+				if monitors[to].scale != metrics.scale {
 					// 换了缩放比例，图标要按新的大小重取。
 					plan.tabs.iter_mut().for_each(Tab::forget_icons);
 				}
 				plans[to].push(plan);
 			}
 		}
-		let live = old.first().and_then(Screen::live_paper);
+		plans
+	}
+
+	/// 照 `plans` 建好全部显示器的窗口和画面，换下现在的。
+	pub(super) fn raise(&mut self, monitors: &[Monitor], plans: Vec<Vec<Plan>>) -> Result<()> {
+		let live = self.screens.first().and_then(Screen::live_paper);
 		self.painter.set_scales(&monitors.iter().map(|m| m.scale).collect::<Vec<_>>())?;
 		let wic: IWICImagingFactory = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)? };
-		for (monitor, plans) in monitors.iter().zip(plans) {
-			let mut screen = create_screen(&self.gpu, &self.painter, &wic, monitor, self.desk.as_ref().map(|d| &d.settings), plans)?;
-			if live.is_some() {
-				screen.show_live(live.clone());
+		let mut made: Vec<Screen> = Vec::new();
+		for (monitor, own) in monitors.iter().zip(&plans) {
+			match create_screen(&self.gpu, &self.painter, &wic, monitor, self.desk.as_ref().map(|d| &d.settings), own.clone()) {
+				Ok(screen) => made.push(screen),
+				Err(error) => {
+					discard(&made);
+					// 旧的画面上已经没有分区了，留着这一份，换了设备再来。
+					self.loss.spare = Some((monitors.to_vec(), plans));
+					return Err(error);
+				}
 			}
+		}
+		if live.is_some() {
+			made.iter_mut().for_each(|s| s.show_live(live.clone()));
+		}
+		let old = std::mem::replace(&mut self.screens, made);
+		let done = self.take_place();
+		discard(&old);
+		done
+	}
+
+	/// 新的画面代替旧的。
+	fn take_place(&mut self) -> Result<()> {
+		for screen in &self.screens {
 			transfer::accept(screen.input)?;
 			transfer::accept(screen.windows()[3])?;
-			self.screens.push(screen);
 		}
 		self.titled = false;
 		self.watch_clipboard();
@@ -222,10 +250,6 @@ impl App {
 			self.show_windows()?;
 			// 新的画面上了屏幕再撤旧的，中间不会空着。
 			let _ = unsafe { DwmFlush() };
-		}
-		for window in old.iter().flat_map(Screen::windows) {
-			transfer::refuse(window);
-			let _ = unsafe { DestroyWindow(window) };
 		}
 		Ok(())
 	}
@@ -373,6 +397,14 @@ impl App {
 	}
 }
 
+/// 撤掉这些画面和它们的窗口。
+fn discard(screens: &[Screen]) {
+	for window in screens.iter().flat_map(Screen::windows) {
+		transfer::refuse(window);
+		let _ = unsafe { DestroyWindow(window) };
+	}
+}
+
 fn softness(settings: Option<&AppSettings>) -> f64 {
 	settings.map_or(6.0, |s| s.blur_radius.max(1.0))
 }
@@ -391,10 +423,16 @@ pub(super) fn create_screen(gpu: &Gpu, painter: &Painter, wic: &IWICImagingFacto
 	let radius = softness(settings);
 	let papers = papers(gpu, wic, monitor.area, radius, needs(plans.iter().flat_map(|p| &p.tabs)))?;
 	let (canvas, input) = create_windows(monitor.area, false)?;
-	let front = create_windows(monitor.area, true)?;
+	let front = create_windows(monitor.area, true).inspect_err(|_| destroy(&[canvas, input]))?;
 	let metrics = Metrics::new(monitor.scale).with_gap(settings.map_or(0.0, |s| s.snap_gap)).with_line(painter.fence_line(monitor.scale));
 	let setup = Setup { canvas, input, front, area: monitor.area, work: monitor.work, metrics, line: settings.and_then(manage::hidden_line) };
-	Screen::new(gpu, painter, setup, papers, radius, plans)
+	Screen::new(gpu, painter, setup, papers, radius, plans).inspect_err(|_| destroy(&[canvas, input, front.0, front.1]))
+}
+
+fn destroy(windows: &[HWND]) {
+	for &window in windows {
+		let _ = unsafe { DestroyWindow(window) };
+	}
 }
 
 #[cfg(test)]

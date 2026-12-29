@@ -469,6 +469,7 @@ pub struct Setup {
 }
 
 /// 要建的一个分区。
+#[derive(Clone)]
 pub struct Plan {
 	pub tabs: Vec<Tab>,
 	pub active: usize,

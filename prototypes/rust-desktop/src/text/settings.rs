@@ -653,6 +653,7 @@ texts! {
 	search_locate: "在文件资源管理器中定位 (Ctrl+Enter)", "Show in File Explorer (Ctrl+Enter)";
 	search_file_failed: "文件已移动、受保护或无法访问，请重新搜索。", "The file has moved, is protected or cannot be accessed. Search again.";
 	file_search_placeholder: "搜索桌面图标和文件", "Search desktop icons and files";
+	setting_matches: "匹配的设置", "Matching settings";
 	search_no_matches: "没有找到匹配的结果", "No matches found";
 }
 
@@ -968,6 +969,10 @@ pub fn product_full_name() -> &'static str {
 
 pub fn category_table_unreadable(file: &str, error: &str) -> String {
 	pick!("快捷方式分类表读不出来：\n\n{error}\n\n请先改好 {file}。", "The shortcut category list can't be read:\n\n{error}\n\nFix {file} first.")
+}
+
+pub fn glass_system_off() -> &'static str {
+	choose("当前系统已关闭透明效果或启用高对比度。", "Transparency is disabled or High Contrast is active.")
 }
 
 /// 壁纸不会动，玻璃直接折射读到的壁纸。

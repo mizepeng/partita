@@ -11,12 +11,13 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetDoubleClickTime, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::{
-	CallNextHookEx, DispatchMessageW, GA_ROOT, GUI_INMENUMODE, GUI_POPUPMENUMODE, GUITHREADINFO, GetAncestor, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetSystemMetrics,
+	CallNextHookEx, DispatchMessageW, GUI_INMENUMODE, GUI_POPUPMENUMODE, GUITHREADINFO, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetSystemMetrics,
 	GetWindowThreadProcessId, HHOOK, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SM_CXDOUBLECLK, SM_CXDRAG, SM_CYDOUBLECLK, SM_CYDRAG, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN,
 	WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WindowFromPoint,
 };
 use windows::core::Result;
 
+use crate::desktop::host::is_desktop;
 use crate::files::{Reporter, Update};
 use crate::keys::{self, Key, Mods};
 use crate::metrics::log;
@@ -280,11 +281,6 @@ fn is_own(window: HWND) -> bool {
 	let mut process = 0;
 	unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
 	process == std::process::id()
-}
-
-/// 是不是资源管理器的桌面。只读窗口的属性，不发消息，可以在钩子里用。
-pub fn is_desktop(window: HWND) -> bool {
-	matches!(class(unsafe { GetAncestor(window, GA_ROOT) }).as_str(), "Progman" | "WorkerW")
 }
 
 /// 桌面在前台，并且没有开着菜单，也没有在编辑框里打字。

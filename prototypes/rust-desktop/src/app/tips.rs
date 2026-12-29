@@ -95,6 +95,16 @@ impl App {
 		self.painter.title_face(&s.frame(fence), f.tab(), f.locked).contains(local).then_some(Topic::Title(screen, fence))
 	}
 
+	/// 标题栏上的按钮叫什么。
+	pub(super) fn button_name(button: Button, rolled_up: bool) -> &'static str {
+		match button {
+			Button::Filter => text::filter_tip(),
+			Button::Roll => text::roll_tip(rolled_up),
+			Button::Menu => text::fence_menu_tip(),
+			Button::Back => text::back_tip(),
+		}
+	}
+
 	/// 提示里写什么，空的是不提示。名称或者标题打了码时也不提示。
 	fn tip_text(&mut self, topic: Topic) -> Option<String> {
 		match topic {
@@ -134,13 +144,7 @@ impl App {
 					Spot::Lock(tab) => f.tabs.get(tab).map(|t| text::lock::lock_tip(t.sealed).to_owned()),
 					Spot::Crumb(index) => f.crumbs.get(index).filter(|_| plain(f.tab(), f.bared)).and_then(|c| c.to.as_ref().or(f.tab().group.folder.as_ref())).map(|p| p.to_string_lossy().into_owned()),
 					Spot::Button(button) => Some(
-						match button {
-							Button::Filter => text::filter_tip(),
-							Button::Roll => text::roll_tip(f.rolled_up),
-							Button::Menu => text::fence_menu_tip(),
-							Button::Back => text::back_tip(),
-						}
-						.to_owned(),
+						Self::button_name(button, f.rolled_up).to_owned(),
 					),
 					Spot::Column(_) | Spot::Divider(_) | Spot::Thumb | Spot::Item(_) => None,
 				}

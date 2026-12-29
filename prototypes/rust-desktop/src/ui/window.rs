@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap1, ID2D1Device};
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice2, IDCompositionClip, IDCompositionDesktopDevice, IDCompositionTarget, IDCompositionVisual2};
@@ -16,15 +16,16 @@ use windows::Win32::Graphics::Dwm::{
 	DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWINDOWATTRIBUTE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
-use windows::Win32::Graphics::Dxgi::{DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1};
+use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_REMOVED, DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MONITOR_DEFAULTTONEAREST, MonitorFromPoint, MonitorFromWindow, ScreenToClient, ValidateRect};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{INFINITE, RegisterWaitForSingleObject, SetEvent, UnregisterWaitEx, WT_EXECUTEINWAITTHREAD, WT_EXECUTEONLYONCE};
 use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::Ime::{CFS_POINT, COMPOSITIONFORM, HIMC, IACE_DEFAULT, ImmAssociateContext, ImmAssociateContextEx, ImmGetContext, ImmReleaseContext, ImmSetCompositionFontW, ImmSetCompositionWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result, w};
+use windows::core::{BOOL, Error, HSTRING, Interface, PCWSTR, Result, w};
 
 use super::backdrop::{Backdrop, Fill, Shown};
 use super::coat::{BAR as COAT_BAR, Coat};
@@ -34,10 +35,11 @@ use super::paint::{Attention, Canvas, boxes, field_room, field_size, field_words
 use super::theme::Palette;
 use super::{Align, Area, Field, Node, Phase, Picture, Role, Sort, Touch, Words};
 use crate::clock::pretend_old;
-use crate::gpu::{DeviceOptions, create_device};
+use crate::gpu::{DeviceOptions, Removal, create_device};
 use crate::hotkey::Hotkey;
 use crate::metrics::{log, now};
 use crate::model::Rect;
+use crate::reader;
 
 /// 一个窗口的状态和界面。
 pub trait App: Sized + 'static {
@@ -114,6 +116,9 @@ pub trait App: Sized + 'static {
 	fn wheel(&mut self, _turn: &Turn) -> bool {
 		false
 	}
+
+	/// 显卡设备丢了，换了一个新的。界面会自己重画，自己拿着设备的东西要重新来。
+	fn renewed(&mut self) {}
 
 	/// 在自己处理鼠标的控件上按了右键。
 	fn menu(&mut self, _at: (f32, f32)) {}
@@ -243,9 +248,13 @@ pub struct Stroke {
 #[derive(Clone, Copy)]
 pub struct Poster(isize);
 
+mod aloud;
+
 const POSTED: u32 = WM_APP + 1;
 /// 窗口后面的画面送来了新的一帧。
 pub(super) const MIRRORED: u32 = WM_APP + 2;
+/// 显卡设备丢了。
+const LOST: u32 = WM_APP + 3;
 
 /// 交给窗口，让它重新算一遍外衣和底下垫的东西。
 pub struct Restyle;
@@ -282,6 +291,8 @@ pub enum Probe {
 	Move((f32, f32)),
 	/// 把画面存成图片。
 	Sketch(PathBuf),
+	/// 当作显卡设备丢了，真是没有在画的时候丢的，假是画到一半丢的。
+	Lose(bool),
 	/// 列出全部控件。
 	Look,
 }
@@ -502,12 +513,39 @@ pub fn center(name: impl Into<String>) {
 	wish(Wish::Center(name.into()));
 }
 
+/// 盯着显卡设备，丢了就告诉窗口。
+struct Watch {
+	removal: Removal,
+	wait: HANDLE,
+}
+
+impl Watch {
+	fn over(device: &ID3D11Device, window: HWND) -> Option<Self> {
+		unsafe extern "system" fn tell(window: *mut c_void, _: u8) {
+			let _ = unsafe { PostMessageW(Some(HWND(window)), LOST, WPARAM(0), LPARAM(0)) };
+		}
+		let removal = Removal::watch(device)?;
+		let mut wait = HANDLE::default();
+		unsafe { RegisterWaitForSingleObject(&mut wait, removal.event, Some(tell), Some(window.0), INFINITE, WT_EXECUTEONLYONCE | WT_EXECUTEINWAITTHREAD) }.ok()?;
+		Some(Self { removal, wait })
+	}
+}
+
+impl Drop for Watch {
+	fn drop(&mut self) {
+		// 等正在送的那一次送完，之后事件才能关。
+		let _ = unsafe { UnregisterWaitEx(self.wait, Some(INVALID_HANDLE_VALUE)) };
+	}
+}
+
 /// 窗口的画面。
 struct Surface {
+	/// 用自己的设备才盯，共用的由主程序盯着。
+	watch: Option<Watch>,
 	device: ID3D11Device,
 	composition: IDCompositionDesktopDevice,
 	chain: IDXGISwapChain1,
-	_target: IDCompositionTarget,
+	target: Option<IDCompositionTarget>,
 	/// 下面两层都挂在它上面，圆角也裁在它上面。
 	root: IDCompositionVisual2,
 	face: IDCompositionVisual2,
@@ -561,7 +599,21 @@ impl Surface {
 			root.AddVisual(&face, true, None)?;
 			target.SetRoot(&root)?;
 			composition.Commit()?;
-			Ok(Self { device, composition, chain, _target: target, root, face, back: None, size, corner: 0.0 })
+			let watch = if shared.is_none() { Watch::over(&device, window) } else { None };
+			Ok(Self { watch, device, composition, chain, target: Some(target), root, face, back: None, size, corner: 0.0 })
+		}
+	}
+
+	/// 从窗口上拿下来。一个窗口只能挂一份画面，不拿下来换不了新的。
+	fn take_down(&mut self) {
+		self.watch = None;
+		self.unhang();
+		if let Some(target) = self.target.take() {
+			unsafe {
+				let _ = target.SetRoot(None);
+				drop(target);
+				let _ = self.composition.Commit();
+			}
 		}
 	}
 
@@ -663,6 +715,9 @@ const BLINK: usize = 1;
 const TIP: usize = 2;
 const TICK: usize = 3;
 const FLOW: usize = 4;
+const REVIVE: usize = 5;
+/// 建不出新的画面，或者刚建好又坏了，过多少毫秒再试。
+const TRY_AGAIN: u32 = 500;
 /// 鼠标停多久出提示，毫秒。
 const TIP_DELAY: u32 = 600;
 
@@ -671,6 +726,14 @@ struct Host<T: App> {
 	window: HWND,
 	options: Options,
 	surface: Surface,
+	/// 画面坏了，等着重建。
+	dead: bool,
+	/// 重建过几次，和上一次的时刻。
+	revived: (u32, f64),
+	/// 自动检查：下一次画的时候出错。
+	fail: bool,
+	/// 变过了，还没告诉屏幕阅读器。
+	unsaid: Cell<bool>,
 	shared: Option<Shared>,
 	canvas: Canvas,
 	/// 正在录入快捷键。
@@ -840,6 +903,10 @@ pub fn open<T: App>(app: T, options: Options, shared: Option<Shared>) -> Result<
 			window,
 			options,
 			surface,
+			dead: false,
+			revived: (0, 0.0),
+			fail: false,
+			unsaid: Cell::new(true),
 			shared,
 			canvas,
 			recording: false,
@@ -909,11 +976,26 @@ fn client(window: HWND) -> (u32, u32) {
 unsafe extern "system" fn procedure<T: App>(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
 	unsafe {
 		let host = GetWindowLongPtrW(window, GWLP_USERDATA) as *const RefCell<Host<T>>;
+		if message == WM_GETOBJECT && !host.is_null() && reader::asks(lparam) {
+			let page = (*host).try_borrow_mut().ok().map(|mut h| h.spell());
+			return reader::answer(window, wparam, lparam, page).unwrap_or_default();
+		}
 		// 系统对话框开着时，动作还没有做完，这时来的消息按默认的处理。
+		let mut answer = None;
 		if !host.is_null()
 			&& let Ok(mut host) = (*host).try_borrow_mut()
-			&& let Some(result) = host.message(message, wparam, lparam)
 		{
+			answer = host.message(message, wparam, lparam);
+			let page = (reader::is_read(window) && message != WM_DESTROY && host.unsaid.get()).then(|| host.spell());
+			drop(host);
+			if let Some(page) = page {
+				reader::publish(window, page);
+			}
+		} else if message == reader::ASKED && !host.is_null() {
+			let _ = PostMessageW(Some(window), message, wparam, lparam);
+			return LRESULT(0);
+		}
+		if let Some(result) = answer {
 			return LRESULT(result);
 		}
 		if message == POSTED && !host.is_null() {
@@ -922,6 +1004,7 @@ unsafe extern "system" fn procedure<T: App>(window: HWND, message: u32, wparam: 
 			return LRESULT(0);
 		}
 		if message == WM_DESTROY {
+			reader::forget(window);
 			SetWindowLongPtrW(window, GWLP_USERDATA, 0);
 			if QUITS.get() {
 				PostQuitMessage(0);
@@ -959,6 +1042,17 @@ impl<T: App> Host<T> {
 				let _ = unsafe { ValidateRect(Some(self.window), None) };
 				self.flow();
 				self.catch_up();
+			}
+			reader::ASKED => {
+				let ask = unsafe { reader::Ask::take(lparam) };
+				self.obey(&ask);
+				ask.finish();
+			}
+			LOST => {
+				if self.fail || unsafe { self.surface.device.GetDeviceRemovedReason() }.is_err() {
+					self.fail = false;
+					self.revive("显卡设备丢了");
+				}
 			}
 			MIRRORED => {
 				let window = self.window;
@@ -1179,6 +1273,10 @@ impl<T: App> Host<T> {
 				FLOW => {
 					let _ = unsafe { KillTimer(Some(self.window), FLOW) };
 					if self.app.moving() { self.redraw() } else { self.stir() }
+				}
+				REVIVE => {
+					let _ = unsafe { KillTimer(Some(self.window), REVIVE) };
+					self.revive("再试一次");
 				}
 				TICK => {
 					let _ = unsafe { KillTimer(Some(self.window), TICK) };
@@ -1422,6 +1520,7 @@ impl<T: App> Host<T> {
 	}
 
 	fn redraw(&self) {
+		self.unsaid.set(true);
 		self.fresh.set(true);
 		let _ = unsafe { InvalidateRect(Some(self.window), None, false) };
 	}
@@ -1571,11 +1670,52 @@ impl<T: App> Host<T> {
 		SHOWN.set(if failed { Shown::Failed } else { shown });
 	}
 
+	/// 画面坏了，换一套新的。
+	fn revive(&mut self, why: &str) {
+		let time = now();
+		// 一建好就坏的，不要一直连着建。
+		let soon = !self.dead && self.revived.0 > 0 && time - self.revived.1 < f64::from(TRY_AGAIN) / 1000.0;
+		let made = if soon {
+			Err(Error::from_hresult(DXGI_ERROR_DEVICE_REMOVED))
+		} else {
+			self.surface.take_down();
+			let shared = self.shared.as_ref();
+			Surface::new(self.window, client(self.window), shared, self.options.video).and_then(|s| Ok((canvas_on(&s, shared, self.canvas.palette.clone(), self.canvas.scale())?, s)))
+		};
+		match made {
+			Ok((canvas, surface)) => {
+				(self.canvas, self.surface, self.dead) = (canvas, surface, false);
+				self.revived = (self.revived.0 + 1, time);
+				log(format_args!("窗口的画面重建好了，用了 {:.0} 毫秒：{why}", (now() - time) * 1000.0));
+				self.dress();
+				self.app.renewed();
+				self.changed();
+				self.redraw();
+			}
+			Err(error) => {
+				if !self.dead {
+					log(format_args!("建不出新的画面，等会儿再试：{why}，{error}"));
+				}
+				self.dead = true;
+				// 共用主程序的设备时，等它换好设备再开新的窗口。
+				if self.shared.is_none() {
+					unsafe { SetTimer(Some(self.window), REVIVE, TRY_AGAIN, None) };
+				}
+			}
+		}
+	}
+
 	fn paint(&mut self) {
+		if self.dead {
+			return;
+		}
 		self.settle();
 		self.paint_below();
 		self.fresh.set(false);
 		let result = (|| unsafe {
+			if std::mem::take(&mut self.fail) {
+				return Err(Error::from_hresult(DXGI_ERROR_DEVICE_REMOVED));
+			}
 			let surface: IDXGISurface = self.surface.chain.GetBuffer(0)?;
 			let popup = self.options.popup.is_some();
 			self.draw(&surface, self.mica || popup)?;
@@ -1584,14 +1724,7 @@ impl<T: App> Host<T> {
 			self.surface.composition.Commit()
 		})();
 		if let Err(error) = result {
-			log(format_args!("画窗口失败，重新建一遍：{error}"));
-			let shared = self.shared.as_ref();
-			let made = Surface::new(self.window, client(self.window), shared, self.options.video).and_then(|s| Ok((canvas_on(&s, shared, self.canvas.palette.clone(), self.canvas.scale())?, s)));
-			if let Ok((canvas, surface)) = made {
-				(self.canvas, self.surface) = (canvas, surface);
-				self.dress();
-				self.stale = true;
-			}
+			self.revive(&format!("画窗口失败，{error}"));
 		}
 	}
 
@@ -2741,6 +2874,16 @@ impl<T: App> Host<T> {
 				Ok(())
 			}
 			Probe::Sketch(path) => self.sketch(path).map_err(|e| e.to_string()),
+			Probe::Lose(idle) => {
+				self.fail = true;
+				match &self.surface.watch {
+					Some(watch) if *idle => unsafe { SetEvent(watch.removal.event) }.map_err(|e| e.to_string()),
+					_ => {
+						self.redraw();
+						Ok(())
+					}
+				}
+			}
 			Probe::Look => return self.describe(),
 		};
 		done.map_or_else(|error| format!("失败：{error}"), |()| "好".to_owned())
@@ -2749,11 +2892,14 @@ impl<T: App> Host<T> {
 	/// 一行一个控件：种类、名字、值，不能用的前面加「×」。
 	fn describe(&self) -> String {
 		let mut lines = Vec::new();
+		if self.revived.0 > 0 {
+			lines.push(format!("画面重建过 {} 次", self.revived.0));
+		}
 		for i in &self.layout.items {
 			let value = match (&i.role, &i.shape, i.sort) {
 				(Role::Press(_), _, Sort::Check(on)) => format!("勾选 {}", on.map_or("不定", |on| if on { "是" } else { "否" })),
 				(Role::Press(_), _, Sort::Radio(on)) => format!("单选 {}", if on { "是" } else { "否" }),
-				(Role::Press(_), _, Sort::Item(on) | Sort::Tab(on)) => format!("一项 {}", if on { "是" } else { "否" }),
+				(Role::Press(_), _, Sort::Item(on) | Sort::Tab(on)) if !i.aside => format!("一项 {}", if on { "是" } else { "否" }),
 				(Role::Press(_), ..) => "按钮".to_owned(),
 				(Role::Choose { items, chosen, .. }, ..) => format!("下拉 {}", chosen.and_then(|c| items.get(c)).map_or("", |i| &i.text)),
 				(Role::Slide { value, .. }, ..) => format!("滑块 {value}"),

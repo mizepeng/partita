@@ -1,5 +1,8 @@
 //! 预览窗口中间的一块：左边的目录和右边的内容，都自己画、自己滚。
 
+use std::cell::OnceCell;
+use std::sync::Arc;
+
 use windows::core::Result;
 
 use super::grid::Grid;
@@ -15,7 +18,7 @@ use crate::ui::layout::Measure as _;
 use crate::ui::Canvas;
 use crate::ui::theme::Tone;
 use crate::ui::window::{Poster, Turn};
-use crate::ui::{Align, Area, Face, Phase, Touch, Words};
+use crate::ui::{Align, Aloud, Area, Face, Lines, Phase, Touch, Words};
 
 pub enum Content {
 	None,
@@ -56,6 +59,8 @@ pub struct Stage {
 	/// 换过内容，还没有画。
 	pub renewed: bool,
 	scale: f32,
+	/// 给屏幕阅读器的全部正文，有人来问才整理。
+	script: OnceCell<Option<Arc<[u16]>>>,
 }
 
 /// 按了鼠标以后要窗口做的事。
@@ -78,12 +83,12 @@ pub enum Pointer {
 
 impl Stage {
 	pub fn new(look: Look, ink: Ink) -> Self {
-		Self { content: Content::None, side: None, open: true, notice: None, movie: None, kind: Kind::Information, look, ink, side_area: Area::default(), area: Area::default(), held: None, poster: None, renewed: false, scale: 0.0 }
+		Self { content: Content::None, side: None, open: true, notice: None, movie: None, kind: Kind::Information, look, ink, side_area: Area::default(), area: Area::default(), held: None, poster: None, renewed: false, scale: 0.0, script: OnceCell::new() }
 	}
 
 	/// 换上新的内容。
 	pub fn put(&mut self, content: Content) {
-		(self.content, self.renewed) = (content, true);
+		(self.content, self.renewed, self.script) = (content, true, OnceCell::new());
 	}
 
 	/// 换了外观。正文的字号在排版时就定了，要另外重新排。
@@ -297,6 +302,42 @@ impl Stage {
 			Content::List(list) => list.pointed().map(|r| r.path.clone()),
 			_ => None,
 		}
+	}
+
+	/// 给屏幕阅读器看：目录、清单和正文。
+	pub fn aloud(&self) -> Aloud {
+		let mut lists = Vec::new();
+		if self.side_shown()
+			&& let Some(side) = &self.side
+		{
+			lists.push(Lines { name: side.title.to_owned(), main: false, area: self.side_area, lines: side.lines(self.side_area) });
+		}
+		if let Content::List(list) = &self.content {
+			lists.push(Lines { name: String::new(), main: true, area: self.area, lines: list.lines(self.area) });
+		}
+		let words = self.script.get_or_init(|| match &self.content {
+			Content::Prose(prose) => Some(prose.script().encode_utf16().collect()),
+			Content::Grid(grid) => Some(grid.script().encode_utf16().collect()),
+			_ => None,
+		});
+		let words = match (&self.content, &self.notice) {
+			(Content::Sheets(sheets), _) if sheets.layer.count() > 0 => Some(sheets.layer.script().into()),
+			(_, Some(notice)) if words.is_none() => Some(format!("{}\n{}", notice.text, notice.detail).trim_end().encode_utf16().collect()),
+			_ => words.clone(),
+		};
+		Aloud { words, lists }
+	}
+
+	/// 屏幕阅读器选中了第几个列表的第几项，返回接着要做的事。
+	pub fn pick(&mut self, (list, at): (usize, usize), open: bool) -> Act {
+		if list == 0 && self.side_shown() {
+			return Act::Section(at);
+		}
+		let Content::List(rows) = &mut self.content else {
+			return Act::None;
+		};
+		rows.pick(at);
+		if open { Act::Enter } else { Act::None }
 	}
 
 	/// 自动检查时说说画了什么。

@@ -246,6 +246,18 @@ pub fn studio() -> VecDeque<Step> {
 			see(a, "取景")
 		}),
 		check("开着自动取景", |a| shows(a, &format!("{}：勾选 是", t::glass_source_auto())), 2.0),
+		act("当作系统开着高对比度", |a| {
+			a.desk.as_mut().expect("接管着").theme.around.contrast = true;
+			a.received += 1;
+			look(a)
+		}),
+		check("说系统不许用玻璃", |a| shows(a, &format!("文字：{}", t::glass_system_off())), 2.0),
+		act("恢复", |a| {
+			a.desk.as_mut().expect("接管着").theme.around.contrast = false;
+			a.received += 1;
+			look(a)
+		}),
+		check("说回取景的情况", |a| shows(a, &format!("文字：{}", t::glass_still())), 2.0),
 		act("停止取景", |a| {
 			tap(a, t::glass_source_auto())?;
 			look(a)

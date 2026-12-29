@@ -8,10 +8,12 @@ use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Graphics::DirectComposition::{COMPOSITION_FRAME_ID_CREATED, COMPOSITION_FRAME_ID_TYPE, COMPOSITION_FRAME_STATS, COMPOSITION_TARGET_ID};
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
 use windows::Win32::System::Threading::Sleep;
 use windows::core::{BOOL, HRESULT, PCSTR, s, w};
 
 use crate::metrics::log;
+use crate::registry;
 
 struct Clock {
 	wait: unsafe extern "system" fn(u32, *const HANDLE, u32) -> u32,
@@ -24,6 +26,17 @@ struct Clock {
 pub fn pretend_old() -> bool {
 	static OLD: OnceLock<bool> = OnceLock::new();
 	*OLD.get_or_init(|| std::env::var_os("PARTITA_PRETEND_WIN10").is_some())
+}
+
+/// 系统是 Windows 10。
+///
+/// 那上面图标视图会在 `Progman` 和资源管理器的顶层 `WorkerW` 之间搬家，有几处要另外处理。
+pub fn is_windows_10() -> bool {
+	static OLD: OnceLock<bool> = OnceLock::new();
+	*OLD.get_or_init(|| {
+		let build = registry::text(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber").and_then(|b| b.parse::<u32>().ok());
+		pretend_old() || build.is_some_and(|b| b < 22000)
+	})
 }
 
 fn clock() -> Option<&'static Clock> {

@@ -1,5 +1,6 @@
 //! 程序的主体：启动、消息循环、每一帧的推进、后台结果的处理。鼠标、窗口、自动测试各在自己的文件里。
 
+mod aloud;
 mod align;
 mod band;
 mod browse;
@@ -31,7 +32,9 @@ mod check_find;
 mod check_finder;
 mod check_icons;
 mod check_locks;
+mod check_lost;
 mod check_preview;
+mod check_reader;
 mod check_tools;
 mod check_peek;
 mod check_privacy;
@@ -64,6 +67,7 @@ mod panels;
 mod preview;
 mod peek;
 mod pointer;
+mod recover;
 mod restraint;
 mod script;
 mod search_box;
@@ -85,7 +89,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use windows::Win32::Foundation::{COLORREF, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWINDOWATTRIBUTE, DwmFlush, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED;
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, GetWindowRgnBox, HDC, HMONITOR, MONITORINFO, RGN_ERROR};
 use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, IWICImagingFactory};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
@@ -149,6 +155,8 @@ pub use check_drops::drops;
 pub use check_layers::layers;
 pub use check_together::together;
 pub use check_finder::{finder_search, prepare_finder};
+pub use check_lost::{lost, prepare_lost};
+pub use check_reader::{prepare_reader, read_aloud};
 pub use check_locks::{locks, prepare_locks};
 pub use check_preview::{file_preview, prepare_preview};
 pub use check_tools::{prepare_tools, third_party};
@@ -181,6 +189,7 @@ use flights::{Boarding, Flying};
 use operations::{After, NameClick, RenameSoon};
 use organize::Organizer;
 use pointer::*;
+use recover::Loss;
 use restraint::Restraint;
 use script::*;
 use tray::Tray;
@@ -270,6 +279,7 @@ type Then = Box<dyn FnOnce(&mut App, Answer) -> Result<()>>;
 pub struct App {
 	gpu: Gpu,
 	painter: Painter,
+	loss: Loss,
 	screens: Vec<Screen>,
 	drag: Option<Dragging>,
 	tab_drag: Option<TabDrag>,
@@ -345,6 +355,10 @@ pub struct App {
 	held: Mods,
 	/// 按键归哪个标签管，空的是桌面。
 	focus: Option<usize>,
+	/// 上次给屏幕阅读器整理是什么时候。
+	read_at: f64,
+	/// 屏幕阅读器什么时候把焦点放到了哪个图标上，在那以前选着哪些。
+	focused_by_reader: Option<(f64, u64, Vec<At>)>,
 	/// 键盘走到了哪个图标，和按住 Shift 扩大选择时从哪个算起。
 	lead: Option<PathBuf>,
 	anchor: Option<PathBuf>,
@@ -516,9 +530,17 @@ fn run_loop(app: &RefCell<App>) -> Result<()> {
 				let _ = TranslateMessage(&message);
 				DispatchMessageW(&message);
 			}
-			app.borrow_mut().handle_events()?;
+			let handled = app.borrow_mut().handle_events();
+			handled.or_else(|error| app.borrow_mut().survive(error))?;
 		}
-		let next = app.borrow_mut().step()?;
+		let stepped = app.borrow_mut().step();
+		let next = match stepped {
+			Ok(next) => next,
+			Err(error) => {
+				app.borrow_mut().survive(error)?;
+				Next::Again
+			}
+		};
 		match next {
 			Next::Again => {}
 			Next::Quit => return Ok(()),
@@ -608,6 +630,7 @@ impl App {
 		));
 		let numbers = screens.iter().flat_map(|s| &s.fences).map(|f| f.tabs.len()).sum();
 		let mut app = Self {
+			loss: Loss::new(options.device.clone(), options.live_interval, &gpu.device),
 			gpu,
 			painter,
 			screens,
@@ -647,6 +670,8 @@ impl App {
 			isolated: options.isolated,
 			held: Mods::default(),
 			focus: None,
+			read_at: 0.0,
+			focused_by_reader: None,
 			lead: None,
 			anchor: None,
 			band: None,
@@ -794,6 +819,10 @@ impl App {
 
 	/// 系统占着消息循环的时候照常更新界面。
 	pub fn tick(&mut self) -> Result<()> {
+		self.tick_once().or_else(|error| self.survive(error))
+	}
+
+	fn tick_once(&mut self) -> Result<()> {
 		self.handle_events()?;
 		// 退出要等回到自己的消息循环。
 		if self.quit {
@@ -808,6 +837,15 @@ impl App {
 
 	/// 走一步：处理后台结果、测量步骤和一帧动画，返回接着做什么。
 	fn step(&mut self) -> Result<Next> {
+		// 没有设备可用的时候什么都画不了，等着重建。
+		if let Some(until) = self.tend_loss() {
+			if self.quit {
+				self.leave_desk();
+				log("退出");
+				return Ok(Next::Quit);
+			}
+			return Ok(Next::Wait(((until - now()).max(0.0) * 1000.0).ceil() as u32, Vec::new()));
+		}
 		self.tend_tasks()?;
 		// 没有动画时先收后台结果，测量步骤才看得到最新的状态。动画期间由每一帧来收。
 		if !self.animating() {
@@ -816,7 +854,7 @@ impl App {
 		}
 		self.tend_panels();
 		self.tend_welcome()?;
-		let tended = [self.tend_displays()?, self.tend_ambience()?, self.screens.iter_mut().filter_map(Screen::tend_acrylic).reduce(f64::min), self.tend_desk()?, self.tend_flights()?, self.tend_fences(), self.tend_locks(), self.tend_tips(), self.tend_smart(), self.tend_catching(), self.tend_rename()?, self.tend_layers(), self.tend_peek(), self.tend_preview(), self.tend_tools(), self.tend_marks(), self.tend_updates(), self.tend_drawing()?, self.tray.as_mut().and_then(Tray::tend), transfer::tend()].into_iter().flatten().reduce(f64::min);
+		let tended = [self.tend_fallback(), self.tend_displays()?, self.tend_ambience()?, self.screens.iter_mut().filter_map(Screen::tend_acrylic).reduce(f64::min), self.tend_desk()?, self.tend_flights()?, self.tend_fences(), self.tend_locks(), self.tend_tips(), self.tend_smart(), self.tend_catching(), self.tend_rename()?, self.tend_layers(), self.tend_peek(), self.tend_preview(), self.tend_tools(), self.tend_marks(), self.tend_updates(), self.tend_drawing()?, self.tray.as_mut().and_then(Tray::tend), transfer::tend()].into_iter().flatten().reduce(f64::min);
 		if !self.animating() {
 			self.commit()?;
 		}
@@ -850,10 +888,11 @@ impl App {
 			}
 		}
 		// 没有动画时阻塞到有消息、有后台结果，或者测量步骤、准备菜单到点，不定时唤醒。
+		let read = self.tend_reader();
 		let glance = (!self.isolated && self.pointer.is_none()).then_some(self.glance_at);
-		let deadline = [deadline, tended, self.tend_menu(), glance, look].into_iter().flatten().reduce(f64::min);
+		let deadline = [deadline, tended, self.tend_menu(), glance, look, read].into_iter().flatten().reduce(f64::min);
 		let timeout = deadline.map_or(u32::MAX, |at| ((at - now()).max(0.0) * 1000.0).ceil() as u32);
-		Ok(Next::Wait(timeout, self.watcher.iter().map(|w| w.ready).chain(self.live.iter().map(|l| l.ready)).chain(self.watch.iter().flat_map(Watch::ready)).collect()))
+		Ok(Next::Wait(timeout, self.watcher.iter().map(|w| w.ready).chain(self.live.iter().map(|l| l.ready)).chain(self.watch.iter().flat_map(Watch::ready)).chain(self.loss.watch.iter().map(|w| w.event)).collect()))
 	}
 
 	fn live_state(&self) -> State {
@@ -1156,6 +1195,9 @@ impl App {
 		}
 		if !self.dirty {
 			return Ok(false);
+		}
+		if std::mem::take(&mut self.loss.fail) {
+			return Err(Error::from_hresult(DXGI_ERROR_DEVICE_REMOVED));
 		}
 		unsafe { self.gpu.composition.Commit()? };
 		if let Some(live) = &mut self.live {

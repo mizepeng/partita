@@ -3,7 +3,7 @@
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 
 use super::*;
-use crate::hook::is_desktop;
+use crate::desktop::host::is_desktop;
 use crate::motion::Pace;
 
 /// 隔多久看一次有没有全屏的程序，和是不是在省电。

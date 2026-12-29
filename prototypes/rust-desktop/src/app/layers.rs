@@ -13,9 +13,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::*;
-use crate::desktop::host;
+use crate::desktop::host::{self, is_desktop};
 use crate::files::Reporter;
-use crate::hook::{self, is_desktop};
+use crate::hook;
 
 /// 资源管理器提起桌面可能晚于前台切换，过一会儿再看一次。
 const AGAIN: f64 = 0.25;

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
-use super::{Align, Area, Back, Face, Field, Item, Kind, Mark, Node, Picture, Role, Sketch, Sort, Width, Words};
+use super::{Align, Area, Back, Face, Field, Item, Kind, Mark, Node, Picture, Role, Sketch, Sort, Voice, Width, Words};
 
 /// 量文字。
 pub trait Measure {
@@ -29,6 +29,8 @@ pub enum Shape {
 	Sketch(Sketch),
 	/// 鼠标指着才有的下划线。
 	Underline(super::Tone),
+	/// 后面的几项是一个列表，不用画。
+	List,
 }
 
 /// 放好的一块。
@@ -48,12 +50,20 @@ pub struct Placed<T> {
 	pub sort: Sort,
 	pub name: String,
 	pub tip: Option<String>,
+	/// 被对话框盖住了，只画，别的都不能做。
+	pub covered: bool,
+	/// 见 [`Node::live`]。
+	pub live: bool,
+	/// 见 [`Node::aside`]。
+	pub aside: bool,
+	/// 见 [`Node::voice`]。
+	pub voice: Option<Voice<T>>,
 }
 
 impl<T> Placed<T> {
 	/// 能用键盘走到。
 	pub fn focusable(&self) -> bool {
-		self.enabled && self.sort != Sort::Aside && !matches!(self.role, Role::None | Role::Touch(_))
+		self.enabled && !self.aside && !matches!(self.role, Role::None | Role::Touch(_))
 	}
 
 	pub fn visible(&self) -> Area {
@@ -287,8 +297,12 @@ impl<T> Flow<'_, T> {
 			None => String::new(),
 		};
 		let role = std::mem::replace(&mut node.role, Role::None);
+		if node.list {
+			self.push(id, area, around, Shape::List, 0.0, (Role::None, name.clone(), None));
+		}
 		let first = self.out.items.len();
-		let sort = if node.aside { Sort::Aside } else if matches!(role, Role::Press(_)) { sort(&node) } else { Sort::Plain };
+		let (live, aside, voice) = (node.live, node.aside, node.voice);
+		let sort = if matches!(role, Role::Press(_)) { sort(&node) } else { Sort::Plain };
 		if node.back != Back::None || active && matches!(node.kind, Kind::Column(_) | Kind::Row(_) | Kind::Wrap(..) | Kind::Stack(_) | Kind::Space | Kind::Scroll(_) | Kind::Cover(_) | Kind::Text(..) | Kind::Mark(_) | Kind::Picture(_) | Kind::Sketch(_)) {
 			let shape = if node.back == Back::None { Shape::None } else { Shape::Back(node.back) };
 			self.push(id, area, around, shape, node.corner, (role.clone(), name.clone(), node.tip.take()));
@@ -296,7 +310,7 @@ impl<T> Flow<'_, T> {
 			self.push(id, area, around, Shape::None, node.corner, (Role::None, name.clone(), node.tip.take()));
 		}
 		if let Some(item) = self.out.items.get_mut(first) {
-			item.sort = sort;
+			(item.sort, item.aside) = (sort, aside);
 		}
 		let inside = area.shrink(node.padding);
 		let labels = (role, name, node.tip.take());
@@ -332,7 +346,7 @@ impl<T> Flow<'_, T> {
 			}
 			Kind::Cover(content) => {
 				for item in &mut self.out.items {
-					(item.role, item.tip) = (Role::None, None);
+					(item.role, item.tip, item.covered) = (Role::None, None, true);
 				}
 				self.out.scrolls.clear();
 				let next = child(id, content.key, 0);
@@ -376,11 +390,14 @@ impl<T> Flow<'_, T> {
 			}
 			Kind::Edit(field) => self.push(id, inside, around, Shape::Edit(field), node.corner, labels),
 		}
+		if let Some(item) = self.out.items.get_mut(first).filter(|_| live || voice.is_some()) {
+			(item.live, item.voice) = (live, voice);
+		}
 	}
 
 	fn push(&mut self, id: u64, area: Area, around: Around, shape: Shape, corner: f32, (role, name, tip): (Role<T>, String, Option<String>)) {
 		let Around { clip, opacity, enabled, owner } = around;
-		self.out.items.push(Placed { id, owner, area, clip, opacity, enabled, shape, corner, role, sort: Sort::Plain, name, tip });
+		self.out.items.push(Placed { id, owner, area, clip, opacity, enabled, shape, corner, role, sort: Sort::Plain, name, tip, covered: false, live: false, aside: false, voice: None });
 	}
 
 	fn column(&mut self, children: Vec<Node<T>>, area: Area, id: u64, around: Around) {

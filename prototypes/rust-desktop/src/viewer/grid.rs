@@ -215,6 +215,11 @@ impl Grid {
 		self.pane.x.show(self.columns[to.1], self.columns[to.1 + 1]);
 	}
 
+	/// 全部格子，一行里用制表符隔开。
+	pub fn script(&self) -> String {
+		self.cells.rows.iter().map(|row| row.join("\t")).collect::<Vec<_>>().join("\n")
+	}
+
 	/// 选中的格子，一行里用制表符隔开。没选中的空着。
 	pub fn copied(&self) -> Option<String> {
 		let (left, right) = (self.chosen.iter().map(|c| c.1).min()?, self.chosen.iter().map(|c| c.1).max()?);

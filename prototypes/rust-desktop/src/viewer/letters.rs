@@ -188,6 +188,12 @@ impl Layer {
 		}
 	}
 
+	/// 读到的各页文字，一页接一页。
+	pub fn script(&self) -> Vec<u16> {
+		let pages: Vec<Vec<u16>> = self.pages.values().map(|p| p.1.text.iter().map(|&c| if c == BREAK { u16::from(b'\n') } else { c }).collect()).collect();
+		pages.join(&u16::from(b'\n'))
+	}
+
 	/// 几页读到了文字，里面有没有字。
 	pub fn count(&self) -> usize {
 		self.pages.values().filter(|p| !p.1.text.is_empty()).count()

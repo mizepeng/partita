@@ -3,6 +3,7 @@
 //! 窗口底下用生成的彩色条纹代替壁纸和屏幕画面，不取用户的桌面。
 
 use super::check::*;
+use super::check_lost::{keep, kept, spoil};
 use super::check_settings::{finds, look, now as current, pick, probe, shows, tap};
 use super::*;
 use crate::settings::{AppSettings, BackgroundEffect};
@@ -78,6 +79,12 @@ pub fn window_looks() -> VecDeque<Step> {
 		act("液态玻璃", |a| background(a, BackgroundEffect::LiquidGlass)),
 		check("没有动态壁纸时折射静态的画面", |a| wears(a, "静态画面") && hinted(a, t::settings_glass_hint()), 2.0),
 		act("存一张", |a| shot(a, "液态玻璃")),
+		act("窗口的显卡设备丢了", |a| spoil(a, true)),
+		Step::Wait(0.3),
+		act("看一眼", look),
+		check("重建好了，底下的画面还在", |a| shows(a, "画面重建过 1 次") && wears(a, "静态画面"), 3.0),
+		act("看看现在的样子", |a| keep(a, "坏了以后.png")),
+		check("和原来一样", kept, 2.0),
 		// 下拉列表跟着变。
 		act("打开背景的下拉列表", |a| {
 			tap(a, t::settings_background())?;

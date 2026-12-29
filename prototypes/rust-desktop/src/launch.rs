@@ -22,13 +22,14 @@ use windows::Win32::UI::Shell::{
 	SVGIO_BACKGROUND, ShellExecuteExW, ShellLink,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-	ASFW_ANY, AllowSetForegroundWindow, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
+	ASFW_ANY, AllowSetForegroundWindow, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
 	IsWindowVisible, SW_SHOWNORMAL, SetForegroundWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, BSTR, Error, HRESULT, HSTRING, Interface, PCWSTR, PWSTR, Result};
 
-use crate::files::{Reporter, Update};
+use crate::desktop::host::is_desktop;
 use crate::digest::{keyed, random};
+use crate::files::{Reporter, Update};
 use crate::disk::Disk;
 use crate::jobs::spawn;
 use crate::metrics::{log, now};
@@ -519,13 +520,11 @@ fn app_windows() -> Vec<(isize, u32)> {
 			if !IsWindowVisible(window).as_bool() || IsIconic(window).as_bool() || GetWindow(window, GW_OWNER).is_ok() || style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE).0 != 0 {
 				return true.into();
 			}
-			let (mut area, mut cloaked, mut name) = (RECT::default(), 0u32, [0u16; 32]);
+			let (mut area, mut cloaked) = (RECT::default(), 0u32);
 			let _ = DwmGetWindowAttribute(window, DWMWA_CLOAKED, (&raw mut cloaked).cast(), size_of_val(&cloaked) as u32);
 			let sized = GetWindowRect(window, &mut area).is_ok() && area.right > area.left && area.bottom > area.top;
-			let length = GetClassNameW(window, &mut name) as usize;
-			let desktop = matches!(String::from_utf16_lossy(&name[..length]).as_str(), "Progman" | "WorkerW");
 			let process = process_of(window);
-			if process != std::process::id() && sized && cloaked == 0 && !desktop {
+			if process != std::process::id() && sized && cloaked == 0 && !is_desktop(window) {
 				found.push((window.0 as isize, process));
 			}
 		}

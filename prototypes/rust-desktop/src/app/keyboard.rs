@@ -6,7 +6,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{KEYEVENTF_KEYUP, VK_CONTROL, V
 
 use super::*;
 use crate::desktop::host::{REDO, UNDO};
-use crate::hook::is_desktop;
+use crate::desktop::host::is_desktop;
 use crate::keys::{self, Key, Toward, neighbor};
 
 impl App {
@@ -30,6 +30,11 @@ impl App {
 		if let Some((screen, fence)) = self.focused() {
 			return (0..self.screens[screen].fences[fence].items().len()).map(|index| At { screen, home: Home::Fence(fence), index }).collect();
 		}
+		self.loose_ordered()
+	}
+
+	/// 散放的图标，按排列的先后。
+	pub(super) fn loose_ordered(&self) -> Vec<At> {
 		let mut all: Vec<At> = self.places().into_iter().filter(|at| at.home == Home::Desktop && !self.screens[at.screen].loose.hidden()).collect();
 		// 和资源管理器一样，一列一列从上往下。
 		all.sort_by_key(|&at| {

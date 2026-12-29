@@ -10,7 +10,7 @@ use super::pane::Pane;
 use crate::ui::layout::Measure as _;
 use crate::ui::{Canvas, Picture};
 use crate::ui::theme::Tone;
-use crate::ui::{Align, Area, Phase, Touch, Words};
+use crate::ui::{Align, Area, Line, Phase, Touch, Words};
 
 /// 缩略图最长的边多少像素。
 pub const TILE: u32 = 240;
@@ -80,6 +80,15 @@ impl Side {
 
 	pub fn texts(&self) -> impl Iterator<Item = &str> {
 		self.sections.iter().map(|s| &*s.text)
+	}
+
+	/// 给屏幕阅读器的各项。`area` 是目录在窗口里的哪里。
+	pub fn lines(&self, area: Area) -> Vec<Line> {
+		let place = |i: usize| match (self.tops.get(i), self.tops.get(i + 1)) {
+			(Some(top), Some(next)) => Area::new(area.x + EDGE[0], area.y + top - self.pane.y.at, self.pane.x.view - EDGE[0] - EDGE[2], next - top).shrink(OUTSIDE),
+			_ => Area::default(),
+		};
+		self.sections.iter().enumerate().map(|(i, s)| Line { name: s.text.clone(), help: String::new(), area: place(i), chosen: i == self.chosen }).collect()
 	}
 
 	pub fn choose(&mut self, at: usize) {

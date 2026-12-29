@@ -38,12 +38,12 @@ pub enum Go {
 }
 
 /// 不能单独停在它前面的：代理对的后一半、变体选择符、零宽连接符和组合符号。
-fn joined(before: Option<u16>, at: u16) -> bool {
+pub fn joined(before: Option<u16>, at: u16) -> bool {
 	matches!(at, 0xDC00..=0xDFFF | 0xFE00..=0xFE0F | 0x200D | 0x0300..=0x036F | 0x20D0..=0x20FF) || before == Some(0x200D)
 }
 
 /// 按词跳时分成几类：空白、标点、其他。
-fn sort(unit: u16) -> u8 {
+pub fn sort(unit: u16) -> u8 {
 	match char::from_u32(unit.into()) {
 		Some(c) if c.is_whitespace() => 0,
 		Some(c) if !c.is_alphanumeric() && c != '_' => 1,

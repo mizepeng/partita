@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem::ManuallyDrop;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D_RECT_U, D2D_SIZE_U, D2D1_BORDER_MODE_HARD, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT};
 use windows::Win32::Graphics::Direct2D::*;
@@ -27,7 +28,7 @@ pub struct Picture {
 	pub height: u32,
 	pub pixels: Vec<u8>,
 	/// 传到显卡上的，和它是哪个设备的。
-	bitmap: RefCell<Option<(usize, ID2D1Bitmap1)>>,
+	bitmap: RefCell<Option<(u64, ID2D1Bitmap1)>>,
 }
 
 impl Picture {
@@ -58,6 +59,8 @@ pub struct Canvas {
 	laid: RefCell<HashMap<u64, IDWriteTextLayout>>,
 	/// 现在画的东西整体有多不透明。
 	opacity: Cell<f32>,
+	/// 第几块画布。重建以后，旧画布上的位图不能再用。
+	number: u64,
 	/// 鼠标正指着现在画的这一个。
 	hover: Cell<bool>,
 	/// 隐私模式里的模糊文字和色团。
@@ -97,7 +100,8 @@ impl Canvas {
 			let new = w!("Segoe Fluent Icons");
 			let symbols = HSTRING::from(if !pretend_old() && has_family(&write, new) { "Segoe Fluent Icons" } else { "Segoe MDL2 Assets" });
 			let mono = HSTRING::from(if has_family(&write, w!("Cascadia Mono")) { "Cascadia Mono" } else { "Consolas" });
-			Ok(Self { context, write, palette, scale: Cell::new(scale), brush, symbols, mono, laid: RefCell::default(), opacity: Cell::new(1.0), hover: Cell::new(false), smears: RefCell::default() })
+			static MADE: AtomicU64 = AtomicU64::new(0);
+			Ok(Self { number: MADE.fetch_add(1, Relaxed), context, write, palette, scale: Cell::new(scale), brush, symbols, mono, laid: RefCell::default(), opacity: Cell::new(1.0), hover: Cell::new(false), smears: RefCell::default() })
 		}
 	}
 
@@ -270,8 +274,7 @@ impl Canvas {
 
 	/// 图片传到显卡上，传过的直接用。
 	fn upload(&self, picture: &Picture) -> Result<ID2D1Bitmap1> {
-		let device = self.context.as_raw() as usize;
-		let kept = picture.bitmap.borrow().as_ref().filter(|b| b.0 == device).map(|b| b.1.clone());
+		let kept = picture.bitmap.borrow().as_ref().filter(|b| b.0 == self.number).map(|b| b.1.clone());
 		if let Some(bitmap) = kept {
 			return Ok(bitmap);
 		}
@@ -284,7 +287,7 @@ impl Canvas {
 		};
 		let size = D2D_SIZE_U { width: picture.width, height: picture.height };
 		let bitmap = unsafe { self.context.CreateBitmap(size, Some(picture.pixels.as_ptr().cast()), picture.width * 4, &properties)? };
-		*picture.bitmap.borrow_mut() = Some((device, bitmap.clone()));
+		*picture.bitmap.borrow_mut() = Some((self.number, bitmap.clone()));
 		Ok(bitmap)
 	}
 
@@ -551,6 +554,7 @@ impl Canvas {
 			}
 			Shape::Picture(picture) => self.picture(picture, item.area)?,
 			Shape::Sketch(sketch) => sketch(self, item.area)?,
+			Shape::List => {}
 			Shape::Underline(tone) => {
 				if hover {
 					let y = item.area.bottom() - 2.0;

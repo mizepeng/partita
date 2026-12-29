@@ -5,15 +5,16 @@
 
 use std::cell::{OnceCell, RefCell};
 
-use windows::Win32::Foundation::{HMODULE, POINT, RECT};
+use windows::Win32::Foundation::{CloseHandle, D2DERR_RECREATE_TARGET, HANDLE, HMODULE, POINT, RECT};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_11_0, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice2, IDCompositionDesktopDevice, IDCompositionSurface, IDCompositionVirtualSurface};
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
-	DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter3, IDXGIDevice, IDXGISurface,
+	CreateDXGIFactory1, DXGI_ADAPTER_DESC, DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DRIVER_INTERNAL_ERROR, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter3, IDXGIDevice, IDXGIFactory1, IDXGISurface,
 };
-use windows::core::{Interface, Result};
+use windows::Win32::System::Threading::CreateEventW;
+use windows::core::{Error, Interface, Result};
 
 use crate::model::{Metrics, Rect};
 use crate::motion::{LAMPS, Look, WAVES};
@@ -156,7 +157,61 @@ pub fn create_device(options: &DeviceOptions) -> Result<(ID3D11Device, ID3D11Dev
 	Ok((device.expect("系统报告成功却没有返回设备"), context.expect("系统报告成功却没有返回上下文")))
 }
 
+/// 这个错误是不是说设备已经丢了。驱动更新、重置或者拔掉显卡以后，在旧设备上建的东西全都不能再用。
+pub fn is_lost(error: &Error) -> bool {
+	matches!(error.code(), DXGI_ERROR_DEVICE_REMOVED | DXGI_ERROR_DEVICE_RESET | DXGI_ERROR_DEVICE_HUNG | DXGI_ERROR_DRIVER_INTERNAL_ERROR | D2DERR_RECREATE_TARGET)
+}
+
+/// 盯着一个设备，丢了就把事件点亮。没有在画的时候，不这样就不会知道。
+pub struct Removal {
+	device: ID3D11Device4,
+	cookie: u32,
+	pub event: HANDLE,
+}
+
+impl Removal {
+	/// 太旧的系统没有这个功能，要等到下次画的时候才发现。
+	pub fn watch(device: &ID3D11Device) -> Option<Self> {
+		unsafe {
+			let device: ID3D11Device4 = device.cast().ok()?;
+			let event = CreateEventW(None, true, false, None).ok()?;
+			match device.RegisterDeviceRemovedEvent(event) {
+				Ok(cookie) => Some(Self { device, cookie, event }),
+				Err(_) => {
+					let _ = CloseHandle(event);
+					None
+				}
+			}
+		}
+	}
+}
+
+impl Drop for Removal {
+	fn drop(&mut self) {
+		unsafe {
+			self.device.UnregisterDeviceRemoved(self.cookie);
+			let _ = CloseHandle(self.event);
+		}
+	}
+}
+
 impl Gpu {
+	/// 设备已经丢了的话是为什么。
+	pub fn removed(&self) -> Option<Error> {
+		unsafe { self.device.GetDeviceRemovedReason() }.err()
+	}
+
+	/// 系统现在默认用的不是建设备时的那块显卡了。
+	pub fn outdated(&self) -> bool {
+		let luid = |found: Result<DXGI_ADAPTER_DESC>| found.map(|d| (d.AdapterLuid.HighPart, d.AdapterLuid.LowPart));
+		// 工厂要新建，旧的看不到后来的变化。
+		let first = unsafe { CreateDXGIFactory1::<IDXGIFactory1>().and_then(|f| f.EnumAdapters(0)).and_then(|a| a.GetDesc()) };
+		match (luid(first), luid(unsafe { self.adapter.GetDesc() })) {
+			(Ok(first), Ok(own)) => first != own,
+			_ => false,
+		}
+	}
+
 	pub fn new(device: ID3D11Device, context: ID3D11DeviceContext, options: &DeviceOptions) -> Result<Self> {
 		unsafe {
 			let dxgi: IDXGIDevice = device.cast()?;

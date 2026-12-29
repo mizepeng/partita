@@ -9,7 +9,7 @@ use crate::preview::{Entry, Kind, extension};
 use crate::ui::layout::Measure as _;
 use crate::ui::Canvas;
 use crate::ui::theme::Tone;
-use crate::ui::{Area, Face, Phase, Touch, Words};
+use crate::ui::{Area, Face, Line, Phase, Touch, Words};
 
 /// 四周的空。
 const EDGE: f32 = 8.0;
@@ -271,7 +271,7 @@ impl List {
 				canvas.line(&symbol(if row.expanded { '\u{E70D}' } else { '\u{E76C}' }, 11.0), arrow, self.ink.body)?;
 			}
 			canvas.line(&symbol(icon(row), 16.0), take(28.0), self.ink.accent)?;
-			let detail = if row.folder { crate::text::settings::file_preview_folder().to_owned() } else { row.size.map(crate::text::file_size).unwrap_or_default() };
+			let detail = Self::detail(row);
 			if !detail.is_empty() {
 				let detail = name(&detail);
 				let width = canvas.text(&detail, f32::INFINITY).0.ceil();
@@ -281,6 +281,29 @@ impl List {
 			canvas.line(&name(&row.name), inner, self.ink.body)?;
 		}
 		self.pane.draw(canvas, area, &self.ink)
+	}
+
+	/// 右边写的，文件夹写「文件夹」，文件写多大。
+	fn detail(row: &Row) -> String {
+		if row.folder { crate::text::settings::file_preview_folder().to_owned() } else { row.size.map(crate::text::file_size).unwrap_or_default() }
+	}
+
+	/// 给屏幕阅读器的各行。`area` 是这一块在窗口里的哪里。
+	pub fn lines(&self, area: Area) -> Vec<Line> {
+		let row = |at: usize| {
+			let row = self.get(at)?;
+			let top = area.y + EDGE + at as f32 * self.row - self.pane.y.at;
+			let place = Area::new(area.x + EDGE, top + GAP.1, (self.pane.x.view - 2.0 * EDGE - GAP.0).max(40.0), self.row - 2.0 * GAP.1);
+			let help = if row.path == row.name { Self::detail(row) } else { row.path.clone() };
+			Some(Line { name: row.name.clone(), help, area: place, chosen: self.chosen == Some(at) })
+		};
+		(0..self.count()).filter_map(row).collect()
+	}
+
+	/// 选中第几行，滚到看得见。
+	pub fn pick(&mut self, at: usize) {
+		self.chosen = Some(at.min(self.count().saturating_sub(1)));
+		self.reveal();
 	}
 
 	fn row_at(&self, touch: &Touch) -> Option<usize> {

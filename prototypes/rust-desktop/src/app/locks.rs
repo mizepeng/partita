@@ -135,7 +135,7 @@ impl App {
 	}
 
 	/// 给一个分区上锁或者取消。
-	fn guard(&mut self, number: usize, on: bool) {
+	pub(super) fn guard(&mut self, number: usize, on: bool) {
 		self.change_settings(number, false, |own| own.password_locked = on);
 		if let Some(own) = self.settings_of(number) {
 			log(format_args!("分区「{}」{}了密码锁", own.title, if on { "上" } else { "取消" }));

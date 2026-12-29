@@ -12,7 +12,7 @@ use crate::desktop::agent;
 use crate::desktop::host::PASTE;
 use crate::desktop::layout::Renamed;
 use crate::disk::{self, Disk};
-use crate::hook::is_desktop;
+use crate::desktop::host::is_desktop;
 use crate::menu::{Request, Subject};
 use crate::operate::{self, Outcome, Task};
 use crate::text::fold;

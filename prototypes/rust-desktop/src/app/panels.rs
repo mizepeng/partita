@@ -7,7 +7,7 @@ use windows::Win32::UI::Shell::FOLDERID_Downloads;
 use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 
 use super::fences::{folder_title, known_folder, unique_title};
-use super::studio::Trial;
+use super::studio::{Trial, tried};
 use super::*;
 use crate::badges::Looks;
 use crate::panel::{self, Conditions, Deed, Errand, Said, Sent, State as Situation, Which};
@@ -15,6 +15,7 @@ use crate::settings::icons::IconOptions;
 use crate::settings::rules::SmartFilter;
 use crate::settings::{AppSettings, BackgroundEffect, FenceSettings};
 use crate::settings::store::{BackupReason, read_exported};
+use crate::skin::suppressed;
 use crate::text::Language;
 use crate::text::settings::{self as words, Page};
 use crate::update::View;
@@ -76,7 +77,9 @@ impl App {
 
 	/// 窗口要知道的情况。`aim` 是给谁开的。
 	fn situation(&self, aim: Aim) -> Situation {
+		let off = self.desk.as_ref().is_some_and(|d| suppressed(&tried(self.trial.as_ref(), None, &d.settings), &d.theme.around));
 		let capture = match self.live_state() {
+			_ if off => words::glass_system_off(),
 			State::Gone => words::glass_still(),
 			_ if !self.auto_capture() => words::glass_stopped(),
 			State::Playing => text::glass_running(),

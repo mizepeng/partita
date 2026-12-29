@@ -10,7 +10,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{VK_F4, VK_F10, VK_LEFT, VK_RET
 
 use super::edit::Typed;
 use super::*;
+use crate::desktop::host::is_desktop;
 use crate::keys;
+use crate::reader;
 
 /// 鼠标离开窗口。常量在 `Win32_UI_Controls` 里，为它一个不值得多开一项。
 pub(super) const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -49,6 +51,8 @@ pub(super) enum Event {
 	NoticeClicked,
 	/// 按下了编号是这个的全局快捷键。
 	Hotkey(i32),
+	/// 屏幕阅读器要窗口做一件事。
+	Asked(HWND, reader::Ask),
 	/// 点了速览的遮罩。
 	PeekOver,
 	/// 搜索框里的事。
@@ -202,6 +206,13 @@ unsafe extern "system" fn input_procedure(window: HWND, message: u32, wparam: WP
 		WM_XBUTTONUP if (wparam.0 >> 16) as u16 == XBUTTON1 => push(Event::Back(window, point())),
 		WM_CAPTURECHANGED => push(Event::Lost),
 		WM_CLIPBOARDUPDATE => push(Event::Clipboard),
+		reader::ASKED => push(Event::Asked(window, unsafe { reader::Ask::take(lparam) })),
+		WM_GETOBJECT if reader::asks(lparam) => {
+			// 这里拿不到现在的样子，叫醒主循环去整理，问的那一边会等一会儿。
+			let _ = unsafe { PostMessageW(Some(window), WM_NULL, WPARAM(0), LPARAM(0)) };
+			return reader::answer(window, wparam, lparam, None).unwrap_or_default();
+		}
+		WM_DESTROY => reader::forget(window),
 		WM_TIMER if wparam.0 == transfer::TICK => transfer::tick(),
 		WM_SETCURSOR if CURSOR.get() != IDC_ARROW => {
 			if let Ok(cursor) = unsafe { LoadCursorW(None, CURSOR.get()) } {
@@ -257,9 +268,7 @@ unsafe fn common(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> 
 
 /// 这个位置露着的是不是桌面。只查窗口，不发消息。
 pub(super) fn over_desktop(point: Point) -> bool {
-	let mut name = [0u16; 32];
-	let length = unsafe { GetClassNameW(GetAncestor(WindowFromPoint(POINT { x: point.x, y: point.y }), GA_ROOT), &mut name) } as usize;
-	matches!(String::from_utf16_lossy(&name[..length]).as_str(), "Progman" | "WorkerW")
+	is_desktop(unsafe { WindowFromPoint(POINT { x: point.x, y: point.y }) })
 }
 
 /// 盖在本程序上面的不透明窗口的范围。拿不准能不能透出下面的都不算，宁可多画。

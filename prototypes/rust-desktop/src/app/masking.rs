@@ -2,7 +2,7 @@
 
 use super::panels::Aim;
 use super::*;
-use crate::hook::is_desktop;
+use crate::desktop::host::is_desktop;
 use crate::hotkey::Hotkey;
 use crate::privacy::{Area, Mask, mask};
 use crate::settings::{AppSettings, FenceSettings};

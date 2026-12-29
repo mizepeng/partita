@@ -431,6 +431,20 @@ impl Prose {
 		}
 	}
 
+	/// 全部文字，表格的一行里用制表符隔开。
+	pub fn script(&self) -> String {
+		let mut text = String::new();
+		for (i, piece) in self.pieces.iter().enumerate() {
+			if i > 0 {
+				text.push(if piece.cell.is_some_and(|(_, column, _)| column > 0) { '\t' } else { '\n' });
+			}
+			if let Some(words) = piece.words() {
+				text.push_str(&words.text);
+			}
+		}
+		text
+	}
+
 	/// 选中的文字，用 Windows 的换行，表格的一行里用制表符隔开。
 	pub fn copied(&self) -> Option<String> {
 		let (from, to) = self.chosen()?;

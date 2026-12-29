@@ -2,14 +2,15 @@
 //!
 //! 接管的代码在它上面跑，碰不到用户真正的桌面。只在隔离桌面上启动，只认带标记的测试文件夹。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 
-use windows::Win32::Foundation::{E_FAIL, E_NOTIMPL, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{E_FAIL, E_NOTIMPL, HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::Com::Marshal::CoMarshalInterface;
 use windows::Win32::System::Com::{IStream, MSHCTX_LOCAL, MSHLFLAGS_TABLESTRONG, STREAM_SEEK_CUR, STREAM_SEEK_SET};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{IOleWindow_Impl, OLEMENUGROUPWIDTHS};
+use windows::Win32::System::Threading::Sleep;
 use windows::Win32::UI::Controls::TBBUTTON;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
@@ -21,6 +22,7 @@ use windows::core::{BOOL, Error, HSTRING, Interface, PCWSTR, Ref, Result, implem
 
 use super::host;
 use crate::demo;
+use crate::metrics::log;
 
 thread_local! {
 	/// 正在显示的视图。容器对象要能跨线程，不能直接放在里面。
@@ -98,11 +100,74 @@ impl IShellBrowser_Impl for Browser_Impl {
 	}
 }
 
+/// 检查让替身桌面做的事，和 Windows 10 的资源管理器一样。写在它的标准输入里，一行一个。
+const TRICKS: [(&str, u32); 3] = [
+	// 图标视图搬到一个 `WorkerW` 里。
+	("move", WM_APP + 1),
+	// 搬回 `Progman`。
+	("back", WM_APP + 2),
+	// 临时铺一个壁纸窗口，马上撤走。
+	("cover", WM_APP + 3),
+];
+/// 图标视图的背景画过几次，记在装着它的窗口上。
+pub const ERASED: PCWSTR = w!("Erased");
+
+thread_local! {
+	/// 图标视图原来的窗口过程。
+	static ORIGINAL: Cell<WNDPROC> = const { Cell::new(None) };
+}
+
 unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-	if message == WM_DESTROY {
+	if message == WM_DESTROY && host::class_is(window, "Progman") {
 		unsafe { PostQuitMessage(0) };
 	}
+	if let Some((trick, _)) = TRICKS.iter().find(|t| t.1 == message)
+		&& let Err(error) = play(trick, window)
+	{
+		log(format_args!("替身桌面做不到 {trick}：{error}"));
+	}
 	unsafe { DefWindowProcW(window, message, wparam, lparam) }
+}
+
+/// 数一数图标视图的背景画了几次。
+unsafe extern "system" fn count(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+	unsafe {
+		if message == WM_ERASEBKGND
+			&& let Ok(host) = GetParent(window)
+		{
+			let _ = SetPropW(host, ERASED, Some(HANDLE(std::ptr::without_provenance_mut(GetPropW(host, ERASED).0.addr() + 1))));
+		}
+		CallWindowProcW(ORIGINAL.get(), window, message, wparam, lparam)
+	}
+}
+
+fn play(trick: &str, progman: HWND) -> Result<()> {
+	unsafe {
+		let instance = Some(GetModuleHandleW(None)?.into());
+		let (width, height) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+		let worker = |style| CreateWindowExW(style, w!("WorkerW"), None, WS_POPUP | WS_CLIPCHILDREN, 0, 0, width, height, None, None, instance, None);
+		let desktop = host::find().ok_or(Error::from(E_FAIL))?;
+		match trick {
+			"move" => {
+				let to = worker(WS_EX_TOOLWINDOW)?;
+				let old = SetWindowLongPtrW(desktop.view, GWLP_WNDPROC, count as *const () as isize);
+				ORIGINAL.set(std::mem::transmute::<isize, WNDPROC>(old));
+				SetParent(desktop.view, Some(to))?;
+				let _ = ShowWindow(to, SW_SHOWNA);
+			}
+			"back" => {
+				SetParent(desktop.view, Some(progman))?;
+				DestroyWindow(desktop.host)?;
+			}
+			_ => {
+				let cover = worker(WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)?;
+				let _ = ShowWindow(cover, SW_SHOWNA);
+				Sleep(60);
+				DestroyWindow(cover)?;
+			}
+		}
+	}
+	Ok(())
 }
 
 /// 把视图打包写进文件，助手进程据此跨进程调用它。文件先写好再改名，对方不会读到一半。
@@ -133,13 +198,20 @@ pub fn serve(folder: &Path, bridge: &Path, arrange: bool) -> Result<()> {
 		return refused("只显示生成的测试文件夹");
 	}
 	std::thread::spawn(|| {
-		// 什么也不会收到，读完就是检查的进程没了。
-		let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+		for line in std::io::stdin().lines().map_while(std::result::Result::ok) {
+			if let Some((_, message)) = TRICKS.iter().find(|t| t.0 == line)
+				&& let Some((progman, _)) = host::progman()
+			{
+				let _ = unsafe { PostMessageW(Some(progman), *message, WPARAM(0), LPARAM(0)) };
+			}
+		}
+		// 读完就是检查的进程没了。
 		std::process::exit(0);
 	});
 	unsafe {
 		let instance = GetModuleHandleW(None)?.into();
 		let (width, height) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+		RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(procedure), hInstance: instance, lpszClassName: w!("WorkerW"), ..Default::default() });
 		let mut windows = Vec::new();
 		// 任务栏在前：资源管理器也是先有它，找桌面时靠它核对进程。
 		for (class, style, top) in [(w!("Shell_TrayWnd"), WS_EX_TOOLWINDOW | WS_EX_TOPMOST, height - 72), (w!("Progman"), WS_EX_TOOLWINDOW, 0)] {

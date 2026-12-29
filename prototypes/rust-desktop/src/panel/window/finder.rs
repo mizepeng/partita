@@ -594,7 +594,7 @@ impl Window {
 			nothing().fill(),
 			clear.margin(0.0, 0.0, 5.0, 0.0).at(Align::Center).when(!finder.typed.is_empty()),
 		]);
-		column(vec![stack(vec![field, marks]).margin(0.0, 0.0, 16.0, 10.0), finder.guidance().map_or_else(nothing, |told| hint(told).margin(6.0, 0.0, 18.0, 10.0))])
+		column(vec![stack(vec![field, marks]).margin(0.0, 0.0, 16.0, 10.0), finder.guidance().map_or_else(nothing, |told| hint(told).live().margin(6.0, 0.0, 18.0, 10.0))])
 	}
 
 	/// 正在找的时候代替导航的结果。
@@ -604,7 +604,7 @@ impl Window {
 			return None;
 		}
 		if finder.found.is_empty() {
-			return Some(column(vec![hint(t::search_no_matches()).margin(10.0, 8.0, 18.0, 0.0)]).growing());
+			return Some(column(vec![hint(t::search_no_matches()).live().margin(10.0, 8.0, 18.0, 0.0)]).growing());
 		}
 		let rows = finder.found.iter().enumerate().map(|(i, &index)| {
 			let entry = &finder.entries()[index];
@@ -616,7 +616,7 @@ impl Window {
 				.margin(0.0, 1.0, 16.0, 1.0)
 				.named(row_name(entry))
 		});
-		Some(scroll(column(rows.collect())).growing())
+		Some(scroll(column(rows.collect()).list(t::setting_matches())).growing())
 	}
 
 	/// 焦点到了叫这个名字的控件上。离开搜索框就不找了，导航照原样显示。
