@@ -237,7 +237,7 @@ fn gather(shell: &IShellDispatch, folder: &Path, paths: &[PathBuf]) -> Result<Op
 			return Ok(None);
 		}
 		// 外壳按名称筛时，以中文结尾的文件夹认不认得出来和次序有关，最后一个字换成通配符又会漏掉另一些，所以两种写法都给。
-		// WPF 版先后各试一种：八个这样的名称里任选两三个，576 种里认不出 137 种，两种一起给就都认得出来。
+		// WPF 版先后各试一种：九个名称（六个是中文结尾）里任选两三个、算上次序，576 种里认不出 137 种，两种一起给就都认得出来。
 		let ends_beyond_ascii = |n: &&String| n.chars().last().is_some_and(|c| !c.is_ascii() && c.len_utf16() == 1);
 		let wild: Vec<String> = names.iter().filter(ends_beyond_ascii).map(|n| n.chars().take(n.chars().count() - 1).chain(['?']).collect()).collect();
 		names.extend(wild);
