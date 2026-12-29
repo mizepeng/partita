@@ -300,7 +300,7 @@ impl Backdrop {
 		let pixels: Vec<u8> = (0..height).flat_map(|y| (0..width).flat_map(move |x| stripe(x, y))).collect();
 		let texture = self.gpu.create_texture(width, height, D3D11_BIND_SHADER_RESOURCE.0 as u32, D3D11_USAGE_DEFAULT, 0)?;
 		unsafe { self.gpu.context.UpdateSubresource(&texture, 0, None, pixels.as_ptr().cast(), width as u32 * 4, 0) };
-		Ok(Wallpaper { view: self.gpu.view(&texture)?, left: place.left, top: place.top, width: place.width(), height: place.height() })
+		Ok(Wallpaper { view: self.gpu.view(&texture)?, left: place.left, top: place.top, width: place.width(), height: place.height(), turned: false })
 	}
 
 	/// 屏幕上的画面送来了新的一帧。返回垫着的东西变了没有。
@@ -420,7 +420,7 @@ impl Backdrop {
 			Some(list) => list,
 			None => self.gpu.create_temporary_layer(area.width(), area.height())?,
 		};
-		let paper = Wallpaper { view: whole.view.clone(), left: 0, top: 0, width, height };
+		let paper = Wallpaper { view: whole.view.clone(), left: 0, top: 0, width, height, turned: false };
 		let metrics = Metrics { margin: 0, radius: corner * scale, ..Metrics::new(scale) };
 		let skin = Skin { material: glass.style, light: glass.light, ..Skin::DEMO };
 		let inside = self.pointer.filter(|p| p[0] >= area.left as f32 && p[0] < area.right as f32 && p[1] >= area.top as f32 && p[1] < area.bottom as f32);

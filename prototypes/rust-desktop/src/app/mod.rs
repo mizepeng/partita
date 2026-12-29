@@ -68,6 +68,7 @@ mod preview;
 mod peek;
 mod pointer;
 mod recover;
+mod rest;
 mod restraint;
 mod script;
 mod search_box;
@@ -134,7 +135,7 @@ use crate::operate::Outcome;
 use crate::single::{self, Order};
 use crate::{demo, film, privacy, snapshot, text, wallpaper};
 
-pub use check::{prepare, restored, settled, takeover};
+pub use check::{prepare, prepare_glassy, restored, settled, takeover};
 pub use check_browse::{browse, prepare_browse};
 pub use check_details::{details, prepare_details};
 pub use check_cells::free_cells;
@@ -497,6 +498,7 @@ pub struct App {
 	sketches: Option<PathBuf>,
 	running: bool,
 	commits: u64,
+	rest: rest::Rest,
 	/// 开始数的时候每个分区的玻璃画过几次，按分区的编号排。
 	painted: Vec<u64>,
 	task: Task,
@@ -759,6 +761,7 @@ impl App {
 			sketches: options.sketches,
 			running: false,
 			commits: 1,
+			rest: rest::Rest::default(),
 			painted: Vec::new(),
 			task: Task::None,
 			steps: options.steps,
@@ -854,7 +857,7 @@ impl App {
 		}
 		self.tend_panels();
 		self.tend_welcome()?;
-		let tended = [self.tend_fallback(), self.tend_displays()?, self.tend_ambience()?, self.screens.iter_mut().filter_map(Screen::tend_acrylic).reduce(f64::min), self.tend_desk()?, self.tend_flights()?, self.tend_fences(), self.tend_locks(), self.tend_tips(), self.tend_smart(), self.tend_catching(), self.tend_rename()?, self.tend_layers(), self.tend_peek(), self.tend_preview(), self.tend_tools(), self.tend_marks(), self.tend_updates(), self.tend_drawing()?, self.tray.as_mut().and_then(Tray::tend), transfer::tend()].into_iter().flatten().reduce(f64::min);
+		let tended = [self.tend_fallback(), self.tend_displays()?, self.tend_ambience()?, self.screens.iter_mut().filter_map(Screen::tend_acrylic).reduce(f64::min), self.tend_desk()?, self.tend_flights()?, self.tend_fences(), self.tend_locks(), self.tend_tips(), self.tend_smart(), self.tend_catching(), self.tend_rename()?, self.tend_layers(), self.tend_peek(), self.tend_preview(), self.tend_tools(), self.tend_marks(), self.tend_updates(), self.tend_drawing()?, self.tend_rest()?, self.tend_memory(), self.tray.as_mut().and_then(Tray::tend), transfer::tend()].into_iter().flatten().reduce(f64::min);
 		if !self.animating() {
 			self.commit()?;
 		}
@@ -919,7 +922,7 @@ impl App {
 					}
 				}
 				live.release();
-				self.screens[0].reclaim(&self.gpu)?;
+				self.gpu.reclaim()?;
 			}
 		}
 		Ok(())

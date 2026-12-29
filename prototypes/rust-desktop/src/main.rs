@@ -207,6 +207,7 @@ fn main() -> ExitCode {
 		}
 		let prepared = match suite {
 			Suite::Takeover | Suite::Free => app::prepare(&root, suite == Suite::Free),
+			Suite::Glassy => app::prepare_glassy(&root),
 			Suite::Fences | Suite::Commands | Suite::Displays | Suite::Operations | Suite::Drops | Suite::Disks | Suite::Layers | Suite::Together | Suite::Cells | Suite::Badges => app::prepare_fences(&root),
 			Suite::Marks => app::prepare_marks(&root),
 			Suite::Appearance => app::prepare_appearance(&root),
@@ -244,7 +245,7 @@ fn main() -> ExitCode {
 		let own = std::mem::take(&mut options.steps);
 		options.steps = match suite {
 			_ if !own.is_empty() => app::settled().into_iter().chain(own).collect(),
-			Suite::Takeover | Suite::Free => app::takeover(suite == Suite::Free),
+			Suite::Takeover | Suite::Free | Suite::Glassy => app::takeover(suite == Suite::Free),
 			Suite::Fences => app::fences(),
 			Suite::Commands => app::commands(),
 			Suite::Browse => app::browse(),
@@ -451,6 +452,11 @@ fn start_alone(data: &std::path::Path, start: Start, arguments: &[String], tasks
 			metrics::log("接管桌面只能在真实桌面上做，隔离桌面上请用各项检查");
 			return Err(ExitCode::FAILURE);
 		}
+		if single::crowded() {
+			metrics::log("正式版还在运行，不接管桌面");
+			ask::say(text::quit_installed_first());
+			return Err(ExitCode::FAILURE);
+		}
 		return Ok(claim);
 	}
 	if start == Start::Automatic {
@@ -508,6 +514,8 @@ enum Suite {
 	Takeover,
 	/// 同上，关着自动排列。
 	Free,
+	/// 同第一种，分区用液态玻璃，量内存和漏帧用。
+	Glassy,
 	/// 分区本身的操作。
 	Fences,
 	/// 菜单里的命令。
@@ -576,6 +584,7 @@ impl Suite {
 		Some(match argument {
 			"--check-takeover" => Self::Takeover,
 			"--check-takeover-free" => Self::Free,
+			"--check-takeover-glass" => Self::Glassy,
 			"--check-fences" => Self::Fences,
 			"--check-commands" => Self::Commands,
 			"--check-browse" => Self::Browse,
@@ -659,7 +668,8 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 			"--log" => log = Some(value()?.into()),
 			"--sketches" => options.sketches = Some(value()?.into()),
 			"--frames" => options.frame_file = Some(value()?.into()),
-			"--drag" => options.steps.extend([Step::Wait(1.0), Step::Drag(0, 8.0, 250.0), Step::Quit]),
+			"--wait" => options.steps.push_back(Step::Wait(value()?.parse().map_err(|_| argument.clone())?)),
+			"--drag" => options.steps.extend([Step::Wait(1.0), Step::Drag(0, 8.0, 250.0), Step::Wait(0.5), Step::Quit]),
 			"--split" => options.split = true,
 			"--stages" => options.stages = true,
 			"--driver-threads" => options.device.driver_threads = true,

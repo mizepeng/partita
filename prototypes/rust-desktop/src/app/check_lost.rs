@@ -44,7 +44,11 @@ fn remember(app: &App) -> Result<()> {
 /// 画面和丢掉以前逐个像素一样，窗口已经换成新的。
 fn same_picture(app: &App) -> bool {
 	let new = unsafe { !IsWindow(Some(HWND(WINDOW.get() as *mut _))).as_bool() };
-	new && picture(app).is_ok_and(|now| BEFORE.with_borrow(|before| *before == now))
+	new && unchanged(app)
+}
+
+fn unchanged(app: &App) -> bool {
+	picture(app).is_ok_and(|now| BEFORE.with_borrow(|before| *before == now))
 }
 
 /// 没有在画的时候丢了，系统点亮事件。
@@ -107,6 +111,13 @@ pub fn lost() -> VecDeque<Step> {
 			shot(a, "丢失以前")?;
 			remember(a)
 		}),
+		act("再提交一次", |a| {
+			NOTED.set(a.rest.times as u64);
+			a.dirty = true;
+			Ok(())
+		}),
+		check("停下来以后放掉草稿，还掉空着的内存", |a| a.rest.times as u64 == NOTED.get() + 1 && !a.screens[0].has_scratch(), 8.0),
+		check("再画还是原来的样子", unchanged, 1.0),
 		act("静止时设备丢了", pull_out),
 		check("自己醒过来重建好了", |a| revived(a, 1), 15.0),
 		Step::Wait(0.5),

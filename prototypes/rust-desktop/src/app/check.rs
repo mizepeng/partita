@@ -5,7 +5,7 @@ use crate::desktop::check::StandIn;
 use crate::desktop::host;
 use crate::desktop::view;
 use crate::settings::store::Store;
-use crate::settings::{AppSettings, FenceGroup, FenceSettings, SortField};
+use crate::settings::{AppSettings, BackgroundEffect, FenceGroup, FenceSettings, SortField};
 use crate::text::{fold, same};
 use crate::transfer::Rehearsal;
 
@@ -27,7 +27,12 @@ pub fn prepare(root: &Path, free: bool) -> Result<Takeover> {
 	prepare_with(root, free, |_| {})
 }
 
-/// 同上，`edit` 在保存之前改配置。
+/// 同上，分区都用液态玻璃。默认的亚克力由系统画，用不到清晰的壁纸，内存会少一大块。
+pub fn prepare_glassy(root: &Path) -> Result<Takeover> {
+	prepare_with(root, false, |settings| settings.set_effect(BackgroundEffect::LiquidGlass))
+}
+
+/// 同 [`prepare`]，`edit` 在保存之前改配置。
 pub(super) fn prepare_with(root: &Path, free: bool, edit: impl FnOnce(&mut AppSettings)) -> Result<Takeover> {
 	let folder = demo::create_desktop(root).map_err(failed)?;
 	let portal = root.join("映射");

@@ -218,7 +218,7 @@ impl Live {
 		self.spent = self.frame.replace(frame);
 		self.state = State::Playing;
 		let place = stream.place;
-		Ok(Some(Change::Frame(Wallpaper { view, left: place.left, top: place.top, width: place.width(), height: place.height() })))
+		Ok(Some(Change::Frame(Wallpaper { view, left: place.left, top: place.top, width: place.width(), height: place.height(), turned: false })))
 	}
 
 	/// 新画面已经提交，可以归还换下来的一帧。

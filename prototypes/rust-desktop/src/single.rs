@@ -33,6 +33,9 @@ const SMART: usize = 0x5052_0002;
 const EVERY: Duration = Duration::from_millis(500);
 const PATIENCE: f64 = 70.0;
 
+/// 正式版的主程序退出以后，最多等它的服务进程这么多秒。
+const LINGER: f64 = 10.0;
+
 /// 可以从命令行、托盘和别的进程要求做的事，编号两边都要认，不能改。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Order {
@@ -62,7 +65,11 @@ pub fn installed() -> bool {
 
 /// 默认的数据文件夹，不是安装好的程序就没有。
 pub fn home() -> Option<PathBuf> {
-	std::env::var_os("APPDATA").filter(|_| installed()).map(|folder| Path::new(&folder).join("MyDesktop"))
+	default_home().filter(|_| installed())
+}
+
+fn default_home() -> Option<PathBuf> {
+	std::env::var_os("APPDATA").map(|folder| Path::new(&folder).join("MyDesktop"))
 }
 
 /// 编号、命令行里的写法和对应的事。
@@ -260,18 +267,43 @@ pub fn broadcast(order: Order) {
 	}
 }
 
-/// 等本次登录里其余叫这个名字的进程退出，这么多秒还没退出的直接结束。返回直接结束了几个。
-///
-/// 主程序让出数据以后还要收尾，右键菜单的服务进程过几秒才发现它不在了。它们占着文件，安装程序就换不了。
-pub fn close_others(name: &str, seconds: f64) -> usize {
+/// 本次登录里其余叫这个名字的进程。
+fn others(name: &str) -> Vec<u32> {
 	let session = |process| {
 		let mut session = 0;
 		unsafe { ProcessIdToSessionId(process, &mut session) }.ok().map(|()| session)
 	};
-	let (own, until) = (std::process::id(), now() + seconds);
-	let others = processes(name).into_iter().filter(|&p| p != own && session(p) == session(own));
+	let own = std::process::id();
+	processes(name).into_iter().filter(|&p| p != own && session(p) == session(own)).collect()
+}
+
+/// 自己是原型，正式版却还开着。两边用两份数据，互斥体拦不住，会一起藏起系统图标、各画一份。
+///
+/// 正式版的主程序恢复了图标才让出数据，它的服务进程过几秒才退出，所以只剩服务进程时等一等。
+pub fn crowded() -> bool {
+	if installed() {
+		return false;
+	}
+	if default_home().is_some_and(|data| is_running(&data)) {
+		return true;
+	}
+	let until = now() + LINGER;
+	while !others(INSTALLED).is_empty() {
+		if now() >= until {
+			return true;
+		}
+		std::thread::sleep(EVERY);
+	}
+	false
+}
+
+/// 等本次登录里其余叫这个名字的进程退出，这么多秒还没退出的直接结束。返回直接结束了几个。
+///
+/// 主程序让出数据以后还要收尾，右键菜单的服务进程过几秒才发现它不在了。它们占着文件，安装程序就换不了。
+pub fn close_others(name: &str, seconds: f64) -> usize {
+	let until = now() + seconds;
 	// 打不开的要么已经退出，要么没有权限。先全打开，编号就不会换给别的进程。
-	let opened: Vec<_> = others.filter_map(|p| unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, p).ok().map(|h| Owned::new(h)) }).collect();
+	let opened: Vec<_> = others(name).into_iter().filter_map(|p| unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, p).ok().map(|h| Owned::new(h)) }).collect();
 	let stuck = |process: &&Owned<HANDLE>| unsafe {
 		let left = ((until - now()).max(0.0) * 1000.0) as u32;
 		WaitForSingleObject(***process, left) != WAIT_OBJECT_0 && TerminateProcess(***process, 1).is_ok() && {

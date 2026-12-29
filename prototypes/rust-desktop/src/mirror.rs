@@ -202,7 +202,7 @@ impl Mirror {
 		if let Some(old) = self.frame.replace(frame) {
 			let _ = old.Close();
 		}
-		Ok(Some(Wallpaper { view, left: self.place.left, top: self.place.top, width: self.place.width(), height: self.place.height() }))
+		Ok(Some(Wallpaper { view, left: self.place.left, top: self.place.top, width: self.place.width(), height: self.place.height(), turned: false }))
 	}
 }
 

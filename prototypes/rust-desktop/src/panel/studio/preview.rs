@@ -124,7 +124,7 @@ impl Stage {
 		let (width, pixels) = sample(scene);
 		let texture = self.gpu.create_texture(width, HEIGHT, D3D11_BIND_SHADER_RESOURCE.0 as u32, D3D11_USAGE_DEFAULT, 0)?;
 		unsafe { self.gpu.context.UpdateSubresource(&texture, 0, None, pixels.as_ptr().cast(), width as u32 * 4, 0) };
-		let paper = Wallpaper { view: self.gpu.view(&texture)?, left: 0, top: 0, width, height: HEIGHT };
+		let paper = Wallpaper { view: self.gpu.view(&texture)?, left: 0, top: 0, width, height: HEIGHT, turned: false };
 		self.papers[scene] = Some(paper.clone());
 		Ok(paper)
 	}

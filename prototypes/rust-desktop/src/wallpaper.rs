@@ -4,7 +4,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use windows::Win32::Foundation::{E_FAIL, GENERIC_READ};
-use windows::Win32::Graphics::Direct3D11::{D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_USAGE_DEFAULT, ID3D11Texture2D};
+use windows::Win32::Graphics::Direct3D11::{D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_USAGE_DEFAULT};
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_BC7_UNORM};
 use windows::Win32::Graphics::Imaging::{
 	GUID_WICPixelFormat32bppPBGRA, IWICBitmapSource, IWICImagingFactory, WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant,
@@ -68,38 +68,44 @@ pub fn signature() -> String {
 	format!("{}|{written:?}", values.join("|"))
 }
 
-/// 和显示器一样大的壁纸，给玻璃折射用。读不出来时换成渐变。
+/// 和显示器一样大的壁纸，给玻璃折射用，能省内存时横竖对调着存。读不出来时换成渐变。
 pub fn load(gpu: &Gpu, wic: &IWICImagingFactory, monitor: Rect) -> Result<Wallpaper> {
-	sharp(gpu, wic, monitor).or_else(|error| {
+	// 压缩纹理的边长必须是 4 的倍数，多出来的几像素在屏幕外。
+	let (width, height) = whole(monitor);
+	let turned = gpu.turns && turns(width, height);
+	picture(gpu, wic, monitor, turned).or_else(|error| {
 		log(format_args!("壁纸读取失败，改用渐变底图：{error}"));
-		let (texture, size) = blank(gpu, monitor)?;
-		upload(gpu, &texture, size, |top, rows| {
-			gradient(top, size, rows);
+		upload(gpu, monitor, turned, |top, rows| {
+			gradient(top, (width, height), rows);
 			Ok(())
-		})?;
-		Ok(Wallpaper { view: gpu.view(&texture)?, left: monitor.left, top: monitor.top, width: size.0, height: size.1 })
+		})
 	})
 }
 
-/// 和显示器一样大的空纹理，压缩格式。
-fn blank(gpu: &Gpu, monitor: Rect) -> Result<(ID3D11Texture2D, (i32, i32))> {
-	// 压缩纹理的边长必须是 4 的倍数，多出来的几像素在屏幕外。
+fn whole(monitor: Rect) -> (i32, i32) {
 	let round = |v: i32| (v + 3) / 4 * 4;
-	let (width, height) = (round(monitor.width()), round(monitor.height()));
-	// 不压缩的 4K 纹理会让私有内存多 32 MB，因为系统给每张显存纹理都留了同样大的后备空间。
-	let texture = gpu.create_formatted(DXGI_FORMAT_BC7_UNORM, width, height, D3D11_BIND_SHADER_RESOURCE.0 as u32, D3D11_USAGE_DEFAULT, 0, 0)?;
-	Ok((texture, (width, height)))
+	(round(monitor.width()), round(monitor.height()))
+}
+
+/// 横竖对调着存是不是更省。驱动按 512 行一档给纹理留空间，2160 行要按 2560 行算，竖过来的 3840 行只按 4096 行算。
+const fn turns(width: i32, height: i32) -> bool {
+	const STEP: i32 = 512;
+	height * ((width + STEP - 1) / STEP) < width * ((height + STEP - 1) / STEP)
 }
 
 /// 和显示器一样大的壁纸，读不出来时返回错误。
 pub fn sharp(gpu: &Gpu, wic: &IWICImagingFactory, monitor: Rect) -> Result<Wallpaper> {
+	picture(gpu, wic, monitor, false)
+}
+
+fn picture(gpu: &Gpu, wic: &IWICImagingFactory, monitor: Rect, turned: bool) -> Result<Wallpaper> {
 	let started = now();
 	let setting = setting(monitor)?;
 	let picture = open(wic, &setting, 1.0)?;
-	let (texture, (width, height)) = blank(gpu, monitor)?;
-	upload(gpu, &texture, (width, height), |top, rows| read(&picture, setting.color, top, width, 1.0, rows))?;
-	log(format_args!("壁纸解码、压缩和上传用了 {:.0} 毫秒", (now() - started) * 1000.0));
-	Ok(Wallpaper { view: gpu.view(&texture)?, left: monitor.left, top: monitor.top, width, height })
+	let width = whole(monitor).0;
+	let paper = upload(gpu, monitor, turned, |top, rows| read(&picture, setting.color, top, width, 1.0, rows))?;
+	log(format_args!("壁纸解码、压缩和上传用了 {:.0} 毫秒{}", (now() - started) * 1000.0, if turned { "，横竖对调着存" } else { "" }));
+	Ok(paper)
 }
 
 /// 模糊过的壁纸，纹理比屏幕小得多。图片读不出来时返回错误，分区就直接透出壁纸。
@@ -116,7 +122,7 @@ pub fn blurred(gpu: &Gpu, wic: &IWICImagingFactory, monitor: Rect, radius: f64) 
 	unsafe { gpu.context.UpdateSubresource(&texture, 0, None, pixels.as_ptr().cast(), width as u32 * 4, 0) };
 	log(format_args!("模糊的壁纸 {width}×{height}，用了 {:.0} 毫秒", (now() - started) * 1000.0));
 	let whole = |v: i32| (f64::from(v) / scale).round() as i32;
-	Ok(Wallpaper { view: gpu.view(&texture)?, left: monitor.left, top: monitor.top, width: whole(width), height: whole(height) })
+	Ok(Wallpaper { view: gpu.view(&texture)?, left: monitor.left, top: monitor.top, width: whole(width), height: whole(height), turned: false })
 }
 
 /// 模糊得越重缩得越小，最多缩成一半。默认的 6 是八分之一。
@@ -215,25 +221,48 @@ fn open(wic: &IWICImagingFactory, setting: &Setting, scale: f64) -> Result<Pictu
 	}
 }
 
-/// 逐条取像素、压缩、上传。`fill` 按给定的起始行写满一条 BGRA。
-fn upload(gpu: &Gpu, texture: &ID3D11Texture2D, (width, height): (i32, i32), mut fill: impl FnMut(i32, &mut [u8]) -> Result<()>) -> Result<()> {
-	let pitch = width as usize * 4;
-	let packed_pitch = width as usize / 4 * bc7::BLOCK;
-	let mut pixels = vec![0u8; pitch * STRIP as usize];
-	let mut packed = vec![0u8; packed_pitch * STRIP as usize / 4];
+/// 和显示器一样大的压缩纹理，逐条取像素、压缩、上传。`fill` 按给定的起始行写满一条 BGRA。
+fn upload(gpu: &Gpu, monitor: Rect, turned: bool, mut fill: impl FnMut(i32, &mut [u8]) -> Result<()>) -> Result<Wallpaper> {
+	let (width, height) = whole(monitor);
+	let size = if turned { (height, width) } else { (width, height) };
+	// 不压缩的 4K 纹理会让私有内存多 32 MB，因为系统给每张显存纹理都留了同样大的后备空间。
+	let texture = gpu.create_formatted(DXGI_FORMAT_BC7_UNORM, size.0, size.1, D3D11_BIND_SHADER_RESOURCE.0 as u32, D3D11_USAGE_DEFAULT, 0, 0)?;
+	let mut pixels = vec![0u8; (width * STRIP * 4) as usize];
+	let mut swapped = vec![0u8; if turned { pixels.len() } else { 0 }];
+	let mut packed = vec![0u8; pixels.len() / 64 * bc7::BLOCK];
 	for top in (0..height).step_by(STRIP as usize) {
 		let rows = STRIP.min(height - top);
-		let strip = &mut pixels[..pitch * rows as usize];
+		let strip = &mut pixels[..(width * rows * 4) as usize];
 		fill(top, strip)?;
+		// 对调以后，这一条是纹理里的一竖条。
+		let (strip, across, to) = if turned {
+			let swapped = &mut swapped[..strip.len()];
+			turn(strip, width as usize, swapped);
+			(swapped, rows, Rect::new(top, 0, rows, width))
+		} else {
+			(strip, width, Rect::new(0, top, width, rows))
+		};
+		let (pitch, packed_pitch) = (across as usize * 4, across as usize / 4 * bc7::BLOCK);
 		for (rows, output) in strip.chunks_exact(pitch * 4).zip(packed.chunks_exact_mut(packed_pitch)) {
-			bc7::encode_rows(rows, width as usize, output);
+			bc7::encode_rows(rows, across as usize, output);
 		}
-		let to = D3D11_BOX { left: 0, top: top as u32, front: 0, right: width as u32, bottom: (top + rows) as u32, back: 1 };
-		unsafe { gpu.context.UpdateSubresource(texture, 0, Some(&to), packed.as_ptr().cast(), packed_pitch as u32, 0) };
+		let to = D3D11_BOX { left: to.left as u32, top: to.top as u32, front: 0, right: to.right as u32, bottom: to.bottom as u32, back: 1 };
+		unsafe { gpu.context.UpdateSubresource(&texture, 0, Some(&to), packed.as_ptr().cast(), packed_pitch as u32, 0) };
 		// 等这一条传完再传下一条，驱动就能反复用同一小块中转内存，不会攒出一整张图。
 		gpu.finish()?;
 	}
-	Ok(())
+	Ok(Wallpaper { view: gpu.view(&texture)?, left: monitor.left, top: monitor.top, width, height, turned })
+}
+
+/// 把 `width` 宽的一条 BGRA 横竖对调。
+fn turn(strip: &[u8], width: usize, swapped: &mut [u8]) {
+	let (from, to) = (strip.as_chunks::<4>().0, swapped.as_chunks_mut::<4>().0);
+	let rows = from.len() / width;
+	for (y, row) in from.chunks_exact(width).enumerate() {
+		for (x, pixel) in row.iter().enumerate() {
+			to[x * rows + y] = *pixel;
+		}
+	}
 }
 
 /// 取出屏幕上 `top` 开始的一条，图片没盖到的地方是背景颜色。单位是缩小了 `scale` 倍的像素。
@@ -346,6 +375,21 @@ mod tests {
 		let row: Vec<u8> = split.as_chunks::<4>().0[32 * 10..32 * 11].iter().map(|p| p[0]).collect();
 		assert!(row.is_sorted(), "从暗到亮逐渐过渡：{row:?}");
 		assert_eq!((row[0], row[31], row[15] + row[16]), (0, 200, 200));
+	}
+
+	#[test]
+	fn turned_only_when_it_takes_less_room() {
+		// 4K、2K、全高清和带鱼屏横着放都多占，竖着放的显示器本来就省。
+		assert_eq!([(3840, 2160), (2560, 1440), (1920, 1080), (3440, 1440)].map(|(w, h)| turns(w, h)), [true; 4]);
+		assert_eq!([(2160, 3840), (1440, 2560), (2048, 2048)].map(|(w, h)| turns(w, h)), [false; 3]);
+	}
+
+	#[test]
+	fn turning_swaps_rows_and_columns() {
+		let strip: Vec<u8> = (0u8..6).flat_map(|v| [v, v, v, 255]).collect();
+		let mut swapped = vec![0u8; strip.len()];
+		turn(&strip, 3, &mut swapped);
+		assert_eq!(swapped.as_chunks::<4>().0.iter().map(|p| p[0]).collect::<Vec<_>>(), [0, 3, 1, 4, 2, 5]);
 	}
 
 	#[test]

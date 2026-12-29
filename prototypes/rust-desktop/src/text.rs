@@ -182,6 +182,7 @@ texts! {
 	autostart_description: "登录 Windows 时启动格律（等资源管理器的桌面就绪后由它启动主程序）", "Starts Partita when you sign in to Windows (it starts the main program once the File Explorer desktop is ready)";
 	autostart_too_long: "开机自启命令超过 Windows Run 项的 260 字符限制，请缩短程序路径或数据目录", "The startup command is longer than the 260-character limit of the Windows Run key. Use a shorter program path or data folder.";
 	no_desktop_window: "资源管理器的桌面窗口还没出现", "The File Explorer desktop window hasn't appeared yet";
+	quit_installed_first: "已安装的格律还在运行。请先从托盘图标退出它，再打开这个版本。", "The installed Partita is still running. Exit it from the tray icon, then open this version.";
 	not_responding: "格律正在运行，但没有响应。请稍后再试。", "Partita is running but isn't responding. Try again later.";
 
 	// 智能分区的模板

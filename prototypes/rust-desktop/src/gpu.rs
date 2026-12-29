@@ -31,6 +31,8 @@ const FULL_GLASS: &[u8] = include_bytes!("../../../src/MyDesktop/Assets/Shaders/
 const FROST: &[u8] = include_bytes!("../../../src/MyDesktop/Assets/Shaders/Frosted.ps");
 const PLATE: &[u8] = include_bytes!("../shaders/Plate.ps");
 const GLOW: &[u8] = include_bytes!("../shaders/Glow.ps");
+/// 把横竖对调存放的壁纸照原样画出来，检查画面时才加载。
+const TURNED: &[u8] = include_bytes!("../shaders/Turned.ps");
 const LAYER: &[u8] = include_bytes!("../../../src/MyDesktop/Assets/Shaders/GlassLayer.ps");
 
 /// 着色器里 `Glass` 常量缓冲的浮点数个数：120 个参数、24 道波纹、8 个飞行光源。
@@ -75,6 +77,8 @@ pub struct Wallpaper {
 	pub top: i32,
 	pub width: i32,
 	pub height: i32,
+	/// 纹理里横竖对调着存，只有 [`Gpu::draw_glass`] 和 [`Gpu::draw_paper`] 能画。
+	pub turned: bool,
 }
 
 /// 叠好的下层画面，`area` 是整张纹理对应的屏幕范围。
@@ -134,6 +138,9 @@ pub struct Gpu {
 	/// 玻璃不按原尺寸画时的中间画面。
 	resized: RefCell<Option<Layer>>,
 	pub quality: GlassQuality,
+	/// 玻璃的着色器读得了横竖对调存放的壁纸。
+	pub turns: bool,
+	turned: OnceCell<ID3D11PixelShader>,
 	sampler: ID3D11SamplerState,
 	blend: ID3D11BlendState,
 }
@@ -255,6 +262,8 @@ impl Gpu {
 				layer_constants: constant_buffer(&device, 8)?,
 				resized: RefCell::new(None),
 				quality: GlassQuality::STANDARD,
+				turns: !options.full_glass && options.glass_file.is_none(),
+				turned: OnceCell::new(),
 				adapter,
 				composition,
 				vertex: vertex.unwrap(),
@@ -455,6 +464,11 @@ impl Gpu {
 		Ok(())
 	}
 
+	/// 放掉缩放用的中间画面。返回原来有没有。
+	pub fn release_resized(&self) -> bool {
+		self.resized.take().is_some()
+	}
+
 	fn flexible(&self) -> Result<&ID3D11PixelShader> {
 		shader(&self.device, &self.flexible, FLEXIBLE_GLASS)
 	}
@@ -527,6 +541,10 @@ impl Gpu {
 
 	/// 按预乘透明度把 `source` 叠进 `target`。`at` 是来源左上角在目标里的位置，只画 `clip` 以内。
 	pub fn draw_layer(&self, target: &Layer, source: &ID3D11ShaderResourceView, size: (i32, i32), at: (i32, i32), clip: Rect) {
+		self.draw_layer_with(&self.layer, target, source, size, at, clip);
+	}
+
+	fn draw_layer_with(&self, shader: &ID3D11PixelShader, target: &Layer, source: &ID3D11ShaderResourceView, size: (i32, i32), at: (i32, i32), clip: Rect) {
 		let whole = Rect::new(at.0, at.1, size.0, size.1);
 		let Some(area) = whole.intersect(clip).and_then(|r| r.intersect(Rect::new(0, 0, target.width, target.height))) else {
 			return;
@@ -534,9 +552,16 @@ impl Gpu {
 		let (width, height) = (size.0 as f32, size.1 as f32);
 		let values: [f32; 8] = [1.0 / width, 1.0 / height, -at.0 as f32 / width, -at.1 as f32 / height, 1.0, 0.0, 0.0, 0.0];
 		unsafe { self.context.UpdateSubresource(&self.layer_constants, 0, None, values.as_ptr().cast(), 0, 0) };
-		self.prepare(&target.target, &self.layer, &self.layer_constants, true);
+		self.prepare(&target.target, shader, &self.layer_constants, true);
 		self.draw(area, [Some(source), None]);
 		self.unbind();
+	}
+
+	/// 把清晰的壁纸画到 `target` 里，`area` 是 `target` 对应的屏幕范围。
+	pub fn draw_paper(&self, target: &Layer, paper: &Wallpaper, area: Rect) -> Result<()> {
+		let layer = if paper.turned { shader(&self.device, &self.turned, TURNED)? } else { &self.layer };
+		self.draw_layer_with(layer, target, &paper.view, (paper.width, paper.height), (paper.left - area.left, paper.top - area.top), Rect::new(0, 0, area.width(), area.height()));
+		Ok(())
 	}
 
 	/// 缩成边长四分之一的一张，停止取景以后先顶着用。
@@ -548,9 +573,10 @@ impl Gpu {
 	}
 
 	/// 让驱动真正收回刚释放的纹理。只释放引用时，要等之后又有绘制才会处理，静止时就一直占着。
-	pub fn reclaim(&self, scratch: &Layer) -> Result<()> {
+	pub fn reclaim(&self) -> Result<()> {
+		let dot = self.create_temporary_layer(1, 1)?;
 		for _ in 0..8 {
-			self.clear(scratch);
+			self.clear(&dot);
 			self.finish()?;
 		}
 		Ok(())
@@ -625,8 +651,8 @@ fn glass_constants(panel: &Panel, m: &GlassStyle, quality: &GlassQuality, ratio:
 		[quality.samples as f32, quality.antialias as f32, quality.lighting as f32, 0.0],
 		look.travel,
 		look.landing,
-		// mState：拖放目标、标签胶囊、全屏（着色器里没有用到）、可读性
-		[if look.target { 1.0 } else { 0.0 }, part(m.tab), 0.0, part(m.readability)],
+		// mState：拖放目标、标签胶囊、壁纸横竖对调（正式版这里是全屏，着色器没有用到）、可读性
+		[if look.target { 1.0 } else { 0.0 }, part(m.tab), if wallpaper.turned { 1.0 } else { 0.0 }, part(m.readability)],
 		look.title,
 		look.scroll,
 		look.icon,

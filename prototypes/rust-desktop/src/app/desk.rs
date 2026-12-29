@@ -3,6 +3,7 @@
 //! 流程与 WPF 版 `Services/FenceManager.cs`、`Services/DesktopTakeover.cs` 一致。
 
 use std::collections::HashMap;
+use std::thread::JoinHandle;
 
 use super::displays::seat;
 use super::manage::fit;
@@ -26,6 +27,8 @@ use crate::text::{self, Language, fold};
 
 /// 连着改几次设置只写一次文件。
 const SAVE_AFTER: f64 = 1.0;
+/// 上一次还没写完时，隔多久再写。
+const SAVE_RETRY: f64 = 0.1;
 /// 第一次接管时图标没取完，最多等这么久就显示。
 const ICONS_WAIT: f64 = 3.0;
 /// 一直读不到桌面图标时，过这么久先把分区显示出来。
@@ -91,6 +94,8 @@ pub(super) struct Desk {
 	/// 系统和字体的情况，算分区的样子时用。
 	pub(super) theme: Theme,
 	save_at: Option<f64>,
+	/// 正在写配置的线程。
+	saving: Option<JoinHandle<()>>,
 	pub(super) snapshot: Option<Snapshot>,
 	/// 接下来的快照不和以前的比，助手或者资源管理器重启过。
 	fresh: bool,
@@ -157,6 +162,7 @@ impl Desk {
 			settings,
 			theme: Theme::default(),
 			save_at: (changed || first).then_some(0.0),
+			saving: None,
 			snapshot: None,
 			fresh: true,
 			first,
@@ -236,15 +242,44 @@ impl Desk {
 		self.save_at.get_or_insert(now() + SAVE_AFTER);
 	}
 
-	pub(super) fn save(&mut self) {
+	/// 刷到磁盘常常要四五毫秒，比 240 Hz 的一次刷新还长，所以另开一个线程写。上一次还没写完就晚一点再写。
+	fn save(&mut self) {
+		if self.saving.as_ref().is_some_and(|s| !s.is_finished()) {
+			self.save_at = Some(now() + SAVE_RETRY);
+			return;
+		}
 		self.save_at = None;
-		if let Err(error) = self.store.save(&self.settings) {
-			log(format_args!("保存配置失败：{error}"));
+		let (store, settings) = (self.store.clone(), self.settings.clone());
+		let started = std::thread::Builder::new().name("保存配置".to_owned()).spawn(move || write(&store, &settings));
+		match started {
+			Ok(thread) => self.saving = Some(thread),
+			Err(error) => {
+				log(format_args!("开不了保存配置的线程，直接写：{error}"));
+				write(&self.store, &self.settings);
+			}
+		}
+	}
+
+	/// 等正在写的写完，还没写的当场写掉。退出之前用。
+	fn finish_saving(&mut self) {
+		self.wait_saving();
+		if self.save_at.take().is_some() {
+			write(&self.store, &self.settings);
+		}
+	}
+
+	fn wait_saving(&mut self) {
+		if let Some(thread) = self.saving.take()
+			&& thread.join().is_err()
+		{
+			log("保存配置的线程出错退出");
 		}
 	}
 
 	/// 直接换掉存着的配置，手里的不动，等重启以后读新的。
 	pub(super) fn replace(&mut self, settings: &AppSettings) -> std::io::Result<()> {
+		// 先等旧的写完，免得它后写完，把新的盖掉。
+		self.wait_saving();
 		self.store.save(settings)?;
 		self.save_at = None;
 		Ok(())
@@ -1015,9 +1050,7 @@ impl App {
 		self.end_peek(false);
 		self.hook = None;
 		if let Some(desk) = &mut self.desk {
-			if desk.save_at.is_some() {
-				desk.save();
-			}
+			desk.finish_saving();
 			desk.link = None;
 			if self.engine_started.is_some() || desk.settings.file_search_enabled && !desk.settings.use_external_everything {
 				crate::finder::stop(desk.store_folder(), self.fake_engine);
@@ -1080,6 +1113,12 @@ impl App {
 			desk.send(&Command::Refresh);
 		}
 		self.ask_icons(wanted);
+	}
+}
+
+fn write(store: &Store, settings: &AppSettings) {
+	if let Err(error) = store.save(settings) {
+		log(format_args!("保存配置失败：{error}"));
 	}
 }
 

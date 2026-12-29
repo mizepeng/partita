@@ -51,6 +51,7 @@ pub struct Backup {
 }
 
 /// 配置、备份和分类表所在的文件夹。
+#[derive(Clone)]
 pub struct Store {
 	folder: PathBuf,
 }

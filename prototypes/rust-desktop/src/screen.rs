@@ -1,5 +1,6 @@
 //! 一个显示器上的窗口、分区和它们的视觉对象。
 
+use std::cell::OnceCell;
 use std::collections::HashSet;
 
 use windows::Win32::Foundation::{HWND, POINT, RECT};
@@ -418,7 +419,7 @@ pub struct Screen {
 	/// 内容画过几次，检查播放动态壁纸时有没有多画用。
 	pub contents: u64,
 	/// 画玻璃的草稿，所有分区共用一张，画完复制进各自的合成表面。
-	scratch: gpu::Layer,
+	scratch: Scratch,
 	below: Option<Below>,
 	root: IDCompositionVisual,
 	/// 贴着桌面的分区都在这里，在散放图标上面，藏起来时一起淡出。
@@ -518,7 +519,7 @@ impl Screen {
 			shown: fences.iter().map(Fence::drawn).collect(),
 			scratch: {
 				let size = |f: fn(&Surfaces) -> i32| fences.iter().map(|x| f(&x.surfaces)).max().unwrap_or(1);
-				gpu.create_layer(size(|s| s.room.0 + 2 * s.margin), size(|s| s.room.1 + 2 * s.margin))?
+				Scratch { size: (size(|s| s.room.0 + 2 * s.margin), size(|s| s.room.1 + 2 * s.margin)), layer: OnceCell::new() }
 			},
 			below: None,
 			changed: (0..fences.len()).collect(),
@@ -1046,7 +1047,7 @@ impl Screen {
 				}
 				f.content_visual.SetContent(&f.surfaces.content)?;
 			}
-			self.make_scratch(gpu, room, margin)?;
+			self.scratch.fit(room, margin);
 			self.mark(index);
 			self.mark_content(index, None);
 		}
@@ -1105,8 +1106,8 @@ impl Screen {
 			return Ok(true);
 		};
 		let room = self.shells.iter().chain(&self.bridge).map(Wisp::room).reduce(|a, b| (a.0.max(b.0), a.1.max(b.1))).unwrap_or_default();
-		self.make_scratch(gpu, room, 0)?;
-		let (area, scratch) = (self.area, &self.scratch);
+		self.scratch.fit(room, 0);
+		let (area, scratch) = (self.area, self.scratch.get(gpu)?);
 		let mut left = Vec::new();
 		for mut wisp in self.shells.drain(..) {
 			if wisp.draw(gpu, scratch, &paper, area, at)? {
@@ -1120,15 +1121,6 @@ impl Screen {
 			self.bridge = None;
 		}
 		Ok(true)
-	}
-
-	/// 草稿要放得下最大的分区。
-	fn make_scratch(&mut self, gpu: &Gpu, room: (i32, i32), margin: i32) -> Result<()> {
-		let (width, height) = (room.0 + 2 * margin, room.1 + 2 * margin);
-		if width > self.scratch.width || height > self.scratch.height {
-			self.scratch = gpu.create_layer(width.max(self.scratch.width), height.max(self.scratch.height))?;
-		}
-		Ok(())
 	}
 
 	/// 重画几块玻璃，`list` 从下到上排列。
@@ -1155,7 +1147,7 @@ impl Screen {
 		self.paint_panel(gpu, bounds, index, below.as_ref())?;
 		let fence = &mut self.fences[index];
 		let (size, before) = ((bounds.width() + 2 * margin, bounds.height() + 2 * margin), fence.surfaces.uploaded);
-		gpu.upload(&fence.surfaces.glass, &self.scratch, size.0.max(before.0), size.1.max(before.1))?;
+		gpu.upload(&fence.surfaces.glass, self.scratch.get(gpu)?, size.0.max(before.0), size.1.max(before.1))?;
 		fence.surfaces.uploaded = size;
 		fence.painted += 1;
 		Ok(())
@@ -1165,11 +1157,12 @@ impl Screen {
 	fn paint_panel(&self, gpu: &Gpu, bounds: Rect, index: usize, below: Option<&Stack>) -> Result<()> {
 		let f = &self.fences[index];
 		let panel = Panel { bounds, metrics: f.metrics(&self.metrics), skin: f.skin() };
+		let scratch = self.scratch.get(gpu)?;
 		match self.paper().filter(|_| panel.skin.glass()) {
-			Some(paper) => gpu.draw_glass(&self.scratch, &panel, paper, below, &f.look)?,
-			None => gpu.clear(&self.scratch),
+			Some(paper) => gpu.draw_glass(scratch, &panel, paper, below, &f.look)?,
+			None => gpu.clear(scratch),
 		}
-		gpu.draw_plate(&self.scratch, &panel, f.look.title, self.backing(panel.skin));
+		gpu.draw_plate(scratch, &panel, f.look.title, self.backing(panel.skin));
 		Ok(())
 	}
 
@@ -1222,7 +1215,8 @@ impl Screen {
 			let inner = visible[i].offset(-area.left, -area.top);
 			let outer = inner.inflate(self.fences[i].metrics(&self.metrics).margin);
 			self.paint_panel(gpu, visible[i], i, Some(&Stack { view: &layer.view, area }))?;
-			gpu.draw_layer(layer, &self.scratch.view, (self.scratch.width, self.scratch.height), (outer.left, outer.top), outer);
+			let scratch = self.scratch.get(gpu)?;
+			gpu.draw_layer(layer, &scratch.view, (scratch.width, scratch.height), (outer.left, outer.top), outer);
 			let f = &self.fences[i];
 			// 卷起一半时只画看得见的部分，布局仍按展开时的大小算。
 			let (whole, shown) = (f.whole(), visible[i]);
@@ -1240,9 +1234,19 @@ impl Screen {
 	pub fn release_below(&mut self, gpu: &Gpu) -> Result<()> {
 		self.fences.iter_mut().for_each(|f| f.kept = None);
 		if self.below.take().is_some() {
-			gpu.reclaim(&self.scratch)?;
+			gpu.reclaim()?;
 		}
 		Ok(())
+	}
+
+	/// 画玻璃的草稿还留着。
+	pub fn has_scratch(&self) -> bool {
+		self.scratch.layer.get().is_some()
+	}
+
+	/// 停下来一阵子以后，草稿也用不着了。返回有没有放掉。
+	pub fn release_scratch(&mut self) -> bool {
+		self.scratch.layer.take().is_some()
 	}
 
 	/// 选框画在哪里，空的是收起。`fence` 是在哪个分区里框选，它在置顶的窗口里时选框也要在那里。返回有没有变。
@@ -1346,11 +1350,6 @@ impl Screen {
 		} else {
 			let _ = unsafe { ShowWindow(input, SW_HIDE) };
 		}
-	}
-
-	/// 刚放掉大块纹理，让驱动马上收回。
-	pub fn reclaim(&self, gpu: &Gpu) -> Result<()> {
-		gpu.reclaim(&self.scratch)
 	}
 
 	/// 提到最上层，临时展开的除外，它们总在别的上面。
@@ -1466,7 +1465,7 @@ impl Screen {
 	/// 新建一个分区，放在最上层。返回它的编号。
 	pub fn add(&mut self, gpu: &Gpu, painter: &Painter, plan: Plan) -> Result<usize> {
 		let fence = create_fence(gpu, painter, &self.metrics, plan)?;
-		self.make_scratch(gpu, fence.surfaces.room, fence.surfaces.margin)?;
+		self.scratch.fit(fence.surfaces.room, fence.surfaces.margin);
 		let new = self.fences.len();
 		self.shown.push(fence.drawn());
 		self.fences.push(fence);
@@ -1599,7 +1598,8 @@ impl Screen {
 			let (whole, shown, margin) = (f.whole(), f.visible(), f.metrics(&self.metrics).margin);
 			self.paint_panel(gpu, shown, fence, None)?;
 			let outer = shown.offset(-whole.left, -whole.top).inflate(margin);
-			gpu.draw_layer(&layer, &self.scratch.view, (self.scratch.width, self.scratch.height), (outer.left, outer.top), outer);
+			let scratch = self.scratch.get(gpu)?;
+			gpu.draw_layer(&layer, &scratch.view, (scratch.width, scratch.height), (outer.left, outer.top), outer);
 		}
 		let clip = Rect::new(0, 0, layer.width, layer.height);
 		painter.paint(gpu, &layer.texture.cast()?, &Region { at: (0, 0), clip }, false, &f.content(&self.metrics, self.line))?;
@@ -1616,11 +1616,35 @@ impl Screen {
 		self.stack(gpu, painter, &self.visible(), &order, (&fences, self.area), false)?;
 		let picture = gpu.create_layer(size.0, size.1)?;
 		if let Some(paper) = self.paper() {
-			gpu.draw_layer(&picture, &paper.view, (paper.width, paper.height), (paper.left - self.area.left, paper.top - self.area.top), whole);
+			gpu.draw_paper(&picture, paper, self.area)?;
 		}
 		self.loose.compose(painter, &picture.texture.cast()?)?;
 		gpu.draw_layer(&picture, &fences.view, size, (0, 0), whole);
 		Ok(picture)
+	}
+}
+
+/// 画玻璃用的草稿，放得下最大的分区。用到才建，停下来一阵子就放掉。
+struct Scratch {
+	size: (i32, i32),
+	layer: OnceCell<gpu::Layer>,
+}
+
+impl Scratch {
+	/// 放得下这么大的分区，不够大就换一张。
+	fn fit(&mut self, room: (i32, i32), margin: i32) {
+		let size = (self.size.0.max(room.0 + 2 * margin), self.size.1.max(room.1 + 2 * margin));
+		if size != self.size {
+			*self = Self { size, layer: OnceCell::new() };
+		}
+	}
+
+	fn get(&self, gpu: &Gpu) -> Result<&gpu::Layer> {
+		if self.layer.get().is_none() {
+			// 带共享标志才能整块归还，见 `create_temporary_layer`。
+			let _ = self.layer.set(gpu.create_temporary_layer(self.size.0, self.size.1)?);
+		}
+		Ok(self.layer.get().expect("刚建好"))
 	}
 }
 

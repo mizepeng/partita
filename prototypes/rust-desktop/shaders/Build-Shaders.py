@@ -2,6 +2,9 @@
 
 - LiquidGlass.ps：标准画质用的。保留全部动效和材质，只把不会变的画质档位、HDR 和动态壁纸固定下来，编译器就能去掉这些分支。
 - LiquidGlassFull.ps：换了画质或者高光强度时才加载，只固定 HDR 和动态壁纸。
+- Turned.ps：把横竖对调存放的壁纸照原样画出来，只在检查画面时加载。
+
+壁纸横竖对调存放时，驱动给纹理留的空间能少一截（见 src/wallpaper.rs 的 turns），两份玻璃都能读这样的壁纸。
 
 编译产物随仓库提交，平时构建不需要运行本脚本。
 
@@ -35,21 +38,36 @@ STANDARD = {
 }
 
 
+# 着色器里没有用到的一格，存壁纸是不是横竖对调的。先算坐标再取样，不加分支：分支会让驱动多占几 MB。
+SAMPLE = ("wallpaper.SampleLevel(linearMirror, uv, 0)", "wallpaper.SampleLevel(linearMirror, mState.z > 0 ? uv.yx : uv, 0)")
+WHOLE = ("position.xy * size + offset", "(position.xy * size + offset).yx")
+
+
+def swap(text, change):
+	assert text.count(change[0]) == 1, f"源码里找不到要改的地方：{change[0]}"
+	return text.replace(*change)
+
+
 def compile(source, entry, output):
 	command = [sys.argv[1], "-nologo", "-T", "ps_5_0", "-E", entry, "-O3", "-Qstrip_debug", "-I", str(SOURCE), "-Fo", str(HERE / output), str(source)]
 	subprocess.run(command, check=True)
 
 
+def compile_text(text, entry, output):
+	with tempfile.TemporaryDirectory() as folder:
+		source = Path(folder) / "Source.hlsl"
+		source.write_text(text, encoding="utf-8")
+		compile(source, entry, output)
+
+
 def main():
-	text = (SOURCE / "LiquidGlass.hlsl").read_text(encoding="utf-8-sig")
+	text = swap((SOURCE / "LiquidGlass.hlsl").read_text(encoding="utf-8-sig"), SAMPLE)
 	# 宏要放在常量缓冲声明之后，否则会改到声明本身。
 	end = text.index("};", text.index("cbuffer Glass")) + 3
 	for output, fixed in (("LiquidGlass.ps", STANDARD), ("LiquidGlassFull.ps", ALWAYS)):
 		macros = "".join(f"#define {name} ({value})\n" for name, value in fixed.items())
-		with tempfile.TemporaryDirectory() as folder:
-			source = Path(folder) / "LiquidGlass.hlsl"
-			source.write_text(text[:end] + macros + text[end:], encoding="utf-8")
-			compile(source, "Pixel", output)
+		compile_text(text[:end] + macros + text[end:], "Pixel", output)
+	compile_text(swap((SOURCE / "GlassLayer.hlsl").read_text(encoding="utf-8-sig"), WHOLE), "Layer", "Turned.ps")
 	compile(HERE / "Plate.hlsl", "Plate", "Plate.ps")
 	compile(HERE / "Glow.hlsl", "Glow", "Glow.ps")
 
