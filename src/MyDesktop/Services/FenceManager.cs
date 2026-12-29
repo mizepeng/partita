@@ -91,6 +91,7 @@ internal sealed partial class FenceManager
 	public FenceManager(AppSettings settings)
 	{
 		Settings = settings;
+		SettingsAppearance = new SettingsAppearance(this);
 		Preview = new PreviewController(this);
 		Glass.StatusChanged += Preview.SyncCapture;
 		GlassCapture = new GlassCaptureController(this);
@@ -142,6 +143,7 @@ internal sealed partial class FenceManager
 
 	public AppSettings Settings { get; }
 
+	public SettingsAppearance SettingsAppearance { get; }
 	public PreviewController Preview { get; }
 	volatile bool _hasPreviewSelection;
 
@@ -191,6 +193,7 @@ internal sealed partial class FenceManager
 	public GlassCaptureController GlassCapture { get; }
 	bool _transparency = true;
 
+	internal bool TransparencyEnabled => _transparency;
 	public bool GlassSuppressed => SystemParameters.HighContrast || (PreviewQuality ?? Settings.GlassQuality).FollowTransparency && !_transparency;
 
 	void CheckGlassEnvironment()
@@ -213,6 +216,7 @@ internal sealed partial class FenceManager
 			Glass.Stop();
 			Preview.StopCapture();
 		}
+		SettingsAppearance.Refresh();
 		if (_windows.Any(w => (w.Model.Effect ?? Settings.DefaultEffect) == BackgroundEffect.LiquidGlass))
 		{
 			RefreshAllAppearance();
@@ -272,6 +276,7 @@ internal sealed partial class FenceManager
 		_tray.SessionInterrupted += () => GlassEditor?.SuspendPreview();
 		_tray.DisplayChanged += GlassCapture.DisplaysChanged;
 		_tray.SessionInterrupted += Preview.StopCapture;
+		_tray.SessionInterrupted += SettingsAppearance.StopCapture;
 		_tray.SessionInterrupted += PreviewMediaClose.Interrupt;
 		_tray.SessionInterrupted += ReleaseClickRaise;
 		_tray.SessionInterrupted += () => EndPeek(false);
@@ -580,6 +585,7 @@ internal sealed partial class FenceManager
 		_watchdogTimer.Stop();
 		Updater.Stop();
 		GlassEditor?.Close();
+		SettingsAppearance.StopCapture();
 		GlassCapture.Shutdown();
 		FlyingIcon.ReleaseIdleLayer();
 		Wallpaper.SetUsage(false, false);
@@ -687,7 +693,7 @@ internal sealed partial class FenceManager
 		}
 		if (IsFolderUsed(folder, null))
 		{
-			MessageDialog.Show(L.NewPortalFenceTitle, L.FolderAlreadyMapped, L.Ok);
+			MessageDialog.Show(this, L.NewPortalFenceTitle, L.FolderAlreadyMapped, L.Ok);
 			return;
 		}
 		var name = Path.GetFileName(PathUtil.Normalize(folder));
@@ -720,7 +726,7 @@ internal sealed partial class FenceManager
 			{
 				(title, folder, filter) = (UniqueTitle(template.Title), template.Folder(), template.Filter());
 			}
-			else if (SmartFenceDialog.Show(UniqueTitle(sourceFolder != null ? FolderTitle(sourceFolder) : L.SmartFenceDefaultTitle), sourceFolder ?? SmartTemplates.Downloads,
+			else if (SmartFenceDialog.Show(this, UniqueTitle(sourceFolder != null ? FolderTitle(sourceFolder) : L.SmartFenceDefaultTitle), sourceFolder ?? SmartTemplates.Downloads,
 					new SmartFilter { ModifiedWithinDays = 7 }, true) is { } result)
 			{
 				(title, folder, filter) = (result.Title, result.Folder, result.Filter);
@@ -733,12 +739,12 @@ internal sealed partial class FenceManager
 		catch (Exception ex)
 		{
 			Log.Warn("新建智能分区时取来源文件夹失败", ex);
-			MessageDialog.Show(L.NewSmartFenceTitle, L.SmartSourceUnavailable(ex.Message), L.Ok);
+			MessageDialog.Show(this, L.NewSmartFenceTitle, L.SmartSourceUnavailable(ex.Message), L.Ok);
 			return;
 		}
 		if (!Directory.Exists(folder))
 		{
-			MessageDialog.Show(L.NewSmartFenceTitle, L.SmartSourceMissing(folder), L.Ok);
+			MessageDialog.Show(this, L.NewSmartFenceTitle, L.SmartSourceMissing(folder), L.Ok);
 			return;
 		}
 		var window = CreateFence(title, folder, near, bounds: bounds, smart: filter);
@@ -765,7 +771,7 @@ internal sealed partial class FenceManager
 		{
 			return;
 		}
-		if (SmartFenceDialog.Show(model.Title, model.FolderPath, filter.Clone(), false) is not { } result)
+		if (SmartFenceDialog.Show(this, model.Title, model.FolderPath, filter.Clone(), false) is not { } result)
 		{
 			return;
 		}
@@ -813,7 +819,7 @@ internal sealed partial class FenceManager
 		}
 		if (notFolders.Count > 0)
 		{
-			MessageDialog.Show(L.NewSmartFenceTitle, L.SmartNotFolders(notFolders), L.Ok);
+			MessageDialog.Show(this, L.NewSmartFenceTitle, L.SmartNotFolders(notFolders), L.Ok);
 		}
 	}
 
@@ -901,7 +907,7 @@ internal sealed partial class FenceManager
 		{
 			return;
 		}
-		if (!SettingsBackup.CreateBefore(Settings, BackupReason.DeleteFence, L.DeleteFenceTitle, false))
+		if (!SettingsBackup.CreateBefore(this, BackupReason.DeleteFence, L.DeleteFenceTitle, false))
 		{
 			return;
 		}
@@ -1105,10 +1111,10 @@ internal sealed partial class FenceManager
 		}
 		if (rules.Count == 0)
 		{
-			MessageDialog.Show(L.AddRuleTitle, L.AddRuleNoType, L.Ok);
+			MessageDialog.Show(this, L.AddRuleTitle, L.AddRuleNoType, L.Ok);
 			return;
 		}
-		if (MessageDialog.Show(L.AddRuleTitle, L.AddRuleConfirm(title, lines), L.AddRuleButton, L.Cancel) != 0)
+		if (MessageDialog.Show(this, L.AddRuleTitle, L.AddRuleConfirm(title, lines), L.AddRuleButton, L.Cancel) != 0)
 		{
 			return;
 		}
@@ -2636,6 +2642,7 @@ internal sealed partial class FenceManager
 
 	public void RefreshAllAppearance()
 	{
+		SettingsAppearance.Refresh();
 		Preview.RefreshAppearance();
 		foreach (var window in _windows)
 		{
@@ -2651,12 +2658,13 @@ internal sealed partial class FenceManager
 	{
 		if (!_shutdown)
 		{
-			Wallpaper.SetUsage(_windows.Any(w => w.UsesBlur), _windows.Any(w => w.UsesGlass));
+			Wallpaper.SetUsage(SettingsAppearance.UsesBlur || _windows.Any(w => w.UsesBlur), SettingsAppearance.UsesGlass || _windows.Any(w => w.UsesGlass));
 		}
 	}
 
 	public void RefreshGlass()
 	{
+		SettingsAppearance.Refresh();
 		Preview.RefreshAppearance();
 		foreach (var window in _windows)
 		{
@@ -2697,7 +2705,7 @@ internal sealed partial class FenceManager
 	}
 
 	/// <summary>
-	/// 分区菜单「外观应用到所有分区」：确认后把这个分区的颜色、不透明度、背景效果、边框、图标大小和图标名称（含「跟随全局」）
+	/// 分区菜单「外观应用到所有分区」：确认后把这个分区的颜色、不透明度、背景效果、边框、图标大小、间距和图标名称（含「跟随全局」）
 	/// 照搬到其他所有分区，不动位置、大小、名称和内容；照搬前先备份配置。
 	/// </summary>
 	public void ApplyAppearanceToAll(FenceWindow source)
@@ -2708,13 +2716,13 @@ internal sealed partial class FenceManager
 		{
 			return;
 		}
-		if (MessageDialog.Show(L.ApplyAppearanceTitle, L.ApplyAppearanceConfirm(model.Title, others.Count), L.Apply, L.Cancel) != 0)
+		if (MessageDialog.Show(this, L.ApplyAppearanceTitle, L.ApplyAppearanceConfirm(model.Title, others.Count), L.Apply, L.Cancel) != 0)
 		{
 			return;
 		}
 		// 开着的不透明度对话框按取消处理，免得之后取消时把照搬来的不透明度改回去
 		CloseOpacityDialogs();
-		if (!SettingsBackup.CreateBefore(Settings, BackupReason.ApplyAppearance, L.ApplyAppearanceTitle, true))
+		if (!SettingsBackup.CreateBefore(this, BackupReason.ApplyAppearance, L.ApplyAppearanceTitle, true))
 		{
 			return;
 		}
@@ -2726,7 +2734,7 @@ internal sealed partial class FenceManager
 		{
 			(other.Color, other.Opacity, other.Effect, other.Border) = (model.Color, model.Opacity, model.Effect, model.Border);
 			other.GlassMaterial = model.GlassMaterial;
-			(other.IconSize, other.ShowIconNames) = (model.IconSize, model.ShowIconNames);
+			(other.IconOptions, other.ShowIconNames) = (model.IconOptions, model.ShowIconNames);
 		}
 		Log.Info($"分区「{model.Title}」的外观应用到其他 {others.Count} 个分区");
 		RefreshAllAppearance();
@@ -2744,7 +2752,7 @@ internal sealed partial class FenceManager
 	}
 
 	/// <summary>
-	/// 清除各分区单独设置的颜色、不透明度、背景效果、边框、图标大小和图标名称，统一跟随全局。
+	/// 清除各分区单独设置的颜色、不透明度、背景效果、边框、图标大小、间距和图标名称，统一跟随全局。
 	/// </summary>
 	public void ResetAllAppearance()
 	{
@@ -2759,7 +2767,7 @@ internal sealed partial class FenceManager
 			model.Opacity = null;
 			model.Effect = null;
 			model.Border = null;
-			model.IconSize = null;
+			model.IconOptions = default;
 			model.ShowIconNames = null;
 		}
 		RefreshAllAppearance();
@@ -2804,14 +2812,14 @@ internal sealed partial class FenceManager
 		catch (Exception ex)
 		{
 			Log.Warn($"读取配置文件失败：{file}", ex);
-			MessageDialog.Show(L.RestoreSettingsTitle, L.RestoreUnreadable(ex.Message), L.Ok);
+			MessageDialog.Show(this, L.RestoreSettingsTitle, L.RestoreUnreadable(ex.Message), L.Ok);
 			return;
 		}
-		if (MessageDialog.Show(L.RestoreSettingsTitle, L.RestoreConfirm, L.RestoreAndRestart, L.Cancel) != 0)
+		if (MessageDialog.Show(this, L.RestoreSettingsTitle, L.RestoreConfirm, L.RestoreAndRestart, L.Cancel) != 0)
 		{
 			return;
 		}
-		if (!SettingsBackup.CreateBefore(Settings, BackupReason.Restore, L.RestoreSettingsTitle, false))
+		if (!SettingsBackup.CreateBefore(this, BackupReason.Restore, L.RestoreSettingsTitle, false))
 		{
 			return;
 		}
@@ -3040,7 +3048,7 @@ internal sealed partial class FenceManager
 		catch (Exception ex)
 		{
 			Log.Warn("设置开机自启失败", ex);
-			MessageDialog.Show(L.StartWithWindows, L.AutoStartFailed(ex.Message), L.Ok);
+			MessageDialog.Show(this, L.StartWithWindows, L.AutoStartFailed(ex.Message), L.Ok);
 			return false;
 		}
 	}
@@ -3135,7 +3143,7 @@ internal sealed partial class FenceManager
 			{
 				return true;
 			}
-			var stored = PasswordDialog.AskNew(L.SetFencePasswordTitle, L.SetFencePasswordFirst, null);
+			var stored = PasswordDialog.AskNew(this, L.SetFencePasswordTitle, L.SetFencePasswordFirst, null);
 			if (stored == null)
 			{
 				return false;
@@ -3170,7 +3178,7 @@ internal sealed partial class FenceManager
 		_verifyTarget = requester;
 		if (Settings.FenceLockMethod == FenceLockMethod.Password)
 		{
-			return Settings.FenceLockPassword is string stored && PasswordDialog.Verify(title, message, stored);
+			return Settings.FenceLockPassword is string stored && PasswordDialog.Verify(this, title, message, stored);
 		}
 		// 系统的 Hello 验证框没法由程序关掉（取消异步操作、关掉它所属的窗口都关不掉，实测），
 		// 所以开着时再点别的分区不再弹第二个，共用这一个；验证通过只解开最后点的那个分区。
@@ -3278,9 +3286,9 @@ internal sealed partial class FenceManager
 		Log.Warn($"Windows Hello 用不了：{reason}；{(Settings.FenceLockPassword != null ? "改用备用密码" : "没有备用密码")}");
 		if (Settings.FenceLockPassword is string stored)
 		{
-			return PasswordDialog.Verify(title, L.HelloFallbackToPassword(reason), stored);
+			return PasswordDialog.Verify(this, title, L.HelloFallbackToPassword(reason), stored);
 		}
-		MessageDialog.Show(title, L.HelloUnavailableNoPassword(reason), L.Ok);
+		MessageDialog.Show(this, title, L.HelloUnavailableNoPassword(reason), L.Ok);
 		return false;
 	}
 
@@ -3324,7 +3332,7 @@ internal sealed partial class FenceManager
 				var availability = await WindowsHello.CheckAvailabilityAsync();
 				if (availability != WindowsHello.Availability.Available)
 				{
-					MessageDialog.Show(L.HelloUnavailableTitle, L.HelloSetupHint(WindowsHello.Describe(availability)), L.Ok);
+					MessageDialog.Show(this, L.HelloUnavailableTitle, L.HelloSetupHint(WindowsHello.Describe(availability)), L.Ok);
 					return false;
 				}
 				var result = await WindowsHello.RequestVerificationAsync(owner, L.HelloVerifyToSwitch);
@@ -3353,7 +3361,7 @@ internal sealed partial class FenceManager
 	public bool ChangeFenceLockPassword()
 	{
 		bool change = Settings.FenceLockPassword != null;
-		var stored = PasswordDialog.AskNew(change ? L.ChangeFencePasswordTitle : L.SetFencePasswordTitle,
+		var stored = PasswordDialog.AskNew(this, change ? L.ChangeFencePasswordTitle : L.SetFencePasswordTitle,
 				Settings.FenceLockMethod == FenceLockMethod.WindowsHello ? L.FencePasswordBackup : L.FencePasswordMain, Settings.FenceLockPassword);
 		if (stored == null)
 		{
@@ -3372,7 +3380,7 @@ internal sealed partial class FenceManager
 	{
 		bool hello = Settings.FenceLockMethod == FenceLockMethod.WindowsHello;
 		if (Settings.FenceLockPassword is not string stored
-				|| !PasswordDialog.Verify(L.ClearFencePasswordTitle, L.ClearFencePasswordMessage(hello), stored))
+				|| !PasswordDialog.Verify(this, L.ClearFencePasswordTitle, L.ClearFencePasswordMessage(hello), stored))
 		{
 			return false;
 		}
@@ -3398,6 +3406,7 @@ internal sealed partial class FenceManager
 	/// </summary>
 	public void ApplyPrivacy()
 	{
+		SettingsAppearance.Refresh();
 		GlassEditor?.UpdateProtection();
 		if (Settings.PrivacyMode)
 		{
@@ -4260,7 +4269,7 @@ internal sealed partial class FenceManager
 	}
 
 	/// <summary>
-	/// 查层级问题用：每 2 秒检查一次分区、亚克力窗口和桌面的上下关系（见 DesktopHost.CheckZOrder），连续两次不对才记日志，
+	/// 查层级问题用：每 2 秒检查一次分区、背景窗口和桌面的上下关系（见 DesktopHost.CheckZOrder），连续两次不对才记日志，
 	/// 免得把切换标签等一两帧的中间状态当成问题；恢复正常前不重复记。
 	/// </summary>
 	void StartZOrderCheck()
@@ -4270,8 +4279,8 @@ internal sealed partial class FenceManager
 		timer.Tick += (_, _) =>
 		{
 			var labels = new Dictionary<IntPtr, string>();
-			var pairs = new List<(IntPtr, IntPtr)>();
-			// 没显示的标签也查：分区没显示、它的亚克力却显示着也是问题
+			var pairs = new List<(IntPtr Fence, IntPtr Backdrop, int GlassPadding)>();
+			// 没显示的标签也查：分区没显示、它的背景却显示着也是问题
 			foreach (var window in _windows)
 			{
 				labels[window.Handle] = $"分区「{window.Model.Title}」";
@@ -4280,7 +4289,7 @@ internal sealed partial class FenceManager
 					string material = window.UsesGlass ? "液态玻璃" : "亚克力";
 					labels[window.BackdropHandle] = $"{material}「{window.Model.Title}」";
 				}
-				pairs.Add((window.Handle, window.BackdropHandle));
+				pairs.Add((window.Handle, window.BackdropHandle, window.GlassPadding));
 			}
 			var problem = DesktopHost.CheckZOrder(pairs, labels);
 			failures = problem == null ? 0 : failures + 1;
@@ -4493,13 +4502,13 @@ internal sealed partial class FenceManager
 	/// <summary>
 	/// 桌面文件夹本身的图标已由桌面分区和散放图标层显示，再映射一次会重复出现。
 	/// </summary>
-	static bool CheckPortalFolder(string title, string folder)
+	bool CheckPortalFolder(string title, string folder)
 	{
 		if (!PathUtil.AreEqual(folder, AppPaths.Desktop) && !PathUtil.AreEqual(folder, AppPaths.CommonDesktop))
 		{
 			return true;
 		}
-		MessageDialog.Show(title, L.NoDesktopPortal, L.Ok);
+		MessageDialog.Show(this, title, L.NoDesktopPortal, L.Ok);
 		return false;
 	}
 

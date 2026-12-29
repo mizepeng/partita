@@ -75,21 +75,21 @@ internal sealed class DesktopOrganizer : IDisposable
 			Log.Warn($"一键整理：规则用到的快捷方式类别在分类表里没有：{string.Join("、", missing)}");
 			notice = L.TidyUpCategoriesMissing(ShortcutCategories.FilePath, missing, ShortcutCategories.AmbiguousCategories(rules));
 		}
-		if (notice != null && MessageDialog.Show(L.TidyUpTitle, notice, L.TidyUpAnyway, L.Cancel) != 0)
+		if (notice != null && MessageDialog.Show(_manager, L.TidyUpTitle, notice, L.TidyUpAnyway, L.Cancel) != 0)
 		{
 			return;
 		}
 		if (plan.Count == 0)
 		{
-			MessageDialog.Show(L.TidyUpTitle, L.TidyUpNothing, L.Ok);
+			MessageDialog.Show(_manager, L.TidyUpTitle, L.TidyUpNothing, L.Ok);
 			return;
 		}
 		int total = plan.Sum(g => g.Paths.Count);
-		if (MessageDialog.Show(L.TidyUpTitle, L.TidyUpConfirm(total, plan.Select(g => (g.Rule.Name, g.Paths.Count)).ToList()), L.TidyUpStart, L.Cancel) != 0)
+		if (MessageDialog.Show(_manager, L.TidyUpTitle, L.TidyUpConfirm(total, plan.Select(g => (g.Rule.Name, g.Paths.Count)).ToList()), L.TidyUpStart, L.Cancel) != 0)
 		{
 			return;
 		}
-		if (!SettingsBackup.CreateBefore(_manager.Settings, BackupReason.Organize, L.TidyUpTitle, true))
+		if (!SettingsBackup.CreateBefore(_manager, BackupReason.Organize, L.TidyUpTitle, true))
 		{
 			return;
 		}
@@ -142,7 +142,7 @@ internal sealed class DesktopOrganizer : IDisposable
 			Log.Error(interactive ? "一键整理出错" : "自动整理出错", ex);
 			if (interactive)
 			{
-				MessageDialog.Show(L.TidyUpTitle, L.TidyUpFailed(ex.Message), L.Ok);
+				MessageDialog.Show(_manager, L.TidyUpTitle, L.TidyUpFailed(ex.Message), L.Ok);
 			}
 		}
 		await WhenLanded(flights.Select(f => f.Flight));

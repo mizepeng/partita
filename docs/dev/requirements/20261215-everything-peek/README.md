@@ -2,7 +2,9 @@
 
 [大型需求索引](../README.md) · [格律架构](../../architecture.md) · [实测约束](../../constraints.md)
 
-## 当前方案（2026-12-24）
+## 1.25.2 方案（2026-12-24）
+
+后续可选来源与升级兼容见[速览复用已安装的 Everything](../20261226-external-everything/README.md)。以下记录 1.25.2 发布时的内置逻辑。
 
 **速览只使用格律随包提供的 Everything 和原有桌面图标搜索。** 自动选择列表、外部 Everything 探测、Listary HTTP 适配均已移除。用户自行安装的搜索工具不参与查询，不启动也不接管。旧开发包的 `FileSearchTool` 和外部启动偏好不能授权内置实例自动运行。
 

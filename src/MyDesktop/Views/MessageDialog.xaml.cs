@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Interop;
 using MyDesktop.Core;
 using MyDesktop.Native;
+using MyDesktop.Services;
 using static MyDesktop.Native.NativeMethods;
 
 namespace MyDesktop.Views;
@@ -26,9 +27,12 @@ internal partial class MessageDialog : Window
 	/// 显示对话框并返回被点击按钮的序号，直接关闭窗口返回 -1。
 	/// 第一个按钮是主按钮（回车触发），最后一个按钮响应 Esc。
 	/// </summary>
-	public static int Show(string title, string message, params string[] buttons)
+	public static int Show(string title, string message, params string[] buttons) => Show(null, title, message, buttons);
+
+	public static int Show(FenceManager? manager, string title, string message, params string[] buttons)
 	{
 		var dialog = Create(title, message, buttons);
+		manager?.SettingsAppearance.Attach(dialog);
 		dialog.ShowDialog();
 		return dialog._result;
 	}

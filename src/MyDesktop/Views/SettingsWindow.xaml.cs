@@ -56,6 +56,8 @@ internal partial class SettingsWindow : Window
 	{
 		_manager = manager;
 		InitializeComponent();
+		manager.SettingsAppearance.Attach(this);
+		InitSettingsSearch();
 		var navItems = NavList.Items.OfType<ListBoxItem>().ToList();
 		foreach (var page in Enum.GetValues<SettingsPage>())
 		{
@@ -80,6 +82,7 @@ internal partial class SettingsWindow : Window
 		manager.Glass.StatusChanged += UpdateGlassStatus;
 		manager.Wallpaper.Changed += UpdateBlurControls;
 		BackgroundBox.DropDownOpened += (_, _) => UpdateBlurControls();
+		SettingsBackgroundBox.DropDownOpened += (_, _) => UpdateBlurControls();
 		PreviewBackgroundBox.DropDownOpened += (_, _) => UpdateBlurControls();
 		PreviewBackgroundBox.IsVisibleChanged += (_, _) => { if (PreviewBackgroundBox.IsVisible) UpdateBlurControls(); };
 		BackgroundBox.IsVisibleChanged += (_, _) => { if (BackgroundBox.IsVisible) UpdateBlurControls(); };
@@ -118,7 +121,7 @@ internal partial class SettingsWindow : Window
 	void BlockComboBoxWheel()
 	{
 		foreach (var box in new[] { LanguageBox, DoubleClickTargetBox, StartupVisibilityBox, StartupHideTargetBox, TabAlignmentBox,
-				BackgroundBox, PreviewBackgroundBox, RadiusChoiceBox, IconSizeBox, FenceFontBox, DesktopFontBox, PrivacyRevealBox, OverlaySettings.ModeBox })
+				BackgroundBox, PreviewBackgroundBox, SettingsBackgroundBox, RadiusChoiceBox, IconSizeBox, FenceFontBox, DesktopFontBox, PrivacyRevealBox, OverlaySettings.ModeBox })
 		{
 			box.PreviewMouseWheel += ComboBox_PreviewMouseWheel;
 		}
@@ -207,6 +210,7 @@ internal partial class SettingsWindow : Window
 		FenceSingleClickOpenBox.IsChecked = Settings.FenceSingleClickOpen;
 		DesktopSingleClickOpenBox.IsChecked = Settings.DesktopSingleClickOpen;
 		SnapBox.IsChecked = Settings.SnapToEdges;
+		SnapGuidesBox.IsChecked = Settings.ShowSnapGuides;
 		SnapGridBox.IsChecked = Settings.SnapToGrid;
 		ShowHiddenBox.IsChecked = Settings.ShowHiddenFiles;
 		PortalExplorerBox.IsChecked = Settings.OpenPortalFoldersInExplorer;
@@ -218,6 +222,7 @@ internal partial class SettingsWindow : Window
 		StaffBehindIconsBox.IsChecked = Settings.StaffBehindIcons;
 		BackgroundBox.ItemsSource = BackgroundChoices.Select(b => new ComboBoxItem { Content = b.DisplayName() }).ToList();
 		BackgroundBox.SelectedIndex = Array.IndexOf(BackgroundChoices, Settings.DefaultEffect);
+		LoadSettingsAppearance();
 		BorderBox.IsChecked = Settings.DefaultBorder;
 		LoadFonts();
 		FenceFontSizeSlider.Value = Settings.FenceFontSize;
@@ -236,8 +241,8 @@ internal partial class SettingsWindow : Window
 		BlurRadiusSlider.Value = Settings.BlurRadius;
 		UpdateBlurControls();
 		SnapGapSlider.Value = Settings.SnapGap;
-		IconSizeBox.ItemsSource = Enum.GetValues<IconSizeMode>().Select(s => s.DisplayName()).ToList();
-		IconSizeBox.SelectedIndex = (int)Settings.DefaultIconSize;
+		ScreenMarginSlider.Value = Settings.SnapScreenMargin;
+		LoadIconLayout();
 		BuildColorSwatches();
 		UpdateColorPreview();
 		var version = typeof(App).Assembly.GetName().Version;
@@ -328,7 +333,7 @@ internal partial class SettingsWindow : Window
 	async void InstallPulse_Click(object sender, RoutedEventArgs e)
 	{
 		if (Settings.PreviewTool != PreviewProvider.Pulse || _pulseTool is not { Extension: PulseExtensionState.Installable, ExePath: string exe }
-				|| MessageDialog.Show(L.PreviewPulse, L.PulseConsent, L.PulseInstall, L.Cancel) != 0)
+				|| MessageDialog.Show(_manager, L.PreviewPulse, L.PulseConsent, L.PulseInstall, L.Cancel) != 0)
 		{
 			return;
 		}
@@ -342,7 +347,7 @@ internal partial class SettingsWindow : Window
 			Log.Warn("Pulse 插件安装失败", ex);
 			if (IsLoaded)
 			{
-				MessageDialog.Show(L.PreviewPulse, L.PulseFailed, L.Ok);
+				MessageDialog.Show(_manager, L.PreviewPulse, L.PulseFailed, L.Ok);
 			}
 		}
 		finally
@@ -363,12 +368,12 @@ internal partial class SettingsWindow : Window
 			try
 			{
 				PulseExtension.Export(dialog.FileName);
-				MessageDialog.Show(L.PreviewPulse, L.PulseExported, L.Ok);
+				MessageDialog.Show(_manager, L.PreviewPulse, L.PulseExported, L.Ok);
 			}
 			catch (Exception ex)
 			{
 				Log.Warn("Pulse 插件导出失败", ex);
-				MessageDialog.Show(L.PreviewPulse, L.PulseFailed, L.Ok);
+				MessageDialog.Show(_manager, L.PreviewPulse, L.PulseFailed, L.Ok);
 			}
 		}
 	}
@@ -387,33 +392,70 @@ internal partial class SettingsWindow : Window
 		ApplyPreviewOptions();
 	}
 
-	static int PreviewIndex(BackgroundEffect? effect) => effect.HasValue ? Array.IndexOf(BackgroundChoices, effect.Value) + 1 : 0;
+	static int BackgroundIndex(BackgroundEffect? effect) => effect.HasValue ? Array.IndexOf(BackgroundChoices, effect.Value) + 1 : 0;
 
-	internal static void LoadPreviewBackgrounds(ComboBox box, BackgroundEffect? selected)
+	void LoadSettingsAppearance()
 	{
-		box.ItemsSource = new[] { new ComboBoxItem { Content = L.PreviewDefault } }
+		SettingsFollowBox.IsChecked = Settings.SettingsFollowsAppearance;
+		SettingsBackgroundPanel.Visibility = Settings.SettingsFollowsAppearance ? Visibility.Collapsed : Visibility.Visible;
+		LoadPreviewBackgrounds(SettingsBackgroundBox, Settings.SettingsBackground, L.SettingsSystemDefault);
+	}
+
+	void SettingsFollow_Click(object sender, RoutedEventArgs e)
+	{
+		ClearSearchHighlight();
+		Settings.SettingsFollowsAppearance = SettingsFollowBox.IsChecked == true;
+		SettingsBackgroundPanel.Visibility = Settings.SettingsFollowsAppearance ? Visibility.Collapsed : Visibility.Visible;
+		_manager.SettingsAppearance.Refresh();
+		_manager.SaveSoon();
+	}
+
+	void SettingsBackground_SelectionChanged(object sender, SelectionChangedEventArgs e)
+	{
+		if (Settings.SettingsFollowsAppearance || !TrySelectBackground(SettingsBackgroundBox, Settings.SettingsBackground, out var effect))
+		{
+			return;
+		}
+		Settings.SettingsBackground = effect;
+		_manager.SettingsAppearance.Refresh();
+		_manager.SaveSoon();
+	}
+
+	internal static void LoadPreviewBackgrounds(ComboBox box, BackgroundEffect? selected, string? defaultLabel = null)
+	{
+		box.ItemsSource = new[] { new ComboBoxItem { Content = defaultLabel ?? L.PreviewDefault } }
 				.Concat(BackgroundChoices.Select(b => new ComboBoxItem { Content = b.DisplayName(), Tag = b })).ToList();
-		box.SelectedIndex = PreviewIndex(selected);
+		box.SelectedIndex = BackgroundIndex(selected);
 	}
 
 	void PreviewBackground_SelectionChanged(object sender, SelectionChangedEventArgs e)
 	{
-		int index = PreviewBackgroundBox.SelectedIndex;
-		if (_loading || index < 0 || Settings.PreviewFollowsAppearance)
+		if (Settings.PreviewFollowsAppearance || !TrySelectBackground(PreviewBackgroundBox, Settings.PreviewBackground, out var effect))
 		{
-			return;
-		}
-		var effect = (PreviewBackgroundBox.SelectedItem as ComboBoxItem)?.Tag as BackgroundEffect?;
-		if (effect == BackgroundEffect.Blur && WallpaperBlur.HasLiveWallpaper())
-		{
-			_loading = true;
-			PreviewBackgroundBox.SelectedIndex = PreviewIndex(Settings.PreviewBackground);
-			_loading = false;
-			UpdateBlurControls();
 			return;
 		}
 		Settings.PreviewBackground = effect;
 		ApplyPreviewOptions();
+	}
+
+	// 下拉框展开期间也可能切换壁纸。两个独立偏好都只拒绝新的毛玻璃选择，保留已有的值。
+	bool TrySelectBackground(ComboBox box, BackgroundEffect? previous, out BackgroundEffect? effect)
+	{
+		effect = null;
+		if (_loading || box.SelectedItem is not ComboBoxItem item)
+		{
+			return false;
+		}
+		effect = item.Tag as BackgroundEffect?;
+		if (effect == BackgroundEffect.Blur && WallpaperBlur.HasLiveWallpaper())
+		{
+			_loading = true;
+			box.SelectedIndex = BackgroundIndex(previous);
+			_loading = false;
+			UpdateBlurControls();
+			return false;
+		}
+		return true;
 	}
 
 	void UpdatePreviewOptions()
@@ -509,7 +551,7 @@ internal partial class SettingsWindow : Window
 		var reasons = _manager.RestartReasons().Except(_restartReasons).ToList();
 		if (reasons.Count > 0)
 		{
-			_restart = MessageDialog.Show(L.RestartAppTitle, L.RestartAppMessage(reasons), L.RestartAppNow, L.Later) == 0;
+			_restart = MessageDialog.Show(_manager, L.RestartAppTitle, L.RestartAppMessage(reasons), L.RestartAppNow, L.Later) == 0;
 		}
 	}
 
@@ -531,7 +573,6 @@ internal partial class SettingsWindow : Window
 		{
 			handled = true;
 		}
-		OnSponsorThemeMessage(msg, lParam);
 		return IntPtr.Zero;
 	}
 
@@ -542,6 +583,7 @@ internal partial class SettingsWindow : Window
 		{
 			return;
 		}
+		ClearSearchHighlight();
 		var pages = new[] { GeneralPage, DesktopPage, FencesPage, AppearancePage, PrivacyPage, OverlaysPage, RulesPage, BackupPage, ResetDefaultsPage, HelpPage, ThanksPage, AboutPage };
 		for (int i = 0; i < pages.Length; i++)
 		{
@@ -756,7 +798,7 @@ internal partial class SettingsWindow : Window
 		catch (Exception ex)
 		{
 			Log.Error("更换分区密码锁的解锁方式失败", ex);
-			MessageDialog.Show(L.LockMethodTitle, L.LockMethodChangeFailed(ex.Message), L.Ok);
+			MessageDialog.Show(_manager, L.LockMethodTitle, L.LockMethodChangeFailed(ex.Message), L.Ok);
 		}
 		// 没换成（取消、验证没通过、Hello 用不了）时下拉框回到原来的选项
 		LoadFenceLock();
@@ -925,7 +967,7 @@ internal partial class SettingsWindow : Window
 			catch (Exception ex)
 			{
 				Log.Error("验证加锁分区搜索权限失败", ex);
-				MessageDialog.Show(L.PasswordLockTitle, L.VerifyFailed(ex.Message), L.Ok);
+				MessageDialog.Show(_manager, L.PasswordLockTitle, L.VerifyFailed(ex.Message), L.Ok);
 				return;
 			}
 			finally
@@ -972,9 +1014,9 @@ internal partial class SettingsWindow : Window
 		Settings.PeekShowSearch = PeekSearchBox.IsChecked == true;
 		if (sender == PeekSearchBox)
 		{
-			if (!Settings.PeekShowSearch)
+			if (!Settings.PeekShowSearch && !Settings.UseExternalEverything)
 			{
-				BundledEverything.Stop();
+				_stopBundled();
 			}
 			_manager.RefreshPeekSearch();
 			RefreshFileSearch();
@@ -987,6 +1029,7 @@ internal partial class SettingsWindow : Window
 		Settings.FenceSingleClickOpen = FenceSingleClickOpenBox.IsChecked == true;
 		Settings.DesktopSingleClickOpen = DesktopSingleClickOpenBox.IsChecked == true;
 		Settings.SnapToEdges = SnapBox.IsChecked == true;
+		Settings.ShowSnapGuides = SnapGuidesBox.IsChecked == true;
 		Settings.SnapToGrid = SnapGridBox.IsChecked == true;
 		Settings.AutoOrganize = AutoOrganizeBox.IsChecked == true;
 		Settings.ShowHiddenFiles = showHidden;
@@ -1080,7 +1123,8 @@ internal partial class SettingsWindow : Window
 		_manager.SaveSoon();
 		var target = L.Resolve(Settings.Language, App.LanguageArgument);
 		if (target != L.Current
-				&& MessageDialog.Show(L.LanguageRestartTitle(target), L.LanguageRestartMessage(target), L.LanguageRestartNow(target), L.LanguageRestartLater(target)) == 0)
+				&& MessageDialog.Show(_manager, L.LanguageRestartTitle(target), L.LanguageRestartMessage(target),
+						L.LanguageRestartNow(target), L.LanguageRestartLater(target)) == 0)
 		{
 			Dispatcher.BeginInvoke(App.Current.Restart);
 		}
@@ -1528,6 +1572,7 @@ internal partial class SettingsWindow : Window
 		UpdatePreviewOptions();
 		UpdateBlurChoice(BackgroundBox, false, live);
 		UpdateBlurChoice(PreviewBackgroundBox, true, live);
+		UpdateBlurChoice(SettingsBackgroundBox, true, live);
 		string hint = L.BackgroundEffectHint(Settings.DefaultEffect);
 		BackgroundHint.Text = !live ? hint : Settings.DefaultEffect == BackgroundEffect.Blur ? L.BlurUnavailable : hint + "\n" + L.BlurUnavailable;
 		bool acrylic = Settings.DefaultEffect == BackgroundEffect.Acrylic;
@@ -1551,6 +1596,17 @@ internal partial class SettingsWindow : Window
 			choice.ToolTip = live ? L.BlurUnavailable : null;
 			ToolTipService.SetShowOnDisabled(choice, true);
 		}
+	}
+
+	void ScreenMarginSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+	{
+		if (_loading || ScreenMarginText == null)
+		{
+			return;
+		}
+		UpdateSliderTexts();
+		Settings.SnapScreenMargin = ScreenMarginSlider.Value;
+		_manager.SaveSoon();
 	}
 
 	void SnapGapSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -1622,26 +1678,16 @@ internal partial class SettingsWindow : Window
 		OpacityText.Text = $"{OpacitySlider.Value:0}%";
 		RadiusText.Text = $"{RadiusSlider.Value:0}";
 		BlurRadiusText.Text = $"{BlurRadiusSlider.Value:0}";
+		ScreenMarginText.Text = ScreenMarginSlider.Value == 0 ? L.SnapGapTouching : $"{ScreenMarginSlider.Value:0}";
 		SnapGapText.Text = SnapGapSlider.Value == 0 ? L.SnapGapTouching : $"{SnapGapSlider.Value:0}";
 		TabHoverDelayText.Text = TabHoverDelaySlider.Value == 0 ? L.Immediately : L.Milliseconds(TabHoverDelaySlider.Value);
 		CollapseDelayText.Text = L.Milliseconds(CollapseDelaySlider.Value);
 		AutoHideRevealDelayText.Text = AutoHideRevealDelaySlider.Value == 0 ? L.Immediately : L.Milliseconds(AutoHideRevealDelaySlider.Value);
 	}
 
-	void IconSizeBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
-	{
-		if (_loading || IconSizeBox.SelectedIndex < 0)
-		{
-			return;
-		}
-		Settings.DefaultIconSize = (IconSizeMode)IconSizeBox.SelectedIndex;
-		_manager.RefreshAllViewMode();
-		_manager.SaveSoon();
-	}
-
 	void ResetAppearance_Click(object sender, RoutedEventArgs e)
 	{
-		if (MessageDialog.Show(L.ResetAppearanceTitle, L.ResetAppearanceConfirm, L.ResetAllAppearance, L.Cancel) == 0)
+		if (MessageDialog.Show(_manager, L.ResetAppearanceTitle, L.ResetAppearanceConfirm, L.ResetAllAppearance, L.Cancel) == 0)
 		{
 			_manager.ResetAllAppearance();
 		}
@@ -1654,7 +1700,7 @@ internal partial class SettingsWindow : Window
 	void ResetPage_Click(object sender, RoutedEventArgs e)
 	{
 		if (sender is not FrameworkElement { Tag: SettingsPage page }
-				|| MessageDialog.Show(L.ResetPageTitle, L.ResetPageConfirm(page), L.ResetPageButton, L.Cancel) != 0)
+				|| MessageDialog.Show(_manager, L.ResetPageTitle, L.ResetPageConfirm(page), L.ResetPageButton, L.Cancel) != 0)
 		{
 			return;
 		}
@@ -1669,7 +1715,7 @@ internal partial class SettingsWindow : Window
 	/// </summary>
 	void ResetAll_Click(object sender, RoutedEventArgs e)
 	{
-		if (MessageDialog.Show(L.ResetAllTitle, L.ResetAllConfirm, L.ResetAllButtonShort, L.Cancel) != 0)
+		if (MessageDialog.Show(_manager, L.ResetAllTitle, L.ResetAllConfirm, L.ResetAllButtonShort, L.Cancel) != 0)
 		{
 			return;
 		}
@@ -1679,7 +1725,7 @@ internal partial class SettingsWindow : Window
 			return;
 		}
 		SaveRules();
-		if (!SettingsBackup.CreateBefore(Settings, BackupReason.ResetAll, L.ResetAllTitle, false))
+		if (!SettingsBackup.CreateBefore(_manager, BackupReason.ResetAll, L.ResetAllTitle, false))
 		{
 			return;
 		}
@@ -1708,8 +1754,14 @@ internal partial class SettingsWindow : Window
 				Settings.PeekHotkey = defaults.PeekHotkey;
 				Settings.PeekShowSearch = defaults.PeekShowSearch;
 				_manager.SetPeekSearchLockedZones(defaults.PeekSearchLockedZones);
+				_fileAction?.Cancel();
 				Settings.FileSearchEnabled = defaults.FileSearchEnabled;
-				BundledEverything.Stop();
+				if (!Settings.UseExternalEverything)
+				{
+					_stopBundled();
+				}
+				Settings.UseExternalEverything = defaults.UseExternalEverything;
+				Settings.ResumeBundledFolderSearch = defaults.ResumeBundledFolderSearch;
 				_manager.RefreshPeekSearch();
 				Settings.PreviewTool = defaults.PreviewTool;
 				Settings.PreviewFollowsAppearance = defaults.PreviewFollowsAppearance;
@@ -1767,6 +1819,8 @@ internal partial class SettingsWindow : Window
 				Settings.SnapToEdges = defaults.SnapToEdges;
 				Settings.SnapToGrid = defaults.SnapToGrid;
 				Settings.SnapGap = defaults.SnapGap;
+				Settings.SnapScreenMargin = defaults.SnapScreenMargin;
+				Settings.ShowSnapGuides = defaults.ShowSnapGuides;
 				Settings.ShowHiddenFiles = defaults.ShowHiddenFiles;
 				Settings.OpenPortalFoldersInExplorer = defaults.OpenPortalFoldersInExplorer;
 				_manager.ApplyMouseHookSettings();
@@ -1780,6 +1834,8 @@ internal partial class SettingsWindow : Window
 				break;
 			case SettingsPage.Appearance:
 				_manager.GlassEditor?.Close();
+				Settings.SettingsFollowsAppearance = defaults.SettingsFollowsAppearance;
+				Settings.SettingsBackground = defaults.SettingsBackground;
 				Settings.DefaultColor = defaults.DefaultColor;
 				Settings.DefaultOpacity = defaults.DefaultOpacity;
 				Settings.ContentFollowsOpacity = defaults.ContentFollowsOpacity;
@@ -1795,7 +1851,7 @@ internal partial class SettingsWindow : Window
 				_manager.Wallpaper.Refresh();
 				Settings.DefaultBorder = defaults.DefaultBorder;
 				Settings.CornerRadius = defaults.CornerRadius;
-				Settings.DefaultIconSize = defaults.DefaultIconSize;
+				Settings.DefaultIconLayout = defaults.DefaultIconLayout;
 				Settings.FenceFontFamily = defaults.FenceFontFamily;
 				Settings.FenceFontSize = defaults.FenceFontSize;
 				Settings.DesktopFontFamily = defaults.DesktopFontFamily;
@@ -1906,14 +1962,14 @@ internal partial class SettingsWindow : Window
 		var names = ShortcutCategories.Names(_rules);
 		if (ShortcutCategories.LastError is string error)
 		{
-			MessageDialog.Show(L.AddCategoryRules, L.CategoryTableUnreadable(ShortcutCategories.FilePath, error), L.Ok);
+			MessageDialog.Show(_manager, L.AddCategoryRules, L.CategoryTableUnreadable(ShortcutCategories.FilePath, error), L.Ok);
 			return;
 		}
 		var existing = _rules.Select(r => r.ShortcutCategory.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
 		var added = OrganizeRule.CreateCategoryRules(names.Where(n => !existing.Contains(n)));
 		if (added.Count == 0)
 		{
-			MessageDialog.Show(L.AddCategoryRules, L.AllCategoriesHaveRules, L.Ok);
+			MessageDialog.Show(_manager, L.AddCategoryRules, L.AllCategoriesHaveRules, L.Ok);
 			return;
 		}
 		var list = _rules.ToList();
@@ -1959,13 +2015,13 @@ internal partial class SettingsWindow : Window
 		catch (Exception ex)
 		{
 			Log.Warn("打开快捷方式分类表失败", ex);
-			MessageDialog.Show(L.EditCategoriesTitle, L.EditCategoriesFailed(ex.Message), L.Ok);
+			MessageDialog.Show(_manager, L.EditCategoriesTitle, L.EditCategoriesFailed(ex.Message), L.Ok);
 		}
 	}
 
 	void ResetRules_Click(object sender, RoutedEventArgs e)
 	{
-		if (MessageDialog.Show(L.ResetRules, L.ResetRulesConfirm, L.ResetPageButton, L.Cancel) != 0)
+		if (MessageDialog.Show(_manager, L.ResetRules, L.ResetRulesConfirm, L.ResetPageButton, L.Cancel) != 0)
 		{
 			return;
 		}
@@ -1988,7 +2044,7 @@ internal partial class SettingsWindow : Window
 		catch (InvalidDataException ex)
 		{
 			Log.Warn("恢复默认规则：快捷方式分类表读不出来，不替换规则", ex);
-			MessageDialog.Show(L.ResetRules, ex.Message, L.Ok);
+			MessageDialog.Show(_manager, L.ResetRules, ex.Message, L.Ok);
 			return null;
 		}
 	}
@@ -2017,7 +2073,7 @@ internal partial class SettingsWindow : Window
 	void BackupNow_Click(object sender, RoutedEventArgs e)
 	{
 		SaveRules();
-		if (SettingsBackup.Create(Settings, BackupReason.Manual))
+		if (SettingsBackup.Create(_manager, BackupReason.Manual))
 		{
 			LoadBackups();
 		}
@@ -2043,7 +2099,7 @@ internal partial class SettingsWindow : Window
 		catch (Exception ex)
 		{
 			Log.Warn($"导出配置失败：{dialog.FileName}", ex);
-			MessageDialog.Show(L.ExportSettingsTitle, L.ExportFailed(ex.Message), L.Ok);
+			MessageDialog.Show(_manager, L.ExportSettingsTitle, L.ExportFailed(ex.Message), L.Ok);
 		}
 	}
 
@@ -2104,6 +2160,8 @@ internal partial class SettingsWindow : Window
 	/// </summary>
 	public void ShowPage(SettingsPage page)
 	{
+		ClearSearchHighlight();
+		SettingsSearchBox.Clear();
 		var item = (ListBoxItem)NavList.Items[(int)page];
 		item.IsSelected = true;
 		item.BringIntoView();

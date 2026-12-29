@@ -474,6 +474,10 @@ internal static class NativeMethods
 	[DllImport("kernel32.dll", EntryPoint = "GetFileAttributesW", CharSet = CharSet.Unicode, SetLastError = true)]
 	public static extern uint GetFileAttributes(string path);
 
+	[DllImport("kernel32.dll")]
+	[return: MarshalAs(UnmanagedType.Bool)]
+	public static extern bool IsDBCSLeadByte(byte value);
+
 	public delegate void WinEventProc(IntPtr hook, uint eventType, IntPtr hwnd, int objectId, int childId, uint threadId, uint time);
 
 	[DllImport("user32.dll")]
@@ -688,6 +692,12 @@ internal static class NativeMethods
 
 	[DllImport("shell32.dll")]
 	public static extern void ILFree(IntPtr pidl);
+
+	[DllImport("shell32.dll")]
+	public static extern bool ILIsEqual(IntPtr first, IntPtr second);
+
+	[DllImport("shell32.dll")]
+	public static extern int SHGetIDListFromObject(IntPtr item, out IntPtr pidl);
 
 	public const uint SIGDN_PARENTRELATIVEPARSING = 0x80018001;
 

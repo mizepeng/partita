@@ -405,6 +405,23 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 	public bool SnapToEdges { get; set; } = true;
 
 	/// <summary>
+	/// 拖动、缩放分区时还吸到其他分区的边缘、中心和等间距的位置，并显示辅助线。
+	/// 关着时只吸屏幕边缘和挨着的分区。键名是只管辅助线时定的，为了兼容旧配置没有改。
+	/// </summary>
+	public bool ShowSnapGuides { get; set; }
+
+	/// <summary>
+	/// 1.26.0 和 1.26.1 默认显示辅助线，并把它写进了每份配置，分不出是不是用户自己开的。
+	/// 读到没有这一项的旧配置时关掉一次，之后按用户的选择。
+	/// </summary>
+	public bool SnapGuidesDefaultedOff { get; set; } = true;
+
+	/// <summary>
+	/// 吸附到屏幕工作区边缘时的留白（DIP），独立于相邻分区间距。
+	/// </summary>
+	public double SnapScreenMargin { get; set; }
+
+	/// <summary>
 	/// 吸附到相邻分区时两者之间的间距（DIP），0 表示紧贴。
 	/// </summary>
 	public double SnapGap { get; set; } = 0;
@@ -472,8 +489,14 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 	/// </summary>
 	public bool PeekSearchLockedZones { get; set; }
 
-	// 仅在用户启用内置索引后搜索文件。旧测试版的外部工具偏好不能授权新组件自动启动。
+	// 文件搜索总开关。旧测试版的外部工具偏好不能授权任一来源。
 	public bool FileSearchEnabled { get; set; }
+
+	// 缺省时保留已有的格律内置搜索和授权方式。
+	public bool UseExternalEverything { get; set; }
+
+	// 旧版只搜选定文件夹的用户临时换到外部来源，再换回来时沿用已有范围。
+	public bool ResumeBundledFolderSearch { get; set; }
 
 	/// <summary>
 	/// 1.11.0 及以前单独的「搜索桌面图标」快捷键：只读不写，搜索已并进速览，读到时沿用为速览快捷键。
@@ -553,6 +576,7 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 		DefaultBackground = BackgroundEffect.Blur;
 		GlassPresetRevision = 0;
 		PrivacyAreas = null!;
+		SnapGuidesDefaultedOff = false;
 		Language = LanguagePreference.Chinese;
 	}
 
@@ -585,6 +609,11 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 			// 旧配置升级保留现状：四个区域都按旧的全局开关打码，桌面图标也照旧打码，不用新装的默认值；下次保存时写回新字段，只迁移这一次
 			PrivacyAreas = PrivacyAreas.FromLegacy(_legacyPrivacyIcons, _legacyPrivacyNames, _legacyPrivacyTitles);
 			PrivacyAreasMigrated = true;
+		}
+		if (!SnapGuidesDefaultedOff)
+		{
+			ShowSnapGuides = false;
+			SnapGuidesDefaultedOff = true;
 		}
 	}
 
@@ -749,6 +778,16 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 	/// </summary>
 	public bool FlightAnimation { get; set; } = true;
 
+	// 跟随时也保留上次手动选的效果。未指定或来自新版的未知效果按系统默认显示。
+	public bool SettingsFollowsAppearance { get; set; }
+
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	[JsonConverter(typeof(GlassFieldConverter<BackgroundEffect?>))]
+	public BackgroundEffect? SettingsBackground { get; set; }
+
+	internal BackgroundEffect? SettingsEffect() => SettingsFollowsAppearance ? DefaultEffect
+			: SettingsBackground is { } value && Enum.IsDefined(value) ? value : null;
+
 	public string DefaultColor { get; set; } = "#1E1E1E";
 
 	public double DefaultOpacity { get; set; } = 0.25;
@@ -778,6 +817,25 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 	public double CornerRadius { get; set; } = 8;
 
 	public IconSizeMode DefaultIconSize { get; set; } = IconSizeMode.Medium;
+
+	// 旧版只读四档枚举。精确尺寸只有在不等于预设时才写出。
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public int? DefaultIconSizeDip { get; set; }
+
+	public int DefaultIconHorizontalSpacing { get; set; } = 100;
+	public int DefaultIconVerticalSpacing { get; set; } = 100;
+
+	internal IconLayout DefaultIconLayout
+	{
+		get => new IconLayoutOptions(DefaultIconSizeDip ?? DefaultIconSize.ToDip(), DefaultIconHorizontalSpacing, DefaultIconVerticalSpacing).Resolve(IconLayout.Default);
+		set
+		{
+			DefaultIconSize = IconLayout.NearestPreset(value.Size);
+			DefaultIconSizeDip = value.Size == DefaultIconSize.ToDip() ? null : value.Size;
+			DefaultIconHorizontalSpacing = value.Horizontal;
+			DefaultIconVerticalSpacing = value.Vertical;
+		}
+	}
 
 	public BackgroundEffect DefaultBackground { get; set; } = BackgroundEffect.Acrylic;
 
@@ -1061,6 +1119,27 @@ public sealed class FenceSettings
 	public bool? Border { get; set; }
 
 	public IconSizeMode? IconSize { get; set; }
+
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public int? IconSizeDip { get; set; }
+
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public int? IconHorizontalSpacing { get; set; }
+
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public int? IconVerticalSpacing { get; set; }
+
+	internal IconLayoutOptions IconOptions
+	{
+		get => new(IconSizeDip ?? IconSize?.ToDip(), IconHorizontalSpacing, IconVerticalSpacing);
+		set
+		{
+			IconSize = value.Size is int size ? IconLayout.NearestPreset(size) : null;
+			IconSizeDip = value.Size == IconSize?.ToDip() ? null : value.Size;
+			IconHorizontalSpacing = value.Horizontal;
+			IconVerticalSpacing = value.Vertical;
+		}
+	}
 
 	/// <summary>
 	/// 图标视图里显示图标名称；为空时跟随全局的 AppSettings.ShowIconNames。
@@ -1391,8 +1470,10 @@ public sealed class OrganizeRule
 		bool wildcard = HasWildcard(pattern);
 		if (pattern.IndexOfAny(['\\', '/', ':']) >= 0)
 		{
+			// MatchesSimpleExpression 把 \ 当转义符，先把 \ 都转义，D:\Games\* 才按字面的路径匹配；
+			// 不中再按原样匹配一次：以前要写成 D:\\Games\\* 才有效，*\a.exe 这种只有开头一个 * 的也只能按原样匹配
 			return wildcard
-					? FileSystemName.MatchesSimpleExpression(pattern, target)
+					? FileSystemName.MatchesSimpleExpression(pattern.Replace(@"\", @"\\"), target) || FileSystemName.MatchesSimpleExpression(pattern, target)
 					: target.Contains(pattern, StringComparison.OrdinalIgnoreCase);
 		}
 		var fileName = Path.GetFileName(target.TrimEnd('\\', '/'));

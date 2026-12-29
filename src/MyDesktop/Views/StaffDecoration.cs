@@ -72,13 +72,11 @@ internal static class StaffDecoration
 	public const double MinTitleLength = 24;
 
 	/// <summary>
-	/// 图标后面的谱线：线距按图标边长算（48 时 9），左右离边缘 8。图像顶边离图标格子顶边 6：容器边框 1 加内边距 5（FenceStyles.xaml 的 FenceItemContainer）。
+	/// 图标后面的谱线：线距按图标边长算（48 时 9），左右离边缘 8。
 	/// </summary>
 	const double ContentGapRatio = 9.0 / 48;
 
 	const double ContentInset = 8;
-
-	const double IconImageTop = 6;
 
 	/// <summary>
 	/// 标题栏谱线：x0～x1，以 centerY 为中线，起头渐显；endBar 时末尾加一道贯穿五条线的小节线，前面贴着一组 logo 音符（放不下就不放）。
@@ -164,6 +162,7 @@ internal static class StaffDecoration
 	public static void DrawContentRows(DrawingContext dc, FrameworkElement panel, IEnumerable<(double Top, double End)> rows)
 	{
 		double iconSize = panel.TryFindResource("IconSize") is double size ? size : 48;
+		double iconTop = 1 + (panel.TryFindResource("IconCellPadding") is Thickness padding ? padding.Top : 5);
 		double gap = Math.Round(iconSize * ContentGapRatio);
 		double x0 = ContentInset;
 		double x1 = panel.ActualWidth - ContentInset;
@@ -179,7 +178,7 @@ internal static class StaffDecoration
 		double motifX = x1 - 13 - width;
 		foreach (var (top, end) in rows)
 		{
-			double center = top + IconImageTop + iconSize / 2;
+			double center = top + iconTop + iconSize / 2;
 			DrawStaff(dc, panel, x0, x1, center, gap, line, 0);
 			DrawBar(dc, panel, x1, center, gap * 4, bar);
 			if (motifX >= end + 16)

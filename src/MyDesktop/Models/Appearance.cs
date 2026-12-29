@@ -48,7 +48,7 @@ public static class Appearance
 	/// </summary>
 	public const double ListIconDip = 20;
 
-	public static double ToDip(this IconSizeMode size)
+	public static int ToDip(this IconSizeMode size)
 	{
 		return size switch
 		{

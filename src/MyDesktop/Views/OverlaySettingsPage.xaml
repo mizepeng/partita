@@ -29,7 +29,7 @@
 		</Border>
 		<Border x:Name="OverlayListCard" Style="{DynamicResource Card}">
 			<StackPanel>
-				<TextBlock Text="{x:Static core:L.OverlayCustomOrderLabel}" />
+				<TextBlock x:Name="CustomOrderTitle" Text="{x:Static core:L.OverlayCustomOrderLabel}" />
 				<TextBlock Style="{DynamicResource Hint}"
 						Text="{x:Static core:L.OverlayCustomOrderHint}" />
 				<StackPanel Margin="0,8,0,0" Orientation="Horizontal">

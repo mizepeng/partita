@@ -36,6 +36,8 @@ internal readonly record struct GlassFrame(int Left, int Top, int Width, int Hei
 	public nint Backdrop { get; init; }
 	// 预览的底层亚克力只在没有可用实时画面时透出。取景必须同时排除本窗、合成层和底层。
 	public nint PreviewBase { get; init; }
+	// 同一组设置窗口可共用取景，必须同时排除组内每个窗口的三层。
+	public bool IsSettingsGlass { get; init; }
 	public float FrostScale { get; init; }
 	public nint[]? TabWindows { get; init; }
 	public bool SuppressLive { get; init; }
@@ -87,6 +89,12 @@ internal readonly record struct GlassFrame(int Left, int Top, int Width, int Hei
 		}
 		int detail = Quality?.Motion ?? 2;
 		running |= Transition.Clicks.Apply(now, m, detail, ref motion);
+		if (Transition.Drag != default && detail == 2)
+		{
+			var drag = Transition.Drag.Sample(now, m);
+			running |= drag != default;
+			motion = motion with { Travel = new(drag.Offset * (m.Deform * 0.01f), motion.Travel.Z, motion.Travel.W) };
+		}
 		if (detail != 0 && (Transition.Flights.Active(now) || Transition.Landings.Active(now, m)))
 		{
 			motion = motion with { Flights = Transition.Flights, Landings = Transition.Landings, ClickTime = now };
@@ -113,8 +121,49 @@ internal readonly record struct GlassTransition(long TabStart, Vector4 From, boo
 {
 	public GlassRipples Clicks { get; init; }
 	public GlassHover Hover { get; init; }
+	public GlassDrag Drag { get; init; }
 	public GlassFlights Flights { get; init; }
 	public GlassRipples Landings { get; init; }
+}
+
+/// <summary>
+/// 设置窗口只在位置变化时提交位移。沿用分区的弹簧参数，由渲染线程按实际帧时刻推进，松手后自动停止。
+/// </summary>
+internal readonly record struct GlassDrag(long Start, Vector2 Offset, Vector2 Velocity)
+{
+	public GlassDrag Sample(long now, GlassStyle style)
+	{
+		if (Start == 0)
+		{
+			return default;
+		}
+		float remaining = (float)Stopwatch.GetElapsedTime(Start, now).TotalSeconds * (style.Speed * 0.01f);
+		if (remaining >= 1.8f)
+		{
+			return default;
+		}
+		var offset = Offset;
+		var velocity = Velocity;
+		while (remaining > 0)
+		{
+			float step = Math.Min(remaining, 1f / 120);
+			velocity += (-offset * (190 + style.Elasticity * 3) - velocity * (9 + style.Damping * 0.28f)) * step;
+			offset += velocity * step;
+			remaining -= step;
+		}
+		return offset.LengthSquared() < 0.0001f && velocity.LengthSquared() < 0.0004f ? default : new(now, offset, velocity);
+	}
+
+	public GlassDrag Move(Vector2 delta, long now, GlassStyle style)
+	{
+		// 贴靠或跨屏时的跳变不产生冲击。限制偏移，避免无外边距的设置窗口露出大块空白。
+		if (delta.LengthSquared() >= 90000)
+		{
+			return default;
+		}
+		var drag = Sample(now, style);
+		return new(now, Vector2.Clamp(drag.Offset - delta * (style.Inertia * 0.01f), new(-12), new(12)), drag.Velocity);
+	}
 }
 
 /// <summary>

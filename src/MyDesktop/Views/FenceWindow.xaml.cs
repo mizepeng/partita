@@ -32,7 +32,6 @@ internal partial class FenceWindow : Window
 	// 分区的边框粗细（Frame 的 BorderThickness）
 	const double FrameBorderDip = 1;
 	const double ResizeBorderDip = 5;
-	const double SnapDistanceDip = 12;
 	const double FadeMilliseconds = 180;
 	// 毛玻璃在拖动开始时淡出、松手或换壁纸后淡入的时长
 	const double BlurFadeOutMilliseconds = 100;
@@ -199,9 +198,16 @@ internal partial class FenceWindow : Window
 		Privacy.Changed += ApplyPrivacy;
 		// 按在空白处时框选的处理会把事件标记为已处理，仍要收到它才能取消别处的选择
 		ItemsList.AddHandler(PreviewMouseDownEvent, new MouseButtonEventHandler(ItemsList_PreviewMouseDown), true);
+		ItemsList.AddHandler(RequestBringIntoViewEvent, new RequestBringIntoViewEventHandler(ShowExpandedIconName), true);
+		ItemsList.IsVisibleChanged += (_, _) => TrackExpandedIconName();
 		// 列表可用宽度变了（分区改大小）、出现或去掉滚动条（叠在内容上，不改变可用宽度，看内容和可视高度）时，详细信息视图重排各列
 		ItemsList.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, e) =>
 		{
+			if (e.ViewportWidthChange != 0 && e.OriginalSource is ScrollViewer { TemplatedParent: ListBox } viewerForItems)
+			{
+				_scroller = viewerForItems;
+				UpdateIconLayout();
+			}
 			if (e.ViewportWidthChange != 0 || e.ExtentHeightChange != 0 || e.ViewportHeightChange != 0)
 			{
 				UpdateDetailsColumns();
@@ -393,14 +399,14 @@ internal partial class FenceWindow : Window
 	/// </summary>
 	bool UsesFreeLayout => Model.FreeLayout && Model.View == FenceView.Icons && _subFolder == null && _filter.Length == 0;
 
-	IconSizeMode EffectiveIconSize => Model.IconSize ?? Settings.DefaultIconSize;
+	IconLayout EffectiveIconLayout => Model.IconOptions.Resolve(Settings.DefaultIconLayout);
 
 	/// <summary>
 	/// 图标视图里是否显示名称：分区单独设置过的用自己的，否则跟随全局设置。
 	/// </summary>
 	bool ShowIconNames => Model.ShowIconNames ?? Settings.ShowIconNames;
 
-	double IconDip => Model.View == FenceView.Icons ? EffectiveIconSize.ToDip() : Appearance.ListIconDip;
+	double IconDip => Model.View == FenceView.Icons ? EffectiveIconLayout.Size : Appearance.ListIconDip;
 
 	public IReadOnlyList<FenceItem> Items => _items;
 
@@ -487,8 +493,13 @@ internal partial class FenceWindow : Window
 		SetWindowLongPtr(_hwnd, GWL_STYLE, new IntPtr(style & ~(WS_MINIMIZEBOX | WS_MAXIMIZEBOX)));
 		IsVisibleChanged += (_, _) =>
 		{
+			if (IsLockedAway)
+			{
+				_manager.SettingsAppearance.SyncCapture();
+			}
 			if (!IsVisible)
 			{
+				EndAlignment();
 				_manager.ReleaseClickRaise(this);
 			}
 			// 先记下展开置顶再摆亚克力，免得亚克力按平时的规则落到桌面层、再被提上来闪一下
@@ -543,6 +554,7 @@ internal partial class FenceWindow : Window
 
 	protected override void OnClosed(EventArgs e)
 	{
+		EndAlignment();
 		base.OnClosed(e);
 		_manager.ReleaseClickRaise(this);
 		_manager.Glass.SetContentWindow(_hwnd, false);
@@ -590,7 +602,7 @@ internal partial class FenceWindow : Window
 
 	IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
 	{
-		if (ShellContextMenu.TryHandleMenuMessage(msg, wParam, lParam, out var menuResult))
+		if (ShellContextMenu.TryHandleMenuMessage(hwnd, msg, wParam, lParam, out var menuResult))
 		{
 			handled = true;
 			return menuResult;
@@ -618,6 +630,7 @@ internal partial class FenceWindow : Window
 				_slideVersion++;
 				// 拖动、调整大小时盖住旁边的分区
 				_manager.BringToFront(this);
+				EndAlignment();
 				_dragCursorStart = NativeMethods.GetCursorPos();
 				_dragRectStart = GetBounds();
 				_dragLastRect = null;
@@ -654,7 +667,7 @@ internal partial class FenceWindow : Window
 				SetMergeTarget(_companions.Count == 0 ? _manager.MergeTargetAt(this, NativeMethods.GetCursorPos()) : null);
 				if (Settings.SnapToEdges)
 				{
-					SnapMoving(lParam);
+					AlignDrag(lParam, 0, ([], []));
 					MoveCompanionsWith(lParam);
 					handled = true;
 					return new IntPtr(1);
@@ -665,11 +678,13 @@ internal partial class FenceWindow : Window
 			case WM_SIZING:
 			{
 				HideBlurWhileMoving();
+				// 缩放只改当前分区，其他选中分区也参与避让。
+				_companions.Clear();
 				_heightResized |= (int)wParam is not (WMSZ_LEFT or WMSZ_RIGHT);
 				_widthResized |= (int)wParam is not (WMSZ_TOP or WMSZ_BOTTOM);
 				var grid = GridSizes();
 				// 不吸附时也要接管：被拖动的边要止于相邻分区
-				SnapSizing((int)wParam, lParam, grid);
+				AlignDrag(lParam, (int)wParam, grid);
 				ShowGridHint(Marshal.PtrToStructure<RECT>(lParam), grid);
 				handled = true;
 				return new IntPtr(1);
@@ -677,6 +692,7 @@ internal partial class FenceWindow : Window
 			case WM_EXITSIZEMOVE:
 			{
 				GridHint.Visibility = Visibility.Collapsed;
+				EndAlignment();
 				_dragFinished = true;
 				// 等系统的拖动循环完全结束后再收尾
 				Dispatcher.InvokeAsync(FinishMoveSize, DispatcherPriority.Input);
@@ -770,206 +786,6 @@ internal partial class FenceWindow : Window
 		return dx + dy <= 17 * scale || a * a + b * b > inner * inner;
 	}
 
-	sealed class SnapLines
-	{
-		public readonly List<int> Left = [];
-		public readonly List<int> Right = [];
-		public readonly List<int> Top = [];
-		public readonly List<int> Bottom = [];
-	}
-
-	/// <summary>
-	/// 收集吸附线：所在显示器工作区边缘，以及相邻分区的对齐线与留缝邻接线。
-	/// </summary>
-	SnapLines CollectSnapLines(RECT rect)
-	{
-		var lines = new SnapLines();
-		var (work, _) = GetMonitorWorkArea(MonitorFromRect(ref rect, MONITOR_DEFAULTTONEAREST));
-		lines.Left.Add(work.Left);
-		lines.Right.Add(work.Right);
-		lines.Top.Add(work.Top);
-		lines.Bottom.Add(work.Bottom);
-		int gap = (int)Math.Round(Settings.SnapGap * ScaleFactor);
-		int near = (int)(SnapDistanceDip * ScaleFactor);
-		foreach (var other in _manager.Windows)
-		{
-			// 一起移动的分区不当作吸附对象，免得跟着自己的同伴抖动
-			if (other == this || !other.IsVisible || _companions.Any(c => c.Window == other))
-			{
-				continue;
-			}
-			var o = other.GetBounds();
-			// 只与另一方向上重叠或挨得很近的分区对齐，避免被远处分区的延长线"吸住"
-			if (rect.Top < o.Bottom + near && o.Top < rect.Bottom + near)
-			{
-				lines.Left.Add(o.Left);
-				lines.Left.Add(o.Right + gap);
-				lines.Right.Add(o.Right);
-				lines.Right.Add(o.Left - gap);
-			}
-			if (rect.Left < o.Right + near && o.Left < rect.Right + near)
-			{
-				lines.Top.Add(o.Top);
-				lines.Top.Add(o.Bottom + gap);
-				lines.Bottom.Add(o.Bottom);
-				lines.Bottom.Add(o.Top - gap);
-			}
-		}
-		return lines;
-	}
-
-	/// <summary>
-	/// 系统按「上一次结果 + 鼠标增量」推算新位置，被吸附改写掉的位移会丢失，窗口因此被粘住拖不走；
-	/// 这里改按鼠标相对拖动起点的绝对位移计算，越过吸附距离后自然脱离。
-	/// </summary>
-	void SnapMoving(IntPtr lParam)
-	{
-		var proposed = Marshal.PtrToStructure<RECT>(lParam);
-		var cursor = NativeMethods.GetCursorPos();
-		int left = _dragRectStart.Left + cursor.X - _dragCursorStart.X;
-		int top = _dragRectStart.Top + cursor.Y - _dragCursorStart.Y;
-		var rect = new RECT(left, top, left + proposed.Width, top + proposed.Height);
-		var lines = CollectSnapLines(rect);
-		int threshold = (int)(SnapDistanceDip * ScaleFactor);
-		int dx = Closer(Snap(rect.Left, lines.Left, threshold), Snap(rect.Right, lines.Right, threshold));
-		int dy = Closer(Snap(rect.Top, lines.Top, threshold), Snap(rect.Bottom, lines.Bottom, threshold));
-		rect = new RECT(rect.Left + dx, rect.Top + dy, rect.Right + dx, rect.Bottom + dy);
-		Marshal.StructureToPtr(rect, lParam, false);
-		_dragLastRect = rect;
-	}
-
-	/// <summary>
-	/// 与移动同理，被拖动的边按鼠标相对起点的绝对位移计算后再吸附，最后止于相邻分区。
-	/// </summary>
-	void SnapSizing(int edge, IntPtr lParam, (List<int> Widths, List<int> Heights) grid)
-	{
-		var rect = Marshal.PtrToStructure<RECT>(lParam);
-		var cursor = NativeMethods.GetCursorPos();
-		int dx = cursor.X - _dragCursorStart.X;
-		int dy = cursor.Y - _dragCursorStart.Y;
-		bool left = edge is WMSZ_LEFT or WMSZ_TOPLEFT or WMSZ_BOTTOMLEFT;
-		bool right = edge is WMSZ_RIGHT or WMSZ_TOPRIGHT or WMSZ_BOTTOMRIGHT;
-		bool top = edge is WMSZ_TOP or WMSZ_TOPLEFT or WMSZ_TOPRIGHT;
-		bool bottom = edge is WMSZ_BOTTOM or WMSZ_BOTTOMLEFT or WMSZ_BOTTOMRIGHT;
-		if (left)
-		{
-			rect.Left = _dragRectStart.Left + dx;
-		}
-		if (right)
-		{
-			rect.Right = _dragRectStart.Right + dx;
-		}
-		if (top)
-		{
-			rect.Top = _dragRectStart.Top + dy;
-		}
-		if (bottom)
-		{
-			rect.Bottom = _dragRectStart.Bottom + dy;
-		}
-		var lines = Settings.SnapToEdges ? CollectSnapLines(rect) : new SnapLines();
-		if (Settings.SnapToGrid && !IsCollapsed)
-		{
-			// 按图标整行、整列吸附：候选尺寸换算成被拖动那条边的位置
-			lines.Left.AddRange(grid.Widths.Select(w => rect.Right - w));
-			lines.Right.AddRange(grid.Widths.Select(w => rect.Left + w));
-			lines.Top.AddRange(grid.Heights.Select(h => rect.Bottom - h));
-			lines.Bottom.AddRange(grid.Heights.Select(h => rect.Top + h));
-		}
-		int threshold = (int)(SnapDistanceDip * ScaleFactor);
-		if (left)
-		{
-			rect.Left += Snap(rect.Left, lines.Left, threshold) ?? 0;
-		}
-		if (right)
-		{
-			rect.Right += Snap(rect.Right, lines.Right, threshold) ?? 0;
-		}
-		if (top)
-		{
-			rect.Top += Snap(rect.Top, lines.Top, threshold) ?? 0;
-		}
-		if (bottom)
-		{
-			rect.Bottom += Snap(rect.Bottom, lines.Bottom, threshold) ?? 0;
-		}
-		int minWidth = (int)Math.Ceiling(MinWidth * ScaleFactor);
-		int minHeight = (int)Math.Ceiling(MinHeight * ScaleFactor);
-		if (rect.Width < minWidth)
-		{
-			if (left)
-			{
-				rect.Left = rect.Right - minWidth;
-			}
-			else
-			{
-				rect.Right = rect.Left + minWidth;
-			}
-		}
-		if (rect.Height < minHeight)
-		{
-			if (top)
-			{
-				rect.Top = rect.Bottom - minHeight;
-			}
-			else
-			{
-				rect.Bottom = rect.Top + minHeight;
-			}
-		}
-		// 卷起的分区只占收起的那一条，窗口却可能是悬停展开的样子，松手后再统一处理重叠
-		if (!Model.RolledUp)
-		{
-			StopAtNeighbors(ref rect, left, right, top, bottom);
-		}
-		Marshal.StructureToPtr(rect, lParam, false);
-		_dragLastRect = rect;
-	}
-
-	/// <summary>
-	/// 分区之间不重叠：调整大小时被拖动的边碰到相邻分区就停住（留出吸附间距），最多退回拖动前的位置；
-	/// 拖动前就与之重叠的分区不管。同时压住一个分区的两条边时，退回得少的那条停住。
-	/// </summary>
-	void StopAtNeighbors(ref RECT rect, bool left, bool right, bool top, bool bottom)
-	{
-		var start = _dragRectStart;
-		int gap = (int)Math.Round(Settings.SnapGap * ScaleFactor);
-		foreach (var other in _manager.Windows)
-		{
-			var o = other.GetLayoutBounds();
-			if (other == this || o.IntersectsWith(start) || !o.Inflate(gap).IntersectsWith(rect))
-			{
-				continue;
-			}
-			// 各条边需要退回多少，只算朝这个分区伸过去的边
-			int pullRight = right && o.Left >= start.Right ? rect.Right - Math.Max(start.Right, o.Left - gap) : 0;
-			int pullLeft = left && o.Right <= start.Left ? Math.Min(start.Left, o.Right + gap) - rect.Left : 0;
-			int pullBottom = bottom && o.Top >= start.Bottom ? rect.Bottom - Math.Max(start.Bottom, o.Top - gap) : 0;
-			int pullTop = top && o.Bottom <= start.Top ? Math.Min(start.Top, o.Bottom + gap) - rect.Top : 0;
-			int pull = new[] { pullRight, pullLeft, pullBottom, pullTop }.Where(p => p > 0).DefaultIfEmpty(0).Min();
-			if (pull == 0)
-			{
-				continue;
-			}
-			if (pull == pullRight)
-			{
-				rect.Right -= pull;
-			}
-			else if (pull == pullLeft)
-			{
-				rect.Left += pull;
-			}
-			else if (pull == pullBottom)
-			{
-				rect.Bottom -= pull;
-			}
-			else
-			{
-				rect.Top += pull;
-			}
-		}
-	}
-
 	/// <summary>
 	/// 刚好容纳整数行、整数列图标时的窗口宽高（物理像素），按当前实际布局计算，超出现有内容的部分按行高/列宽外推。
 	/// </summary>
@@ -1001,14 +817,32 @@ internal partial class FenceWindow : Window
 		// 向上取整，窗口宁可多一点也不能比内容小（减去的小量用于抵消浮点误差）
 		int ToPixels(double dip) => (int)Math.Ceiling(dip * scale - 0.01);
 
+		// 自由摆放中第一行可能就是空行，且每一行都按最高的图标排。吸附和落点共用面板实测的格子。
+		if (panel is FreeGridPanel { CellWidth: > 0, CellHeight: > 0 } free)
+		{
+			for (int n = 1; (chromeHeight + n * free.CellHeight) * scale <= work.Height; n++)
+			{
+				heights.Add(ToPixels(chromeHeight + n * free.CellHeight));
+			}
+			AddIconWidths(free.CellWidth);
+			return (widths, heights);
+		}
 		var slots = containers.Select(c =>
 		{
+			if (panel is StaffWrapPanel)
+			{
+				return LayoutInformation.GetLayoutSlot(c);
+			}
 			var bounds = c.TransformToAncestor(panel).TransformBounds(new Rect(c.RenderSize));
 			var margin = c.Margin;
 			return new Rect(bounds.Left - margin.Left, bounds.Top - margin.Top, bounds.Width + margin.Left + margin.Right, bounds.Height + margin.Top + margin.Bottom);
 		}).ToList();
 		var rowBottoms = slots.GroupBy(s => Math.Round(s.Top)).OrderBy(g => g.Key).Select(g => g.Max(s => s.Bottom)).ToList();
 		double rowHeight = rowBottoms[0];
+		if (rowHeight <= 0)
+		{
+			return (widths, heights);
+		}
 		for (double bottom = rowBottoms[^1] + rowHeight; (chromeHeight + bottom) * scale <= work.Height; bottom += rowHeight)
 		{
 			rowBottoms.Add(bottom);
@@ -1018,13 +852,24 @@ internal partial class FenceWindow : Window
 		// 列表视图只有一列，不按列吸附
 		if (Model.View == FenceView.Icons)
 		{
-			double columnWidth = slots[0].Width;
+			AddIconWidths(slots[0].Width);
+		}
+		return (widths, heights);
+
+		void AddIconWidths(double columnWidth)
+		{
+			// 窄分区里的单列会临时收窄，仍然按未收窄的宽度吸附，避免调整窗口时每个位置都被当成整列。
+			double fullWidth = EffectiveIconLayout.ContentWidth(ShowIconNames, FontSize);
+			columnWidth += (Math.Round(fullWidth * scale) - Math.Round((double)Resources["CellWidth"] * scale)) / scale;
+			if (columnWidth <= 0)
+			{
+				return;
+			}
 			for (int n = 1; (chromeWidth + n * columnWidth) * scale <= work.Width; n++)
 			{
 				widths.Add(ToPixels(chromeWidth + n * columnWidth));
 			}
 		}
-		return (widths, heights);
 	}
 
 	/// <summary>
@@ -1302,29 +1147,6 @@ internal partial class FenceWindow : Window
 		}
 	}
 
-	static int? Snap(int edge, List<int> lines, int threshold)
-	{
-		int? best = null;
-		foreach (var line in lines)
-		{
-			int delta = line - edge;
-			if (Math.Abs(delta) <= threshold && (best == null || Math.Abs(delta) < Math.Abs(best.Value)))
-			{
-				best = delta;
-			}
-		}
-		return best;
-	}
-
-	static int Closer(int? a, int? b)
-	{
-		if (a is int x && (b is not int y || Math.Abs(x) <= Math.Abs(y)))
-		{
-			return x;
-		}
-		return b ?? 0;
-	}
-
 	void SaveBounds()
 	{
 		var rect = GetBounds();
@@ -1358,7 +1180,7 @@ internal partial class FenceWindow : Window
 	/// 收向的一侧与窗口对齐，另一方向上的尺寸只在用户拖动了对应的边时才更新；
 	/// 自动方向时，收起的那一条被拖到屏幕下边或左右边就改为收向那条边，临时展开时按新位置重新确定。
 	/// </summary>
-	void SaveRolledBounds(RECT window)
+	(RECT Expanded, RollEdge Edge) RolledBoundsAfterDrag(RECT window)
 	{
 		bool vertical = IsVerticalRoll;
 		int width = vertical && !_widthResized ? Model.Width : window.Width;
@@ -1388,6 +1210,12 @@ internal partial class FenceWindow : Window
 				edge = AutoRollEdge(expanded);
 			}
 		}
+		return (expanded, edge);
+	}
+
+	void SaveRolledBounds(RECT window)
+	{
+		var (expanded, edge) = RolledBoundsAfterDrag(window);
 		Model.X = expanded.Left;
 		Model.Y = expanded.Top;
 		Model.Width = expanded.Width;
@@ -1700,10 +1528,12 @@ internal partial class FenceWindow : Window
 	/// </summary>
 	RECT CollapsedRect() => CollapsedRect(ExpandedRect);
 
-	RECT CollapsedRect(RECT r)
+	RECT CollapsedRect(RECT r) => CollapsedRect(r, Model.RollEdge);
+
+	RECT CollapsedRect(RECT r, RollEdge edge)
 	{
 		int thickness = CollapsedHeight();
-		return Model.RollEdge switch
+		return edge switch
 		{
 			RollEdge.Top => new RECT(r.Left, r.Top, r.Right, r.Top + thickness),
 			RollEdge.Bottom => new RECT(r.Left, r.Bottom - thickness, r.Right, r.Bottom),
@@ -2296,6 +2126,7 @@ internal partial class FenceWindow : Window
 		Resources["TitleFontSize"] = Math.Min(size + 1, TextFont.MaxSize);
 		Resources["NameMaxHeight"] = Math.Ceiling(line * 2) + 2;
 		Resources["ListNameMargin"] = new Thickness(0, Math.Max(0, Math.Round((20 - line) / 2)), 0, 0);
+		UpdateIconLayout();
 		// 详细信息视图没调过的列按字体自动算宽度
 		UpdateDetailsColumns();
 	}
@@ -2538,10 +2369,7 @@ internal partial class FenceWindow : Window
 	public void ApplyViewMode()
 	{
 		var view = Model.View;
-		double iconDip = EffectiveIconSize.ToDip();
-		Resources["IconSize"] = iconDip;
-		// 不显示名称时格子只留出图标和一点边距
-		Resources["CellWidth"] = ShowIconNames ? iconDip + 44 : iconDip + 16;
+		UpdateIconLayout();
 		Resources["IconNameVisibility"] = ShowIconNames ? Visibility.Visible : Visibility.Collapsed;
 		// 详细信息视图和不显示名称的图标视图不展开名称
 		if (!CanExpandNames && _expandedName != null)
@@ -2558,6 +2386,7 @@ internal partial class FenceWindow : Window
 		UpdateItemsPanel();
 		ItemsList.ItemTemplate = (DataTemplate)FindResource(template);
 		ItemsList.ItemContainerStyle = (Style)FindResource(view == FenceView.Icons ? "FenceItemContainer" : "FenceListItemContainer");
+		TrackExpandedIconName();
 		DetailsHeader.Visibility = view == FenceView.Details && !IsLockedAway ? Visibility.Visible : Visibility.Collapsed;
 		UpdateDetailsColumns();
 		UpdateDetailsHeader();
@@ -2581,6 +2410,11 @@ internal partial class FenceWindow : Window
 		var panel = (ItemsPanelTemplate)FindResource(key);
 		if (ItemsList.ItemsPanel != panel)
 		{
+			// 在列表或详细信息视图下刷新过内容时，项目上没有格子，切回自由摆放前重新读取。
+			if (UsesFreeLayout)
+			{
+				ApplyFreeCells(_items);
+			}
 			ItemsList.ItemsPanel = panel;
 		}
 	}
@@ -2919,6 +2753,7 @@ internal partial class FenceWindow : Window
 	protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
 	{
 		base.OnDpiChanged(oldDpi, newDpi);
+		UpdateIconLayout();
 		RefreshGlass();
 		foreach (var item in _items)
 		{
@@ -3523,7 +3358,7 @@ internal partial class FenceWindow : Window
 				continue;
 			}
 			// 仅大小写不同的重命名会命中旧条目，此时按新名称重建
-			if (existing.TryGetValue(entry.Key, out var item) && string.Equals(item.FullPath, entry.Key, StringComparison.Ordinal))
+			if (existing.TryGetValue(entry.Key, out var item) && item.Matches(entry))
 			{
 				if (item.Update(entry))
 				{
@@ -3745,7 +3580,7 @@ internal partial class FenceWindow : Window
 	/// <summary>
 	/// 自由摆放：按记下的格子设好每个图标的位置，没记的为 -1（接在最后面排）；不是自由摆放时都清成 -1。
 	/// </summary>
-	void ApplyFreeCells(List<FenceItem> items)
+	void ApplyFreeCells(IEnumerable<FenceItem> items)
 	{
 		var cells = new Dictionary<string, FreeCell>(StringComparer.OrdinalIgnoreCase);
 		if (UsesFreeLayout)
@@ -3787,7 +3622,11 @@ internal partial class FenceWindow : Window
 			var key = OrderKey(item);
 			if (ItemsList.ItemContainerGenerator.ContainerFromItem(item) is UIElement container && panel.CellOf(container) is { } cell)
 			{
-				placed[key] = cell;
+				// 大图标或大间距让原列暂时放不下时，移动其他图标不应把这个临时位置写回。
+				if (!placed.TryGetValue(key, out var saved) || saved.Column < columns)
+				{
+					placed[key] = cell;
+				}
 				shown.TryAdd(key, cell.Row * columns + cell.Column);
 			}
 		}
@@ -3798,8 +3637,11 @@ internal partial class FenceWindow : Window
 		foreach (var key in queue)
 		{
 			placed.Remove(key);
+			shown.Remove(key);
 		}
 		var used = placed.Values.Where(c => c.Column < columns).ToHashSet();
+		// 暂排的图标仍占着画面中的格子，拖放时也要避开。
+		used.UnionWith(shown.Values.Select(index => (index % columns, index / columns)));
 		int next = row * columns + Math.Clamp(column, 0, columns - 1);
 		foreach (var key in queue)
 		{
@@ -3816,14 +3658,16 @@ internal partial class FenceWindow : Window
 	}
 
 	/// <summary>
-	/// 打开自由摆放：从现在的样子开始（清掉以前记的格子，按当前排序依次排好），只在图标视图里起作用，不是图标视图时切过去。
+	/// 首次打开自由摆放时按当前排序排好。已启用时再选这一项只切回图标视图，保留原有格子。
 	/// </summary>
 	void SetFreeLayout()
 	{
-		if (Model.View != FenceView.Icons)
+		if (Model.FreeLayout)
 		{
-			Model.View = FenceView.Icons;
+			SetView(FenceView.Icons);
+			return;
 		}
+		Model.View = FenceView.Icons;
 		Model.FreeLayout = true;
 		Model.FreeCells = [];
 		ApplyViewMode();
@@ -3886,22 +3730,7 @@ internal partial class FenceWindow : Window
 		}
 	}
 
-	void RequestIcon(FenceItem item)
-	{
-		int pixels = (int)Math.Round(IconDip * ScaleFactor);
-		if (item.IconPixelSize == pixels)
-		{
-			return;
-		}
-		item.IconPixelSize = pixels;
-		ShellIconLoader.Request(item.FullPath, pixels, item.Modified, image =>
-		{
-			if (image != null && item.IconPixelSize == pixels)
-			{
-				item.Icon = image;
-			}
-		}, item.IconKey);
-	}
+	void RequestIcon(FenceItem item) => item.RequestIcon((int)Math.Round(IconDip * ScaleFactor));
 
 	void StartWatcher()
 	{
@@ -3956,6 +3785,11 @@ internal partial class FenceWindow : Window
 		{
 			return;
 		}
+		// 右键点已选分区的空白处也能批量排列，隐藏标题栏时仍有入口。
+		if (e.ChangedButton == MouseButton.Right && _manager.HasArrangementSelection(this) && ItemFromSource(e.OriginalSource) == null)
+		{
+			return;
+		}
 		if (ItemFromSource(e.OriginalSource) is FenceItem item && ItemsList.SelectedItems.Contains(item))
 		{
 			return;
@@ -3972,6 +3806,7 @@ internal partial class FenceWindow : Window
 		_manager.Preview.SelectionChanged();
 		_manager.RefreshPreviewSelection();
 		_expandedName = ItemOps.ExpandSelectedName(ItemsList, e, _expandedName, CanExpandNames);
+		TrackExpandedIconName(selectionChanged: true);
 		if (e.AddedItems.Count > 0 && !IsAdditive)
 		{
 			_manager.OnSelectionScopeActivated(this);
@@ -4182,6 +4017,11 @@ internal partial class FenceWindow : Window
 			if (!ExceedsDragThreshold(current))
 			{
 				return;
+			}
+			// 右键在已选分区空白处超过拖动阈值，按普通图标框选处理。
+			if (_rubberRight && _fenceSelected && !IsAdditive)
+			{
+				_manager.OnSelectionScopeActivated(this);
 			}
 			_rubberShown = true;
 		}
@@ -4644,7 +4484,7 @@ internal partial class FenceWindow : Window
 	void ShowBackgroundMenu(POINT point)
 	{
 		var folder = CurrentFolder;
-		if (IsDesktopFence || !Directory.Exists(folder))
+		if (IsDesktopFence || IsLockedAway || !Directory.Exists(folder))
 		{
 			ShowFenceMenu(point);
 			return;
@@ -4652,7 +4492,8 @@ internal partial class FenceWindow : Window
 		BeginFenceMenu();
 		try
 		{
-			ShellContextMenu.ShowFolderBackground(_hwnd, folder, point, FenceMenuItems(true));
+			ShellContextMenu.ShowFolderBackground(_hwnd, folder, point, FenceMenuItems(true), (verb, modifiers) =>
+					IsLockedAway || ItemOps.TryFolderProperties(folder, verb, modifiers));
 		}
 		catch (Exception ex)
 		{
@@ -4700,6 +4541,10 @@ internal partial class FenceWindow : Window
 			]),
 			separator,
 		};
+		if (_manager.ArrangementMenu(this) is { } arrange)
+		{
+			items.Insert(0, arrange);
+		}
 		if (!inShellMenu)
 		{
 			items.Add(new(L.MenuPaste, PasteFromClipboard, Enabled: folderExists && !IsLockedAway && ItemOps.ClipboardHasFiles()));
@@ -4725,15 +4570,7 @@ internal partial class FenceWindow : Window
 		}
 		items.Add(new(L.MenuSortBy, Children: sort));
 
-		var view = Enum.GetValues<IconSizeMode>()
-				.Select(size => new ExtraMenuItem(size.DisplayName(), () => SetView(FenceView.Icons, size), Checked: Model.View == FenceView.Icons && EffectiveIconSize == size, Radio: true))
-				.ToList();
-		view.Add(new(L.MenuList, () => SetView(FenceView.List, Model.IconSize), Checked: Model.View == FenceView.List, Radio: true));
-		view.Add(new(L.MenuDetails, () => SetView(FenceView.Details, Model.IconSize), Checked: Model.View == FenceView.Details, Radio: true));
-		view.Add(separator);
-		// 上面选了图标大小就是单独设置，勾上这一项清掉，改回跟随设置里的默认图标大小
-		view.Add(new(L.MenuIconSizeFollowGlobal, () => SetView(Model.View, null), Checked: Model.IconSize == null));
-		items.Add(new(L.MenuView, Children: view));
+		items.Add(new(L.MenuView, Children: ViewMenuItems()));
 
 		// 颜色、不透明度、背景效果、边框、图标名称都收进「外观」
 		var appearance = new List<ExtraMenuItem>();
@@ -4874,7 +4711,7 @@ internal partial class FenceWindow : Window
 
 	/// <param name="items">菜单作用的图标，可能包含其他分区和桌面上一起选中的。</param>
 	/// <param name="desktop">它们是不是桌面上的图标。</param>
-	/// <param name="renameTarget">选「重命名」时改名的图标：右键点中的那一个。</param>
+	/// <param name="renameTarget">选「重命名」时改名的图标：右键点中的图标或键盘弹出菜单时的定位项。</param>
 	void ShowItemMenu(List<FenceItem> items, bool desktop, POINT point, FenceItem renameTarget)
 	{
 		if (items.Count == 0)
@@ -4902,16 +4739,12 @@ internal partial class FenceWindow : Window
 				extras.Add(new ExtraMenuItem(L.MenuPin(allPinned), () => SetPinned(own, !allPinned)));
 			}
 			// 映射分区显示的是文件夹本身，整理规则只往桌面分区里归
-			if (!Model.IsPortal)
+			if (!Model.IsPortal && items.All(i => i.Disk == null))
 			{
 				extras.Add(new ExtraMenuItem(L.MenuAddRuleFromItems, () => _manager.AddRuleFromItems(this, paths)));
 			}
 			ItemOps.ShowContextMenu(_hwnd, items, desktop, point, extras, verb =>
 			{
-				if (string.Equals(verb, "open", StringComparison.OrdinalIgnoreCase) || string.Equals(verb, "runas", StringComparison.OrdinalIgnoreCase))
-				{
-					_manager.ReleaseClickRaise(this);
-				}
 				// Shell 自己不会处理重命名（需要视图配合），改为在分区内联编辑
 				if (!string.Equals(verb, "rename", StringComparison.OrdinalIgnoreCase))
 				{
@@ -4969,14 +4802,6 @@ internal partial class FenceWindow : Window
 		_manager.SaveSoon();
 	}
 
-	void SetView(FenceView view, IconSizeMode? size)
-	{
-		Model.View = view;
-		Model.IconSize = size;
-		ApplyViewMode();
-		_manager.SaveSoon();
-	}
-
 	/// <summary>
 	/// 这个分区单独改过、没有跟随全局的设置项的名称。
 	/// </summary>
@@ -4999,9 +4824,17 @@ internal partial class FenceWindow : Window
 		{
 			names.Add(L.MenuBorder);
 		}
-		if (Model.IconSize != null)
+		if (Model.IconOptions.Size != null)
 		{
 			names.Add(L.MenuIconSize);
+		}
+		if (Model.IconOptions.Horizontal != null)
+		{
+			names.Add(L.IconHorizontalSpacing);
+		}
+		if (Model.IconOptions.Vertical != null)
+		{
+			names.Add(L.IconVerticalSpacing);
 		}
 		if (Model.ShowIconNames != null)
 		{
@@ -5036,7 +4869,7 @@ internal partial class FenceWindow : Window
 		Model.Opacity = null;
 		Model.Effect = null;
 		Model.Border = null;
-		Model.IconSize = null;
+		Model.IconOptions = default;
 		Model.ShowIconNames = null;
 		Model.ShowTitleBar = null;
 		Model.AutoHide = null;
@@ -5075,7 +4908,7 @@ internal partial class FenceWindow : Window
 			return;
 		}
 		var original = Model.Opacity;
-		_opacityDialog = OpacityDialog.Open(original ?? Settings.DefaultOpacity, value =>
+		_opacityDialog = OpacityDialog.Open(_manager, original ?? Settings.DefaultOpacity, value =>
 		{
 			Model.Opacity = value;
 			ApplyAppearance();
@@ -5139,6 +4972,7 @@ internal partial class FenceWindow : Window
 	{
 		_manager.GlassEditor?.UpdateProtection();
 		bool locked = IsLockedAway;
+		_manager.SettingsAppearance.SyncCapture();
 		_manager.Glass.SetContentWindow(_hwnd, !UsesGlass && !locked);
 		ApplyTabBackground();
 		if (locked && UsesGlass)
@@ -5711,6 +5545,38 @@ internal partial class FenceWindow : Window
 
 	#region 键盘
 
+	void ShowSelectionCommand(DesktopKey command, object source)
+	{
+		if (IsCollapsed || ItemsList.SelectedItem is not FenceItem first || IsOperating)
+		{
+			return;
+		}
+		var (items, desktop) = _manager.SelectionForShell(this);
+		if (command == DesktopKey.Properties)
+		{
+			ItemOps.ShowProperties(_hwnd, items, desktop);
+			ScheduleRefresh();
+			return;
+		}
+		// 多选时优先在有键盘焦点的选中项弹出菜单，Ctrl 移动焦点可能将它移到未选中项。
+		var anchor = ItemFromSource(source) is { } focus && ItemsList.SelectedItems.Contains(focus) ? focus : first;
+		// GetIconRect 的范围包含详细信息表头，键盘菜单只取列表可见区域。图标放不下时退到选中行的可见部分。
+		var viewport = ItemOps.ScreenRect(ItemsList);
+		var icon = GetIconRect(anchor.FullPath);
+		if (icon == null || !icon.Value.IntersectsWith(viewport))
+		{
+			ItemsList.ScrollIntoView(anchor);
+			ItemsList.UpdateLayout();
+			icon = GetIconRect(anchor.FullPath);
+			if (icon == null && ItemsList.ItemContainerGenerator.ContainerFromItem(anchor) is ListBoxItem container)
+			{
+				icon = ItemOps.ScreenRect(container);
+			}
+		}
+		var rect = icon?.Intersect(viewport) is { Width: > 0, Height: > 0 } visible ? visible : viewport;
+		ShowItemMenu(items, desktop, new POINT(rect.Left + rect.Width / 2, rect.Top + rect.Height / 2), anchor);
+	}
+
 	protected override void OnPreviewKeyDown(KeyEventArgs e)
 	{
 		base.OnPreviewKeyDown(e);
@@ -5743,10 +5609,23 @@ internal partial class FenceWindow : Window
 		bool ctrl = (modifiers & ModifierKeys.Control) != 0;
 		bool shift = (modifiers & ModifierKeys.Shift) != 0;
 		var key = e.Key == Key.System ? e.SystemKey : e.Key;
+		if (ItemOps.ShellShortcut(key, modifiers) is { } command)
+		{
+			e.Handled = true;
+			if (!e.IsRepeat)
+			{
+				ShowSelectionCommand(command, e.OriginalSource);
+			}
+			return;
+		}
 		switch (key)
 		{
 			case Key.Enter:
-				OpenSelected();
+				// Alt+Enter 后先松开 Alt，仍按着的回车不能又把项目打开。
+				if (!e.IsRepeat)
+				{
+					OpenSelected();
+				}
 				break;
 			case Key.Space when modifiers == ModifierKeys.None:
 				if (e.IsRepeat ? Settings.PreviewTool == PreviewProvider.None || !HasSelection : !_manager.ToggleFilePreview(this))
@@ -5762,7 +5641,7 @@ internal partial class FenceWindow : Window
 				DeleteItems(_manager.AllSelectedItems(), shift);
 				break;
 			case Key.F2:
-				if (SelectedItems.FirstOrDefault() is { } item)
+				if (SelectedItems.FirstOrDefault() is { } item && _manager.AllSelectedItems().All(i => i.Disk == null))
 				{
 					BeginRename(item);
 				}
@@ -5956,6 +5835,15 @@ internal partial class FenceWindow : Window
 	{
 		base.OnDrop(e);
 		_dragVersion++;
+		if (DesktopDrag.Current is { LayoutOnly: true } drag && (!IsDesktopFence || IsLockedAway || !_dropFromDesktop
+				|| _dropKeys == null || !_dropKeys.SequenceEqual(drag.Keys) || !drag.CanDropLayout(_manager.DesktopItems?.Snapshot)))
+		{
+			_forwarder.Leave();
+			EndDragInside(true);
+			e.Effects = DragDropEffects.None;
+			e.Handled = true;
+			return;
+		}
 		if (_forwarder.Drop(e) is DragDropEffects done)
 		{
 			// 图标自己完成了放置（移进文件夹、用程序打开、删除到回收站）
@@ -5982,6 +5870,11 @@ internal partial class FenceWindow : Window
 		var paths = _dropFiles;
 		bool fromDesktop = _dropFromDesktop;
 		bool reorder = IsReorderDrag();
+		// 最后一次 DragOver 触发的自动滚动可能刚完成，松手时按当前面板位置重算落点。
+		if (UsesFreeLayout && (reorder || InsertsAtDrop(effect)))
+		{
+			TrackFreeCell(e.GetPosition(ContentHost));
+		}
 		int insertIndex = _insertIndex;
 		var freeCell = UsesFreeLayout ? _freeDropCell : null;
 		// 从别处拖进来：放在松手的位置（见 InsertsAtDrop）
@@ -6169,21 +6062,19 @@ internal partial class FenceWindow : Window
 	void TrackFreeCell(Point position)
 	{
 		_insertIndex = -1;
-		if (FindDescendant<FreeGridPanel>(ItemsList) is not { CellWidth: > 0, CellHeight: > 0 } panel)
+		if (FindDescendant<FreeGridPanel>(ItemsList) is not { } panel || panel.CellAt(ContentHost.TranslatePoint(position, panel)) is not { } cell)
 		{
 			_freeDropCell = null;
 			InsertMarker.Visibility = Visibility.Collapsed;
 			return;
 		}
-		var point = ContentHost.TranslatePoint(position, panel);
-		int column = Math.Clamp((int)Math.Floor(point.X / panel.CellWidth), 0, panel.Columns - 1);
-		int row = Math.Max(0, (int)Math.Floor(point.Y / panel.CellHeight));
-		_freeDropCell = (column, row);
-		var corner = panel.TranslatePoint(new Point(column * panel.CellWidth, row * panel.CellHeight), ContentHost);
+		_freeDropCell = cell;
+		var bounds = panel.CellBounds(cell);
+		var corner = panel.TranslatePoint(bounds.TopLeft, ContentHost);
 		Canvas.SetLeft(InsertMarker, corner.X + 1);
 		Canvas.SetTop(InsertMarker, corner.Y + 1);
-		InsertMarker.Width = Math.Max(0, panel.CellWidth - 2);
-		InsertMarker.Height = Math.Max(0, panel.CellHeight - 2);
+		InsertMarker.Width = Math.Max(0, bounds.Width - 2);
+		InsertMarker.Height = Math.Max(0, bounds.Height - 2);
 		InsertMarker.Opacity = 0.3;
 		InsertMarker.Visibility = Visibility.Visible;
 	}
@@ -6203,7 +6094,10 @@ internal partial class FenceWindow : Window
 			{
 				continue;
 			}
-			var bounds = container.TransformToAncestor(ContentHost).TransformBounds(new Rect(container.RenderSize));
+			// 同一行有长短名称时，矮图标下方的留白也属于这一行。
+			var bounds = VisualTreeHelper.GetParent(container) is StaffWrapPanel wrap
+					? wrap.TransformToAncestor(ContentHost).TransformBounds(LayoutInformation.GetLayoutSlot(container))
+					: container.TransformToAncestor(ContentHost).TransformBounds(new Rect(container.RenderSize));
 			if (list)
 			{
 				if (position.Y < bounds.Top + bounds.Height / 2)

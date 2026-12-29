@@ -8,3 +8,7 @@ dist/
 artifacts/
 *_wpftmp.csproj
 更新视频/
+
+# 独立开发工作树
+/.claude/worktrees/
+/.codex/worktrees/

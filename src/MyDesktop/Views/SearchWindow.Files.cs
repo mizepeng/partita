@@ -12,12 +12,15 @@ internal partial class SearchWindow
 	readonly FenceManager _manager;
 	readonly EverythingSearch _everything = new();
 	readonly EverythingStartup _startup;
+	Func<CancellationToken, ToolState> _detectExternal = FileSearch.DetectExternal;
 	readonly HashSet<string> _reported = [];
 	CancellationTokenSource? _session;
 	CancellationTokenSource? _query;
 	Task<SearchEndpoint?>? _detection;
 	SearchEndpoint? _endpoint;
 	bool _enabled;
+	bool _external;
+	bool _externalUnavailable;
 	string[] _paths = [];
 	List<Entry> _desktop = [];
 	List<SearchFile> _files = [];
@@ -29,11 +32,12 @@ internal partial class SearchWindow
 	bool Enabled => _manager.Settings.PeekShowSearch && _manager.Settings.FileSearchEnabled && !_manager.Settings.PrivacyMode;
 
 	// 启动检查之后，只在本程序启动过组件、或组件已在运行但未就绪时继续检查就绪状态，缺失、受限或启动失败时本会话不再尝试。
-	bool MayStartEverything => Enabled && (!_startupChecked || _startup.Started || _startup.Running);
+	bool MayStartEverything => !_external && Enabled && (!_startupChecked || _startup.Started || _startup.Running);
 
 	void StartSession()
 	{
 		_enabled = Enabled;
+		_external = _manager.Settings.UseExternalEverything;
 		_startupChecked = false;
 		_reported.Clear();
 		Placeholder.Text = L.SearchPlaceholder;
@@ -53,7 +57,8 @@ internal partial class SearchWindow
 		var token = time.Token;
 		try
 		{
-			var selected = await Task.Run(() => _startup.Probe(token), token).WaitAsync(token);
+			bool external = _external;
+			var selected = await Task.Run(() => external ? _detectExternal(token).Endpoint : _startup.Probe(token), token).WaitAsync(token);
 			if (selected != null && !session.IsCancellationRequested)
 			{
 				Placeholder.Text = L.FileSearchPlaceholder;
@@ -83,6 +88,7 @@ internal partial class SearchWindow
 		var previous = _query;
 		_query = null;
 		previous?.Cancel();
+		_externalUnavailable = false;
 		_waiting = _truncated = _showDesktop = _showFiles = false;
 		_lastFile = null;
 		_lastDesktop = null;
@@ -92,7 +98,8 @@ internal partial class SearchWindow
 
 	internal void CheckSearchScope()
 	{
-		if (IsVisible && (_enabled != Enabled || _session != null && !_paths.SequenceEqual(_manager.ProtectedSearchPaths(), StringComparer.OrdinalIgnoreCase)))
+		if (IsVisible && (_enabled != Enabled || _external != _manager.Settings.UseExternalEverything
+				|| _session != null && !_paths.SequenceEqual(_manager.ProtectedSearchPaths(), StringComparer.OrdinalIgnoreCase)))
 		{
 			_manager.RefreshPeekSearch();
 		}
@@ -169,7 +176,7 @@ internal partial class SearchWindow
 	{
 		var text = QueryBox.Text.Trim();
 		if (_session == null || _detection == null || !FileSearch.CanQuery(text)
-				|| !MayStartEverything && _detection is { IsCompletedSuccessfully: true, Result: null })
+				|| !_external && !MayStartEverything && _detection is { IsCompletedSuccessfully: true, Result: null })
 		{
 			return;
 		}
@@ -178,8 +185,18 @@ internal partial class SearchWindow
 		var token = current.Token;
 		var paths = _paths;
 		var detection = _detection;
-		bool Current() => _query == current && IsVisible && _enabled == Enabled && text == QueryBox.Text.Trim();
+		bool Current() => _query == current && IsVisible && _enabled == Enabled && _external == _manager.Settings.UseExternalEverything && text == QueryBox.Text.Trim();
 		bool Valid() => Current() && !token.IsCancellationRequested && paths.SequenceEqual(_manager.ProtectedSearchPaths(), StringComparer.OrdinalIgnoreCase);
+		void ExternalUnavailable()
+		{
+			if (_external && Current())
+			{
+				_externalUnavailable = true;
+				_endpoint = null;
+				_detection = Task.FromResult<SearchEndpoint?>(null);
+				Placeholder.Text = L.SearchPlaceholder;
+			}
+		}
 		// 诊断日志用的阶段名，不含搜索词。
 		var stage = "检测";
 		try
@@ -192,7 +209,7 @@ internal partial class SearchWindow
 			await Task.Delay(150, token);
 			current.CancelAfter(FileSearch.Budget);
 			var endpoint = await detection.WaitAsync(token);
-			if (!Valid() || endpoint == null && !MayStartEverything)
+			if (!Valid() || endpoint == null && !_external && !MayStartEverything)
 			{
 				return;
 			}
@@ -213,7 +230,29 @@ internal partial class SearchWindow
 				Report("scope", $"保护范围无法确认，跳过文件查询（{paths.Length} 个受保护位置）");
 				return;
 			}
-			if (MayStartEverything && _startupChecked && endpoint == null)
+			if (_external)
+			{
+				// 外部客户端可能在速览打开后才启动，或已由用户重启。只重查窗口，绝不启动程序。
+				if (endpoint == null || !endpoint.Alive())
+				{
+					stage = "检测外部实例";
+					var state = await Task.Run(() => _detectExternal(token), token).WaitAsync(token);
+					if (!Valid())
+					{
+						return;
+					}
+					if (state.Endpoint == null)
+					{
+						Report("external", "外部实例不可用：" + FileSearch.Describe(state.Issue));
+						ExternalUnavailable();
+						return;
+					}
+					endpoint = state.Endpoint;
+					_detection = Task.FromResult<SearchEndpoint?>(endpoint);
+					Placeholder.Text = L.FileSearchPlaceholder;
+				}
+			}
+			else if (MayStartEverything && _startupChecked && endpoint == null)
 			{
 				stage = "检测";
 				endpoint = await Task.Run(() => _startup.Probe(token), token).WaitAsync(token);
@@ -261,6 +300,11 @@ internal partial class SearchWindow
 			}, token).WaitAsync(token);
 			if (Valid())
 			{
+				if (_external && !endpoint.Alive())
+				{
+					ExternalUnavailable();
+					return;
+				}
 				_files = matches;
 				_truncated = batch.Truncated && matches.Count > 0;
 			}
@@ -270,11 +314,13 @@ internal partial class SearchWindow
 			// 改词、关闭速览或切换隐私时不记，只记本次查询仍有效却被限时取消的情况。
 			if (Current())
 			{
+				ExternalUnavailable();
 				Report("timeout", $"{stage}超过 {FileSearch.Budget} ms，保留桌面结果");
 			}
 		}
 		catch (Exception ex)
 		{
+			ExternalUnavailable();
 			// 不记录可能含关键词、路径或 HTTP 正文的异常，只记阶段和异常类型。
 			Report("error", $"{stage}失败（{ex.GetType().Name}），保留桌面结果");
 		}
@@ -283,7 +329,7 @@ internal partial class SearchWindow
 			if (_query == current)
 			{
 				_query = null;
-				if (_waiting)
+				if (_waiting || _externalUnavailable)
 				{
 					_waiting = false;
 					UpdateResults(keepSelection: true, arriving: true);
@@ -310,7 +356,7 @@ internal partial class SearchWindow
 			rows.Add(new Row
 			{
 				Header = L.SearchFilesGroup,
-				Provider = L.BuiltInSearch,
+				Provider = _external ? L.ExternalSearch : L.BuiltInSearch,
 				IsFileGroup = true,
 				ExpandLabel = ExpandLabel(_files.Count - files, _showFiles),
 			});
@@ -388,7 +434,7 @@ internal partial class SearchWindow
 			time.CancelAfter(FileSearch.Budget);
 			var token = time.Token;
 			bool allowed = await Task.Run(() => endpoint.Alive() && SearchProtection.Create(paths, token)?.Allows(file.Path) == true, token).WaitAsync(token);
-			if (_session != session || _files != files || !IsVisible || Enabled != _enabled)
+			if (_session != session || _files != files || !IsVisible || Enabled != _enabled || _external != _manager.Settings.UseExternalEverything)
 			{
 				return;
 			}

@@ -160,8 +160,8 @@ internal static partial class L
 
 	public static string ResetAppearanceTitle => T("重置外观", "Reset appearance");
 
-	public static string ResetAppearanceConfirm => T("所有分区单独设置的颜色、不透明度、背景效果、边框、图标大小和图标名称都将清除，改用默认外观。",
-			"Each zone's own color, opacity, background effect, border, icon size and icon name settings will be cleared, and all zones will use the default appearance.");
+	public static string ResetAppearanceConfirm => T("所有分区单独设置的颜色、不透明度、背景效果、边框、图标大小、间距和图标名称都将清除，改用默认外观。",
+			"Each zone's own color, opacity, background effect, border, icon size, spacing and icon name settings will be cleared. All zones will use the default appearance.");
 
 	public static string ResetAllConfirm => T("常规、桌面、分区、外观、隐私模式、角标各页的选项和整理规则都将恢复成默认值，自己加的整理规则会被删除。\n\n已经建好的分区、分区里的图标和各分区单独设置的外观都不受影响。\n\n恢复前会自动备份一份，可以在「备份」页的备份列表里找回。",
 			"The options on the General, Desktop, Zones, Appearance, Privacy mode and Overlays pages and the rules will be reset to their defaults, and rules you added will be "

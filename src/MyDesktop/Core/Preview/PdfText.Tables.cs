@@ -187,9 +187,11 @@ internal static class PdfTables
 		{
 			return (string?[])StandardTable.Clone();
 		}
+		// 1252 里这几位没有字，MacRoman 里却是 Å、ç、è、ê、ù，只有 0x7F 两边都是控制符。
+		bool windows = name == "WinAnsiEncoding";
 		for (int code = 0x20; code < 256; code++)
 		{
-			if (code is not (0x7F or 0x81 or 0x8D or 0x8F or 0x90 or 0x9D))
+			if (code != 0x7F && !(windows && code is 0x81 or 0x8D or 0x8F or 0x90 or 0x9D))
 			{
 				table[code] = page.GetString([(byte)code]);
 			}

@@ -56,6 +56,8 @@ public sealed class FenceItem : INotifyPropertyChanged
 	/// </summary>
 	internal string? IconKey { get; private set; }
 
+	internal DesktopDisk? Disk { get; private init; }
+
 	/// <summary>
 	/// 自由摆放时记下的格子（见 FreeGridPanel），没记时为 -1；由分区按 FenceSettings.FreeCells 设置。
 	/// </summary>
@@ -248,6 +250,7 @@ public sealed class FenceItem : INotifyPropertyChanged
 		{
 			IsFolder = entry.IsFolder,
 			IsVirtual = !entry.IsFileSystem,
+			Disk = entry.Disk,
 		};
 		if (!item.IsVirtual)
 		{
@@ -255,6 +258,26 @@ public sealed class FenceItem : INotifyPropertyChanged
 		}
 		item.Update(entry);
 		return item;
+	}
+
+	// 同一个盘符可能已经换了介质，不能保留上一卷的选择、菜单目标和图标请求。
+	internal bool Matches(DesktopEntry entry) => Disk == entry.Disk && string.Equals(FullPath, entry.Key, StringComparison.Ordinal);
+
+	internal void RequestIcon(int pixels)
+	{
+		if (pixels <= 0 || IconPixelSize == pixels)
+		{
+			return;
+		}
+		IconPixelSize = pixels;
+		var key = IconKey;
+		ShellIconLoader.Request(FullPath, pixels, Modified, image =>
+		{
+			if (image != null && IconPixelSize == pixels && IconKey == key && Disk is not { IsCurrent: false })
+			{
+				Icon = image;
+			}
+		}, key, Disk);
 	}
 
 	/// <summary>

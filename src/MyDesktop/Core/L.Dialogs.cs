@@ -6,6 +6,13 @@ namespace MyDesktop.Core;
 internal static partial class L
 {
 	// 图标操作
+	public static string DiskIcon => T("磁盘", "Drive");
+
+	public static string DiskChanged => T("磁盘未就绪或已更换。请刷新桌面后重新选择。", "The drive is unavailable or has changed. Refresh the desktop and select it again.");
+
+	public static string DiskActionUnavailable => T("桌面磁盘图标不支持此操作。其他项目未改动，请单独选择后再试。",
+			"The selection includes a desktop drive icon that doesn't support this action. Select the other items separately. No items were changed.");
+
 	public static string OpenFailedTitle => T("打开失败", "Couldn't open");
 
 	public static string OpenFailed(string name, string error) => T($"无法打开「{name}」：\n{error}", $"Couldn't open \"{name}\":\n{error}");

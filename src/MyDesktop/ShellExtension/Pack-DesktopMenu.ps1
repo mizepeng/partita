@@ -21,6 +21,9 @@ param(
 	[Parameter(Mandatory)] [string]$Version
 )
 $ErrorActionPreference = 'Stop'
+# 从 PowerShell 7 里编译时，经 MSBuild 启动的 Windows PowerShell 会继承 7 的模块路径，先加载到 7 的证书模块而出错，Cert: 驱动器就没有了；
+# 把当前 PowerShell 自带的模块目录排到最前
+$env:PSModulePath = "$PSHOME\Modules;$env:PSModulePath"
 # MSBuild 传入的输出路径可能是相对项目目录的
 $OutFile = [IO.Path]::GetFullPath($OutFile)
 

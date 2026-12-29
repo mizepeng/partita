@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
 using MyDesktop.Services;
 using static MyDesktop.Native.NativeMethods;
@@ -79,7 +80,7 @@ internal static class FileSearch
 			&& query.EnumerateRunes().Count(r => !System.Text.Rune.IsWhiteSpace(r)) >= 2
 			&& query.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 && !query.Any(char.IsControl) && !query.Contains('$');
 
-	// 只在专属窗口类中查找，不探测外部程序、注册表安装位置或其他搜索工具。
+	// 内置实例的控制路径只识别格律自己的窗口类，不能通过外部发现路径启动或退出客户端。
 	public static ToolState Detect(bool checkInstall, CancellationToken token)
 	{
 		try
@@ -98,9 +99,7 @@ internal static class FileSearch
 				}
 				return new(L.SearchReadyToStart, Executable: BundledEverything.Executable, Issue: ToolIssue.NotRunning);
 			}
-			GetWindowThreadProcessId(window, out uint owner);
-			using var process = Process.GetProcessById(checked((int)owner));
-			return Inspect(process, window, token);
+			return Inspect(window, token, external: false);
 		}
 		catch (Exception) when (!token.IsCancellationRequested)
 		{
@@ -108,17 +107,65 @@ internal static class FileSearch
 		}
 	}
 
-	static ToolState Inspect(Process process, nint window, CancellationToken token)
+	// 只认个人版默认实例和早期 1.5a 的固定名称，不枚举其他应用的命名实例。
+	public static ToolState DetectExternal(CancellationToken token)
 	{
+		try
+		{
+			token.ThrowIfCancellationRequested();
+			nint window = FindWindowEx(0, 0, "EVERYTHING_TASKBAR_NOTIFICATION", null);
+			if (window == 0)
+			{
+				window = FindWindowEx(0, 0, "EVERYTHING_TASKBAR_NOTIFICATION_(1.5a)", null);
+			}
+			if (window == 0)
+			{
+				return new(L.ExternalSearchMissing, Issue: ToolIssue.NotRunning);
+			}
+			return Inspect(window, token, external: true);
+		}
+		catch (Exception) when (!token.IsCancellationRequested)
+		{
+			return new(L.ExternalSearchRestricted, Issue: ToolIssue.DetectFailed);
+		}
+	}
+
+	internal static bool TrustedExternal(string path)
+	{
+		if (!SearchProtection.Local(path) || !string.Equals(Path.GetFileName(path), "Everything.exe", StringComparison.OrdinalIgnoreCase)
+				|| path.Equals(BundledEverything.Executable, StringComparison.OrdinalIgnoreCase)
+				|| path.EndsWith(@"\Components\Everything\Everything.exe", StringComparison.OrdinalIgnoreCase))
+		{
+			return false;
+		}
+		using var guard = File.OpenRead(path);
+		if (!string.Equals(FileVersionInfo.GetVersionInfo(path).OriginalFilename, "Everything.exe", StringComparison.OrdinalIgnoreCase)
+				|| Updater.WinTrust.Verify(path) != 0)
+		{
+			return false;
+		}
+		// 系统已离线验证签名，再核对发布者。仅有窗口类名和文件名不足以确认查询目标。
+#pragma warning disable SYSLIB0057
+		using var signed = X509Certificate.CreateFromSignedFile(path);
+#pragma warning restore SYSLIB0057
+		using var certificate = X509CertificateLoader.LoadCertificate(signed.GetRawCertData());
+		return certificate.GetNameInfo(X509NameType.SimpleName, false) is "voidtools PTY LTD" or "voidtools" or "David Carpenter";
+	}
+
+	static ToolState Inspect(nint window, CancellationToken token, bool external)
+	{
+		string restricted = external ? L.ExternalSearchRestricted : L.SearchRestricted;
+		GetWindowThreadProcessId(window, out uint pid);
+		using var process = Process.GetProcessById(checked((int)pid));
 		using var current = Process.GetCurrentProcess();
 		if (process.SessionId != current.SessionId)
 		{
-			return new(L.SearchRestricted, Issue: ToolIssue.OtherSession);
+			return new(restricted, Issue: ToolIssue.OtherSession);
 		}
 		using var handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, (uint)process.Id);
 		if (handle.IsInvalid || !OpenProcessToken(handle, TOKEN_QUERY, out var access))
 		{
-			return new(L.SearchRestricted, Issue: ToolIssue.ProcessAccess);
+			return new(restricted, Issue: ToolIssue.ProcessAccess);
 		}
 		using (access)
 		using (var identity = new WindowsIdentity(access.DangerousGetHandle()))
@@ -126,26 +173,31 @@ internal static class FileSearch
 		{
 			if (identity.User is not { } owner || self.User is not { } user || !owner.Equals(user))
 			{
-				return new(L.SearchRestricted, Issue: ToolIssue.OtherUser);
+				return new(restricted, Issue: ToolIssue.OtherUser);
 			}
 		}
 		var path = new System.Text.StringBuilder(32768);
 		int length = path.Capacity;
 		if (!QueryFullProcessImageName(handle, 0, path, ref length)
-				|| !string.Equals(path.ToString(), BundledEverything.Executable, StringComparison.OrdinalIgnoreCase))
+				|| !external && !string.Equals(path.ToString(), BundledEverything.Executable, StringComparison.OrdinalIgnoreCase))
 		{
-			return new(L.SearchRestricted, Issue: ToolIssue.PathMismatch);
+			return new(restricted, Issue: ToolIssue.PathMismatch);
 		}
-		if (!BundledEverything.Available())
+		if (!(external ? TrustedExternal(path.ToString()) : BundledEverything.Available()))
 		{
-			return new(L.SearchRestricted, Issue: ToolIssue.ComponentInvalid);
+			return new(restricted, Issue: ToolIssue.ComponentInvalid);
 		}
 		var endpoint = new SearchEndpoint(process.Id, process.StartTime.ToFileTimeUtc(), window);
 		if (!endpoint.Alive())
 		{
-			return new(L.SearchRestricted, Issue: ToolIssue.EndpointChanged);
+			return new(restricted, Issue: ToolIssue.EndpointChanged);
 		}
 		var issue = EverythingSearch.Readiness(window, token);
+		if (external)
+		{
+			return issue == ToolIssue.None ? new(L.ExternalSearchReady, endpoint)
+					: new(issue == ToolIssue.Version ? restricted : L.SearchEverythingUnavailable, Issue: issue);
+		}
 		return issue == ToolIssue.None ? new(L.PreviewToolRunning, endpoint, Control: endpoint)
 				: new(L.SearchEverythingUnavailable, Control: endpoint, Issue: issue);
 	}

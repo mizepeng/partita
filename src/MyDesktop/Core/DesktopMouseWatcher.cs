@@ -88,11 +88,11 @@ internal sealed class DesktopMouseWatcher : IDisposable
 	volatile bool _doubleClickEnabled;
 	volatile bool _createEnabled;
 	volatile bool _takeoverEnabled;
-	volatile bool _previewKeyDown;
 	volatile bool _menuOpen;
 	readonly Func<bool> _canPreview;
 
 	// 以下状态只在钩子线程上读写
+	readonly HashSet<uint> _heldKeys = [];
 	uint _lastTime;
 	POINT _lastPoint;
 	bool _leftDown;
@@ -199,7 +199,6 @@ internal sealed class DesktopMouseWatcher : IDisposable
 		set
 		{
 			_takeoverEnabled = value;
-			_previewKeyDown = false;
 			_hookDispatcher?.BeginInvoke(UpdateKeyboardHook);
 		}
 	}
@@ -257,6 +256,7 @@ internal sealed class DesktopMouseWatcher : IDisposable
 		}
 		dispatcher.Invoke(() =>
 		{
+			_heldKeys.Clear();
 			if (_hook != IntPtr.Zero)
 			{
 				UnhookWindowsHookEx(_hook);
@@ -281,6 +281,10 @@ internal sealed class DesktopMouseWatcher : IDisposable
 	/// </summary>
 	void UpdateKeyboardHook()
 	{
+		if (!_takeoverEnabled)
+		{
+			_heldKeys.Clear();
+		}
 		bool wanted = _takeoverEnabled || _menuOpen;
 		if (wanted && _keyboardHook == IntPtr.Zero)
 		{
@@ -308,9 +312,9 @@ internal sealed class DesktopMouseWatcher : IDisposable
 			}
 			const int keyUp = 0x0101;
 			const int systemKeyUp = 0x0105;
-			if (code >= 0 && _previewKeyDown && (int)wParam is keyUp or systemKeyUp && Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam).vkCode == VK_SPACE)
+			if (code >= 0 && _heldKeys.Count > 0 && (int)wParam is keyUp or systemKeyUp)
 			{
-				_previewKeyDown = false;
+				_heldKeys.Remove(Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam).vkCode);
 			}
 			// 按着 Win 键的组合键（Win+E、Win+I、Win+D 等）属于系统，一律放行
 			if (code >= 0 && _takeoverEnabled && (int)wParam is WM_KEYDOWN or WM_SYSKEYDOWN && !IsPressed(VK_LWIN) && !IsPressed(VK_RWIN))
@@ -319,13 +323,10 @@ internal sealed class DesktopMouseWatcher : IDisposable
 				var info = Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam);
 				if (MapKey(info.vkCode) is DesktopKey key && IsDesktopFocused() && (key != DesktopKey.Preview || (!_menuOpen && _canPreview())))
 				{
-					if (key == DesktopKey.Preview)
+					// 按住时只转发一次。用物理按键去重，先松开 Alt 也不能把查看属性变成打开项目。
+					if (IsRepeat(key, info.vkCode))
 					{
-						if (_previewKeyDown)
-						{
-							return new IntPtr(1);
-						}
-						_previewKeyDown = true;
+						return new IntPtr(1);
 					}
 					bool shift = IsPressed(VK_SHIFT);
 					_uiDispatcher.BeginInvoke(() => KeyIntercepted?.Invoke(key, shift));
@@ -344,6 +345,9 @@ internal sealed class DesktopMouseWatcher : IDisposable
 		}
 		return CallNextHookEx(_keyboardHook, code, wParam, lParam);
 	}
+
+	internal bool IsRepeat(DesktopKey key, uint vk) => key is (DesktopKey.Preview or DesktopKey.Open or DesktopKey.Properties or DesktopKey.ContextMenu)
+			&& !_heldKeys.Add(vk);
 
 	DesktopKey? MapKey(uint vk)
 	{

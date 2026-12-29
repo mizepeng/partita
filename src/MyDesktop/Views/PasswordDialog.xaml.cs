@@ -4,6 +4,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using MyDesktop.Core;
 using MyDesktop.Native;
+using MyDesktop.Services;
 using static MyDesktop.Native.NativeMethods;
 
 namespace MyDesktop.Views;
@@ -23,24 +24,27 @@ internal partial class PasswordDialog : Window
 		InitializeComponent();
 		var (work, scale) = GetMonitorWorkArea(MonitorFromPoint(NativeMethods.GetCursorPos(), MONITOR_DEFAULTTONEAREST));
 		MaxHeight = work.Height / scale;
-		Loaded += (_, _) =>
-		{
-			// 点的是分区（不抢前台），系统不让新窗口直接到前台，输入框拿不到键盘焦点、还要再点一下（Max 实测）：强制切到前台
-			NativeMethods.ForceForegroundWindow(new WindowInteropHelper(this).Handle);
-			Activate();
-			(CurrentBox.Visibility == Visibility.Visible ? CurrentBox : NewBox).Focus();
-			UpdateCapsLock();
-		};
+		Loaded += FocusPassword;
 		Activated += (_, _) => UpdateCapsLock();
 		PreviewKeyUp += (_, _) => UpdateCapsLock();
+	}
+
+	void FocusPassword(object sender, RoutedEventArgs e)
+	{
+		// 点的是分区（不抢前台），系统不让新窗口直接到前台，输入框拿不到键盘焦点、还要再点一下（Max 实测）：强制切到前台
+		NativeMethods.ForceForegroundWindow(new WindowInteropHelper(this).Handle);
+		Activate();
+		(CurrentBox.Visibility == Visibility.Visible ? CurrentBox : NewBox).Focus();
+		UpdateCapsLock();
 	}
 
 	/// <summary>
 	/// 验证密码：输对了返回 true，取消返回 false；输错了留在对话框里提示重输。
 	/// </summary>
-	public static bool Verify(string title, string message, string stored)
+	public static bool Verify(FenceManager manager, string title, string message, string stored)
 	{
 		var dialog = Create(title, message, stored, askNew: false);
+		manager.SettingsAppearance.Attach(dialog);
 		dialog.ShowDialog();
 		return dialog._result != null;
 	}
@@ -48,9 +52,10 @@ internal partial class PasswordDialog : Window
 	/// <summary>
 	/// 设置新密码：stored 不为空时先验证当前密码。返回新密码的校验串，取消返回 null。
 	/// </summary>
-	public static string? AskNew(string title, string message, string? stored)
+	public static string? AskNew(FenceManager manager, string title, string message, string? stored)
 	{
 		var dialog = Create(title, message, stored, askNew: true);
+		manager.SettingsAppearance.Attach(dialog);
 		dialog.ShowDialog();
 		return dialog._result;
 	}

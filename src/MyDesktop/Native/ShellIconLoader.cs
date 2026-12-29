@@ -30,7 +30,7 @@ internal static class ShellIconLoader
 
 	static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(1);
 
-	sealed record LoadRequest(string Path, int Size, string Key, Action<BitmapSource?> Callback, Dispatcher Dispatcher, int Attempt = 0);
+	sealed record LoadRequest(string Path, int Size, string Key, Action<BitmapSource?> Callback, Dispatcher Dispatcher, DesktopDisk? Disk, int Attempt = 0);
 
 	/// <summary>
 	/// 系统图像列表（IImageList）的两个方法，按虚表位置直接调用：
@@ -116,7 +116,7 @@ internal static class ShellIconLoader
 	/// </summary>
 	/// <param name="stamp">文件修改时间，文件变化后缓存自动失效。</param>
 	/// <param name="variant">系统图标的图标位置（回收站空、满时不同），变化后缓存自动失效。</param>
-	public static void Request(string path, int pixelSize, DateTime stamp, Action<BitmapSource?> callback, string? variant = null)
+	public static void Request(string path, int pixelSize, DateTime stamp, Action<BitmapSource?> callback, string? variant = null, DesktopDisk? disk = null)
 	{
 		var key = $"{pixelSize}|{stamp.Ticks}|{variant}|{path}";
 		if (Cache.TryGetValue(key, out var cached))
@@ -124,7 +124,7 @@ internal static class ShellIconLoader
 			callback(cached);
 			return;
 		}
-		Queue.Add(new LoadRequest(path, pixelSize, key, callback, Dispatcher.CurrentDispatcher));
+		Queue.Add(new LoadRequest(path, pixelSize, key, callback, Dispatcher.CurrentDispatcher, disk));
 	}
 
 	/// <summary>
@@ -156,6 +156,10 @@ internal static class ShellIconLoader
 	{
 		foreach (var request in Queue.GetConsumingEnumerable())
 		{
+			if (request.Disk is { IsCurrent: false })
+			{
+				continue;
+			}
 			BitmapSource? image = null;
 			bool stale = false;
 			try
@@ -163,7 +167,7 @@ internal static class ShellIconLoader
 				if (!Cache.TryGetValue(request.Key, out image))
 				{
 					int generation = Volatile.Read(ref _generation);
-					image = Load(request.Path, request.Size);
+					image = request.Disk == null ? Load(request.Path, request.Size) : LoadDisk(request.Disk, request.Size, request.Attempt);
 					// 加载期间缓存被作废的话，这次的结果可能是作废前的状态：不进缓存也不交给回调，重新加载。
 					// 交给回调的话，可能比作废后重新请求的那次晚到，把新图标盖回旧的
 					stale = generation != Volatile.Read(ref _generation);
@@ -198,7 +202,29 @@ internal static class ShellIconLoader
 		}
 	}
 
-	static BitmapSource? Load(string path, int size)
+	// 只有核实的卷才能作为图标来源。不创建卷的菜单、角标或拖放对象，取图期间换卷也不交付旧图。
+	static BitmapSource? LoadDisk(DesktopDisk disk, int size, int attempt)
+	{
+		const uint SIID_DRIVEFIXED = 8;
+		try
+		{
+			if (disk.IsMounted())
+			{
+				var image = Load($@"{disk.Letter}:\", size, iconOnly: true);
+				if (image != null && disk.IsMounted())
+				{
+					return image;
+				}
+			}
+		}
+		catch (Exception ex) when (attempt >= MaxRetries)
+		{
+			Log.Warn("读取卷图标失败，使用系统磁盘图标", ex);
+		}
+		return !disk.CanOpen || attempt >= MaxRetries ? LoadStockIcon(SIID_DRIVEFIXED, size) : null;
+	}
+
+	static BitmapSource? Load(string path, int size, bool iconOnly = false)
 	{
 		var iid = typeof(IShellItemImageFactory).GUID;
 		if (SHCreateItemFromParsingName(path, IntPtr.Zero, ref iid, out var ptr) != 0 || ptr == IntPtr.Zero)
@@ -210,7 +236,7 @@ internal static class ShellIconLoader
 		{
 			// 扩展名在「显示缩略图的扩展名」里的优先取缩略图（图片、视频等），取不到再退回普通图标；其他文件只取类型图标（PDF、Word 的首页预览缩小后像白纸，看不出类型）。
 			// 文件夹始终只取图标：装着文件的文件夹的缩略图是系统自带的黄色文件夹（露出里面的内容），不随用户换的图标主题变，和空文件夹、分区标签上的文件夹图标对不上
-			bool thumbnail = ThumbnailExtensions.Contains(Path.GetExtension(path)) && !Directory.Exists(path);
+			bool thumbnail = !iconOnly && ThumbnailExtensions.Contains(Path.GetExtension(path)) && !Directory.Exists(path);
 			uint flags = thumbnail ? SIIGBF_RESIZETOFIT : SIIGBF_ICONONLY;
 			if (factory.GetImage(new SIZE(size, size), flags, out var bitmap) != 0 || bitmap == IntPtr.Zero)
 			{
@@ -227,6 +253,10 @@ internal static class ShellIconLoader
 			finally
 			{
 				DeleteObject(bitmap);
+			}
+			if (iconOnly)
+			{
+				return image;
 			}
 			image = StampOverlay(path, image);
 			return NeedsShield(path) ? StampShield(image) : image;
@@ -427,28 +457,26 @@ internal static class ShellIconLoader
 	/// <summary>
 	/// 按目标尺寸直接从系统资源取盾牌图标（避免缩放发糊），每种尺寸只取一次。
 	/// </summary>
-	static BitmapSource? LoadShield(int size)
+	static BitmapSource? LoadShield(int size) => Shields.GetOrAdd(size, s => LoadStockIcon(SIID_SHIELD, s));
+
+	static BitmapSource? LoadStockIcon(uint id, int size)
 	{
-		return Shields.GetOrAdd(size, s =>
+		var info = new SHSTOCKICONINFO { cbSize = (uint)Marshal.SizeOf<SHSTOCKICONINFO>() };
+		if (size <= 0 || SHGetStockIconInfo(id, SHGSI_ICONLOCATION, ref info) != 0
+				|| SHDefExtractIcon(info.szPath, info.iIcon, 0, out var icon, IntPtr.Zero, (uint)size) != 0 || icon == IntPtr.Zero)
 		{
-			var info = new SHSTOCKICONINFO { cbSize = (uint)Marshal.SizeOf<SHSTOCKICONINFO>() };
-			if (s <= 0
-					|| SHGetStockIconInfo(SIID_SHIELD, SHGSI_ICONLOCATION, ref info) != 0
-					|| SHDefExtractIcon(info.szPath, info.iIcon, 0, out var icon, IntPtr.Zero, (uint)s) != 0)
-			{
-				return null;
-			}
-			try
-			{
-				var source = Imaging.CreateBitmapSourceFromHIcon(icon, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
-				source.Freeze();
-				return source;
-			}
-			finally
-			{
-				DestroyIcon(icon);
-			}
-		});
+			return null;
+		}
+		try
+		{
+			var source = Imaging.CreateBitmapSourceFromHIcon(icon, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+			source.Freeze();
+			return source;
+		}
+		finally
+		{
+			DestroyIcon(icon);
+		}
 	}
 
 	/// <summary>

@@ -100,7 +100,7 @@ internal static partial class L
 
 	public static string MenuDetails => T("详细信息", "Details");
 
-	public static string MenuIconSizeFollowGlobal => T("图标大小跟随全局", "Use global icon size");
+	public static string MenuIconLayoutFollowGlobal => T("图标大小和间距跟随全局", "Use global icon size and spacing");
 
 	public static string MenuView => T("查看", "View");
 

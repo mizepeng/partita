@@ -156,7 +156,7 @@
 		<Setter Property="Margin" Value="1" />
 		<!-- 悬停、选中的底色按图标实际内容的大小画，不随同一行里最高的图标拉长 -->
 		<Setter Property="VerticalAlignment" Value="Top" />
-		<Setter Property="Padding" Value="3,5,3,4" />
+		<Setter Property="Padding" Value="{DynamicResource IconCellPadding}" />
 		<Setter Property="HorizontalContentAlignment" Value="Stretch" />
 		<Setter Property="Template">
 			<Setter.Value>
@@ -188,7 +188,7 @@
 												Source="{Binding Icon}"
 												Width="{DynamicResource IconSize}"
 												Height="{DynamicResource IconSize}"
-												Margin="0,0,0,4"
+												Margin="{DynamicResource IconImageMargin}"
 												Stretch="Uniform"
 												RenderOptions.BitmapScalingMode="HighQuality" />
 										<local:TextShadow Shadow="{DynamicResource TextShadow}">

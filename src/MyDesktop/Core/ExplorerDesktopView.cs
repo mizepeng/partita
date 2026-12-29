@@ -12,7 +12,7 @@ namespace MyDesktop.Core;
 /// IconKey 是系统图标当前使用的图标位置（回收站空、满时不同），用来判断图标是否需要重新加载。
 /// </summary>
 internal sealed record DesktopEntry(string Key, string DisplayName, bool IsFileSystem, bool IsFolder, POINT Position, string? IconKey = null,
-		bool CanRename = true, bool CanDelete = true);
+		bool CanRename = true, bool CanDelete = true, DesktopDisk? Disk = null);
 
 /// <summary>
 /// 一次读取到的资源管理器桌面视图：排列方式、间距、图标大小、列表在屏幕上的范围和全部项目。
@@ -99,6 +99,7 @@ internal sealed class ExplorerDesktopView : IDisposable
 	string[] _desktopFolders = [];
 	IFolderView2? _view;
 	IShellFolder? _desktop;
+	readonly Dictionary<char, DesktopDisk> _disks = [];
 	string? _lastSignature;
 	int _refreshQueued;
 	// 以下只在工作线程上读写：视图里列着、磁盘上已不存在的项目（B 站反馈「重命名后留下点不动的幽灵图标」）
@@ -135,6 +136,16 @@ internal sealed class ExplorerDesktopView : IDisposable
 	/// 读取到与上次不同的快照时触发，在界面线程上执行。
 	/// </summary>
 	public event Action<DesktopSnapshot>? Changed;
+
+	// 看门狗确认 Explorer 已更换进程，不能再用上一进程的视图和私有对象。
+	public void Reconnect()
+	{
+		_worker.BeginInvoke(() =>
+		{
+			ResetView();
+			Read();
+		});
+	}
 
 	/// <summary>
 	/// 请求重新读取；排队中的多次请求合并为一次。
@@ -364,6 +375,7 @@ internal sealed class ExplorerDesktopView : IDisposable
 		bool autoArrange = view.GetAutoArrange() == 0;
 		int iconSize = view.GetViewModeAndIconSize(out _, out int size) == 0 && size > 0 ? size : DefaultIconSize;
 		var items = new List<DesktopEntry>(count);
+		var seen = new HashSet<char>();
 		for (int i = 0; i < count; i++)
 		{
 			if (view.Item(i, out var pidl) != 0 || pidl == IntPtr.Zero)
@@ -373,14 +385,28 @@ internal sealed class ExplorerDesktopView : IDisposable
 			try
 			{
 				view.GetItemPosition(pidl, out var position);
-				var key = ShellNames.Get(desktop, pidl, SHGDN_FORPARSING);
+				var key = ReadKey(view, desktop, i, pidl);
 				if (key == null)
 				{
 					continue;
 				}
+				if (DesktopDisk.LetterFromKey(key) is char letter)
+				{
+					if (seen.Add(letter))
+					{
+						var disk = DesktopDisk.Bind(letter, DesktopDisk.ReadVolume(letter), _disks.GetValueOrDefault(letter));
+						_disks[letter] = disk;
+						items.Add(disk.Entry(key, position, ReadViewName(view, i, pidl, key) ?? ShellNames.Get(desktop, pidl, SHGDN_NORMAL)));
+					}
+					continue;
+				}
 				var name = ShellNames.Get(desktop, pidl, SHGDN_NORMAL) ?? key;
 				uint attributes = SFGAO_FILESYSTEM | SFGAO_FOLDER | SFGAO_STREAM | SFGAO_CANRENAME | SFGAO_CANDELETE;
-				desktop.GetAttributesOf(1, [pidl], ref attributes);
+				if (desktop.GetAttributesOf(1, [pidl], ref attributes) != 0 && key.StartsWith("::", StringComparison.Ordinal))
+				{
+					// 查询失败时输出可能仍是输入掩码，不能据此允许删除或改名。
+					attributes = 0;
+				}
 				// 压缩包这类同时带 FOLDER 和 STREAM 的按文件处理
 				bool folder = (attributes & SFGAO_FOLDER) != 0 && (attributes & SFGAO_STREAM) == 0;
 				bool fileSystem = (attributes & SFGAO_FILESYSTEM) != 0 && IsInDesktopFolder(key);
@@ -393,9 +419,118 @@ internal sealed class ExplorerDesktopView : IDisposable
 				Marshal.FreeCoTaskMem(pidl);
 			}
 		}
+		foreach (char missing in _disks.Keys.Where(letter => !seen.Contains(letter)).ToArray())
+		{
+			_disks[missing].Expire();
+			_disks.Remove(missing);
+		}
 		var listView = DesktopHost.FindFolderView();
 		var bounds = listView == IntPtr.Zero ? default : NativeMethods.GetWindowRect(listView);
 		return new DesktopSnapshot(autoArrange, CorrectSpacing(spacing, autoArrange, items, listView), iconSize, bounds, items);
+	}
+
+	// 本进程看不到私有命名空间时，向视图的父文件夹询问同一个子 PIDL。只补回确认的桌面对象。
+	static string? ReadKey(IFolderView2 view, IShellFolder desktop, int index, IntPtr pidl)
+	{
+		string? key = ShellNames.Get(desktop, pidl, SHGDN_FORPARSING);
+		bool root = key is { Length: 3 } && Path.IsPathFullyQualified(key) && Path.EndsInDirectorySeparator(key);
+		if (!string.IsNullOrEmpty(key) && !root)
+		{
+			return key;
+		}
+		var parsing = ReadViewKey(view, pidl) ?? ReadViewName(view, index, pidl, null);
+		if (DesktopDisk.LetterFromKey(parsing) is char letter)
+		{
+			return !root || char.ToUpperInvariant(key![0]) == letter ? parsing : null;
+		}
+		// 保留其他命名空间原有的键。不能用 GetItem 返回的文件系统路径补键。
+		return root ? key : null;
+	}
+
+	static string? ReadViewKey(IFolderView2 view, IntPtr pidl)
+	{
+		var iid = typeof(IShellFolder).GUID;
+		if (view.GetFolder(ref iid, out var ptr) != 0 || ptr == IntPtr.Zero)
+		{
+			return null;
+		}
+		try
+		{
+			var parent = (IShellFolder)Marshal.GetObjectForIUnknown(ptr);
+			try
+			{
+				var parsing = ShellNames.Get(parent, pidl, SHGDN_FORPARSING);
+				return DesktopDisk.LetterFromKey(parsing) != null ? parsing : null;
+			}
+			finally
+			{
+				Marshal.ReleaseComObject(parent);
+			}
+		}
+		finally
+		{
+			Marshal.Release(ptr);
+		}
+	}
+
+	// 桌面根的子 PIDL 就是绝对 PIDL。不能确认同一对象时不采纳。
+	static bool SameDesktopItem(IntPtr item, IntPtr pidl)
+	{
+		if (SHGetIDListFromObject(item, out var other) != 0 || other == IntPtr.Zero)
+		{
+			return false;
+		}
+		try
+		{
+			return ILIsEqual(pidl, other);
+		}
+		finally
+		{
+			Marshal.FreeCoTaskMem(other);
+		}
+	}
+
+	// GetItem 以索引寻址，插拔时顺序可能刚刚变化。有键时核对解析名再取显示名，无键时核对原 PIDL 再补解析名。
+	static string? ReadViewName(IFolderView2 view, int index, IntPtr pidl, string? key)
+	{
+		const uint SIGDN_DESKTOPABSOLUTEPARSING = 0x80028000;
+		const uint SIGDN_NORMALDISPLAY = 0;
+		var iid = typeof(IShellItem).GUID;
+		if (view.GetItem(index, ref iid, out var ptr) != 0 || ptr == IntPtr.Zero)
+		{
+			return null;
+		}
+		try
+		{
+			var item = (IShellItem)Marshal.GetObjectForIUnknown(ptr);
+			try
+			{
+				item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING, out string parsing);
+				if (key == null)
+				{
+					return DesktopDisk.LetterFromKey(parsing) != null && SameDesktopItem(ptr, pidl) ? parsing : null;
+				}
+				if (!string.Equals(parsing, key, StringComparison.OrdinalIgnoreCase))
+				{
+					return null;
+				}
+				item.GetDisplayName(SIGDN_NORMALDISPLAY, out string name);
+				return name;
+			}
+			finally
+			{
+				Marshal.ReleaseComObject(item);
+			}
+		}
+		catch (Exception ex) when (ex is COMException or IOException or ArgumentException or UnauthorizedAccessException or InvalidCastException)
+		{
+			// 跨进程返回的 IShellItem 仍可能在本进程解析私有项。
+			return null;
+		}
+		finally
+		{
+			Marshal.Release(ptr);
+		}
 	}
 
 	/// <summary>
@@ -490,6 +625,10 @@ internal sealed class ExplorerDesktopView : IDisposable
 
 	void MoveCore(string[] keys, POINT[] points)
 	{
+		if (keys.Length == 0 || keys.Length != points.Length)
+		{
+			return;
+		}
 		try
 		{
 			if (!EnsureView())
@@ -512,21 +651,23 @@ internal sealed class ExplorerDesktopView : IDisposable
 					{
 						continue;
 					}
-					var key = ShellNames.Get(_desktop!, pidl, SHGDN_FORPARSING);
-					if (key != null && index.TryGetValue(key, out int target) && pidls[target] == IntPtr.Zero)
+					try
 					{
-						pidls[target] = pidl;
+						var key = ReadKey(view, _desktop!, i, pidl);
+						if (key != null && index.TryGetValue(key, out int target) && pidls[target] == IntPtr.Zero)
+						{
+							pidls[target] = pidl;
+							pidl = IntPtr.Zero;
+						}
 					}
-					else
+					finally
 					{
 						Marshal.FreeCoTaskMem(pidl);
 					}
 				}
-				var found = Enumerable.Range(0, keys.Length).Where(i => pidls[i] != IntPtr.Zero).ToArray();
-				if (found.Length > 0)
+				if (pidls.All(p => p != IntPtr.Zero))
 				{
-					view.SelectAndPositionItems((uint)found.Length, found.Select(i => pidls[i]).ToArray(), found.Select(i => points[i]).ToArray(),
-							SVSI_POSITIONITEM | SVSI_NOTAKEFOCUS);
+					view.SelectAndPositionItems((uint)keys.Length, pidls, points, SVSI_POSITIONITEM | SVSI_NOTAKEFOCUS);
 				}
 			}
 			finally
@@ -552,7 +693,7 @@ internal sealed class ExplorerDesktopView : IDisposable
 		}
 		try
 		{
-			return ShellNames.Get(_desktop!, pidl, SHGDN_FORPARSING);
+			return ReadKey(_view, _desktop!, index, pidl);
 		}
 		finally
 		{
@@ -618,6 +759,11 @@ internal sealed class ExplorerDesktopView : IDisposable
 
 	void ResetView()
 	{
+		foreach (var disk in _disks.Values)
+		{
+			disk.Expire();
+		}
+		_disks.Clear();
 		if (_view == null)
 		{
 			return;

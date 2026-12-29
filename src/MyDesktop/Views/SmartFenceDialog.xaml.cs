@@ -3,6 +3,7 @@ using System.Windows;
 using Microsoft.Win32;
 using MyDesktop.Core;
 using MyDesktop.Models;
+using MyDesktop.Services;
 
 namespace MyDesktop.Views;
 
@@ -27,9 +28,10 @@ internal partial class SmartFenceDialog : Window
 	/// 显示对话框，取消时返回 null。
 	/// </summary>
 	/// <param name="isNew">新建（按钮是「创建」）还是修改已有的分区。</param>
-	public static Result? Show(string title, string folder, SmartFilter filter, bool isNew)
+	public static Result? Show(FenceManager manager, string title, string folder, SmartFilter filter, bool isNew)
 	{
 		var dialog = new SmartFenceDialog { Title = L.SmartDialogTitle(isNew) };
+		manager.SettingsAppearance.Attach(dialog);
 		dialog.HeaderText.Text = dialog.Title;
 		dialog.OkButton.Content = L.SmartDialogOk(isNew);
 		dialog.TitleBox.Text = title;

@@ -93,6 +93,19 @@ internal sealed class DesktopItems : IDisposable
 
 	public void Refresh() => _view.Refresh();
 
+	public void OnExplorerRestarted()
+	{
+		if (Snapshot != null)
+		{
+			foreach (var item in Snapshot.Items)
+			{
+				item.Disk?.Expire();
+			}
+		}
+		_view.Reconnect();
+		RefreshSoon();
+	}
+
 	/// <summary>
 	/// 用户手动刷新（F5）：重新读取，资源管理器视图里留着磁盘上已不存在的项目时立即让它刷新。
 	/// </summary>

@@ -45,7 +45,9 @@ internal sealed partial class FenceManager
 					throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
 				}
 				RunPrivateChecks(id);
-				File.WriteAllText(report, $"PASS {id} 128 handoffs, 128 leave cycles, reentrant release, renewal and replacement, disable and close; hover yield on open, app switch, menu, setting off; 32 peek handoffs; launched window lookup");
+				File.WriteAllText(report, $"PASS {id} 128 handoffs, 128 leave cycles, reentrant release, renewal and replacement, disable and close; "
+						+ "hover yield on open, app switch, menu, setting off; 32 peek handoffs; launched window lookup; shell shortcuts, menu routing and item identity; "
+						+ "namespace, folder background, exact multi-selection, extension messages and commands");
 				result = 0;
 			}
 			catch (Exception ex)
@@ -76,6 +78,8 @@ internal sealed partial class FenceManager
 				throw new InvalidOperationException(message);
 			}
 		});
+		CheckShellCommands();
+		CheckExtensionCommands();
 	}
 
 	void CheckClickRaiseLifecycle()
@@ -171,6 +175,24 @@ internal sealed partial class FenceManager
 			_clickLeftAt = Stopwatch.GetTimestamp() - Stopwatch.Frequency;
 			CheckClickRaise(null, EventArgs.Empty);
 			CheckIdle();
+		}
+		// 多选只走原菜单。这里停在调用原菜单之前，检查同一个入口能解除置顶，其他命令则保留当前交互。
+		var first = FenceItem.Create(new DesktopEntry("unknown1", "one", false, false, default));
+		var second = FenceItem.Create(new DesktopEntry("unknown2", "two", false, false, default));
+		ItemOps.Opening += OnItemOpening;
+		try
+		{
+			foreach (var verb in new[] { "open", "RunAs", "PROPERTIES" })
+			{
+				RaiseOnClick(a);
+				Check(!ItemOps.TryMenuCommand([first], "rename", 0) && IsClickRaised(a), "rename preserves the current interaction");
+				Check(!ItemOps.TryMenuCommand([first, second], verb, 0), $"keep multi-selection: {verb}");
+				CheckIdle();
+			}
+		}
+		finally
+		{
+			ItemOps.Opening -= OnItemOpening;
 		}
 		CheckHoverYieldLifecycle(CreateZone(900), raised, Check);
 		CheckIdle();

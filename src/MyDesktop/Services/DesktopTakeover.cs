@@ -358,7 +358,7 @@ internal sealed class DesktopTakeover : IDisposable
 			_seenKeys = null;
 			_lastSnapshot = null;
 			HookExplorer();
-			Items.RefreshSoon();
+			Items.OnExplorerRestarted();
 		}
 		if (!_active)
 		{
@@ -1592,7 +1592,7 @@ internal sealed class DesktopTakeover : IDisposable
 			DesktopKey.Open => () => Open(all, owner.Handle),
 			DesktopKey.Delete => () => DeleteFromKeyboard(owner, all, false),
 			DesktopKey.DeletePermanently => () => DeleteFromKeyboard(owner, all, true),
-			DesktopKey.Rename => () => BeginRename(selected.FirstOrDefault(i => i.CanRename)),
+			DesktopKey.Rename => () => BeginRename(all.Any(i => i.Disk != null) ? null : selected.FirstOrDefault(i => i.CanRename)),
 			DesktopKey.SelectAll => SelectAllOnDesktop,
 			DesktopKey.Copy => () => ItemOps.CopyToClipboard(all, false),
 			DesktopKey.Cut => () => ItemOps.CopyToClipboard(all, true),
@@ -1892,6 +1892,10 @@ internal sealed class DesktopTakeover : IDisposable
 				Items.RefreshSoon();
 			});
 			return effect == DragDropEffects.Move ? DragDropEffects.None : effect;
+		}
+		if (!drag.CanDropLayout(Items.Snapshot))
+		{
+			return DragDropEffects.None;
 		}
 		var keys = drag.Keys.Where(k => Items.Find(k) != null).ToList();
 		if (keys.Count == 0)
