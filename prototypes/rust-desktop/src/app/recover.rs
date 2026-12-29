@@ -154,6 +154,7 @@ impl App {
 		self.ground();
 		// 取景用的也是这个设备。
 		self.live = None;
+		self.drop_aloft();
 		self.dirty = false;
 	}
 

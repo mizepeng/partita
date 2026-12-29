@@ -5,6 +5,7 @@ use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use super::*;
 use crate::desktop::host::is_desktop;
 use crate::motion::Pace;
+use crate::settings::glass::GlassQuality;
 
 /// 隔多久看一次有没有全屏的程序，和是不是在省电。
 const LOOK_FRONT: f64 = 0.25;
@@ -26,6 +27,11 @@ pub(super) struct Restraint {
 impl Restraint {
 	pub(super) fn pace(&self, screen: usize) -> Pace {
 		self.paces.get(screen).copied().unwrap_or_default()
+	}
+
+	/// 这个显示器上玻璃底下的屏幕画面多久换一帧，空的是停在现在这一帧。
+	pub(super) fn film(&self, quality: &GlassQuality, screen: usize) -> Option<f64> {
+		Pace::film(quality, self.full.get(screen).copied().unwrap_or_default(), self.saving)
 	}
 }
 

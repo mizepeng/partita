@@ -22,6 +22,8 @@ pub struct Wisp {
 	bounds: Rect,
 	metrics: Metrics,
 	skin: Skin,
+	/// 在盖住应用的窗口里，跟着那里的分区透出下面的应用。
+	pub lifted: bool,
 	parent: IDCompositionVisual,
 	visual: IDCompositionVisual2,
 	effect: IDCompositionEffectGroup,
@@ -41,7 +43,7 @@ impl Wisp {
 			visual.SetEffect(&effect)?;
 			visual.SetContent(&surface)?;
 			parent.AddVisual(&visual, true, None)?;
-			Ok(Self { kind, bounds, metrics, skin, parent: parent.clone(), visual, effect, surface, uploaded: room, drawn: None })
+			Ok(Self { kind, bounds, metrics, skin, lifted: false, parent: parent.clone(), visual, effect, surface, uploaded: room, drawn: None })
 		}
 	}
 

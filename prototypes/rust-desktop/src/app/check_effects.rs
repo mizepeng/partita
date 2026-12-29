@@ -318,6 +318,16 @@ pub fn film_pace() -> Vec<Step> {
 		}),
 		Step::Wait(1.0),
 		check("回到每秒约 60 帧", |a| (40..=70).contains(&(sent(a) - NOTED.get())), 0.0),
+		act("换成浮点格式", |a| {
+			a.set_hdr(true);
+			Ok(())
+		}),
+		check("壁纸画面是浮点格式的了", |a| a.live_state() == State::Playing && a.screens[0].paper().is_some_and(|p| p.hdr), 3.0),
+		act("换回来", |a| {
+			a.set_hdr(false);
+			Ok(())
+		}),
+		check("又是普通格式", |a| a.live_state() == State::Playing && a.screens[0].paper().is_some_and(|p| !p.hdr), 3.0),
 	]
 }
 

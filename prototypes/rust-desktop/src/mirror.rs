@@ -9,12 +9,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use windows::Foundation::{TimeSpan, TypedEventHandler};
-use windows::Graphics::Capture::{Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
+use windows::Graphics::Capture::{Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureDirtyRegionMode, GraphicsCaptureItem, GraphicsCaptureSession};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::UI::WindowId;
 use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL, E_NOINTERFACE, HWND, LPARAM, RECT, WPARAM};
-use windows::Win32::Graphics::Direct3D11::{ID3D11ShaderResourceView, ID3D11Texture2D};
+use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11ShaderResourceView, ID3D11Texture2D};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::HMONITOR;
@@ -28,6 +28,9 @@ use windows_collections::{IIterable, IVectorView};
 use crate::clock::pretend_old;
 use crate::gpu::{Gpu, Wallpaper};
 use crate::model::Rect;
+
+/// 一帧里报上来的变化多过这么多块，就当成全变了。
+const SCATTERED: u32 = 64;
 
 /// 一次最多排除这么多窗口，再多就是哪里不对了。
 const MOST: usize = 64;
@@ -52,6 +55,31 @@ unsafe trait IVersioned: windows::core::IUnknown {
 	fn version(&self, version: *mut u64) -> HRESULT;
 }
 
+/// 从上次换画面到现在，屏幕上变了哪里。
+#[derive(Clone, Debug, Default, PartialEq)]
+enum Changes {
+	/// 不知道，当成全变了。
+	#[default]
+	All,
+	Parts(Vec<Rect>),
+}
+
+impl Changes {
+	fn add(&mut self, parts: Option<Vec<Rect>>) {
+		match (&mut *self, parts) {
+			(Self::Parts(known), Some(parts)) => known.extend(parts),
+			_ => *self = Self::All,
+		}
+	}
+
+	fn touches(&self, areas: &[Rect]) -> bool {
+		match self {
+			Self::All => true,
+			Self::Parts(parts) => parts.iter().any(|p| areas.iter().any(|a| a.intersect(*p).is_some())),
+		}
+	}
+}
+
 pub struct Mirror {
 	session: GraphicsCaptureSession,
 	pool: Direct3D11CaptureFramePool,
@@ -62,11 +90,19 @@ pub struct Mirror {
 	version: u64,
 	/// 通知已经送出去，窗口还没有处理。
 	told: Arc<AtomicBool>,
+	/// 浮点格式的画面。
+	hdr: bool,
 	/// 正在用的一帧，着色器直接读它。
 	frame: Option<Direct3D11CaptureFrame>,
+	/// 送来了还没换上的一帧。
+	waiting: Option<Direct3D11CaptureFrame>,
+	changes: Changes,
 	/// 帧池里的几张纹理轮流用，各建一次视图。
 	views: Vec<(ID3D11Texture2D, ID3D11ShaderResourceView)>,
 }
+
+// 取景的对象和显卡设备都能跨线程用，排除名单和会话是同一个对象，只是系统没有公开说明。
+unsafe impl Send for Mirror {}
 
 /// 系统认的窗口编号。
 fn identify(window: isize) -> Result<WindowId> {
@@ -106,8 +142,8 @@ pub fn covering(window: HWND, reach: Rect) -> Vec<isize> {
 }
 
 impl Mirror {
-	/// 开始取 `monitor` 的画面。每来一帧就给 `window` 送一条 `message`。
-	pub fn open(gpu: &Gpu, monitor: HMONITOR, place: Rect, hidden: Vec<isize>, window: HWND, message: u32) -> Result<Self> {
+	/// 开始取 `place` 这块显示器的画面，`hdr` 是按浮点格式取。每来一帧就给 `window` 送一条 `message`。
+	pub fn open(device: &ID3D11Device, (monitor, place, hdr): (HMONITOR, Rect, bool), hidden: Vec<isize>, window: HWND, message: u32) -> Result<Self> {
 		if pretend_old() {
 			return Err(E_NOINTERFACE.into());
 		}
@@ -116,8 +152,8 @@ impl Mirror {
 		if (size.Width, size.Height) != (place.width(), place.height()) {
 			return Err(Error::new(E_FAIL, "取景的大小和显示器不一样"));
 		}
-		let device: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&gpu.device.cast::<IDXGIDevice>()?)? }.cast()?;
-		let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size)?;
+		let device: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&device.cast::<IDXGIDevice>()?)? }.cast()?;
+		let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, pixels(hdr), 2, size)?;
 		let told = Arc::new(AtomicBool::new(false));
 		let (flag, target) = (told.clone(), window.0 as isize);
 		pool.FrameArrived(&TypedEventHandler::new(move |_, _| {
@@ -128,7 +164,9 @@ impl Mirror {
 			Ok(())
 		}))?;
 		let session = pool.CreateCaptureSession(&item)?;
-		let mut mirror = Self { exclusions: session.cast()?, session, pool, place, hidden: Vec::new(), version: 0, told, frame: None, views: Vec::new() };
+		let mut mirror = Self { exclusions: session.cast()?, session, pool, place, hidden: Vec::new(), version: 0, told, hdr, frame: None, waiting: None, changes: Changes::All, views: Vec::new() };
+		// 旧一些的系统不报告哪里变了，那就每一帧都当成全变了。
+		let _ = mirror.session.SetDirtyRegionMode(GraphicsCaptureDirtyRegionMode::ReportOnly);
 		mirror.session.SetIsCursorCaptureEnabled(false)?;
 		mirror.session.SetIsBorderRequired(false)?;
 		// 系统可能忽略请求。去不掉黄框就不取景。
@@ -150,6 +188,8 @@ impl Mirror {
 		if self.hidden == windows {
 			return Ok(false);
 		}
+		// 没有做成时不知道现在是哪一份，下次一定重新设。
+		self.hidden.clear();
 		let ids = windows.iter().map(|&w| identify(w)).collect::<Result<Vec<_>>>()?;
 		let list: IIterable<WindowId> = ids.clone().into();
 		let mut version = 0;
@@ -167,29 +207,45 @@ impl Mirror {
 		if ids.iter().any(|id| !kept.contains(&id.Value)) {
 			return Err(Error::new(E_FAIL, "系统没有排除全部窗口"));
 		}
-		(self.hidden, self.version) = (windows, version);
+		(self.hidden, self.version, self.changes) = (windows, version, Changes::All);
 		Ok(true)
 	}
 
-	/// 取最新的一帧，没有新的就是空的。名单换过以后，按旧名单拍的不要。
-	pub fn next(&mut self, gpu: &Gpu) -> Result<Option<Wallpaper>> {
+	/// 送来了新画面没有，`areas` 里变了没有。画面先不换上，好让调用方看看有没有窗口盖上来。
+	pub fn look(&mut self, areas: &[Rect]) -> Result<Option<bool>> {
+		self.collect()?;
+		Ok(self.waiting.is_some().then(|| self.changes.touches(areas)))
+	}
+
+	/// 收下送来的画面，只留最新的一帧。
+	fn collect(&mut self) -> Result<()> {
 		self.told.store(false, Ordering::Relaxed);
-		let mut latest = None;
 		while let Ok(frame) = self.pool.TryGetNextFrame() {
-			let mut version = 0;
-			unsafe { frame.cast::<IVersioned>()?.version(&mut version).ok()? };
 			let size = frame.ContentSize()?;
 			if (size.Width, size.Height) != (self.place.width(), self.place.height()) {
 				return Err(Error::new(E_FAIL, "显示器的分辨率变了"));
 			}
-			let old = if version == self.version { latest.replace(frame) } else { Some(frame) };
-			if let Some(old) = old {
+			self.changes.add(changed(&frame, self.place));
+			if let Some(old) = self.waiting.replace(frame) {
 				let _ = old.Close();
 			}
 		}
-		let Some(frame) = latest else {
+		Ok(())
+	}
+
+	/// 换上最新的一帧，没有新的就是空的。名单换过以后，按旧名单拍的不要。
+	pub fn next(&mut self, gpu: &Gpu) -> Result<Option<Wallpaper>> {
+		self.collect()?;
+		let Some(frame) = self.waiting.take() else {
 			return Ok(None);
 		};
+		let mut version = 0;
+		unsafe { frame.cast::<IVersioned>()?.version(&mut version).ok()? };
+		if version != self.version {
+			let _ = frame.Close();
+			return Ok(None);
+		}
+		self.changes = Changes::Parts(Vec::new());
 		let texture: ID3D11Texture2D = unsafe { frame.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()? };
 		let view = match self.views.iter().find(|v| v.0 == texture) {
 			Some((_, view)) => view.clone(),
@@ -202,13 +258,27 @@ impl Mirror {
 		if let Some(old) = self.frame.replace(frame) {
 			let _ = old.Close();
 		}
-		Ok(Some(Wallpaper { view, left: self.place.left, top: self.place.top, width: self.place.width(), height: self.place.height(), turned: false }))
+		Ok(Some(Wallpaper { screen: true, hdr: self.hdr, ..Wallpaper::new(view, self.place) }))
 	}
+}
+
+/// 取景用什么格式。HDR 显示器上比白色更亮的部分，普通格式会直接截掉。
+pub const fn pixels(hdr: bool) -> DirectXPixelFormat {
+	if hdr { DirectXPixelFormat::R16G16B16A16Float } else { DirectXPixelFormat::B8G8R8A8UIntNormalized }
+}
+
+/// 这一帧和上一帧比，`place` 这块显示器上哪里变了。系统没有说就是空的。
+fn changed(frame: &Direct3D11CaptureFrame, place: Rect) -> Option<Vec<Rect>> {
+	let parts = frame.DirtyRegions().ok()?;
+	if !(1..=SCATTERED).contains(&parts.Size().ok()?) {
+		return None;
+	}
+	Some(parts.into_iter().map(|r| Rect::new(place.left + r.X, place.top + r.Y, r.Width, r.Height)).collect())
 }
 
 impl Drop for Mirror {
 	fn drop(&mut self) {
-		if let Some(frame) = self.frame.take() {
+		for frame in self.frame.take().into_iter().chain(self.waiting.take()) {
 			let _ = frame.Close();
 		}
 		let _ = self.session.Close();
@@ -225,6 +295,21 @@ mod tests {
 	use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 	use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
 	use windows::Win32::UI::WindowsAndMessaging::*;
+
+	#[test]
+	fn only_changes_within_the_given_areas_count() {
+		let (left, right) = (Rect::new(0, 0, 100, 100), Rect::new(500, 0, 100, 100));
+		let mut changes = Changes::default();
+		assert!(changes.touches(&[left]) && changes.touches(&[]));
+		changes = Changes::Parts(Vec::new());
+		assert!(!changes.touches(&[left]));
+		changes.add(Some(vec![Rect::new(50, 50, 10, 10)]));
+		assert!(changes.touches(&[right, left]) && !changes.touches(&[right]));
+		// 中间有一帧没说哪里变了，就都算变了，后面说了也不行。
+		changes.add(None);
+		changes.add(Some(vec![Rect::new(50, 50, 10, 10)]));
+		assert!(changes.touches(&[right]));
+	}
 
 	/// 真的取一次景：不显示窗口，画面不读回也不保存，只看有没有送来。平时不跑，用 `cargo test -- --ignored mirror` 单独跑。
 	#[test]
@@ -248,9 +333,45 @@ mod tests {
 					mirror.next(&gpu).unwrap().is_some()
 				})
 			};
-			let mut mirror = Mirror::open(&gpu, monitor, place, vec![own.0 as isize], own, WM_APP).unwrap();
+			for hdr in [true, false] {
+				let memory = || crate::metrics::private_memory(windows::Win32::System::Threading::GetCurrentProcess());
+				let before = memory();
+				let started = std::time::Instant::now();
+				let mut mirror = Mirror::open(&gpu.device, (monitor, place, hdr), vec![own.0 as isize], own, WM_APP).unwrap();
+				let opened = started.elapsed();
+				assert!(wait(&mut mirror), "一秒里没有送来画面");
+				println!("浮点格式 {hdr}：打开用了 {opened:?}，{:?} 以后有画面", started.elapsed());
+				// 屏幕上的东西一直在变时，看得出系统有没有说是哪里变了。
+				let (mut told, mut parts) = ((0, 0), Vec::new());
+				for _ in 0..500 {
+					std::thread::sleep(Duration::from_millis(10));
+					if mirror.look(&[]).unwrap().is_some() {
+						match &mirror.changes {
+							Changes::All => told.0 += 1,
+							Changes::Parts(list) => {
+								told.1 += 1;
+								parts.push((list.len(), list.iter().map(|r| (r.right - r.left) * (r.bottom - r.top)).sum::<i32>()));
+							}
+						}
+						mirror.next(&gpu).unwrap();
+					}
+				}
+				parts.truncate(8);
+				println!("5 秒里来了几帧，没说哪里变了的和说了的：{told:?}，说了的有几块、多少像素：{parts:?}");
+				let (started, held) = (std::time::Instant::now(), memory());
+				drop(mirror);
+				println!("关闭用了 {:?}", started.elapsed());
+				gpu.reclaim().unwrap();
+				println!("私有内存：取景前 {before:.1}，取景时 {held:.1}，关闭后 {:.1}", memory());
+			}
+			let started = std::time::Instant::now();
+			let count = covering(GetWindow(own, GW_HWNDLAST).unwrap(), place).len();
+			println!("从最底下往上找到 {count} 个窗口，用了 {:?}", started.elapsed());
+			let mut mirror = Mirror::open(&gpu.device, (monitor, place, false), vec![own.0 as isize], own, WM_APP).unwrap();
 			assert!(wait(&mut mirror), "一秒里没有送来画面");
+			let started = std::time::Instant::now();
 			assert!(mirror.exclude(vec![own.0 as isize, other.0 as isize]).unwrap());
+			println!("换名单用了 {:?}", started.elapsed());
 			assert!(wait(&mut mirror), "换了名单以后没有送来画面");
 			// 别的程序的窗口也要能排除，盖在上面的不一定是自己的。
 			let shell = FindWindowW(w!("Shell_TrayWnd"), None).unwrap();

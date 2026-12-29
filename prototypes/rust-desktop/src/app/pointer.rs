@@ -658,6 +658,7 @@ impl App {
 				Event::Hotkey(id) => self.hotkey(id),
 				Event::PeekOver => self.end_peek(true),
 				Event::Interrupted => {
+					self.pause_aloft();
 					self.end_peek(false);
 					self.close_preview(false);
 				}

@@ -5,12 +5,13 @@ use windows::System::DispatcherQueueController;
 use windows::UI::Color;
 use windows::UI::Composition::{AnimationIterationBehavior, CompositionEasingFunction, Compositor, Visual};
 use windows::Win32::Foundation::RECT;
-use windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext1;
+use windows::Win32::Graphics::Direct3D11::{D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT, ID3D11DeviceContext1};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT};
 use windows::Win32::System::WinRT::{CreateDispatcherQueueController, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions};
 use windows::core::{Interface, Result, h};
 use windows_numerics::Vector2;
 
-use crate::gpu::{Gpu, Layer};
+use crate::gpu::{Gpu, Layer, Wallpaper};
 use crate::live::Source;
 use crate::model::Rect;
 
@@ -75,4 +76,56 @@ pub fn paint(gpu: &Gpu, screen: (i32, i32)) -> Result<Layer> {
 		unsafe { context.ClearView(&layer.target, &[red, green, blue, 1.0], Some(&[area])) };
 	}
 	Ok(layer)
+}
+
+/// 自动检查时代替屏幕画面的一张：斜的彩色条纹，折射和模糊都看得出来。`hdr` 是存成 HDR 显示器那样的浮点格式，换算以后和普通的一样。
+pub fn stripes(gpu: &Gpu, place: Rect, hdr: bool) -> Result<Wallpaper> {
+	let (width, height) = (place.width() / 2, place.height() / 2);
+	let stripe = |x: i32, y: i32| if (x + y) / 24 % 2 == 0 { [(x * 200 / width) as u8 + 40, 90, (y * 200 / height) as u8 + 30, 255] } else { [230, 200, 120, 255] };
+	let pixels = (0..height).flat_map(|y| (0..width).flat_map(move |x| stripe(x, y)));
+	let (format, size, bytes) = if hdr {
+		// 蓝绿红透明换成红绿蓝透明。
+		let halves: Vec<u8> = pixels.collect::<Vec<u8>>().as_chunks::<4>().0.iter().flat_map(|&[b, g, r, _]| [half(bright(r)), half(bright(g)), half(bright(b)), half(1.0)]).flat_map(u16::to_le_bytes).collect();
+		(DXGI_FORMAT_R16G16B16A16_FLOAT, 8, halves)
+	} else {
+		(DXGI_FORMAT_B8G8R8A8_UNORM, 4, pixels.collect())
+	};
+	let texture = gpu.create_formatted(format, width, height, D3D11_BIND_SHADER_RESOURCE.0 as u32, D3D11_USAGE_DEFAULT, 0, 0)?;
+	unsafe { gpu.context.UpdateSubresource(&texture, 0, None, bytes.as_ptr().cast(), width as u32 * size, 0) };
+	Ok(Wallpaper { hdr, ..Wallpaper::new(gpu.view(&texture)?, place) })
+}
+
+/// 着色器会把多亮的一点换算成 `value`。算法反过来就是 `LiquidGlass.hlsl` 里的 `hdr`。
+fn bright(value: u8) -> f32 {
+	let value = f32::from(value) / 255.0;
+	let linear = if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) };
+	linear / (1.0 - 0.33 * linear)
+}
+
+/// 半精度的浮点数，只用来存 0 到几之间的亮度，太小的当成 0。
+const fn half(value: f32) -> u16 {
+	let bits = value.to_bits() + 0x1000;
+	if bits >> 23 < 113 { 0 } else { ((bits >> 13) - (112 << 10)) as u16 }
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn halves_keep_brightness() {
+		assert_eq!([half(0.0), half(0.5), half(1.0), half(1.5), half(1e-9)], [0, 0x3800, 0x3C00, 0x3E00, 0]);
+		assert_eq!(bright(0), 0.0);
+		assert!((bright(255) - 1.0 / 0.67).abs() < 1e-5);
+	}
+
+	#[test]
+	fn bright_undoes_what_the_shader_does() {
+		for value in [1u8, 10, 40, 90, 200, 255] {
+			let c = bright(value);
+			let c = c / (1.0 + 0.33 * c);
+			let shown = if c < 0.003_130_8 { 12.92 * c } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+			assert!((shown * 255.0 - f32::from(value)).abs() < 0.01, "{value} 变成了 {}", shown * 255.0);
+		}
+	}
 }

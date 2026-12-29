@@ -5,7 +5,9 @@ mod align;
 mod band;
 mod browse;
 mod check;
+mod aloft;
 mod check_about;
+mod check_aloft;
 mod check_align;
 mod check_appearance;
 mod check_effects;
@@ -156,6 +158,7 @@ pub use check_drops::drops;
 pub use check_layers::layers;
 pub use check_together::together;
 pub use check_finder::{finder_search, prepare_finder};
+pub use check_aloft::{aloft, prepare_aloft};
 pub use check_lost::{lost, prepare_lost};
 pub use check_reader::{prepare_reader, read_aloud};
 pub use check_locks::{locks, prepare_locks};
@@ -191,6 +194,7 @@ use operations::{After, NameClick, RenameSoon};
 use organize::Organizer;
 use pointer::*;
 use recover::Loss;
+use aloft::Aloft;
 use restraint::Restraint;
 use script::*;
 use tray::Tray;
@@ -449,6 +453,8 @@ pub struct App {
 	ambience: Ambience,
 	/// 玻璃动效现在该做到什么程度。
 	restraint: Restraint,
+	/// 浮在应用上面的玻璃底下的屏幕画面。
+	aloft: Aloft,
 	/// 系统设置变了，到这个时刻重新看一遍。
 	ambience_at: Option<f64>,
 	/// 上次读壁纸时的壁纸设置。
@@ -731,6 +737,7 @@ impl App {
 			wallpaper_at: None,
 			ambience,
 			restraint: Restraint::default(),
+			aloft: Aloft::default(),
 			ambience_at: None,
 			paper_signature: wallpaper::signature(),
 			drawable: !options.device.warp,
@@ -857,7 +864,7 @@ impl App {
 		}
 		self.tend_panels();
 		self.tend_welcome()?;
-		let tended = [self.tend_fallback(), self.tend_displays()?, self.tend_ambience()?, self.screens.iter_mut().filter_map(Screen::tend_acrylic).reduce(f64::min), self.tend_desk()?, self.tend_flights()?, self.tend_fences(), self.tend_locks(), self.tend_tips(), self.tend_smart(), self.tend_catching(), self.tend_rename()?, self.tend_layers(), self.tend_peek(), self.tend_preview(), self.tend_tools(), self.tend_marks(), self.tend_updates(), self.tend_drawing()?, self.tend_rest()?, self.tend_memory(), self.tray.as_mut().and_then(Tray::tend), transfer::tend()].into_iter().flatten().reduce(f64::min);
+		let tended = [self.tend_fallback(), self.tend_displays()?, self.tend_ambience()?, self.screens.iter_mut().filter_map(Screen::tend_acrylic).reduce(f64::min), self.tend_desk()?, self.tend_flights()?, self.tend_fences(), self.tend_locks(), self.tend_tips(), self.tend_smart(), self.tend_catching(), self.tend_rename()?, self.tend_layers(), self.tend_peek(), self.tend_aloft(), self.tend_preview(), self.tend_tools(), self.tend_marks(), self.tend_updates(), self.tend_drawing()?, self.tend_rest()?, self.tend_memory(), self.tray.as_mut().and_then(Tray::tend), transfer::tend()].into_iter().flatten().reduce(f64::min);
 		if !self.animating() {
 			self.commit()?;
 		}
@@ -885,11 +892,12 @@ impl App {
 		}
 		self.set_running(false);
 		self.screens.iter_mut().for_each(Screen::rest_front);
-		if self.live_state() != State::Playing {
+		if self.live_state() != State::Playing && !self.mirroring() {
 			for screen in &mut self.screens {
 				screen.release_below(&self.gpu)?;
 			}
 		}
+		self.settle_aloft()?;
 		// 没有动画时阻塞到有消息、有后台结果，或者测量步骤、准备菜单到点，不定时唤醒。
 		let read = self.tend_reader();
 		let glance = (!self.isolated && self.pointer.is_none()).then_some(self.glance_at);
@@ -938,7 +946,9 @@ impl App {
 			let own: Vec<HWND> = self.screens.iter().flat_map(|s| [s.canvas, s.input]).collect();
 			let covers = windows_above(&own);
 			let unused = !self.screens.iter().any(Screen::glazed);
-			let hidden = live::locked() || self.veil.fences || self.screens.iter().flat_map(|s| s.fences.iter()).all(|f| !f.lifted && covered(f.visible(), &covers));
+			// 浮在应用上面的分区透出的是屏幕画面，用不着壁纸。
+			let unseen = |s: &Screen| s.fences.iter().all(|f| if f.lifted { s.aloft(true).is_some() } else { covered(f.visible(), &covers) });
+			let hidden = live::locked() || self.veil.fences || self.screens.iter().all(unseen);
 			self.hidden_since = hidden.then(|| self.hidden_since.unwrap_or(at));
 			let capturing = self.may_capture();
 			let wanted = !unused && capturing && self.hidden_since.is_none_or(|since| at - since < HIDDEN);

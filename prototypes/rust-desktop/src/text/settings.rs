@@ -1125,19 +1125,24 @@ pub fn glass_preview_scene() -> &'static str {
 	choose("预览的样图", "Preview image")
 }
 
-/// 只取壁纸，不取屏幕，所以和 WPF 版的说法不一样。
-pub fn glass_source_wallpaper() -> &'static str {
-	choose("动态壁纸取景", "Live wallpaper capture")
+/// 平时只取壁纸，浮在应用上面时才取屏幕，所以和 WPF 版的说法不一样。
+pub fn glass_source_title() -> &'static str {
+	choose("实时取景", "Live capture")
 }
 
 pub fn glass_source_auto() -> &'static str {
-	choose("有动态壁纸时自动取景", "Capture automatically when the wallpaper moves")
+	choose("自动取景", "Capture automatically")
+}
+
+/// 只管这次运行，不存进配置，和 WPF 版一样。
+pub fn glass_source_hdr() -> &'static str {
+	choose("HDR 显示器（以浮点格式取景，重启后恢复）", "HDR display (floating point, until restart)")
 }
 
 pub fn glass_source_about() -> &'static str {
 	choose(
-		"只取桌面上壁纸的画面，不包含分区和其他应用的窗口。画面只在本机的显存里处理，不保存、不上传。壁纸静止时不需要取景。",
-		"Only the wallpaper itself is captured, never zones or other app windows. Frames stay in this PC's video memory and are never saved or uploaded. A still wallpaper needs no capture.",
+		"分区在桌面上时，只取动态壁纸的画面，壁纸静止就不取。分区盖住其他应用时，取整块屏幕，不包含分区自己和盖在它上面的窗口，玻璃只用到分区范围以内的部分。画面只在本机的显存里处理，不保存、不上传。",
+		"On the desktop, only a moving wallpaper is captured; a still one needs no capture. While a zone covers other apps, the whole display is captured without the zone or anything above it, and the glass uses only what lies within the zone. Frames stay in this PC's video memory and are never saved or uploaded.",
 	)
 }
 

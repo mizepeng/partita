@@ -228,6 +228,8 @@ impl App {
 		if live.is_some() {
 			made.iter_mut().for_each(|s| s.show_live(live.clone()));
 		}
+		// 送画面来的消息发给旧的窗口。
+		self.drop_aloft();
 		let old = std::mem::replace(&mut self.screens, made);
 		let done = self.take_place();
 		discard(&old);

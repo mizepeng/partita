@@ -579,9 +579,10 @@ impl Studio {
 		let on = self.settings.glass_auto_capture;
 		let capture = |on: bool| say(&Said::Do(Deed::Capture(on)));
 		vec![
-			heading(t::glass_source_wallpaper()),
+			heading(t::glass_source_title()),
 			text(&self.state.capture).bold().margin(0.0, 8.0, 0.0, 8.0),
 			check(on, text(t::glass_source_auto()), move |_: &mut Self| capture(!on)).margin(0.0, 4.0, 0.0, 4.0),
+			check(self.state.hdr, text(t::glass_source_hdr()), move |w: &mut Self| say(&Said::Do(Deed::Bright(!w.state.hdr)))).enabled(on).margin(0.0, 4.0, 0.0, 4.0),
 			aside(t::glass_source_about()),
 			row(vec![button(text::glass_stop(), move |_: &mut Self| capture(false)).enabled(on).margin(0.0, 12.0, 0.0, 8.0)]),
 		]

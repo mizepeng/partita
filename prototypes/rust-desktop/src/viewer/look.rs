@@ -29,8 +29,8 @@ pub struct Look {
 }
 
 impl Look {
-	/// `own` 是来源分区，从桌面打开的没有。`dark` 是应用用深色，`live` 是可以取屏幕上的画面，`animated` 是系统开着动画效果。
-	pub fn new(all: &AppSettings, own: Option<&FenceSettings>, around: &Surroundings, (dark, live, animated): (bool, bool, bool), faces: &Faces, text_scale: f32) -> Self {
+	/// `own` 是来源分区，从桌面打开的没有。`dark` 是应用用深色，`live` 是可以取屏幕上的画面，`hdr` 是按浮点格式取，`animated` 是系统开着动画效果。
+	pub fn new(all: &AppSettings, own: Option<&FenceSettings>, around: &Surroundings, (dark, live, hdr, animated): (bool, bool, bool, bool), faces: &Faces, text_scale: f32) -> Self {
 		let follow = all.preview_follows_appearance;
 		let effect = if follow { Some(own.and_then(FenceSettings::effect).unwrap_or(all.effect())) } else { all.preview_background };
 		let neutral = if dark { [30.0, 32.0, 38.0] } else { [245.0, 246.0, 249.0] }.map(|c: f32| c / 255.0);
@@ -56,9 +56,9 @@ impl Look {
 		let under = effect.filter(|_| !around.contrast).map(|effect| match effect {
 			BackgroundEffect::Translucent => Fill::Bare,
 			_ if plain => Fill::Bare,
-			BackgroundEffect::Blur if sampled && live => Fill::Frost(if follow { all.blur_radius } else { 6.0 }.clamp(1.0, 12.0)),
+			BackgroundEffect::Blur if sampled && live => Fill::Frost(if follow { all.blur_radius } else { 6.0 }.clamp(1.0, 12.0), hdr),
 			// 取不到后面的画面就垫系统的亚克力，不用静态的壁纸。
-			BackgroundEffect::LiquidGlass if sampled => Fill::Glass(Glass { style, quality: all.glass_quality, light, live, backup: false, animated }),
+			BackgroundEffect::LiquidGlass if sampled => Fill::Glass(Glass { style, quality: all.glass_quality, light, live, hdr, backup: false, animated }),
 			BackgroundEffect::Blur | BackgroundEffect::Acrylic | BackgroundEffect::LiquidGlass => acrylic,
 		});
 		let material = if matches!(under, Some(Fill::Glass(_))) { style.radius } else { -1 };
@@ -257,7 +257,7 @@ mod tests {
 		let (mut all, mut own) = (AppSettings::default(), FenceSettings::default());
 		edit(&mut all, &mut own);
 		let faces = Faces::new(&all, "Segoe UI", 1.0);
-		Look::new(&all, Some(&own), &Surroundings { acrylic: true, transparency: true, ..Default::default() }, (true, true, true), &faces, 1.0)
+		Look::new(&all, Some(&own), &Surroundings { acrylic: true, transparency: true, ..Default::default() }, (true, true, false, true), &faces, 1.0)
 	}
 
 	#[test]
@@ -295,7 +295,7 @@ mod tests {
 			own.set_effect(Some(BackgroundEffect::Blur));
 		});
 		// 模糊的程度有上限，自己裁的圆角不受系统那三档的限制。
-		assert_eq!((frost.under, frost.corner), (Some(Fill::Frost(12.0)), 12.0));
+		assert_eq!((frost.under, frost.corner), (Some(Fill::Frost(12.0, false)), 12.0));
 		let made = |edit: fn(&mut AppSettings, &mut GlassStyle)| {
 			look(move |all, own| {
 				let mut style = GlassStyle { refraction: 77, radius: 20, ..GlassStyle::STANDARD };
@@ -317,7 +317,7 @@ mod tests {
 	fn high_contrast_is_solid() {
 		let (all, own) = (AppSettings::default(), FenceSettings::default());
 		let around = Surroundings { contrast: true, ..Default::default() };
-		let made = Look::new(&all, Some(&own), &around, (true, true, true), &Faces::new(&all, "Segoe UI", 1.0), 1.0);
+		let made = Look::new(&all, Some(&own), &around, (true, true, false, true), &Faces::new(&all, "Segoe UI", 1.0), 1.0);
 		assert_eq!((made.under, made.staff), (None, false));
 	}
 

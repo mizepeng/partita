@@ -258,6 +258,16 @@ pub fn studio() -> VecDeque<Step> {
 			look(a)
 		}),
 		check("说回取景的情况", |a| shows(a, &format!("文字：{}", t::glass_still())), 2.0),
+		act("勾上 HDR 显示器", |a| {
+			tap(a, t::glass_source_hdr())?;
+			look(a)
+		}),
+		check("主程序按浮点格式取，配置没有动", |a| a.aloft.hdr && shows(a, &format!("{}：勾选 是", t::glass_source_hdr())), 2.0),
+		act("去掉", |a| {
+			tap(a, t::glass_source_hdr())?;
+			look(a)
+		}),
+		check("改回普通格式", |a| !a.aloft.hdr && shows(a, &format!("{}：勾选 否", t::glass_source_hdr())), 2.0),
 		act("停止取景", |a| {
 			tap(a, t::glass_source_auto())?;
 			look(a)

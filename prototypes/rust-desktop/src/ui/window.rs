@@ -1647,7 +1647,7 @@ impl<T: App> Host<T> {
 			_ if self.broken == Some(fill) => false,
 			Fill::Bare | Fill::Paper(_) => false,
 			Fill::Acrylic => true,
-			Fill::Frost(_) => shown == Shown::Nothing,
+			Fill::Frost(..) => shown == Shown::Nothing,
 			// 玻璃拖动时会变形，边上露出来的是亚克力。系统的圆角没有那么大，会从角上伸出来，那就不垫。
 			Fill::Glass(_) => shown == Shown::Nothing || corner <= 8.0,
 		};

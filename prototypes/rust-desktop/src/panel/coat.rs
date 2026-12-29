@@ -110,7 +110,7 @@ fn cut(all: &AppSettings, state: &State, around: &Ambience, dark: bool, main: bo
 		None | Some(BackgroundEffect::Translucent) => Fill::Bare,
 		Some(BackgroundEffect::Acrylic) => Fill::Acrylic,
 		Some(BackgroundEffect::Blur) => Fill::Paper(all.blur_radius.max(1.0)),
-		Some(BackgroundEffect::LiquidGlass) => Fill::Glass(Glass { style, quality, light, live: state.mirror, backup: true, animated: around.animations }),
+		Some(BackgroundEffect::LiquidGlass) => Fill::Glass(Glass { style, quality, light, live: state.mirror, hdr: state.hdr, backup: true, animated: around.animations }),
 	};
 	let wanted = if follow { all.corner_radius.clamp(0.0, 16.0) as f32 } else { 8.0 };
 	// 分区的材质可以圆到 64，这里要给关闭按钮留出地方。

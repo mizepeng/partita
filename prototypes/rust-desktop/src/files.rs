@@ -259,7 +259,7 @@ pub fn start() -> Result<Watcher> {
 	Ok(Watcher { updates, ready, reporter, requests, asked, count: 0 })
 }
 
-/// 取一个图标超过几秒就记进日志。
+/// 辅助进程超过几秒才回答就记进日志。
 const SLOW: f64 = 3.0;
 
 struct Worker {
@@ -461,7 +461,7 @@ impl Worker {
 			let shown: HashSet<&PathBuf> = self.folders.values().flat_map(|f| f.icons.keys()).chain(wanted.iter().map(|w| &w.path)).collect();
 			self.known.retain(|path, _| shown.contains(path) && path.parent().is_some_and(|p| folders.contains(&p.to_path_buf())));
 		}
-		let (mut loaded, mut failed, mut slowest) = (0, 0, 0.0f64);
+		let (mut loaded, mut failed) = (0, 0);
 		for one in wanted.into_iter().chain(extra) {
 			// 等着再试的时候，分区可能已经换了大小或者没了。
 			if let Owner::Group(group) = one.owner
@@ -469,9 +469,7 @@ impl Worker {
 			{
 				continue;
 			}
-			let asked = now();
 			let pixels = self.ask(|helper| helper.icon(&one.path, one.folder, one.size));
-			slowest = slowest.max(now() - asked);
 			let Some(pixels) = pixels else {
 				// 偶尔会取不到，比如回收站刚由空变满的时候，过一会儿再试。文件可能刚好被删掉，不算异常。
 				failed += 1;
@@ -493,10 +491,6 @@ impl Worker {
 			let mut hasher = DefaultHasher::new();
 			pixels.hash(&mut hasher);
 			self.reporter.send(Update::Icon { owner, path, size, key: hasher.finish(), tint: main_color(&pixels), pixels })?;
-		}
-		// 偶尔见过很久才取回来，没有查到原因，记下来是不是卡在某一个上。
-		if slowest > SLOW {
-			log(format_args!("取图标时最慢的一个用了 {slowest:.1} 秒，全部 {:.1} 秒", now() - start));
 		}
 		self.reporter.send(Update::Done { answered: self.answered, loaded, failed, seconds: now() - start })
 	}
@@ -527,7 +521,8 @@ impl Worker {
 
 	/// 问一次辅助进程，没有就先启动。它中途出错时换一个新的，这个文件当作取不到，不反复试。
 	fn ask<T>(&mut self, question: impl FnOnce(&mut Helper) -> std::io::Result<Option<T>>) -> Option<T> {
-		if self.helper.is_none() {
+		let (start, fresh) = (now(), self.helper.is_none());
+		if fresh {
 			match Helper::start() {
 				Ok(mut helper) => {
 					// 写不进去的话，接着问的时候会发现它没了。
@@ -540,7 +535,12 @@ impl Worker {
 				}
 			}
 		}
-		match question(self.helper.as_mut()?) {
+		let answer = question(self.helper.as_mut()?);
+		// 偶尔会很久才回答，没有查到原因，记下来是不是卡在刚启动的时候。
+		if now() - start > SLOW {
+			log(format_args!("辅助进程{}用了 {:.1} 秒才回答", if fresh { "刚启动，" } else { "" }, now() - start));
+		}
+		match answer {
 			Ok(answer) => answer,
 			Err(error) => {
 				log(format_args!("辅助进程中断，下次重新启动：{error}"));

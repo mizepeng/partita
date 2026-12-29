@@ -174,7 +174,7 @@ impl App {
 		let all = tried(self.trial.as_ref(), None, &desk.settings);
 		let own = origin.tab.and_then(|n| self.settings_of(n)).and_then(|own| all.fences.iter().find(|f| f.id == own.id));
 		let faces = Faces::new(&all, &self.ambience.font, self.ambience.text_scale);
-		let ways = (is_dark(), self.may_mirror(), self.ambience.animations);
+		let ways = (is_dark(), self.may_mirror(), self.aloft.hdr, self.ambience.animations);
 		Some(Look::new(&all, own, &desk.theme.around, ways, &faces, self.ambience.text_scale))
 	}
 

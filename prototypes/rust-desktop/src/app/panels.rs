@@ -99,6 +99,7 @@ impl App {
 			sizing: self.panels.iter().any(|p| p.aim == Aim::Icons(None)),
 			// 只借用动态壁纸已经开着的取景，打开设置窗口不会自己开始取。
 			mirror: self.live_state() != State::Gone && self.may_mirror(),
+			hdr: self.aloft.hdr,
 			draft: self.trial.as_ref().and_then(Trial::global),
 			covered: self.private() || matches!(aim, Aim::Glass(Some(number)) if self.sealed(number)),
 			sandbox: self.isolated,
@@ -276,6 +277,10 @@ impl App {
 			Deed::TidyUp => self.order(Order::Organize),
 			Deed::Capture(on) => {
 				self.set_auto_capture(on);
+				Ok(())
+			}
+			Deed::Bright(on) => {
+				self.set_hdr(on);
 				Ok(())
 			}
 			Deed::EditGlass => {

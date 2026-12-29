@@ -122,7 +122,7 @@ pub fn blurred(gpu: &Gpu, wic: &IWICImagingFactory, monitor: Rect, radius: f64) 
 	unsafe { gpu.context.UpdateSubresource(&texture, 0, None, pixels.as_ptr().cast(), width as u32 * 4, 0) };
 	log(format_args!("模糊的壁纸 {width}×{height}，用了 {:.0} 毫秒", (now() - started) * 1000.0));
 	let whole = |v: i32| (f64::from(v) / scale).round() as i32;
-	Ok(Wallpaper { view: gpu.view(&texture)?, left: monitor.left, top: monitor.top, width: whole(width), height: whole(height), turned: false })
+	Ok(Wallpaper::new(gpu.view(&texture)?, Rect::new(monitor.left, monitor.top, whole(width), whole(height))))
 }
 
 /// 模糊得越重缩得越小，最多缩成一半。默认的 6 是八分之一。
@@ -251,7 +251,7 @@ fn upload(gpu: &Gpu, monitor: Rect, turned: bool, mut fill: impl FnMut(i32, &mut
 		// 等这一条传完再传下一条，驱动就能反复用同一小块中转内存，不会攒出一整张图。
 		gpu.finish()?;
 	}
-	Ok(Wallpaper { view: gpu.view(&texture)?, left: monitor.left, top: monitor.top, width, height, turned })
+	Ok(Wallpaper { turned, ..Wallpaper::new(gpu.view(&texture)?, Rect::new(monitor.left, monitor.top, width, height)) })
 }
 
 /// 把 `width` 宽的一条 BGRA 横竖对调。

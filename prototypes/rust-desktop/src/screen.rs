@@ -416,6 +416,8 @@ pub struct Screen {
 	soft: Option<Soft>,
 	/// 动态壁纸现在的画面，没有时用静态的。
 	live: Option<Wallpaper>,
+	/// 浮在应用上面时玻璃底下的屏幕画面，前一张给贴着桌面的那一层，速览时才有，后一张给盖住应用的那一层。
+	aloft: [Option<Wallpaper>; 2],
 	/// 内容画过几次，检查播放动态壁纸时有没有多画用。
 	pub contents: u64,
 	/// 画玻璃的草稿，所有分区共用一张，画完复制进各自的合成表面。
@@ -534,6 +536,7 @@ impl Screen {
 			wallpaper: papers.sharp,
 			soft: papers.soft.map(|paper| Soft { paper, radius, before: None }),
 			live: None,
+			aloft: [None, None],
 			contents: 0,
 			root,
 			zones,
@@ -729,9 +732,45 @@ impl Screen {
 		self.reflow(painter, index);
 	}
 
-	/// 玻璃现在透出的壁纸，没有分区用玻璃时是空的。
+	/// 贴着桌面的玻璃现在透出的画面，没有分区用玻璃时是空的。
 	pub fn paper(&self) -> Option<&Wallpaper> {
-		self.live.as_ref().or(self.wallpaper.as_ref())
+		self.aloft[0].as_ref().or(self.live.as_ref()).or(self.wallpaper.as_ref())
+	}
+
+	/// 这个分区的玻璃透出的画面。
+	fn paper_of(&self, index: usize) -> Option<&Wallpaper> {
+		self.aloft[1].as_ref().filter(|_| self.fences[index].lifted).or_else(|| self.paper())
+	}
+
+	/// 玻璃底下的屏幕画面，`front` 是盖住应用的那一层的。
+	pub const fn aloft(&self, front: bool) -> Option<&Wallpaper> {
+		self.aloft[front as usize].as_ref()
+	}
+
+	/// 换玻璃底下的屏幕画面，空的是换回壁纸。`renewed` 是看得出变化，要重画。
+	pub fn show_aloft(&mut self, front: bool, paper: Option<Wallpaper>, renewed: bool) {
+		self.aloft[usize::from(front)] = paper;
+		for (index, fence) in self.fences.iter_mut().enumerate().filter(|(_, f)| renewed && f.skin().glass() && (f.lifted || !front)) {
+			fence.revision += 1;
+			self.changed.push(index);
+		}
+	}
+
+	/// 看得见的玻璃分区现在在哪里，`front` 是盖住应用的那一层的。
+	pub fn glasses(&self, front: bool) -> Vec<Rect> {
+		self.fences.iter().filter(|f| f.lifted == front && f.skin().glass() && !f.away()).map(Fence::drawn).collect()
+	}
+
+	/// 玻璃要自己画出来的下面几层，从下到上。盖住应用的玻璃底下是屏幕画面，贴着桌面的分区已经在里面了。
+	pub fn beneath(&self, visible: &[Rect], index: usize) -> Vec<usize> {
+		if !self.fences[index].skin().glass() {
+			return Vec::new();
+		}
+		let mut below = layers_below(&self.order, visible, index);
+		if self.fences[index].lifted && self.aloft[1].is_some() {
+			below.retain(|&i| self.fences[i].lifted);
+		}
+		below
 	}
 
 	/// 现在垫着的模糊壁纸是哪一张，检查用。
@@ -754,10 +793,14 @@ impl Screen {
 		self.live.clone()
 	}
 
-	/// 换动态壁纸的画面，空的是换回静态壁纸，全部玻璃都要重画。
+	/// 换动态壁纸的画面，空的是换回静态壁纸，透出壁纸的玻璃都要重画。
 	pub fn show_live(&mut self, paper: Option<Wallpaper>) {
 		self.live = paper;
-		self.renew(Skin::glass);
+		let [desk, front] = [false, true].map(|front| self.aloft(front).is_some());
+		for (index, fence) in self.fences.iter_mut().enumerate().filter(|(_, f)| f.skin().glass() && !desk && !(front && f.lifted)) {
+			fence.revision += 1;
+			self.changed.push(index);
+		}
 	}
 
 	/// 现在画着动态壁纸。
@@ -1058,7 +1101,9 @@ impl Screen {
 	pub fn leave_shell(&mut self, gpu: &Gpu, index: usize, at: f64) -> Result<()> {
 		let f = &self.fences[index];
 		if f.skin().glass() && !f.away() && self.paper().is_some() {
-			self.shells.push(Wisp::shell(gpu, self.root_of(index), f.visible(), f.metrics(&self.metrics), *f.skin(), at)?);
+			let mut shell = Wisp::shell(gpu, self.root_of(index), f.visible(), f.metrics(&self.metrics), *f.skin(), at)?;
+			shell.lifted = f.lifted;
+			self.shells.push(shell);
 		}
 		Ok(())
 	}
@@ -1073,7 +1118,9 @@ impl Screen {
 			return Ok(());
 		};
 		if self.bridge.is_none() {
-			self.bridge = Some(Wisp::bridge(gpu, self.root_of(from), f.metrics(&self.metrics), skin)?);
+			let mut bridge = Wisp::bridge(gpu, self.root_of(from), f.metrics(&self.metrics), skin)?;
+			bridge.lifted = f.lifted;
+			self.bridge = Some(bridge);
 		}
 		self.bridge.as_mut().expect("刚建好").stretch(shape);
 		Ok(())
@@ -1108,15 +1155,17 @@ impl Screen {
 		let room = self.shells.iter().chain(&self.bridge).map(Wisp::room).reduce(|a, b| (a.0.max(b.0), a.1.max(b.1))).unwrap_or_default();
 		self.scratch.fit(room, 0);
 		let (area, scratch) = (self.area, self.scratch.get(gpu)?);
+		let above = self.aloft[1].as_ref();
+		let paper = |wisp: &Wisp| above.filter(|_| wisp.lifted).unwrap_or(&paper);
 		let mut left = Vec::new();
 		for mut wisp in self.shells.drain(..) {
-			if wisp.draw(gpu, scratch, &paper, area, at)? {
+			if wisp.draw(gpu, scratch, paper(&wisp), area, at)? {
 				left.push(wisp);
 			}
 		}
 		self.shells = left;
 		if let Some(bridge) = &mut self.bridge
-			&& !bridge.draw(gpu, scratch, &paper, area, at)?
+			&& !bridge.draw(gpu, scratch, paper(bridge), area, at)?
 		{
 			self.bridge = None;
 		}
@@ -1125,7 +1174,7 @@ impl Screen {
 
 	/// 重画几块玻璃，`list` 从下到上排列。
 	fn paint_glasses(&mut self, gpu: &Gpu, painter: &Painter, visible: &[Rect], list: &[usize]) -> Result<()> {
-		let lowers: Vec<Vec<usize>> = list.iter().map(|&i| if self.fences[i].skin().glass() { layers_below(&self.order, visible, i) } else { Vec::new() }).collect();
+		let lowers: Vec<Vec<usize>> = list.iter().map(|&i| self.beneath(visible, i)).collect();
 		if list.len() == self.fences.iter().filter(|f| !f.away()).count() {
 			// 全部重画时才知道谁不再压在下面，留着的图标和文字可以放掉了。
 			self.fences.iter_mut().enumerate().filter(|(i, _)| !lowers.iter().flatten().any(|l| l == i)).for_each(|(_, f)| f.kept = None);
@@ -1158,7 +1207,7 @@ impl Screen {
 		let f = &self.fences[index];
 		let panel = Panel { bounds, metrics: f.metrics(&self.metrics), skin: f.skin() };
 		let scratch = self.scratch.get(gpu)?;
-		match self.paper().filter(|_| panel.skin.glass()) {
+		match self.paper_of(index).filter(|_| panel.skin.glass()) {
 			Some(paper) => gpu.draw_glass(scratch, &panel, paper, below, &f.look)?,
 			None => gpu.clear(scratch),
 		}
@@ -1172,7 +1221,7 @@ impl Screen {
 		if self.below.as_ref().is_some_and(|b| b.parts == parts) {
 			return Ok(());
 		}
-		if self.live.is_some() {
+		if self.live.is_some() || self.aloft.iter().any(Option::is_some) {
 			self.keep_contents(gpu, painter, lowers)?;
 		}
 		let old = self.below.take();

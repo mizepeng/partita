@@ -1,10 +1,11 @@
-"""编译原型用的着色器：从 WPF 版的 LiquidGlass.hlsl 生成两份玻璃，再加上分区背景 Plate.hlsl 和选中图标的光晕 Glow.hlsl。
+"""编译原型用的着色器：从 WPF 版的 LiquidGlass.hlsl 生成三份玻璃，再加上分区背景 Plate.hlsl 和选中图标的光晕 Glow.hlsl。
 
 - LiquidGlass.ps：标准画质用的。保留全部动效和材质，只把不会变的画质档位、HDR 和动态壁纸固定下来，编译器就能去掉这些分支。
 - LiquidGlassFull.ps：换了画质或者高光强度时才加载，只固定 HDR 和动态壁纸。
+- LiquidGlassScreen.ps：浮在应用上面、透出屏幕画面时才加载。只读分区范围以内的像素，HDR 显示器的浮点画面也认得。
 - Turned.ps：把横竖对调存放的壁纸照原样画出来，只在检查画面时加载。
 
-壁纸横竖对调存放时，驱动给纹理留的空间能少一截（见 src/wallpaper.rs 的 turns），两份玻璃都能读这样的壁纸。
+壁纸横竖对调存放时，驱动给纹理留的空间能少一截（见 src/wallpaper.rs 的 turns），三份玻璃都能读这样的壁纸。
 
 编译产物随仓库提交，平时构建不需要运行本脚本。
 
@@ -21,11 +22,15 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE.parents[2] / "src/MyDesktop/Assets/Shaders"
 
-ALWAYS = {
-	"hdr": "0",
-	"liveDisplay": "0",
+SCREEN = {
 	"hasImage": "1",
 	"advanced": "1",
+}
+
+ALWAYS = {
+	**SCREEN,
+	"hdr": "0",
+	"liveDisplay": "0",
 }
 
 STANDARD = {
@@ -64,7 +69,7 @@ def main():
 	text = swap((SOURCE / "LiquidGlass.hlsl").read_text(encoding="utf-8-sig"), SAMPLE)
 	# 宏要放在常量缓冲声明之后，否则会改到声明本身。
 	end = text.index("};", text.index("cbuffer Glass")) + 3
-	for output, fixed in (("LiquidGlass.ps", STANDARD), ("LiquidGlassFull.ps", ALWAYS)):
+	for output, fixed in (("LiquidGlass.ps", STANDARD), ("LiquidGlassFull.ps", ALWAYS), ("LiquidGlassScreen.ps", SCREEN)):
 		macros = "".join(f"#define {name} ({value})\n" for name, value in fixed.items())
 		compile_text(text[:end] + macros + text[end:], "Pixel", output)
 	compile_text(swap((SOURCE / "GlassLayer.hlsl").read_text(encoding="utf-8-sig"), WHOLE), "Layer", "Turned.ps")

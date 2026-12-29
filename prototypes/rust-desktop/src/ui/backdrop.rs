@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::HWND;
-use windows::Win32::Graphics::Direct3D11::{D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT, ID3D11Device, ID3D11Texture2D};
+use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::Win32::Graphics::DirectComposition::{IDCompositionDesktopDevice, IDCompositionVisual2};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::{DXGI_PRESENT, DXGI_SWAP_CHAIN_FLAG, IDXGISwapChain1};
@@ -16,6 +16,7 @@ use windows::core::Result;
 
 use super::window::{MIRRORED, area_of, swap_chain};
 use crate::desktop::host::on_real_desktop;
+use crate::film::stripes;
 use crate::gpu::{DeviceOptions, Gpu, Layer, Panel, Wallpaper};
 use crate::metrics::{log, now};
 use crate::mirror::{Mirror, covering};
@@ -35,8 +36,8 @@ pub enum Fill {
 	Acrylic,
 	/// 模糊的静态壁纸，后一项是多模糊。读不出壁纸就什么也不垫。
 	Paper(f64),
-	/// 模糊窗口后面的画面，取不到就垫系统的亚克力。
-	Frost(f64),
+	/// 模糊窗口后面的画面，取不到就垫系统的亚克力。后一项是按浮点格式取，HDR 显示器用。
+	Frost(f64, bool),
 	Glass(Glass),
 }
 
@@ -49,6 +50,8 @@ pub struct Glass {
 	pub light: bool,
 	/// 可以取屏幕上的画面。
 	pub live: bool,
+	/// 按浮点格式取，HDR 显示器用。
+	pub hdr: bool,
 	/// 不能取的时候折射静态壁纸，不然垫系统的亚克力。
 	pub backup: bool,
 	/// 系统开着动画效果。
@@ -61,8 +64,8 @@ impl Fill {
 		match *self {
 			Self::Bare | Self::Acrylic => Origin::Nothing,
 			Self::Paper(radius) => Origin::Soft(radius),
-			Self::Frost(_) => Origin::Screen,
-			Self::Glass(glass) if glass.live => Origin::Screen,
+			Self::Frost(_, hdr) => Origin::Screen(hdr),
+			Self::Glass(glass) if glass.live => Origin::Screen(glass.hdr),
 			Self::Glass(glass) if glass.backup => Origin::Sharp,
 			Self::Glass(_) => Origin::Nothing,
 		}
@@ -80,8 +83,8 @@ impl Fill {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Origin {
 	Nothing,
-	/// 屏幕上在窗口后面的画面。
-	Screen,
+	/// 屏幕上在窗口后面的画面，是不是按浮点格式取。
+	Screen(bool),
 	/// 静态壁纸。
 	Sharp,
 	/// 模糊过的静态壁纸。
@@ -204,7 +207,7 @@ impl Backdrop {
 		match (&self.paper, &self.mirror) {
 			(None, _) => Shown::Nothing,
 			(Some(_), Some(_)) => Shown::Live,
-			(Some(_), None) if self.origin == Origin::Screen => Shown::Live,
+			(Some(_), None) if matches!(self.origin, Origin::Screen(_)) => Shown::Live,
 			(Some(_), None) => Shown::Still,
 		}
 	}
@@ -252,8 +255,8 @@ impl Backdrop {
 		(self.mirror, self.paper, self.dirty) = (None, None, true);
 		let (monitor, place) = monitor_of(window);
 		self.monitor = monitor.0 as isize;
-		if self.origin == Origin::Screen && self.real {
-			match Mirror::open(&self.gpu, monitor, place, covering(window, area_of(window)), window, MIRRORED) {
+		if let (Origin::Screen(hdr), true) = (self.origin, self.real) {
+			match Mirror::open(&self.gpu.device, (monitor, place, hdr), covering(window, area_of(window)), window, MIRRORED) {
 				Ok(mirror) => {
 					mirror.pace(self.interval());
 					self.mirror = Some(mirror);
@@ -285,29 +288,24 @@ impl Backdrop {
 		let made = match self.origin {
 			Origin::Nothing => return,
 			// 等第一帧。
-			Origin::Screen if self.real => return,
-			_ if !self.real => self.sample(place),
+			Origin::Screen(_) if self.real => return,
+			// 自动检查时不读壁纸，也不取屏幕。
+			origin if !self.real => stripes(&self.gpu, place, origin == Origin::Screen(true)),
 			Origin::Soft(radius) => read(Some(radius)),
-			Origin::Sharp | Origin::Screen => read(None),
+			Origin::Sharp | Origin::Screen(_) => read(None),
 		};
 		self.paper = made.inspect_err(|error| log(format_args!("读不出窗口底下的壁纸：{error}"))).ok();
-	}
-
-	/// 自动检查时代替壁纸和屏幕画面的一张：斜的彩色条纹，折射和模糊都看得出来。
-	fn sample(&self, place: Rect) -> Result<Wallpaper> {
-		let (width, height) = (place.width() / 2, place.height() / 2);
-		let stripe = |x: i32, y: i32| if (x + y) / 24 % 2 == 0 { [(x * 200 / width) as u8 + 40, 90, (y * 200 / height) as u8 + 30, 255] } else { [230, 200, 120, 255] };
-		let pixels: Vec<u8> = (0..height).flat_map(|y| (0..width).flat_map(move |x| stripe(x, y))).collect();
-		let texture = self.gpu.create_texture(width, height, D3D11_BIND_SHADER_RESOURCE.0 as u32, D3D11_USAGE_DEFAULT, 0)?;
-		unsafe { self.gpu.context.UpdateSubresource(&texture, 0, None, pixels.as_ptr().cast(), width as u32 * 4, 0) };
-		Ok(Wallpaper { view: self.gpu.view(&texture)?, left: place.left, top: place.top, width: place.width(), height: place.height(), turned: false })
 	}
 
 	/// 屏幕上的画面送来了新的一帧。返回垫着的东西变了没有。
 	pub fn arrived(&mut self, window: HWND) -> bool {
 		let before = self.shown();
-		// 先看有没有窗口盖上来，不然这一帧里会有它。
-		self.moved(window);
+		// 变了的都在窗口范围以外时，换上新的一帧就行，不用重画。
+		let elsewhere = self.paper.is_some() && self.mirror.as_mut().is_some_and(|m| matches!(m.look(&[area_of(window)]), Ok(Some(false))));
+		if !elsewhere {
+			// 先看有没有窗口盖上来，不然这一帧里会有它。
+			self.moved(window);
+		}
 		if let Some(mirror) = &mut self.mirror {
 			match mirror.next(&self.gpu) {
 				Ok(Some(paper)) => self.paper = Some(paper),
@@ -370,7 +368,7 @@ impl Backdrop {
 				let at = (paper.left - bounds.left, paper.top - bounds.top);
 				self.gpu.draw_layer(&self.layer, &paper.view, (paper.width, paper.height), at, Rect::new(0, 0, width, height));
 			}
-			Fill::Frost(radius) => {
+			Fill::Frost(radius, _) => {
 				self.gpu.quality = GlassQuality::STANDARD;
 				self.gpu.draw_frost(&self.layer, &Panel { bounds, metrics, skin: &Skin::DEMO }, &paper, wallpaper::blur_scale(radius.clamp(1.0, 12.0)))?;
 			}
@@ -420,7 +418,7 @@ impl Backdrop {
 			Some(list) => list,
 			None => self.gpu.create_temporary_layer(area.width(), area.height())?,
 		};
-		let paper = Wallpaper { view: whole.view.clone(), left: 0, top: 0, width, height, turned: false };
+		let paper = Wallpaper::new(whole.view.clone(), all);
 		let metrics = Metrics { margin: 0, radius: corner * scale, ..Metrics::new(scale) };
 		let skin = Skin { material: glass.style, light: glass.light, ..Skin::DEMO };
 		let inside = self.pointer.filter(|p| p[0] >= area.left as f32 && p[0] < area.right as f32 && p[1] >= area.top as f32 && p[1] < area.bottom as f32);
@@ -449,13 +447,13 @@ mod tests {
 	use super::*;
 
 	fn glass(live: bool, backup: bool) -> Fill {
-		Fill::Glass(Glass { style: GlassStyle::STANDARD, quality: GlassQuality::STANDARD, light: false, live, backup, animated: true })
+		Fill::Glass(Glass { style: GlassStyle::STANDARD, quality: GlassQuality::STANDARD, light: false, live, hdr: false, backup, animated: true })
 	}
 
 	#[test]
 	fn the_screen_comes_before_the_wallpaper() {
-		assert_eq!([glass(true, true).origin(), glass(false, true).origin(), glass(false, false).origin()], [Origin::Screen, Origin::Sharp, Origin::Nothing]);
-		assert_eq!([glass(true, true).spare(), glass(true, false).spare(), Fill::Frost(6.0).spare()], [Origin::Sharp, Origin::Nothing, Origin::Nothing]);
-		assert_eq!([Fill::Frost(6.0).origin(), Fill::Paper(4.0).origin(), Fill::Acrylic.origin()], [Origin::Screen, Origin::Soft(4.0), Origin::Nothing]);
+		assert_eq!([glass(true, true).origin(), glass(false, true).origin(), glass(false, false).origin()], [Origin::Screen(false), Origin::Sharp, Origin::Nothing]);
+		assert_eq!([glass(true, true).spare(), glass(true, false).spare(), Fill::Frost(6.0, false).spare()], [Origin::Sharp, Origin::Nothing, Origin::Nothing]);
+		assert_eq!([Fill::Frost(6.0, true).origin(), Fill::Paper(4.0).origin(), Fill::Acrylic.origin()], [Origin::Screen(true), Origin::Soft(4.0), Origin::Nothing]);
 	}
 }

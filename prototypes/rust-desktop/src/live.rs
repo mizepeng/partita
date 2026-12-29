@@ -11,7 +11,6 @@ use std::time::Duration;
 use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::Graphics::Capture::{Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
-use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Win32::Foundation::{E_ACCESSDENIED, E_NOINTERFACE, HANDLE, HWND, RECT, REGDB_E_CLASSNOTREG};
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11ShaderResourceView, ID3D11Texture2D};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
@@ -28,6 +27,7 @@ use crate::desktop::host;
 use crate::film::Film;
 use crate::gpu::{Gpu, Wallpaper};
 use crate::metrics::{log, now};
+use crate::mirror::pixels;
 use crate::model::Rect;
 
 /// 两帧最少隔多久，每秒约 60 帧。系统只在刷新时送帧，比 1/60 秒略短才不会错过。
@@ -88,6 +88,8 @@ struct Stream {
 	pool: Direct3D11CaptureFramePool,
 	/// 画面对应的屏幕范围。
 	place: Rect,
+	/// 浮点格式的画面。
+	hdr: bool,
 }
 
 /// 两个线程共用的开关。
@@ -101,6 +103,8 @@ struct Shared {
 	sent: AtomicU64,
 	/// 两帧最少隔多久，微秒。
 	interval: AtomicU64,
+	/// 按浮点格式取。
+	hdr: AtomicBool,
 	/// 开关变了，叫醒取景线程。句柄只是一个编号，进程结束前一直有效。
 	wake: isize,
 }
@@ -136,7 +140,7 @@ pub fn watch(source: Source, interval: Option<Duration>, device: &ID3D11Device, 
 	let (sender, news) = channel();
 	let event = || unsafe { CreateEventW(None, false, false, None) };
 	let (ready, wake) = (event()?, event()?);
-	let shared = Arc::new(Shared { wanted: true.into(), present: true.into(), arrived: 0.into(), sent: 0.into(), interval: (interval.unwrap_or(INTERVAL).as_micros() as u64).into(), wake: wake.0 as isize });
+	let shared = Arc::new(Shared { wanted: true.into(), present: true.into(), arrived: 0.into(), sent: 0.into(), interval: (interval.unwrap_or(INTERVAL).as_micros() as u64).into(), hdr: false.into(), wake: wake.0 as isize });
 	let worker = Worker { source, screens, device: device.clone(), shared: shared.clone(), sender, ready: ready.0 as isize };
 	std::thread::Builder::new()
 		.name("live".to_owned())
@@ -167,6 +171,11 @@ impl Live {
 				let _ = unsafe { SetEvent(HANDLE(self.shared.wake as *mut _)) };
 			}
 		}
+	}
+
+	/// 要不要按浮点格式取，HDR 显示器用。
+	pub fn bright(&self, hdr: bool) {
+		self.set(&self.shared.hdr, hdr);
 	}
 
 	/// 系统一共送来几帧，包括没来得及换上的。
@@ -218,7 +227,7 @@ impl Live {
 		self.spent = self.frame.replace(frame);
 		self.state = State::Playing;
 		let place = stream.place;
-		Ok(Some(Change::Frame(Wallpaper { view, left: place.left, top: place.top, width: place.width(), height: place.height(), turned: false })))
+		Ok(Some(Change::Frame(Wallpaper { hdr: stream.hdr, ..Wallpaper::new(view, place) })))
 	}
 
 	/// 新画面已经提交，可以归还换下来的一帧。
@@ -273,28 +282,29 @@ impl Worker {
 			}
 		}
 		let mut film = None;
-		let mut open: Option<(Target, (i32, i32), Session)> = None;
+		let mut open: Option<(Target, (i32, i32), bool, Session)> = None;
 		let mut told = State::Gone;
 		let mut hold = 0.0;
 		let mut interval = 0;
 		let mut unsupported = false;
 		loop {
 			let wanted_interval = self.shared.interval.load(Ordering::Relaxed);
-			if let Some((_, _, session)) = open.as_ref().filter(|_| wanted_interval != interval) {
+			if let Some((.., session)) = open.as_ref().filter(|_| wanted_interval != interval) {
 				session.limit(wanted_interval);
 			}
 			interval = wanted_interval;
 			let target = self.find().filter(|_| !unsupported && now() >= hold);
 			let wanted = self.shared.wanted.load(Ordering::Relaxed);
+			let hdr = self.shared.hdr.load(Ordering::Relaxed);
 			// 换了分辨率以后壁纸的窗口也变大变小，要重新取景。
-			if open.as_ref().is_some_and(|o| !wanted || target != Some(o.0) || extent(o.0).is_some_and(|size| size != o.1)) {
+			if open.as_ref().is_some_and(|o| !wanted || target != Some(o.0) || hdr != o.2 || extent(o.0).is_some_and(|size| size != o.1)) {
 				open = None;
 			}
 			if let Some(target) = target.filter(|_| wanted && open.is_none()) {
-				match self.start(target, &mut film) {
+				match self.start(target, &mut film, hdr) {
 					Ok((session, stream)) => {
 						log(format_args!("开始取景，画面 {}×{}", stream.place.width(), stream.place.height()));
-						open = Some((target, extent(target).unwrap_or_default(), session));
+						open = Some((target, extent(target).unwrap_or_default(), hdr, session));
 						told = State::Playing;
 						self.tell(News::Started(stream));
 					}
@@ -350,7 +360,7 @@ impl Worker {
 		}
 	}
 
-	fn start(&self, target: Target, film: &mut Option<Film>) -> Result<(Session, Stream)> {
+	fn start(&self, target: Target, film: &mut Option<Film>, hdr: bool) -> Result<(Session, Stream)> {
 		// 找到动态壁纸才需要，没有的人不用为它多占内存。重复调用没有影响。
 		unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
 		let (item, origin) = match target {
@@ -370,7 +380,7 @@ impl Worker {
 		let size = item.Size()?;
 		let device: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&self.device.cast::<IDXGIDevice>()?)? }.cast()?;
 		// 一张正在用，一张给系统写下一帧。
-		let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size)?;
+		let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, pixels(hdr), 2, size)?;
 		let (ready, shared) = (self.ready, self.shared.clone());
 		pool.FrameArrived(&TypedEventHandler::new(move |_, _| {
 			shared.arrived.store(now().to_bits(), Ordering::Relaxed);
@@ -391,7 +401,7 @@ impl Worker {
 		}
 		session.limit(self.shared.interval.load(Ordering::Relaxed));
 		session.session.StartCapture()?;
-		let stream = Stream { pool: session.pool.clone(), place: Rect::new(origin.0, origin.1, size.Width, size.Height) };
+		let stream = Stream { pool: session.pool.clone(), place: Rect::new(origin.0, origin.1, size.Width, size.Height), hdr };
 		Ok((session, stream))
 	}
 }

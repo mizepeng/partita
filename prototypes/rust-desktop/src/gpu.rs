@@ -9,7 +9,7 @@ use windows::Win32::Foundation::{CloseHandle, D2DERR_RECREATE_TARGET, HANDLE, HM
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_11_0, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice2, IDCompositionDesktopDevice, IDCompositionSurface, IDCompositionVirtualSurface};
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
 	CreateDXGIFactory1, DXGI_ADAPTER_DESC, DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DRIVER_INTERNAL_ERROR, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter3, IDXGIDevice, IDXGIFactory1, IDXGISurface,
 };
@@ -26,6 +26,8 @@ const VERTEX: &[u8] = include_bytes!("../../../src/MyDesktop/Assets/Shaders/Liqu
 const GLASS: &[u8] = include_bytes!("../shaders/LiquidGlass.ps");
 /// 换了画质或者高光强度时用的，里面没有固定这些。
 const FLEXIBLE_GLASS: &[u8] = include_bytes!("../shaders/LiquidGlassFull.ps");
+/// 透出屏幕画面时用的：只读分区范围以内的像素，也认得浮点格式的画面。
+const SCREEN_GLASS: &[u8] = include_bytes!("../shaders/LiquidGlassScreen.ps");
 const FULL_GLASS: &[u8] = include_bytes!("../../../src/MyDesktop/Assets/Shaders/LiquidGlass.ps");
 /// 毛玻璃，边长缩小以后模糊。
 const FROST: &[u8] = include_bytes!("../../../src/MyDesktop/Assets/Shaders/Frosted.ps");
@@ -79,6 +81,17 @@ pub struct Wallpaper {
 	pub height: i32,
 	/// 纹理里横竖对调着存，只有 [`Gpu::draw_glass`] 和 [`Gpu::draw_paper`] 能画。
 	pub turned: bool,
+	/// 是整块屏幕的画面，不只有壁纸。玻璃只读自己范围以内的，边上不带进旁边的窗口。
+	pub screen: bool,
+	/// 浮点格式、没有经过亮度换算的画面，HDR 显示器用。只有 [`Gpu::draw_glass`] 和 [`Gpu::draw_frost`] 会换算。
+	pub hdr: bool,
+}
+
+impl Wallpaper {
+	/// 铺满 `place` 的一张普通壁纸。
+	pub const fn new(view: ID3D11ShaderResourceView, place: Rect) -> Self {
+		Self { view, left: place.left, top: place.top, width: place.width(), height: place.height(), turned: false, screen: false, hdr: false }
+	}
 }
 
 /// 叠好的下层画面，`area` 是整张纹理对应的屏幕范围。
@@ -127,6 +140,7 @@ pub struct Gpu {
 	glass: ID3D11PixelShader,
 	/// 第一次用到才建。
 	flexible: OnceCell<ID3D11PixelShader>,
+	beyond: OnceCell<ID3D11PixelShader>,
 	frost: OnceCell<ID3D11PixelShader>,
 	/// 光晕的着色器和它的参数，也是用到才建。
 	glow: OnceCell<(ID3D11PixelShader, ID3D11Buffer)>,
@@ -269,6 +283,7 @@ impl Gpu {
 				vertex: vertex.unwrap(),
 				glass: glass.unwrap(),
 				flexible: OnceCell::new(),
+				beyond: OnceCell::new(),
 				frost: OnceCell::new(),
 				glow: OnceCell::new(),
 				plate: plate.unwrap(),
@@ -293,17 +308,17 @@ impl Gpu {
 	}
 
 	pub fn create_layer(&self, width: i32, height: i32) -> Result<Layer> {
-		self.create_layer_with(width, height, 0)
+		self.create_layer_with(DXGI_FORMAT_B8G8R8A8_UNORM, width, height, 0)
 	}
 
 	/// 临时用的纹理。驱动把普通小纹理合放在一个池里，释放后池子不会缩小；带共享标志的单独分配，释放时整块归还。
 	pub fn create_temporary_layer(&self, width: i32, height: i32) -> Result<Layer> {
-		self.create_layer_with(width, height, D3D11_RESOURCE_MISC_SHARED.0 as u32)
+		self.create_layer_with(DXGI_FORMAT_B8G8R8A8_UNORM, width, height, D3D11_RESOURCE_MISC_SHARED.0 as u32)
 	}
 
-	fn create_layer_with(&self, width: i32, height: i32, misc: u32) -> Result<Layer> {
+	fn create_layer_with(&self, format: DXGI_FORMAT, width: i32, height: i32, misc: u32) -> Result<Layer> {
 		let bind = (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32;
-		let texture = self.create_formatted(DXGI_FORMAT_B8G8R8A8_UNORM, width, height, bind, D3D11_USAGE_DEFAULT, 0, misc)?;
+		let texture = self.create_formatted(format, width, height, bind, D3D11_USAGE_DEFAULT, 0, misc)?;
 		let mut target = None;
 		unsafe { self.device.CreateRenderTargetView(&texture, None, Some(&mut target))? };
 		Ok(Layer { view: self.view(&texture)?, target: target.unwrap(), texture, width, height })
@@ -413,7 +428,12 @@ impl Gpu {
 		// 刚换到材质不同的标签时，从原来的材质过渡过来。
 		let material = look.mix.map_or(panel.skin.material, |(from, t)| panel.skin.material.blend_from(&from, t));
 		let plain = (q.percent, q.samples, q.antialias, q.lighting, material.shine) == (standard.percent, standard.samples, standard.antialias, standard.lighting, 100);
-		let shader = if plain { &self.glass } else { self.flexible()? };
+		let shader = match () {
+			// 核对画面时用的完整着色器什么都认得。
+			() if (wallpaper.screen || wallpaper.hdr) && self.turns => shader(&self.device, &self.beyond, SCREEN_GLASS)?,
+			() if plain => &self.glass,
+			() => self.flexible()?,
+		};
 		let outer = panel.bounds.inflate(panel.metrics.margin);
 		let (width, height) = (outer.width(), outer.height());
 		self.clear(layer);
@@ -467,6 +487,16 @@ impl Gpu {
 	/// 放掉缩放用的中间画面。返回原来有没有。
 	pub fn release_resized(&self) -> bool {
 		self.resized.take().is_some()
+	}
+
+	/// 收下后台建好的 [`screen_glass`]。
+	pub fn prime(&self, shader: ID3D11PixelShader) {
+		let _ = self.beyond.set(shader);
+	}
+
+	/// 透出屏幕画面用的着色器已经建好了。
+	pub fn is_primed(&self) -> bool {
+		self.beyond.get().is_some()
 	}
 
 	fn flexible(&self) -> Result<&ID3D11PixelShader> {
@@ -566,7 +596,8 @@ impl Gpu {
 
 	/// 缩成边长四分之一的一张，停止取景以后先顶着用。
 	pub fn shrink(&self, paper: &Wallpaper) -> Result<Wallpaper> {
-		let small = self.create_temporary_layer(paper.width / 4, paper.height / 4)?;
+		let format = if paper.hdr { DXGI_FORMAT_R16G16B16A16_FLOAT } else { DXGI_FORMAT_B8G8R8A8_UNORM };
+		let small = self.create_layer_with(format, paper.width / 4, paper.height / 4, D3D11_RESOURCE_MISC_SHARED.0 as u32)?;
 		let size = (small.width, small.height);
 		self.draw_layer(&small, &paper.view, size, (0, 0), Rect::new(0, 0, size.0, size.1));
 		Ok(Wallpaper { view: small.view, ..paper.clone() })
@@ -618,9 +649,19 @@ fn shader<'a>(device: &ID3D11Device, slot: &'a OnceCell<ID3D11PixelShader>, code
 	if let Some(shader) = slot.get() {
 		return Ok(shader);
 	}
+	let made = pixel_shader(device, code)?;
+	Ok(slot.get_or_init(|| made))
+}
+
+fn pixel_shader(device: &ID3D11Device, code: &[u8]) -> Result<ID3D11PixelShader> {
 	let mut made = None;
 	unsafe { device.CreatePixelShader(code, None, Some(&mut made))? };
-	Ok(slot.get_or_init(|| made.unwrap()))
+	Ok(made.unwrap())
+}
+
+/// 建透出屏幕画面用的着色器。驱动第一次见到它要编译将近 0.2 秒，所以能在后台先建好，再交给 [`Gpu::prime`]。
+pub fn screen_glass(device: &ID3D11Device) -> Result<ID3D11PixelShader> {
+	pixel_shader(device, SCREEN_GLASS)
 }
 
 /// 玻璃着色器的全部参数。`ratio` 是屏幕上的像素比画面里的大多少倍。
@@ -648,7 +689,7 @@ fn glass_constants(panel: &Panel, m: &GlassStyle, quality: &GlassQuality, ratio:
 		// inverseRatio、margin、advanced
 		[ratio[0], ratio[1], margin, 1.0],
 		// samples、aa、lighting、hdr
-		[quality.samples as f32, quality.antialias as f32, quality.lighting as f32, 0.0],
+		[quality.samples as f32, quality.antialias as f32, quality.lighting as f32, if wallpaper.hdr { 1.0 } else { 0.0 }],
 		look.travel,
 		look.landing,
 		// mState：拖放目标、标签胶囊、壁纸横竖对调（正式版这里是全屏，着色器没有用到）、可读性
@@ -681,7 +722,7 @@ fn glass_constants(panel: &Panel, m: &GlassStyle, quality: &GlassQuality, ratio:
 		// ShadowSoftness、Occlusion、Pointer、Lift
 		row([m.shadow_softness, m.occlusion, m.pointer, m.lift]),
 		// Readability、liveDisplay、CenterZoom、FillAngle
-		row([m.readability, 0, m.center_zoom, m.fill_angle]),
+		row([m.readability, i16::from(wallpaper.screen), m.center_zoom, m.fill_angle]),
 		// FillHue、FillColor、rippleCount、lampCount
 		[f32::from(m.fill_hue), f32::from(m.fill_color), look.wave_count as f32, look.lamp_count as f32],
 		// liveClip

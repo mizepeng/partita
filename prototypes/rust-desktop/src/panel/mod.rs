@@ -117,6 +117,8 @@ pub struct State {
 	pub covered: bool,
 	/// 窗口的玻璃可以折射屏幕上的画面。
 	pub mirror: bool,
+	/// 取景按浮点格式来，HDR 显示器用。
+	pub hdr: bool,
 	/// 编辑器正在分区上预览的全局材质和画质。
 	pub draft: Option<(GlassStyle, GlassQuality)>,
 	/// 自动检查：不动系统的设置，不打开别的程序，也不弹系统的对话框。
@@ -182,6 +184,8 @@ pub enum Deed {
 	ResetAppearance,
 	/// 打开或者停掉液态玻璃的取景。
 	Capture(bool),
+	/// 取景按不按浮点格式来，只管这次运行。
+	Bright(bool),
 	/// 分区的不透明度调到了多少，后一项是用户点了确定。
 	Opacity(f64, bool),
 	/// 先在分区上看看这种材质和画质，空的是不看了。

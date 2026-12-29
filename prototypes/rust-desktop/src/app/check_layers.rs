@@ -15,7 +15,7 @@ thread_local! {
 	static WINDOW: std::cell::Cell<HWND> = const { std::cell::Cell::new(HWND(std::ptr::null_mut())) };
 }
 
-fn open_window(area: Rect) -> Result<()> {
+pub(super) fn open_window(area: Rect) -> Result<()> {
 	// 这一类窗口默认让鼠标穿过去，要加上 SS_NOTIFY 才挡得住。
 	const SOLID: WINDOW_STYLE = WINDOW_STYLE(0x100);
 	unsafe {
@@ -97,12 +97,12 @@ fn exposed(app: &App) -> Point {
 }
 
 /// 盖住「工作」的右边一大半。
-fn cover(app: &App) -> Rect {
+pub(super) fn cover(app: &App) -> Rect {
 	let r = fence(app, "工作").bounds;
 	Rect { left: r.left + r.width() / 3, top: r.top - 40, right: r.right + 60, bottom: r.bottom + 60 }
 }
 
-fn click_exposed(app: &App) -> Result<()> {
+pub(super) fn click_exposed(app: &App) -> Result<()> {
 	let point = exposed(app);
 	press(app, point)
 }
