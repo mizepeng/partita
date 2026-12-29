@@ -385,11 +385,15 @@ namespace MyDesktop.Views
 			CheckTarget("分区间距", SnapBox, true);
 			if (FindName("SnapGuidesBox") is CheckBox guides)
 			{
+				CheckTarget("对齐辅助线", SnapBox, true);
+				Check(SearchGuidance.Text == L.SearchEnable(L.SnapLabel) && SnapBox.IsChecked == false && !guides.IsEnabled, "alignment guides prerequisite");
+				SnapBox.IsChecked = true;
 				foreach (string query in new[] { "对齐辅助线", "fzx", "智能对齐", "等间距", "snap guides", "alignment guides" })
 				{
 					CheckTarget(query, guides);
 				}
-				Check(SnapBox.IsChecked == false, "finding guides does not require snapping");
+				SnapBox.IsChecked = false;
+				CheckTarget("alignment guides", SnapBox, true);
 			}
 			else
 			{

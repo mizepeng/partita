@@ -404,7 +404,17 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 
 	public bool SnapToEdges { get; set; } = true;
 
-	public bool ShowSnapGuides { get; set; } = true;
+	/// <summary>
+	/// 拖动、缩放分区时还吸到其他分区的边缘、中心和等间距的位置，并显示辅助线。
+	/// 关着时只吸屏幕边缘和挨着的分区。键名是只管辅助线时定的，为了兼容旧配置没有改。
+	/// </summary>
+	public bool ShowSnapGuides { get; set; }
+
+	/// <summary>
+	/// 1.26.0 和 1.26.1 默认显示辅助线，并把它写进了每份配置，分不出是不是用户自己开的。
+	/// 读到没有这一项的旧配置时关掉一次，之后按用户的选择。
+	/// </summary>
+	public bool SnapGuidesDefaultedOff { get; set; } = true;
 
 	/// <summary>
 	/// 吸附到屏幕工作区边缘时的留白（DIP），独立于相邻分区间距。
@@ -566,6 +576,7 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 		DefaultBackground = BackgroundEffect.Blur;
 		GlassPresetRevision = 0;
 		PrivacyAreas = null!;
+		SnapGuidesDefaultedOff = false;
 		Language = LanguagePreference.Chinese;
 	}
 
@@ -598,6 +609,11 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 			// 旧配置升级保留现状：四个区域都按旧的全局开关打码，桌面图标也照旧打码，不用新装的默认值；下次保存时写回新字段，只迁移这一次
 			PrivacyAreas = PrivacyAreas.FromLegacy(_legacyPrivacyIcons, _legacyPrivacyNames, _legacyPrivacyTitles);
 			PrivacyAreasMigrated = true;
+		}
+		if (!SnapGuidesDefaultedOff)
+		{
+			ShowSnapGuides = false;
+			SnapGuidesDefaultedOff = true;
 		}
 	}
 

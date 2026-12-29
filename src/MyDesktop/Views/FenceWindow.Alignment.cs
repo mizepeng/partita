@@ -39,7 +39,7 @@ internal partial class FenceWindow
 		var (work, scale) = GetMonitorWorkArea(monitor);
 		bool pause = GetAsyncKeyState(VK_CONTROL) < 0 || _mergeTarget != null;
 		var options = new ZoneSnap.Options(work, scale, pause ? 0 : Settings.SnapGap, Settings.SnapScreenMargin,
-				Settings.SnapToEdges && !pause, Settings.SnapToGrid && !pause && !IsCollapsed);
+				Settings.SnapToEdges && !pause, Settings.ShowSnapGuides, Settings.SnapToGrid && !pause && !IsCollapsed);
 
 		// 单个窗口拖过外边界时先算松手本来就要做的回收，鼠标在两屏交界处时仍允许跨屏。
 		if (edge == 0 && options.Edges && _companions.Count == 0 && !Model.RolledUp && !ZoneArrangement.Inside(raw, work))
