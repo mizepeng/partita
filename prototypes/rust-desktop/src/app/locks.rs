@@ -208,11 +208,12 @@ impl App {
 		let (at, after) = (now(), self.relock_after());
 		let point = pointer::Hand::Real.at(0.0);
 		let busy = self.popped.is_some() || self.field.is_some() || self.press.is_some() || self.band.is_some() || self.dragging_out;
+		let entered = self.carried_over();
 		let (mut expired, mut next) = (Vec::new(), None::<f64>);
 		for (screen, s) in self.screens.iter_mut().enumerate() {
 			for (fence, f) in s.fences.iter_mut().enumerate() {
 				let (over, inside) = (self.over == Some((screen, fence)), f.visible().contains(point));
-				let held = busy || self.drag.as_ref().is_some_and(|d| (d.screen, d.fence) == (screen, fence)) || self.target.is_some_and(|t| (t.screen, t.fence) == (screen, fence));
+				let held = busy || self.drag.as_ref().is_some_and(|d| (d.screen, d.fence) == (screen, fence)) || entered == Some((screen, fence));
 				for tab in &mut f.tabs {
 					let Some(pass) = &mut tab.pass else {
 						continue;

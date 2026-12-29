@@ -20,6 +20,7 @@ mod check_details;
 mod check_dialogs;
 mod check_displays;
 mod check_disks;
+mod check_carry;
 mod check_drops;
 mod check_explorer;
 mod check_fences;
@@ -155,6 +156,7 @@ pub use check_dialogs::{dialogs, prepare_dialogs};
 pub use check_studio::{prepare_studio, studio};
 pub use check_marks::{marks, prepare_marks};
 pub use check_disks::disks;
+pub use check_carry::{carries, prepare_carries};
 pub use check_drops::drops;
 pub use check_layers::layers;
 pub use check_together::together;
@@ -398,6 +400,8 @@ pub struct App {
 	rehearsing: bool,
 	/// 拖着的东西会交给哪个图标。
 	aimed: Option<PathBuf>,
+	/// 拖着东西停在哪个分区上，不管能不能放，按标签的编号。
+	entered: Option<usize>,
 	/// 拖着东西停在哪个标签上，到什么时候切过去。
 	lingering: Option<(usize, f64)>,
 	next: Option<Next>,
@@ -701,6 +705,7 @@ impl App {
 			unveil: None,
 			rehearsing: false,
 			aimed: None,
+			entered: None,
 			lingering: None,
 			next: None,
 			ready_menu: None,

@@ -209,6 +209,7 @@ fn main() -> ExitCode {
 			Suite::Takeover | Suite::Free => app::prepare(&root, suite == Suite::Free),
 			Suite::Glassy => app::prepare_glassy(&root),
 			Suite::Fences | Suite::Commands | Suite::Displays | Suite::Operations | Suite::Drops | Suite::Disks | Suite::Layers | Suite::Together | Suite::Cells | Suite::Badges => app::prepare_fences(&root),
+			Suite::Carries => app::prepare_carries(&root),
 			Suite::Marks => app::prepare_marks(&root),
 			Suite::Appearance => app::prepare_appearance(&root),
 			Suite::Effects => app::prepare_effects(&root),
@@ -262,6 +263,7 @@ fn main() -> ExitCode {
 			Suite::Aloft => app::aloft(),
 			Suite::Reader => app::read_aloud(),
 			Suite::Drops => app::drops(),
+			Suite::Carries => app::carries(),
 			Suite::Layers => app::layers(),
 			Suite::Together => app::together(),
 			Suite::Cells => app::free_cells(),
@@ -552,6 +554,7 @@ enum Suite {
 	Operations,
 	/// 拖到图标上、建快捷方式和拖动的预览图。
 	Drops,
+	Carries,
 	/// Windhawk 模组放的磁盘图标。
 	Disks,
 	Lost,
@@ -602,6 +605,7 @@ impl Suite {
 			"--check-keyboard" => Self::Keyboard,
 			"--check-operations" => Self::Operations,
 			"--check-drops" => Self::Drops,
+			"--check-carries" => Self::Carries,
 			"--check-disks" => Self::Disks,
 			"--check-lost" => Self::Lost,
 			"--check-busy" => Self::Busy,

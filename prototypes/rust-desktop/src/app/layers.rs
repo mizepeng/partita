@@ -429,7 +429,7 @@ impl App {
 
 	/// 按着鼠标，或者正拖着东西。
 	fn protected(&self) -> bool {
-		self.press.is_some() || self.drag.is_some() || self.tab_drag.is_some() || self.grip.is_some() || self.band.is_some() || self.dragging_out || self.target.is_some()
+		self.press.is_some() || self.drag.is_some() || self.tab_drag.is_some() || self.grip.is_some() || self.band.is_some() || self.dragging_out || self.entered.is_some()
 	}
 
 	/// 有别的窗口盖住这个范围。
@@ -556,11 +556,12 @@ impl App {
 
 	/// 鼠标还在临时展开的分区上。让位以后可能已经被别的窗口盖住。
 	pub(super) fn still_over(&self, screen: usize, fence: usize) -> bool {
-		if self.over != Some((screen, fence)) {
+		let (f, point) = (&self.screens[screen].fences[fence], pointer::Hand::Real.at(0.0));
+		// 拖放的时候收不到鼠标的移动，刚放下又没动过的话，只能看它实际在哪里。
+		if self.over != Some((screen, fence)) && !(self.pointer.is_none() && f.visible().contains(point)) {
 			return false;
 		}
-		let point = pointer::Hand::Real.at(0.0);
-		!self.screens[screen].fences[fence].yielded || {
+		!f.yielded || {
 			let hit = unsafe { GetAncestor(WindowFromPoint(POINT { x: point.x, y: point.y }), GA_ROOT) };
 			// 分区的窗口、桌面、本程序弹出的菜单都不算盖住，本程序的普通窗口算。
 			hit.is_invalid() || is_desktop(hit) || role(hit) != 0 || process_of(hit) != std::process::id() && is_ours(hit)

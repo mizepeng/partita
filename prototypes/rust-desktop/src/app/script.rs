@@ -537,7 +537,7 @@ impl App {
 				let middle = Point { x: (bounds.left + bounds.right) / 2, y: (bounds.top + bounds.bottom) / 2 };
 				let at = if tab == f.active { middle } else { self.tab_center(to) };
 				let keys = transfer::Keys { control: copy, ..Default::default() };
-				self.next = Some(Next::Simulate(transfer::Rehearsal { paths: vec![folders[from].join(name)], at, keys, hold: 0.0, release }));
+				self.next = Some(Next::Simulate(transfer::Rehearsal { paths: vec![folders[from].join(name)], at, keys, hold: 0.0, release, leave: false }));
 			}
 			_ => {}
 		}
@@ -611,7 +611,10 @@ impl App {
 				self.painted = self.count_painted();
 				Ok(())
 			}
-			Act::Leave => unsafe { PostMessageW(Some(screen.input), WM_MOUSELEAVE, WPARAM(0), LPARAM(0)) },
+			Act::Leave => {
+				HELD.set(Some(pointer::FAR));
+				unsafe { PostMessageW(Some(screen.input), WM_MOUSELEAVE, WPARAM(0), LPARAM(0)) }
+			}
 			Act::Click(fence, item, add) => {
 				post_with(screen, WM_LBUTTONDOWN, if add { MK_CONTROL.0 as usize } else { 0 }, on(fence, item))?;
 				post(screen, WM_LBUTTONUP, on(fence, item))

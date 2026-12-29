@@ -403,6 +403,40 @@ impl App {
 		}
 	}
 
+	/// 正拖着东西停在哪个分区上。
+	pub(super) fn carried_over(&self) -> Option<(usize, usize)> {
+		self.find_tab(self.entered?).map(|(screen, fence, _)| (screen, fence))
+	}
+
+	/// 拖着东西到了这个位置，空的是离开了或者放下了。
+	///
+	/// 卷起的分区不管「悬停展开」开没开、东西能不能放，都马上展开，才放得到里面的位置。藏着的也不用等。离开以后照常收起。
+	pub fn carry_over(&mut self, at: Option<(HWND, Point)>) {
+		let found = at.and_then(|(window, point)| self.hit(window, point)).and_then(|(screen, hit)| Some((screen, hit.fence()?)));
+		let before = self.carried_over();
+		if before == found {
+			return;
+		}
+		self.entered = found.map(|(screen, fence)| self.screens[screen].fences[fence].tab().number);
+		let due = now() + self.habits().collapse_after;
+		if let Some((screen, fence)) = before {
+			let f = &mut self.screens[screen].fences[fence];
+			if f.rolled_up && !f.collapsed {
+				f.collapse_at = Some(due);
+			}
+		}
+		if let Some((screen, fence)) = found {
+			let f = &mut self.screens[screen].fences[fence];
+			f.collapse_at = None;
+			if f.rolled_up && f.collapsed {
+				self.peek(screen, fence);
+			} else if f.rolled_up && f.yielded {
+				f.yielded = false;
+				self.sync_lift(screen, fence);
+			}
+		}
+	}
+
 	/// 分区的编号要变了，先忘掉鼠标停在谁上面。
 	pub(super) fn forget_pointer(&mut self) {
 		self.change_over(None);
@@ -592,7 +626,7 @@ impl App {
 				|| self.drag.as_ref().is_some_and(|d| (d.screen, d.fence) == (screen, fence))
 				|| self.popped.is_some()
 				|| self.field.is_some()
-				|| self.target.is_some_and(|t| (t.screen, t.fence) == (screen, fence));
+				|| self.carried_over() == Some((screen, fence));
 			if busy {
 				let due = at + habits.collapse_after;
 				self.screens[screen].fences[fence].collapse_at = Some(due);

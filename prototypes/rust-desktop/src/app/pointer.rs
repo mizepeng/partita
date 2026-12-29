@@ -73,6 +73,9 @@ pub(super) enum Hand {
 	Line { start: f64, from: Point, to: Point, seconds: f64 },
 }
 
+/// 不在任何屏幕里。
+pub(super) const FAR: Point = Point { x: -1_000_000, y: -1_000_000 };
+
 thread_local! {
 	/// 自动测试时真手的位置，跟着最近一条模拟的鼠标消息。空的就读真实鼠标。
 	pub(super) static HELD: std::cell::Cell<Option<Point>> = const { std::cell::Cell::new(None) };
@@ -259,7 +262,9 @@ impl App {
 		let gripped = self.grip.as_ref().and_then(|g| self.find_tab(g.number)).map(|(screen, fence, _)| (screen, fence));
 		let held = self.drag.as_ref().map(|d| (d.screen, d.fence)).or_else(|| self.tab_drag.as_ref().map(|t| (t.screen, t.fence))).or(gripped);
 		let hit = self.pointer.and_then(|(window, point)| self.hit(window, point));
-		self.change_over(held.or_else(|| hit.and_then(|(screen, hit)| Some((screen, hit.fence()?)))));
+		// 从分区里拖出选框时鼠标归它，经过别的分区不算进去。
+		let banded = self.band.as_ref().filter(|b| b.shown()).and_then(Band::number).and_then(|n| self.find_tab(n)).map(|(screen, fence, _)| (screen, fence));
+		self.change_over(held.or(banded).or_else(|| hit.and_then(|(screen, hit)| Some((screen, hit.fence()?)))));
 		if held.is_none() {
 			self.bare_title(hit.and_then(|(screen, hit)| if let Hit::Title(fence) | Hit::Button(fence, _) = hit { Some((screen, fence)) } else { None }));
 		}
@@ -593,6 +598,10 @@ impl App {
 					if !self.isolated {
 						let mut track = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: window, dwHoverTime: 0 };
 						let _ = unsafe { TrackMouseEvent(&mut track) };
+					}
+					// 拖放的时候收不到移动，收到了说明早就结束了，只是离开的那一声来时正忙着，没有处理。
+					if !self.dragging_out {
+						self.carry_over(None);
 					}
 					self.pointer = Some((window, point));
 					self.cursor = Some(point);

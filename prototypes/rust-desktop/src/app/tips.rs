@@ -72,7 +72,7 @@ impl App {
 
 	/// 鼠标停在哪个有提示的东西上。
 	fn topic(&self) -> Option<Topic> {
-		let busy = self.drag.is_some() || self.tab_drag.is_some() || self.band.is_some() || self.field.is_some() || self.popped.is_some() || self.target.is_some() || self.dragging_out || self.grip.is_some();
+		let busy = self.drag.is_some() || self.tab_drag.is_some() || self.band.is_some() || self.field.is_some() || self.popped.is_some() || self.entered.is_some() || self.dragging_out || self.grip.is_some();
 		let (window, point) = self.pointer.filter(|_| !busy)?;
 		match self.under(window, point) {
 			Some(Under::Item(at)) => return Some(Topic::Item(at)),

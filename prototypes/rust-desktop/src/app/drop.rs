@@ -234,6 +234,7 @@ impl App {
 				if now() >= due {
 					self.lingering = None;
 					self.switch_tab(screen, fence, tab);
+					self.keep_layout();
 				}
 			}
 			_ => self.lingering = Some((number, now() + TAB_WAIT)),
@@ -256,7 +257,7 @@ impl App {
 		self.commit().map(|_| ())
 	}
 
-	/// 拖到内容的上下边缘时滚动，好放到看不见的位置。
+	/// 拖到内容的上下边缘时滚动，好放到看不见的位置。停在能接收的图标上时不滚，免得它从鼠标下面跑掉。
 	pub fn scroll_at_edge(&mut self, window: HWND, point: Point) {
 		let Some((screen, Hit::Body(fence))) = self.hit(window, point) else {
 			return;
@@ -461,6 +462,11 @@ impl App {
 		};
 		let grip = Point { x: (point.x - area.left).clamp(0, area.width()), y: (point.y - area.top).clamp(0, area.height()) };
 		Ok(Preview { pixels: crate::snapshot::read(&self.gpu, &drawn)?, width: area.width(), height: area.height(), grip })
+	}
+
+	/// 这个窗口是不是分区和图标接鼠标的。
+	pub fn owns(&self, window: HWND) -> bool {
+		self.screens.iter().any(|s| s.owns(window))
 	}
 
 	/// 正从本程序拖着哪些桌面图标，包括没有文件的系统图标。

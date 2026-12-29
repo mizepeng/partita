@@ -16,7 +16,7 @@ use windows::Win32::UI::Shell::{
 	IDropTargetHelper, IShellItemArray, SHCreateShellItemArrayFromIDLists, SHDRAGIMAGE, SHCreateDataObject, SHDoDragDrop, SHParseDisplayName,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-	DispatchMessageW, KillTimer, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT, SetTimer, TranslateMessage,
+	DispatchMessageW, KillTimer, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT, SetTimer, TranslateMessage, WindowFromPoint,
 };
 use windows::core::{Error, HSTRING, Ref, Result, implement, w};
 
@@ -227,8 +227,10 @@ impl Target {
 		let (window, point) = (self.window(), Point { x: at.x, y: at.y });
 		// 界面正忙时这一次不处理，鼠标一动又会再问。
 		let Some((own, icon)) = with_app(|app| {
+			if stage != Stage::Drop {
+				app.carry_over(Some((window, point)));
+			}
 			if stage == Stage::Over {
-				app.scroll_at_edge(window, point);
 				app.linger_on_tab(window, point);
 			}
 			let allowed = Allowed { moves: allowed.contains(DROPEFFECT_MOVE), copies: allowed.contains(DROPEFFECT_COPY), links: allowed.contains(DROPEFFECT_LINK) };
@@ -253,6 +255,9 @@ impl Target {
 			Plan::Own(drop) => describe(if drop.quiet() { DROPIMAGE_NOIMAGE } else { DROPIMAGE_INVALID }),
 			Plan::Nothing => {}
 		}
+		if stage == Stage::Over && matches!(plan, Plan::Own(_)) {
+			with_app(|app| app.scroll_at_edge(window, point));
+		}
 		let (target, icon) = match &plan {
 			Plan::Icon(_) => (None, icon),
 			Plan::Own(drop) => (drop.target, None),
@@ -270,7 +275,10 @@ impl Target {
 		DATA.take();
 		DESCRIBED.set(None);
 		FORWARD.with_borrow_mut(|forward| forward.as_mut().map(Forward::leave));
-		with_app(|app| _ = app.aim_at(None).and_then(|()| app.highlight(None)));
+		with_app(|app| {
+			app.carry_over(None);
+			_ = app.aim_at(None).and_then(|()| app.highlight(None));
+		});
 	}
 }
 
@@ -545,6 +553,8 @@ pub struct Rehearsal {
 	pub hold: f64,
 	/// 为假时停在上面不松手，也不离开。
 	pub release: bool,
+	/// 不松手就走了，和按 Esc 取消一样。
+	pub leave: bool,
 }
 
 thread_local! {
@@ -563,8 +573,15 @@ pub fn described() -> Option<i32> {
 }
 
 /// 自动测试用：不经过鼠标，直接按系统的顺序调用放置目标。
+///
+/// 分区展开以后换到盖着应用的窗口里，系统会让原来的窗口离开、再进新的，这里照着做。
 pub fn simulate(window: HWND, rehearsal: &Rehearsal) -> Result<()> {
-	let target: IDropTarget = Target { window: window.0 as isize }.into();
+	let under = || {
+		let found = unsafe { WindowFromPoint(POINT { x: rehearsal.at.x, y: rehearsal.at.y }) };
+		if with_app(|app| app.owns(found)) == Some(true) { found } else { window }
+	};
+	let mut over = under();
+	let mut target: IDropTarget = Target { window: over.0 as isize }.into();
 	let data = data_object(&rehearsal.paths)?;
 	let (keys, at) = (rehearsal.keys.flags(), POINTL { x: rehearsal.at.x, y: rehearsal.at.y });
 	let allowed = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
@@ -573,6 +590,13 @@ pub fn simulate(window: HWND, rehearsal: &Rehearsal) -> Result<()> {
 		target.DragEnter(&data, keys, at, &mut effect)?;
 		let end = now() + rehearsal.hold;
 		loop {
+			let next = under();
+			if next != over {
+				target.DragLeave()?;
+				(over, target) = (next, Target { window: next.0 as isize }.into());
+				effect = allowed;
+				target.DragEnter(&data, keys, at, &mut effect)?;
+			}
 			effect = allowed;
 			target.DragOver(keys, at, &mut effect)?;
 			if now() >= end {
@@ -585,6 +609,8 @@ pub fn simulate(window: HWND, rehearsal: &Rehearsal) -> Result<()> {
 		if rehearsal.release {
 			effect = allowed;
 			target.Drop(&data, keys, at, &mut effect)?;
+		} else if rehearsal.leave {
+			target.DragLeave()?;
 		}
 		SHOWN.set((shown.0, if rehearsal.release { effect.0 } else { 0 }));
 		log(format_args!("模拟拖放：悬停时显示 {}，松手后告诉来源 {}（0 没有放，1 复制，2 移动，4 建快捷方式）", shown.0, SHOWN.get().1));

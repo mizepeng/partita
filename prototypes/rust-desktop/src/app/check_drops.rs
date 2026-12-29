@@ -35,7 +35,7 @@ fn label(app: &App, at: At) -> Point {
 
 /// 当作从别的程序拖来，停在 `at`。
 pub(super) fn hover(app: &mut App, paths: Vec<PathBuf>, at: Point, keys: Keys, release: bool) {
-	app.next = Some(Next::Simulate(Rehearsal { paths, at, keys, hold: HOLD, release }));
+	app.next = Some(Next::Simulate(Rehearsal { paths, at, keys, hold: HOLD, release, leave: false }));
 }
 
 /// 从本程序拖起这个图标，停在 `to`。

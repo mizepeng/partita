@@ -246,7 +246,7 @@ impl App {
 		let (homing, whole) = (self.lift_icons(number), self.screens[screen].fences[fence].visible());
 		self.forget_pointer();
 		self.leave_field();
-		(self.press, self.target, self.drag, self.tab_drag) = (None, None, None, None);
+		(self.press, self.target, self.entered, self.drag, self.tab_drag) = (None, None, None, None, None);
 		let s = &mut self.screens[screen];
 		let gone = if s.fences[fence].tabs.len() > 1 {
 			s.take_tab(&self.painter, fence, tab)

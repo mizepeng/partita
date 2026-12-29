@@ -46,7 +46,9 @@ pub(super) fn press(app: &App, point: Point) -> Result<()> {
 	send(app, WM_LBUTTONUP, point)
 }
 
+/// 鼠标离开分区，去了屏幕外面。
 pub(super) fn leave(app: &App) -> Result<()> {
+	pointer::HELD.set(Some(pointer::FAR));
 	unsafe { PostMessageW(Some(app.screens[0].input), WM_MOUSELEAVE, WPARAM(0), LPARAM(0)) }
 }
 

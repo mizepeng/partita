@@ -28,6 +28,14 @@ impl Band {
 	pub(super) const fn left(&self) -> bool {
 		!self.right
 	}
+
+	pub(super) const fn shown(&self) -> bool {
+		self.shown
+	}
+
+	pub(super) const fn number(&self) -> Option<usize> {
+		self.number
+	}
 }
 
 /// 两个点之间的范围。
