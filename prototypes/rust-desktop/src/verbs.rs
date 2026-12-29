@@ -4,10 +4,13 @@
 //! 对不上就不做，由原来的菜单执行；命令已经发出去以后再出错也不重做，免得开两次、问两次提权。
 
 use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::{DISP_E_PARAMNOTFOUND, ERROR_CANCELLED, VARIANT_BOOL};
+use windows::Win32::Globalization::IsDBCSLeadByte;
 use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetFileAttributesW};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::{VARIANT, VT_ERROR};
@@ -231,20 +234,33 @@ fn gather(shell: &IShellDispatch, folder: &Path, paths: &[PathBuf]) -> Result<Op
 		if is_exactly(&items, paths)? {
 			return Ok(Some(items));
 		}
-		let mut names: Vec<String> = paths.iter().map(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
+		let names: Vec<&OsStr> = paths.iter().map(|p| p.file_name().unwrap_or_default()).collect();
 		// 分号是分隔符，快捷方式可能按它指向的名称去比，这两种只能靠上面的全选。
-		if names.iter().any(|n| n.is_empty() || n.contains([';', '*', '?']) || crate::text::fold(n).ends_with(".LNK")) {
+		if names.iter().map(|n| n.to_string_lossy()).any(|n| n.is_empty() || n.contains([';', '*', '?']) || crate::text::fold(&n).ends_with(".LNK")) {
 			return Ok(None);
 		}
-		// 外壳按名称筛时，以中文结尾的文件夹认不认得出来和次序有关，最后一个字换成通配符又会漏掉另一些，所以两种写法都给。
-		// WPF 版先后各试一种：九个名称（六个是中文结尾）里任选两三个、算上次序，576 种里认不出 137 种，两种一起给就都认得出来。
-		let ends_beyond_ascii = |n: &&String| n.chars().last().is_some_and(|c| !c.is_ascii() && c.len_utf16() == 1);
-		let wild: Vec<String> = names.iter().filter(ends_beyond_ascii).map(|n| n.chars().take(n.chars().count() - 1).chain(['?']).collect()).collect();
-		names.extend(wild);
+		let names: Vec<Vec<u16>> = names.iter().map(|n| n.encode_wide().collect()).collect();
 		let kinds = SHCONTF_FOLDERS.0 | SHCONTF_NONFOLDERS.0 | SHCONTF_INCLUDEHIDDEN.0;
-		items.cast::<FolderItems3>()?.Filter(kinds, &BSTR::from(names.join(";")))?;
+		items.cast::<FolderItems3>()?.Filter(kinds, &BSTR::from_wide(&pattern(names, |low| IsDBCSLeadByte(low).is_ok())))?;
 		Ok(is_exactly(&items, paths)?.then_some(items))
 	}
+}
+
+/// 筛出这几个名称的写法：全部原名，再加上认不出来的那些、最后一个单元换成问号的一份。
+///
+/// 外壳拿每个 UTF-16 单元的低 8 位去问是不是双字节字符的前半，是就连同后一个单元一起比。
+/// 从头这样配下来，最后一个单元落单时整个名称都匹配不上，和次序无关。别的不能换，换了会把旁边相似的名称也筛进来。
+fn pattern(mut names: Vec<Vec<u16>>, leads: impl Fn(u8) -> bool) -> Vec<u16> {
+	let unmatched = |name: &&Vec<u16>| {
+		let mut at = 0;
+		while let Some(unit) = name.get(at) {
+			at += if leads(unit.to_le_bytes()[0]) { 2 } else { 1 };
+		}
+		at > name.len()
+	};
+	let wild: Vec<Vec<u16>> = names.iter().filter(unmatched).map(|n| [&n[..n.len() - 1], &[u16::from(b'?')]].concat()).collect();
+	names.extend(wild);
+	names.join(&u16::from(b';'))
 }
 
 fn is_exactly(items: &FolderItems, paths: &[PathBuf]) -> Result<bool> {
@@ -358,5 +374,37 @@ mod tests {
 		assert!(ready(&names.map(|n| n.trim_end_matches('\\'))));
 		// 一项、重复的、已经没有的、不在一处的都不行。
 		assert!(!ready(&["一.txt"]) && !ready(&["一.txt", "一.TXT"]) && !ready(&["一.txt", "没有.txt"]) && !ready(&["一.txt", "图片\\里面.txt"]));
+	}
+
+	#[test]
+	fn only_names_the_shell_misses_are_widened() {
+		// 简体中文的代码页 936。
+		let written = |names: &[&str]| String::from_utf16_lossy(&pattern(names.iter().map(|n| n.encode_utf16().collect()).collect(), |low| (0x81..=0xFE).contains(&low)));
+		assert_eq!(written(&["图片", "报告", "一.txt"]), "图片;报告;一.txt");
+		// 「料」的低 8 位像前半，在末尾就落单，后面还有字就和它配成一对。
+		assert_eq!(written(&["资料", "图片"]), "资料;图片;资?");
+		assert_eq!(written(&["资料三", "图片"]), "资料三;图片");
+		// 占两个单元的字只换后一半。
+		assert_eq!(written(&["歌🎵"]), "歌🎵;歌\u{FFFD}?");
+		// 别的语言没有双字节字符，都不用换。
+		let plain = pattern(vec!["资料".encode_utf16().collect()], |_| false);
+		assert_eq!(String::from_utf16_lossy(&plain), "资料");
+	}
+
+	#[test]
+	fn similar_names_do_not_get_in_the_way() {
+		let names = ["资料\\", "资料三\\", "资料四\\", "资料五", "图片\\", "歌🎵\\", "歌单🎵", "报告", "报告书", "说明.txt"];
+		let folder = Folder::new("similar", &names);
+		let shell = shell();
+		let bare = names.map(|n| n.trim_end_matches('\\'));
+		for (i, one) in bare.iter().enumerate() {
+			for two in bare.iter().skip(i + 1) {
+				for pair in [[*one, *two], [*two, *one]] {
+					let paths = folder.paths(&pair);
+					let found = common_folder(&paths).is_some_and(|f| gather(&shell, &f, &paths).unwrap().is_some());
+					assert!(found, "{pair:?}");
+				}
+			}
+		}
 	}
 }
