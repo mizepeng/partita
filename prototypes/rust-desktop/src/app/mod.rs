@@ -89,7 +89,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use windows::Win32::Foundation::{COLORREF, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -170,6 +170,7 @@ pub use check_peek::{peek_and_search, prepare_peek};
 pub use check_privacy::{prepare_privacy, privacy};
 pub use check_update::{prepare_update, updating};
 pub use check_welcome::{prepare_welcome, welcome};
+pub use script::passed;
 pub use welcome::elevated;
 pub use check_displays::displays;
 pub use check_commands::commands;

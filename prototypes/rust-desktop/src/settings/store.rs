@@ -79,6 +79,11 @@ impl Store {
 		self.folder.join(format!("{FILE_NAME}.bak"))
 	}
 
+	/// 只看一眼存下来的配置，读不到也不恢复，不动任何文件。
+	pub fn peek(&self) -> io::Result<AppSettings> {
+		read(&self.file())
+	}
+
 	/// 返回配置，以及是不是第一次运行。读坏了就另存原文件，用上一版恢复，上一版也坏了才用默认的。
 	pub fn load(&self) -> (AppSettings, bool) {
 		let file = self.file();
@@ -217,6 +222,9 @@ mod tests {
 		assert_eq!(store.load(), (settings, false));
 		assert_eq!(read(&store.previous()).unwrap().snap_gap, 1.0);
 		assert!(!store.folder().join("settings.json.tmp").exists());
+		// 只看一眼时，读不到也不拿上一版写回去。
+		fs::remove_file(store.file()).unwrap();
+		assert!(store.peek().is_err() && !store.file().exists());
 	}
 
 	#[test]

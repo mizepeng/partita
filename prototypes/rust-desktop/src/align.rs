@@ -40,6 +40,8 @@ pub struct Options {
 	pub gap: f64,
 	pub margin: f64,
 	pub edges: bool,
+	/// 还吸到中心、等间距的位置和远处分区的边。不开就只吸屏幕边缘和挨着的分区。
+	pub align: bool,
 	pub grid: bool,
 }
 
@@ -99,6 +101,11 @@ impl Span {
 
 	fn overlaps(self, other: Self) -> bool {
 		self.low < other.high && other.low < self.high
+	}
+
+	/// 在另一个方向上最多隔着 `distance`。
+	fn beside(self, other: Self, distance: i32) -> bool {
+		self.high + distance >= other.low && self.low - distance <= other.high
 	}
 }
 
@@ -324,6 +331,9 @@ fn candidates(axis: &Axis, rect: Rect, options: &Options, neighbors: &[Neighbor]
 			if end {
 				add(high - raw.end, (raw.end - raw.end.clamp(high.min(other.end), other.end)).abs(), target(kind, high, other, none));
 			}
+			if !options.align {
+				return;
+			}
 			// 移动时中心对中心，调整大小时把拖着的边对到中心。
 			let point = if whole { raw.center() } else if start { raw.start } else { raw.end };
 			let delta = other.center() - point;
@@ -331,10 +341,11 @@ fn candidates(axis: &Axis, rect: Rect, options: &Options, neighbors: &[Neighbor]
 		};
 		align(work, true);
 		let near_by: Vec<Span> = neighbors.iter().filter(|n| n.visible && crosses(n.bounds, options.work)).map(|n| Span::of(n.bounds, x)).collect();
-		near_by.iter().for_each(|&other| align(other, false));
+		// 只要基本的吸附时，留好间距叠放着的还能对齐边，远处的不管。
+		near_by.iter().filter(|&&other| options.align || raw.beside(other, gap + release)).for_each(|&other| align(other, false));
 		let (mut before, mut after): (Option<Span>, Option<Span>) = (None, None);
 		for &other in &near_by {
-			if raw.high + release < other.low || raw.low - release > other.high {
+			if !raw.beside(other, release) {
 				continue;
 			}
 			// 间距比能吸上的距离还大时，直接拖到旁边分区的边上也吸得住，不会先钻进去再弹开。
@@ -346,7 +357,7 @@ fn candidates(axis: &Axis, rect: Rect, options: &Options, neighbors: &[Neighbor]
 				let line = other.start - gap;
 				add(line - raw.end, (raw.end - raw.end.clamp(line, other.start)).abs(), target(Kind::NeighborGap, line, other, none));
 			}
-			if raw.overlaps(other) {
+			if options.align && raw.overlaps(other) {
 				if other.end <= raw.start && before.is_none_or(|b| other.end > b.end) {
 					before = Some(other);
 				}
@@ -536,7 +547,12 @@ mod tests {
 	const LEAST: (i32, i32) = (120, 32);
 
 	fn options() -> Options {
-		Options { work: Rect::new(0, 0, 1200, 900), scale: 1.0, gap: 8.0, margin: 0.0, edges: true, grid: true }
+		Options { work: Rect::new(0, 0, 1200, 900), scale: 1.0, gap: 8.0, margin: 0.0, edges: true, align: true, grid: true }
+	}
+
+	/// 只有基本的吸附。
+	fn basic() -> Options {
+		Options { align: false, ..options() }
 	}
 
 	fn paused() -> Options {
@@ -707,6 +723,67 @@ mod tests {
 		let mut snap = Snap::default();
 		let others = [at(179, 210), at(184, 580)];
 		assert_eq!([2, 12, 20].map(|x| moved(&mut snap, at(x, 210), &others, options()).0.left), [0, 0, 11]);
+	}
+
+	#[test]
+	fn basic_snapping_keeps_to_the_screen_and_those_beside_it() {
+		let place = |raw: Rect, others: &[Rect], options: Options| moved(&mut Snap::default(), raw, others, options).0;
+		// 屏幕边缘和留白，相邻的留好间距。
+		assert_eq!((place(at(5, 790), &[], basic()).left, place(at(5, 790), &[], basic()).bottom), (0, 900));
+		assert_eq!(place(at(20, 300), &[], Options { margin: 24.0, ..basic() }).left, 24);
+		let r = place(at(264, 205), &[at(100, 200)], basic());
+		assert_eq!((r.left, r.top), (268, 200));
+		// 上下叠放的对齐左右两边，隔得再远一点就不对齐了。
+		for (options, far) in [(basic(), 26), (Options { gap: 24.0, ..basic() }, 42), (Options { scale: 1.5, ..basic() }, 39)] {
+			assert_eq!(place(at(305, 300 + far), &[at(300, 200)], options).left, 300);
+			assert_eq!(place(at(305, 301 + far), &[at(300, 200)], options).left, 305);
+			assert_eq!(place(at(305, 100 - far), &[at(300, 200)], options).left, 300);
+			assert_eq!(place(at(305, 99 - far), &[at(300, 200)], options).left, 305);
+		}
+		// 屏幕中心、分区中心、等间距都不吸，打开以后才吸。
+		let scenes: [(Rect, Vec<Rect>); 5] = [
+			(Rect::new(517, 356, 161, 180), vec![]),
+			(at(315, 208), vec![Rect::new(300, 100, 200, 100)]),
+			(at(235, 120), vec![at(30, 120), at(430, 120)]),
+			(at(826, 120), vec![at(30, 120), at(430, 120)]),
+			(at(104, 270), vec![at(100, 50)]),
+		];
+		for (raw, others) in scenes {
+			assert_eq!(place(raw, &others, basic()), raw, "{raw:?}");
+			assert_ne!(place(raw, &others, options()), raw, "{raw:?}");
+		}
+		// 调整大小时一样，还是停在旁边分区的前面。
+		let start = at(80, 90);
+		assert_eq!(sized(&mut Snap::default(), start, Rect::new(80, 90, 516, 100), RIGHT, &[], basic(), &[]).0.right, 596);
+		assert_eq!(sized(&mut Snap::default(), start, Rect::new(80, 90, 516, 100), RIGHT, &[], options(), &[]).0.right, 600);
+		assert_eq!(sized(&mut Snap::default(), start, Rect::new(80, 90, 254, 100), RIGHT, &[at(300, 90)], basic(), &[255]).0.right, 292);
+		assert_eq!(sized(&mut Snap::default(), start, Rect::new(80, 90, 213, 100), RIGHT, &[], basic(), &[216]).0.right, 296);
+	}
+
+	#[test]
+	fn basic_snapping_never_uses_anything_else() {
+		let mut dice = Dice(20_261_229);
+		let (mut snap, mut seen_kinds) = (Snap::default(), std::collections::BTreeSet::new());
+		for i in 0..4000 {
+			let options = Options { scale: 1.0 + f64::from(i % 5) * 0.25, gap: f64::from(dice.roll(0, 25)), margin: f64::from(dice.roll(0, 49)), ..basic() };
+			let others: Vec<Rect> = (0..6).map(|_| Rect::new(dice.roll(0, 1000), dice.roll(0, 700), dice.roll(120, 300), dice.roll(50, 150))).collect();
+			let (x, y) = (dice.roll(0, 3), dice.roll(0, 3));
+			let sides = Sides { left: x == 1, right: x == 2, top: y == 1, bottom: y == 2 };
+			let start = at(80, 90);
+			let raw = proposed(start, sides, Point { x: dice.roll(-100, 950), y: dice.roll(-110, 682) }, LEAST);
+			let drag = Drag { start, raw, sides, least: LEAST, grid: (&[190, 260, 330, 400], &[180, 260, 340]), rolled: false };
+			snap.resolve(&drag, &options, &seen(&others), |_| true);
+			let reach = scaled(options.gap, options.scale) + scaled(RELEASE, options.scale);
+			for (choice, x) in [(snap.x, true), (snap.y, false)].into_iter().filter_map(|(c, x)| Some((c?, x))) {
+				seen_kinds.insert(choice.target.kind);
+				match choice.target.kind {
+					Kind::Edge => assert!(Span::of(raw, x).beside(choice.target.reference, reach)),
+					Kind::Screen | Kind::NeighborGap | Kind::Grid => {}
+					other => panic!("不该吸到 {other:?}"),
+				}
+			}
+		}
+		assert_eq!(seen_kinds.into_iter().collect::<Vec<_>>(), [Kind::Screen, Kind::NeighborGap, Kind::Edge, Kind::Grid]);
 	}
 
 	#[test]

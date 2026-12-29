@@ -54,7 +54,7 @@ fn hand(app: &App, task: Given) {
 	let data = desk(app).store_folder().to_owned();
 	std::thread::spawn(move || {
 		if !crate::single::hand_over(&data, &task) {
-			log("检查不符：交来的事没有送到");
+			log(format_args!("操作检查{}：交来的事没有送到", script::verdict(false)));
 		}
 	});
 }

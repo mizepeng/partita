@@ -209,6 +209,14 @@ pub fn setting_search() -> VecDeque<Step> {
 		act("再逐项跳转一遍", begin),
 		check("都跳过了", toured, 60.0),
 		check("每一项都圈着看得见的控件，设置没变", all_ringed, 0.0),
+		act("自动吸附关着时，找对齐其他分区的开关", |a| {
+			let name = text::arrange::guides_label();
+			let (_, title, path) = crate::panel::searchable().into_iter().find(|e| e.1 == name).expect("目录里有");
+			write(a, &title)?;
+			probe(a, Probe::Click(format!("{title} · {path}")))?;
+			look(a)
+		}),
+		check("圈着自动吸附，说先打开它", |a| sees(a, |l| ring(l) == format!("{} 看得见", t::snap_label()) && l.lines().any(|l| l.starts_with("提示：") && l.contains(&find::enable(t::snap_label())))), 2.0),
 		Step::Quit,
 	]);
 	steps

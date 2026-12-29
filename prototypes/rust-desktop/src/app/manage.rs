@@ -25,8 +25,8 @@ pub(super) struct Habits {
 	/// 吸附以后分区之间、屏幕边缘各留多宽，都是缩放前的大小。
 	pub(super) gap: f64,
 	pub(super) margin: f64,
-	/// 画对齐的提示线。
-	pub(super) guides: bool,
+	/// 还吸到别的分区的边、中心和等间距的位置，并画提示线。
+	pub(super) align: bool,
 	/// 松手时避开别的分区。
 	pub(super) avoid: bool,
 	pub(super) expand: bool,
@@ -46,7 +46,7 @@ impl Habits {
 			grid: settings.snap_to_grid,
 			gap: settings.snap_gap,
 			margin: settings.snap_screen_margin,
-			guides: settings.show_snap_guides,
+			align: settings.show_snap_guides,
 			avoid: true,
 			expand: settings.expand_on_hover,
 			collapse_after: seconds(settings.collapse_delay).max(0.1),
@@ -55,7 +55,7 @@ impl Habits {
 		}
 	}
 
-	const DEMO: Self = Self { snap: true, grid: true, gap: 0.0, margin: 0.0, guides: true, avoid: false, expand: false, collapse_after: 0.4, switch_after: None, reveal_after: 0.0 };
+	const DEMO: Self = Self { snap: true, grid: true, gap: 0.0, margin: 0.0, align: true, avoid: false, expand: false, collapse_after: 0.4, switch_after: None, reveal_after: 0.0 };
 }
 
 /// 分区的排布，自己没有设的跟随全局设置。

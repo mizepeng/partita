@@ -153,11 +153,21 @@ pub fn settings_window() -> VecDeque<Step> {
 		act("往下看", |a| rest(a, "Zones2")),
 		act("间距调到 12", |a| slide(a, t::snap_gap_label(), 12.0)),
 		check("分区的间距跟着变", |a| now(a).snap_gap == 12.0 && a.screens[0].metrics.gap == (12.0 * a.screens[0].metrics.scale).round() as i32, 2.0),
-		act("屏幕边缘留白调到 16，要提示线", |a| {
+		act("屏幕边缘留白调到 16，还对齐其他分区", |a| {
 			slide(a, text::arrange::margin_label(), 16.0)?;
 			tap(a, text::arrange::guides_label())
 		}),
 		check("都存下来了", |a| now(a).snap_screen_margin == 16.0 && now(a).show_snap_guides, 2.0),
+		act("不自动吸附", |a| {
+			tap(a, t::snap_label())?;
+			look(a)
+		}),
+		check("对齐其他分区的开关不能用了，选过的还留着", |a| finds(a, |l| l.starts_with(&format!("×{}", text::arrange::guides_label()))) && !now(a).snap_to_edges && now(a).show_snap_guides, 2.0),
+		act("再打开", |a| {
+			tap(a, t::snap_label())?;
+			look(a)
+		}),
+		check("又能用了", |a| finds(a, |l| l.starts_with(text::arrange::guides_label())) && now(a).snap_to_edges && now(a).show_snap_guides, 2.0),
 		act("不显示标题栏", |a| tap(a, t::show_title_bars_label())),
 		check("分区的标题栏没了", |a| fence(a, "工作").tab().style.bare, 2.0),
 		act("留一道细线，改它的颜色", |a| {

@@ -225,7 +225,7 @@ impl Window {
 			switch(t::snap_grid_label(), t::snap_grid_hint(), s.snap_to_grid, |s, on| s.snap_to_grid = on),
 			usable(dial(t::snap_gap_label(), t::snap_gap_hint(), (0.0, 24.0, 2.0), s.snap_gap, wide(s.snap_gap), 64.0, |s, v| s.snap_gap = v), s.snap_to_edges),
 			usable(dial(arrange::margin_label(), arrange::margin_hint(), (0.0, 48.0, 2.0), s.snap_screen_margin, wide(s.snap_screen_margin), 64.0, |s, v| s.snap_screen_margin = v), s.snap_to_edges),
-			switch(arrange::guides_label(), arrange::guides_hint(), s.show_snap_guides, |s, on| s.show_snap_guides = on),
+			usable(switch(arrange::guides_label(), arrange::guides_hint(), s.show_snap_guides, |s, on| s.show_snap_guides = on), s.snap_to_edges),
 			section(t::folder_zones()),
 			switch(t::show_hidden_label(), t::show_hidden_hint(), s.show_hidden_files, |s, on| s.show_hidden_files = on),
 			switch(t::open_folders_in_explorer_label(), t::open_folders_in_explorer_hint(), s.open_portal_folders_in_explorer, |s, on| s.open_portal_folders_in_explorer = on),

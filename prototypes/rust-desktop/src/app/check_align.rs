@@ -12,7 +12,7 @@ use crate::settings::RollEdge;
 pub fn prepare_align(root: &Path) -> Result<Takeover> {
 	prepare_with(root, false, |settings| {
 		(settings.collapse_delay, settings.snap_gap, settings.snap_screen_margin) = (150, 10.0, 20.0);
-		// 默认不画提示线。
+		// 默认只有基本的吸附。
 		settings.show_snap_guides = true;
 		settings.fences[3].members.clear();
 	})
@@ -58,6 +58,11 @@ fn drag_to(app: &App, name: &str, x: i32, y: i32) -> Result<()> {
 
 fn nudge(app: &App, x: i32, y: i32) -> Result<()> {
 	send(app, WM_MOUSEMOVE, shift(pointer::HELD.get().expect("刚拖过"), x, y))
+}
+
+/// 吸附时要不要对齐别的分区、画提示线。
+fn align(app: &mut App, on: bool) {
+	app.desk.as_mut().expect("检查接管时一定有").settings.show_snap_guides = on;
 }
 
 fn band(app: &mut App, titles: &[&str]) -> Result<()> {
@@ -126,18 +131,36 @@ pub fn aligning() -> VecDeque<Step> {
 		check("离屏幕边缘留 30 像素", |a| at(a, "工作").left == a.screens[0].work.left + 30 && lines(a) == (1, 0), 1.0),
 		act("按 Esc", |a| a.key(crate::keys::Key::Escape, Mods::default())),
 		check("线收起，回到原处", |a| lines(a) == (0, 0) && at(a, "工作") == Rect::new(752, 420, 600, 450), 0.0),
-		act("松手，不显示提示线，再拖过去", |a| {
+		act("松手，关掉对齐，再拖过去", |a| {
 			let_go(a)?;
-			a.desk.as_mut().expect("检查接管时一定有").settings.show_snap_guides = false;
+			align(a, false);
 			drag_to(a, "工作", 780, 414)
 		}),
-		check("照样吸附，没有线", |a| at(a, "工作") == Rect::new(785, 420, 600, 450) && lines(a) == (0, 0), 1.0),
-		act("松手，恢复", |a| {
+		check("挨着的照样吸附，没有线", |a| at(a, "工作") == Rect::new(785, 420, 600, 450) && lines(a) == (0, 0), 1.0),
+		act("松手，拖到离别的分区很远的地方，上边只差几个像素", |a| {
 			let_go(a)?;
-			a.desk.as_mut().expect("检查接管时一定有").settings.show_snap_guides = true;
-			Ok(())
+			drag_to(a, "工作", 304, 414)
 		}),
-		check("停好了", still, 1.0),
+		check("不和远处的对齐", |a| at(a, "工作") == Rect::new(304, 414, 600, 450) && lines(a) == (0, 0), 1.0),
+		act("打开对齐，再挪一点", |a| {
+			align(a, true);
+			nudge(a, 1, 0)
+		}),
+		check("对齐了，有线", |a| at(a, "工作") == Rect::new(305, 420, 600, 450) && lines(a).0 > 0, 1.0),
+		act("松手", |a| let_go(a)),
+		check("停在对齐的地方", |a| still(a) && lines(a) == (0, 0) && at(a, "工作") == Rect::new(305, 420, 600, 450), 1.0),
+		act("关掉对齐，拖到屏幕正中附近", |a| {
+			align(a, false);
+			drag_to(a, "工作", 1616, 1500)
+		}),
+		check("不吸到正中", |a| at(a, "工作") == Rect::new(1616, 1500, 600, 450) && lines(a) == (0, 0), 1.0),
+		act("打开对齐，再挪一点", |a| {
+			align(a, true);
+			nudge(a, 1, 0)
+		}),
+		check("吸到正中，有线", |a| at(a, "工作") == Rect::new(1620, 1500, 600, 450) && lines(a).0 > 0, 1.0),
+		act("松手", |a| let_go(a)),
+		check("停好了", |a| still(a) && at(a, "工作") == Rect::new(1620, 1500, 600, 450), 1.0),
 		// 调整大小。
 		act("摆回去，拖右边靠近另一个", |a| {
 			lay_out(a)?;

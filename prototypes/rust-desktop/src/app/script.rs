@@ -50,6 +50,24 @@ pub enum Step {
 	Quit,
 }
 
+/// 不符了几次。
+static MISSED: AtomicU32 = AtomicU32::new(0);
+
+/// 一项检查的结论。不符的记下来，退出码跟着它，只看退出码也不会漏掉。
+pub(super) fn verdict(met: bool) -> &'static str {
+	if met {
+		"通过"
+	} else {
+		MISSED.fetch_add(1, Ordering::Relaxed);
+		"不符"
+	}
+}
+
+/// 到现在为止没有一项不符。
+pub fn passed() -> bool {
+	MISSED.load(Ordering::Relaxed) == 0
+}
+
 /// 检查多等几倍，由环境变量 `CHECK_SLACK` 给，电脑忙的时候用。只影响等多久才算不符，记下的耗时照旧。
 fn slack() -> f64 {
 	static SLACK: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
@@ -260,7 +278,7 @@ impl App {
 						// 不是所有变化都会叫醒消息循环，隔一会儿看一次。
 						return Ok(Some((at + 0.05).min(until)));
 					}
-					log(format_args!("操作检查{}：{what}，{:.0} 毫秒", if met { "通过" } else { "不符" }, (at - since) * 1000.0));
+					log(format_args!("操作检查{}：{what}，{:.0} 毫秒", verdict(met), (at - since) * 1000.0));
 					self.task = Task::None;
 				}
 				Task::Expecting { what, since, until } => {
@@ -270,7 +288,7 @@ impl App {
 						return Ok(Some(until));
 					}
 					let took = (at - since) * 1000.0;
-					let result = if met { "通过" } else { "不符" };
+					let result = verdict(met);
 					if let Expect::Look(number, name, _) = what {
 						let look = if met { String::new() } else { format!("，{:?}", self.screens[0].fences[self.locate(number).1].look) };
 						log(format_args!("操作检查{result}：分区 {number} 的玻璃「{name}」，{took:.0} 毫秒{look}"));
@@ -299,7 +317,7 @@ impl App {
 					}
 					// 内容有变化说明是文件或图标变了，不是动效没停。
 					let (count, contents, seconds) = (now.0 - start.0, now.1 - start.1, until - from);
-					log(format_args!("操作检查{}：动效停下以后 {seconds:.1} 秒里提交 {count} 次，内容重画 {contents} 块", if count == 0 { "通过" } else { "不符" }));
+					log(format_args!("操作检查{}：动效停下以后 {seconds:.1} 秒里提交 {count} 次，内容重画 {contents} 块", verdict(count == 0)));
 					self.task = Task::None;
 				}
 				Task::Playing { until, from, commits, contents, cpu, sent, frame } => {
@@ -404,7 +422,7 @@ impl App {
 			}
 			Step::Do(what, act) => {
 				if let Err(error) = act(self) {
-					log(format_args!("操作检查不符：{what}没有做成，{error}"));
+					log(format_args!("操作检查{}：{what}没有做成，{error}", verdict(false)));
 				}
 				// 刚才算好的醒来时刻里没有这个动作定下的事，马上再看一遍。
 				self.next.get_or_insert(Next::Again);
@@ -507,7 +525,7 @@ impl App {
 			Act::Fill(fence, name, size) => {
 				let made = std::fs::File::create(folders[fence].join(name)).and_then(|f| f.set_len(size << 20));
 				if let Err(error) = made {
-					log(format_args!("操作检查不符：生成大文件失败，{error}"));
+					log(format_args!("操作检查{}：生成大文件失败，{error}", verdict(false)));
 				}
 			}
 			Act::Drop { from, name, to, copy, release } => {
@@ -628,7 +646,7 @@ impl App {
 					_ => Ok(()),
 				};
 				if let Err(error) = result {
-					log(format_args!("操作检查不符：{act:?} 失败，{error}"));
+					log(format_args!("操作检查{}：{act:?} 失败，{error}", verdict(false)));
 				}
 				Ok(())
 			}
@@ -715,7 +733,7 @@ impl App {
 		let different = captured.iter().zip(expected).filter(|(a, b)| a != b).count();
 		let colors: HashSet<&[u8; 4]> = captured.iter().step_by(997).collect();
 		let good = self.live_state() == State::Playing && worst <= 2;
-		log(format_args!("操作检查{}：取景的玻璃和直接画的最大差 {worst}/255，{different} 个像素不同，画面里约有 {} 种颜色", if good { "通过" } else { "不符" }, colors.len()));
+		log(format_args!("操作检查{}：取景的玻璃和直接画的最大差 {worst}/255，{different} 个像素不同，画面里约有 {} 种颜色", verdict(good), colors.len()));
 		Ok(())
 	}
 
@@ -772,7 +790,7 @@ impl App {
 			let done = now();
 			spent.push((done - at, done - committed));
 			if self.screens[0].fences[0].tab().number != next {
-				log(format_args!("操作检查不符：点了标签 {next}，没有切换过去"));
+				log(format_args!("操作检查{}：点了标签 {next}，没有切换过去", verdict(false)));
 			}
 		}
 		// 第一次要建文字的缓存，另外看。
@@ -808,7 +826,7 @@ impl App {
 				failures += 1;
 				let got = if found == screen.input { "鼠标窗口" } else if found == screen.canvas { "画面窗口" } else { "别的窗口" };
 				let near: Vec<Rect> = screen.visible().into_iter().filter(|r| r.inflate(2).contains(point)).collect();
-				log(format_args!("命中检查不符：{name}（{x}, {y}）得到{got}，附近的分区 {near:?}"));
+				log(format_args!("命中检查{}：{name}（{x}, {y}）得到{got}，附近的分区 {near:?}", verdict(false)));
 			}
 		};
 		for screen in &self.screens {

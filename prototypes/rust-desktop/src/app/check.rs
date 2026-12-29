@@ -72,7 +72,7 @@ pub fn restored() -> bool {
 	let start = now();
 	while !host::find().is_some_and(|d| d.is_visible()) {
 		if now() - start > 2.0 {
-			log("操作检查不符：退出以后没有恢复系统图标");
+			log(format_args!("操作检查{}：退出以后没有恢复系统图标", script::verdict(false)));
 			return false;
 		}
 		std::thread::sleep(Duration::from_millis(20));
@@ -135,8 +135,18 @@ fn draw(app: &App, title: &str, name: &str, backed: bool) -> Result<()> {
 	crate::snapshot::save(&app.gpu, &app.screens[screen].sketch(&app.gpu, &app.painter, fence, backed)?, &folder.join(name).with_extension("png"))
 }
 
+/// 存在文件里的配置。后台线程正在替换文件时会有一瞬间读不到，等一下再读。
 pub(super) fn saved(app: &App) -> AppSettings {
-	Store::new(desk(app).store_folder()).map(|s| s.load().0).unwrap_or_default()
+	let store = Store::new(desk(app).store_folder()).expect("检查用的数据文件夹");
+	let mut left = 50;
+	loop {
+		match store.peek() {
+			Ok(settings) => return settings,
+			Err(error) if left == 0 => panic!("读不到存下的配置：{error}"),
+			Err(_) => left -= 1,
+		}
+		std::thread::sleep(Duration::from_millis(2));
+	}
 }
 
 pub(super) fn middle(r: Rect) -> Point {

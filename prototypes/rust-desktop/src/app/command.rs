@@ -480,8 +480,10 @@ impl App {
 			}
 			Choice::Open => {
 				let from = self.offered.iter().find(|o| o.menu == menu).and_then(|o| o.from.clone());
-				if let Some(at) = from.and_then(|path| self.find_item(&path)) {
-					self.open_chosen(at);
+				match from.as_ref().map(|path| (path, self.find_item(path))) {
+					Some((_, Some(at))) => self.open_chosen(at),
+					Some((path, None)) => log(format_args!("菜单里选了打开，{} 已经不在了", path.display())),
+					None => log("菜单里选了打开，不知道是哪一个"),
 				}
 				Ok(())
 			}

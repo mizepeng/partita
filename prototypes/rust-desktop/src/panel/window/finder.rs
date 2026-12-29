@@ -318,7 +318,7 @@ fn catalog() -> Vec<Entry> {
 	b.add(t::snap_grid_label, "");
 	b.add(t::snap_gap_label, alias::GAP).unless(snapping);
 	b.add(arrange::margin_label, alias::SCREEN_MARGIN).unless(snapping);
-	b.add(arrange::guides_label, alias::SNAP_GUIDES);
+	b.add(arrange::guides_label, alias::SNAP_GUIDES).unless(snapping);
 	b.section(t::folder_zones);
 	b.add(t::show_hidden_label, "");
 	b.add(t::open_folders_in_explorer_label, "");

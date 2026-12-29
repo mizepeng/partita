@@ -44,6 +44,7 @@ impl App {
 			gap: if paused && d.hand.real() { 0.0 } else { habits.gap },
 			margin: habits.margin,
 			edges: habits.snap && !paused,
+			align: habits.align,
 			grid: habits.grid && !paused && !f.collapsed,
 		};
 		let mut raw = align::proposed(d.shown, d.sides, moved, least);
@@ -70,7 +71,7 @@ impl App {
 				guides.clear();
 			}
 		}
-		if !habits.guides {
+		if !habits.align {
 			guides.clear();
 		}
 		(rect, guides)

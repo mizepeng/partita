@@ -88,8 +88,8 @@ texts! {
 	tab_hover_hint: "关闭后点击标签切换；在标签上滚动滚轮也能切换", "When off, click a tab to switch. Scrolling the mouse wheel over the tabs also switches.";
 	tab_hover_delay_label: "停留多久切换", "Hover delay";
 	section_move_resize: "移动与调整大小", "Move and resize";
-	snap_label: "移动或调整分区时自动吸附对齐", "Snap zones when moving or resizing";
-	snap_hint: "对齐工作区和分区的边缘、中心与间距。拖动时按住 Ctrl 暂停吸附", "Snap to edges, centers and equal gaps. Hold Ctrl while dragging to pause snapping.";
+	snap_label: "移动或调整分区时自动吸附", "Snap zones when moving or resizing";
+	snap_hint: "吸到屏幕边缘和相邻的分区。拖动时按住 Ctrl 暂停吸附", "Snap to screen edges and neighboring zones. Hold Ctrl while dragging to pause snapping.";
 	snap_grid_label: "调整大小时按图标整行整列吸附", "Snap size to whole rows and columns of icons";
 	snap_grid_hint: "分区尺寸恰好容纳一行、两行……图标时会吸住", "Sizes stick when they fit exactly one, two or more rows of icons";
 	snap_gap_label: "吸附时分区之间的间距", "Gap between snapped zones";

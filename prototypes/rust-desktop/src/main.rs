@@ -289,13 +289,14 @@ fn main() -> ExitCode {
 			Suite::Global => app::global(),
 		};
 		let result = report(app::run(options));
-		return if app::restored() { result } else { ExitCode::FAILURE };
+		return if app::restored() && app::passed() { result } else { ExitCode::FAILURE };
 	}
 	if options.steps.is_empty() {
 		// 手动使用时满 4 分钟自己记一次内存，不用专门等着测。
 		options.steps.extend([Step::Until(240.0), Step::Memory("启动后第二次")]);
 	}
-	report(app::run(options))
+	let result = report(app::run(options));
+	if app::passed() { result } else { ExitCode::FAILURE }
 }
 
 fn report(result: windows::core::Result<()>) -> ExitCode {

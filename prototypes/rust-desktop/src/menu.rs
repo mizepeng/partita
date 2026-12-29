@@ -384,7 +384,8 @@ fn show(window: HWND, Loaded { menu, popup, subject, .. }: &Loaded, request: &Re
 		}
 		let command = TrackPopupMenuEx(*popup, (TPM_RETURNCMD | TPM_RIGHTBUTTON | if request.above { TPM_BOTTOMALIGN } else { TPM_TOPALIGN }).0, point.x, point.y, window, None).0 as u32;
 		// 接下来要问动词、联系资源管理器，用户可能已经松开了，按选中的那一刻算。
-		let held = Held::now();
+		// 自动测试时没有人按键，用户这时可能正按着键做别的事，不算。
+		let held = if request.probe.is_empty() { Held::now() } else { Held::default() };
 		ACTIVE.set(None);
 		answer(Choice::Closed);
 		let command = request.probe.strip_prefix("choose:").and_then(|text| Entry::find(&request.entries, text)).map_or(command, |number| OWN + number);

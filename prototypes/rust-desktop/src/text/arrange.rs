@@ -5,8 +5,8 @@ use crate::align::{Arrange, Refusal};
 
 texts! {
 	menu: "对齐与分布", "Align and distribute zones";
-	guides_label: "吸附时显示对齐辅助线", "Show alignment guides when snapping";
-	guides_hint: "蓝线表示对齐，金线表示间距。框选后右键点击分区可批量排列", "Blue shows alignment, gold shows gaps. Right-click a selected zone to arrange the group.";
+	guides_label: "吸附时对齐其他分区，并显示辅助线", "Align with other zones and show guides";
+	guides_hint: "还会吸到边缘、中心和等间距的位置。蓝线表示对齐，金线表示间距。框选后右键点击分区可批量排列", "Also snaps to edges, centers and equal gaps. Blue shows alignment, gold shows gaps. Right-click a selected zone to arrange the group.";
 	margin_label: "吸附时屏幕边缘留白", "Screen margin when snapping";
 	margin_hint: "从每块屏幕的工作区边缘算起，调整留白不会移动现有分区", "Measured from each display’s work area. Existing zones stay in place.";
 }
