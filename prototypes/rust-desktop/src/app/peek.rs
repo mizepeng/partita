@@ -234,6 +234,8 @@ impl App {
 
 	/// 弹出搜索框，在鼠标所在显示器的上方。
 	fn open_finder(&mut self) -> Result<()> {
+		// 上一个搜索框关掉时说的「离开了」可能还排在后面，不能算到新的这个头上。
+		EVENTS.with_borrow_mut(|events| events.retain(|e| !matches!(e, Event::Searched(_))));
 		let point = pointer::Hand::Real.at(0.0);
 		let (work, scale) = unsafe {
 			let monitor = MonitorFromPoint(POINT { x: point.x, y: point.y }, MONITOR_DEFAULTTONEAREST);

@@ -260,6 +260,12 @@ const LOST: u32 = WM_APP + 3;
 pub struct Restyle;
 
 impl Poster {
+	/// 单元测试用，没有窗口在听。
+	#[cfg(test)]
+	pub const fn nobody() -> Self {
+		Self(-1)
+	}
+
 	pub fn send(&self, what: impl Any + Send) {
 		let what: Box<dyn Any + Send> = Box::new(what);
 		let _ = unsafe { PostMessageW(Some(HWND(self.0 as *mut c_void)), POSTED, WPARAM(0), LPARAM(Box::into_raw(Box::new(what)) as isize)) };

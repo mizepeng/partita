@@ -9,6 +9,7 @@ use windows::Win32::UI::WindowsAndMessaging::GW_OWNER;
 use super::check::*;
 use super::*;
 use crate::settings::BackgroundEffect;
+use crate::text::settings as t;
 use crate::ui::window::{Probe, Stroke};
 use crate::viewer::Sent;
 
@@ -397,6 +398,19 @@ pub fn file_preview() -> VecDeque<Step> {
 		act("放着的时候又丢了", |a| tell(a, Probe::Lose(false))),
 		check("重建好了，接着放", |a| shows(a, &["画面重建过 2 次"]) && (line(a, "播放：在播 1.") || line(a, "播放：在播 2.")), 4.0),
 		check("播完停在开头", |a| line(a, "播放：停着 0.0/3.0"), 5.0),
+		// 真的 MP4，声音用系统认得的和不认得的几种标记。第一帧不一定正好在 0 秒，画面的次序是打乱了存的。
+		act("看「h264-aac.mp4」", |a| see(a, "h264-aac.mp4")),
+		check("有画面，状态里没有多说什么", |a| shows(a, &["播放：停着 0."]) && !lines(a).iter().any(|l| l.starts_with("说明") || l.contains(t::file_preview_soundless())), 5.0),
+		act("看「h264-ipcm.mp4」", |a| see(a, "h264-ipcm.mp4")),
+		check("换了标记，也有画面", |a| shows(a, &["文字：h264-ipcm.mp4", "播放：停着 0."]) && !lines(a).iter().any(|l| l.starts_with("说明") || l.contains(t::file_preview_soundless())), 5.0),
+		act("按「播放」", |a| tap(a, "播放")),
+		check("往前走", |a| line(a, "播放：在播 0.") && *value(a, "播放：在播 ") > *"0.3" || says(a, |_| false), 3.0),
+		check("播完停在开头", |a| line(a, "播放：停着 0."), 4.0),
+		act("看「hevc-ipcm.mp4」", |a| see(a, "hevc-ipcm.mp4")),
+		check("有画面", |a| shows(a, &["文字：hevc-ipcm.mp4", "播放：停着 0."]) && !lines(a).iter().any(|l| l.starts_with("说明")), 5.0),
+		act("存图", |a| draw(a, "HEVC")),
+		act("看「h264-fpcm.mp4」", |a| see(a, "h264-fpcm.mp4")),
+		check("只放画面，写着声音放不了", |a| shows(a, &["文字：h264-fpcm.mp4", "播放：停着 0."]) && lines(a).iter().any(|l| l.contains(t::file_preview_soundless())), 5.0),
 		// 收起和失效
 		act("在预览里按空格", |a| press(a, VK_SPACE)),
 		check("收起了", |a| a.preview.is_none(), 1.0),

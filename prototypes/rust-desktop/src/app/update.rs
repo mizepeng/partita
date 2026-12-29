@@ -118,6 +118,11 @@ impl App {
 		if running == Some(Kind::Manual) || self.updates.queued {
 			return;
 		}
+		if self.updates.rehearsal.is_none() && !single::installed() {
+			// 查到了也装不上，说有新版本反而让人以为能更新。
+			self.updates.view = View { message: Some(words::update_not_installed().to_owned()), ..Default::default() };
+			return;
+		}
 		self.updates.view = View { status: Status::Checking, ..Default::default() };
 		if running.is_some() {
 			self.updates.queued = true;

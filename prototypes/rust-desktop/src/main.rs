@@ -229,6 +229,7 @@ fn main() -> ExitCode {
 			Suite::Find => app::prepare_find(&root),
 			Suite::Coat => app::prepare_coat(&root),
 			Suite::Lost => app::prepare_lost(&root),
+			Suite::Busy => app::prepare_busy(&root),
 			Suite::Aloft => app::prepare_aloft(&root),
 			Suite::Reader => app::prepare_reader(&root),
 			Suite::Icons => app::prepare_icons(&root),
@@ -257,6 +258,7 @@ fn main() -> ExitCode {
 			Suite::Operations => app::operations(),
 			Suite::Disks => app::disks(),
 			Suite::Lost => app::lost(),
+			Suite::Busy => app::busy(),
 			Suite::Aloft => app::aloft(),
 			Suite::Reader => app::read_aloud(),
 			Suite::Drops => app::drops(),
@@ -552,6 +554,8 @@ enum Suite {
 	/// Windhawk 模组放的磁盘图标。
 	Disks,
 	Lost,
+	/// 处理器被别的程序占满。
+	Busy,
 	/// 浮在应用上面的液态玻璃。
 	Aloft,
 	Reader,
@@ -599,6 +603,7 @@ impl Suite {
 			"--check-drops" => Self::Drops,
 			"--check-disks" => Self::Disks,
 			"--check-lost" => Self::Lost,
+			"--check-busy" => Self::Busy,
 			"--check-aloft" => Self::Aloft,
 			"--check-reader" => Self::Reader,
 			"--check-layers" => Self::Layers,

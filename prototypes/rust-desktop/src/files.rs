@@ -11,7 +11,7 @@ use std::time::SystemTime;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, FILE_FLAGS_AND_ATTRIBUTES};
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
-use windows::Win32::System::Threading::{CreateEventW, GetCurrentThread, INFINITE, SetEvent, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL, WaitForMultipleObjects};
+use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects};
 use windows::Win32::UI::Shell::StrCmpLogicalW;
 use windows::core::{HSTRING, Result, w};
 
@@ -303,8 +303,6 @@ struct Wanted {
 impl Worker {
 	/// 界面线程已经退出时返回错误。
 	fn run(mut self) -> std::result::Result<(), ()> {
-		// 晚一点显示出来没关系，不能和画面抢处理器。
-		let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
 		loop {
 			let most = if self.helper.is_some() || !self.folders.is_empty() { HELPER_IDLE_MS } else { INFINITE };
 			let next = self.later.iter().map(|l| ((l.0 - now()).max(0.0) * 1000.0).ceil() as u32).min();

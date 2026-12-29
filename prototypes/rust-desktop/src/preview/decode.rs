@@ -14,7 +14,7 @@ use windows::Win32::Globalization::{MB_ERR_INVALID_CHARS, MultiByteToWideChar};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use super::office::Package;
-use super::{Ask, Entry, Kind, LONGEST_NAME, MOST_ROWS, MOST_TEXT, Reply, Status, inflate, kind_of, pdf, picture, tar};
+use super::{Ask, Entry, Kind, LONGEST_NAME, MOST_ROWS, MOST_TEXT, Reply, Status, inflate, kind_of, mp4, pdf, picture, tar};
 
 /// 离线、重解析点、设备，和打开就要从云端取回来的。
 const UNSAFE: u32 = 0x1000 | 0x400 | 0x40 | 0x40000 | 0x400000;
@@ -111,7 +111,7 @@ fn content(file: &mut File, length: u64, ask: &Ask) -> std::io::Result<Reply> {
 	}
 	match kind {
 		Kind::Information | Kind::Folder => Ok(Reply::info(Status::Unsupported)),
-		Kind::Video | Kind::Audio => media(file, &extension, kind),
+		Kind::Video | Kind::Audio => media(file, length, &extension, kind),
 		Kind::Image if extension == "ico" => picture::icon(file, length),
 		Kind::Image => picture::image(file, length, ask.edge),
 		Kind::Pdf if ask.words > 0 => pdf::answer(file, ask),
@@ -122,8 +122,8 @@ fn content(file: &mut File, length: u64, ask: &Ask) -> std::io::Result<Reply> {
 	}
 }
 
-/// 媒体只核对开头，不解码。
-fn media(file: &mut File, extension: &str, kind: Kind) -> std::io::Result<Reply> {
+/// 媒体只核对开头，不解码。MP4 另外看看声音的标记系统认不认。
+fn media(file: &mut File, length: u64, extension: &str, kind: Kind) -> std::io::Result<Reply> {
 	let mut head = [0; 16];
 	file.read_exact(&mut head)?;
 	let valid = match extension {
@@ -135,7 +135,11 @@ fn media(file: &mut File, extension: &str, kind: Kind) -> std::io::Result<Reply>
 		"webm" | "mkv" => head.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]),
 		_ => head.starts_with(&[0x30, 0x26, 0xB2, 0x75]),
 	};
-	Ok(if valid { Reply { kind, ..Default::default() } } else { Reply::info(Status::Invalid) })
+	if !valid {
+		return Ok(Reply::info(Status::Invalid));
+	}
+	let mend = if matches!(extension, "m4a" | "mp4" | "m4v" | "mov") { mp4::read(file, length) } else { mp4::Mend::default() };
+	Ok(Reply { kind, mend, ..Default::default() })
 }
 
 /// 这些扩展名肯定是文字，读不通时按旧的中文编码再试。

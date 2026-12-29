@@ -80,7 +80,7 @@ enum Event {
 	/// 不要了。
 	Drop(u64),
 	/// 第几个解码进程读完了一个，出错就是它没了。
-	Read(u64, Result<Reply>),
+	Read(u64, Result<Box<Reply>>),
 }
 
 /// 请解码进程读文件。丢掉它，解码进程跟着结束。
@@ -138,7 +138,7 @@ impl Decoder {
 			loop {
 				let reply = read(&mut output);
 				let broken = reply.is_err();
-				if answers.send(Event::Read(number, reply)).is_err() || broken {
+				if answers.send(Event::Read(number, reply.map(Box::new))).is_err() || broken {
 					return;
 				}
 			}
@@ -240,7 +240,7 @@ fn attend(events: &Receiver<Event>, answers: &Sender<Event>, deliver: impl Fn(u6
 			Ok(Event::Read(_, Ok(reply))) => {
 				failures = 0;
 				if let Some(Reading { number, unwanted: false, .. }) = reading.take() {
-					deliver(number, reply);
+					deliver(number, *reply);
 				}
 			}
 			Ok(Event::Read(_, Err(error))) => fail(&mut reading, &mut decoder, Status::WorkerFailed, &format!("解码进程断开了（{}）", reason(&error))),

@@ -136,7 +136,7 @@ impl Finder {
 /// 主程序退出时叫 Everything 也退出，不等它。
 pub fn stop(store: &Path, stand_in: bool) {
 	let order = serde_json::to_string(&Order::Quit { store: store.to_owned(), stand_in }).expect("只有文字");
-	let sent = spawn(&["--search"], false, false).and_then(|mut child| writeln!(child.stdin.take().expect("已要求建管道"), "{order}"));
+	let sent = spawn(&["--search"], true, false).and_then(|mut child| writeln!(child.stdin.take().expect("已要求建管道"), "{order}"));
 	if let Err(error) = sent {
 		log(format_args!("没能叫内置搜索组件退出：{error}"));
 	}

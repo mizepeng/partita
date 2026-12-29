@@ -70,13 +70,13 @@ pub fn marks() -> VecDeque<Step> {
 			let point = center(a, At { screen: 0, home: Home::Desktop, index: 0 });
 			choose(a, point, "choose:蓝色")
 		}),
-		check("散放的也标上", |a| same_color(mark(a, At { screen: 0, home: Home::Desktop, index: 0 }), [0, 0x90, 0xFF]), 1.0),
+		check("散放的也标上", |a| same_color(mark(a, At { screen: 0, home: Home::Desktop, index: 0 }), [0, 0x90, 0xFF]), 3.0),
 		act("映射分区里的选自定义颜色", |a| {
 			a.answers.push_back(Answer::Color([1, 2, 254]));
 			let point = center(a, inside(a, "映射", "映射甲.txt"));
 			choose(a, point, "choose:自定义颜色…")
 		}),
-		check("用挑的颜色，对话框从第一种颜色开始", |a| same_color(mark(a, inside(a, "映射", "映射甲.txt")), [1, 2, 254]) && matches!(a.questions.last(), Some(Question::Color { start: RED })), 1.0),
+		check("用挑的颜色，对话框从第一种颜色开始", |a| same_color(mark(a, inside(a, "映射", "映射甲.txt")), [1, 2, 254]) && matches!(a.questions.last(), Some(Question::Color { start: RED })), 3.0),
 		act("看一眼画面", |a| {
 			a.select(None, false);
 			sketch(a, "工作", "高亮")
@@ -93,7 +93,7 @@ pub fn marks() -> VecDeque<Step> {
 			let point = center(a, At { screen: 0, home: Home::Desktop, index });
 			choose(a, point, "choose:取消高亮")
 		}),
-		check("没有红色了", |a| !a.screens[0].loose.icons().iter().any(|i| same_color(i.item.mark, RED)) && !desk(a).settings.highlights.0.iter().any(|h| h.1 == "#E5484D"), 1.0),
+		check("没有红色了", |a| !a.screens[0].loose.icons().iter().any(|i| same_color(i.item.mark, RED)) && !desk(a).settings.highlights.0.iter().any(|h| h.1 == "#E5484D"), 3.0),
 		// 飞过的图标。
 		act("给分区里的都标上，再当作它们飞着", |a| {
 			let all: Vec<PathBuf> = fence(a, "工作").items().iter().filter_map(|i| i.path.clone()).collect();

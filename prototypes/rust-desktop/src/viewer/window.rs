@@ -26,6 +26,7 @@ use super::sizing::{LEAST, Sizing};
 use super::stage::{Act, Content, Laid, Notice, Pointer, Stage};
 use super::{Said, Sent, Show, Start, moment, say, symbol};
 use crate::metrics::{Memory, log, now};
+use crate::preview::mp4::Mend;
 use crate::preview::worker::Reader;
 use crate::preview::{Ask, Kind, Reply, SPAN, Status, extension};
 use crate::score::{Score, TITLE_FADE, title_tones};
@@ -140,6 +141,8 @@ pub struct Viewer {
 	/// 静音以前的音量。
 	louder: f64,
 	movies: u32,
+	/// 正在放的文件要照顾的地方。
+	mend: Mend,
 	/// 换了显卡设备要重新打开，原来播到第几秒、是不是正播着。
 	resume: Option<(f64, bool)>,
 	/// 正拖着进度，拖到了第几秒。
@@ -207,6 +210,7 @@ pub fn open(start: Start, started: impl FnOnce(Poster)) -> Result<()> {
 		volume: 50.0,
 		louder: 50.0,
 		movies: 0,
+		mend: Mend::default(),
 		resume: None,
 		seeking: None,
 		beat: 0.0,
@@ -491,7 +495,13 @@ impl Viewer {
 				self.reading = Some(reply);
 				self.read();
 			}
-			Kind::Audio | Kind::Video => self.put_movie(reply.kind == Kind::Audio),
+			Kind::Audio | Kind::Video => {
+				self.mend = std::mem::take(&mut reply.mend);
+				if self.mend.mute {
+					self.status = join([&*self.status, t::file_preview_soundless()]);
+				}
+				self.put_movie(reply.kind == Kind::Audio);
+			}
 			Kind::Information => self.notice('\u{E8A5}', note, join([&*thing.kind, &*size, &*thing.modified])),
 		}
 	}
@@ -608,7 +618,7 @@ impl Viewer {
 		let (Some(device), Some(poster)) = (window::device(), self.poster) else {
 			return;
 		};
-		match Movie::open(&self.show.thing.path, self.movies, &device, poster, self.volume / 100.0, self.sandbox) {
+		match Movie::open(&self.show.thing.path, &self.mend, (self.movies, poster), &device, self.volume / 100.0, self.sandbox) {
 			Ok(movie) => {
 				self.stage.borrow_mut().movie = Some(movie);
 				if audio {
@@ -649,7 +659,8 @@ impl Viewer {
 				movie.play(false);
 				movie.seek(0.0);
 			}
-			Signal::Failed => {
+			Signal::Failed { error, code } => {
+				log(format_args!("预览窗口：放不了，错误 {error}，{code:#010X} {}", windows::core::HRESULT(code).message().trim()));
 				// 显卡设备丢了的话，等窗口换好新的再打开。
 				if window::device().is_some_and(|d| unsafe { d.GetDeviceRemovedReason() }.is_err()) {
 					return;

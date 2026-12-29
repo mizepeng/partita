@@ -12,6 +12,8 @@ use crate::settings::RollEdge;
 pub fn prepare_align(root: &Path) -> Result<Takeover> {
 	prepare_with(root, false, |settings| {
 		(settings.collapse_delay, settings.snap_gap, settings.snap_screen_margin) = (150, 10.0, 20.0);
+		// 默认不画提示线。
+		settings.show_snap_guides = true;
 		settings.fences[3].members.clear();
 	})
 }

@@ -402,6 +402,16 @@ pub fn updating() -> VecDeque<Step> {
 		check("更新内容只有中文，给一个按钮", |a| shows(a, &format!("{}：按钮", t::release_notes_chinese())), 3.0),
 		act("点它", |a| tap(a, t::release_notes_chinese())),
 		check("打开这一版的页面", |a| a.replies.iter().any(|r| r.ends_with("/releases/tag/v9.9.9")), 2.0),
+		act("没有替身时自己点检查更新", |a| {
+			NOTED.set(a.updates.jobs);
+			a.updates.rehearsal = None;
+			check_now(a)?;
+			look(a)
+		}),
+		check("说明这一份不能更新，不联网，也不说有新版本", |a| {
+			let alone = a.updates.jobs == NOTED.get() && a.invoked.iter().all(|i| !i.0.starts_with("update"));
+			alone && a.updates.view.release.is_none() && text_line(a, t::update_not_installed())
+		}, 3.0),
 		Step::Quit,
 	]);
 	steps

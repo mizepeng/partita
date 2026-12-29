@@ -3,6 +3,7 @@
 
 pub mod decode;
 pub mod inflate;
+pub mod mp4;
 mod office;
 mod pdf;
 mod picture;
@@ -113,6 +114,8 @@ pub struct Reply {
 	pub sizes: Vec<(f32, f32)>,
 	/// 读文字时：给了几页，有没有每个字的位置。
 	pub words: (u32, bool),
+	/// 视频和声音要照顾的地方。
+	pub mend: mp4::Mend,
 	/// 跟在后面的字节有多少。
 	pub bytes: usize,
 	/// 像素，四字节一个，透明度已经乘进颜色。读文字时是 UTF-16 的文字，后面跟着每个字的左、上、右、下。

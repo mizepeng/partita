@@ -301,7 +301,7 @@ impl Backdrop {
 	pub fn arrived(&mut self, window: HWND) -> bool {
 		let before = self.shown();
 		// 变了的都在窗口范围以外时，换上新的一帧就行，不用重画。
-		let elsewhere = self.paper.is_some() && self.mirror.as_mut().is_some_and(|m| matches!(m.look(&[area_of(window)]), Ok(Some(false))));
+		let elsewhere = self.paper.is_some() && self.mirror.as_mut().is_some_and(|m| matches!(m.look(&self.gpu, &[area_of(window)]), Ok(Some(false))));
 		if !elsewhere {
 			// 先看有没有窗口盖上来，不然这一帧里会有它。
 			self.moved(window);

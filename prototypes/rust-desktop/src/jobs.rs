@@ -246,6 +246,7 @@ pub fn switch_autostart(arguments: String, reporter: Reporter) {
 	});
 }
 
+/// `urgent` 是用户正等着它，不是提前准备。不急的优先级低，处理器被占满时几乎轮不到，等到要用了必须提回来。
 /// `answers` 是要不要读它的标准输出。
 pub fn spawn(arguments: &[&str], urgent: bool, answers: bool) -> Result<Child> {
 	let mut command = Command::new(std::env::current_exe()?);

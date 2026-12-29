@@ -443,6 +443,10 @@ pub struct AppSettings {
 	pub snap_to_grid: bool,
 	/// 吸附时画出对齐和间距的提示线。
 	pub show_snap_guides: bool,
+	/// 1.26.0 和 1.26.1 默认显示提示线，并把它写进了每份配置，分不出是不是用户自己开的。
+	/// 读到没有这一项的旧配置时关掉一次，之后按用户的选择。
+	#[serde(default)]
+	pub snap_guides_defaulted_off: bool,
 	/// 吸附到屏幕边缘时留多宽，DIP，和分区之间的间距分开算。
 	pub snap_screen_margin: f64,
 	pub draw_to_create: bool,
@@ -576,7 +580,8 @@ impl Default for AppSettings {
 			snap_to_edges: true,
 			snap_gap: 0.0,
 			snap_to_grid: true,
-			show_snap_guides: true,
+			show_snap_guides: false,
+			snap_guides_defaulted_off: true,
 			snap_screen_margin: 0.0,
 			draw_to_create: true,
 			desktop_context_menu: true,
@@ -702,6 +707,9 @@ impl AppSettings {
 				fence.glass_material = fence.glass_material.map(GlassStyle::without_old_ice);
 			}
 			self.glass_preset_revision = 1;
+		}
+		if !std::mem::replace(&mut self.snap_guides_defaulted_off, true) {
+			self.show_snap_guides = false;
 		}
 		self.glass_quality = self.glass_quality.validated();
 		self.glass_library.0.retain(|(name, _)| (1..=48).contains(&name.encode_utf16().count()));
@@ -930,6 +938,18 @@ mod tests {
 		assert_eq!(settings.fences[1].background, Some(BackgroundEffect::Translucent));
 		assert!(settings.extra.is_empty() && settings.fences[0].extra.is_empty());
 		assert_eq!(AppSettings::parse(r#"{ "SearchHotkey": "Alt+Space" }"#).unwrap().peek_hotkey, "Ctrl+Alt+Space");
+	}
+
+	#[test]
+	fn snap_guides_are_turned_off_once() {
+		// 1.26.1 写的：开着，没有后一项。
+		let mut settings = AppSettings::parse(r#"{ "ShowSnapGuides": true }"#).unwrap();
+		assert!(!settings.show_snap_guides && settings.snap_guides_defaulted_off);
+		// 自己打开以后不再被关。
+		settings.show_snap_guides = true;
+		let again = AppSettings::parse(&settings.to_json().unwrap()).unwrap();
+		assert!(again.show_snap_guides && again.snap_guides_defaulted_off);
+		assert!(!AppSettings::default().show_snap_guides);
 	}
 
 	#[test]

@@ -179,9 +179,14 @@ impl App {
 	/// 不取了，换回壁纸，`again` 以前不再试。
 	fn stop_layer(&mut self, screen: usize, front: bool, again: f64) {
 		let held = std::mem::replace(&mut self.aloft.held[screen][usize::from(front)], Held { again, ..Default::default() });
-		if held.mirror.is_some() {
+		if let Some(mirror) = &held.mirror {
 			let (since, frames, drawn) = held.tally;
-			log(format_args!("不再取屏幕画面，取了 {:.1} 秒，{frames} 帧，其中 {drawn} 帧要重画", now() - since));
+			let (compared, same, seconds) = mirror.compared;
+			log(format_args!(
+				"不再取屏幕画面，取了 {:.1} 秒，{frames} 帧，其中 {drawn} 帧要重画；比过 {compared} 次，{same} 次其实没有变，平均 {:.2} 毫秒",
+				now() - since,
+				seconds * 1000.0 / f64::from(compared.max(1))
+			));
 		}
 		if self.screens[screen].aloft(front).is_some() {
 			self.screens[screen].show_aloft(front, None, true);
@@ -246,7 +251,7 @@ impl App {
 			mirror.pace(Duration::from_secs_f64(interval));
 			held.interval = film;
 		}
-		match mirror.look(areas)? {
+		match mirror.look(&self.gpu, areas)? {
 			None => return Ok(None),
 			Some(false) if shown => {
 				if let Some(paper) = mirror.next(&self.gpu)? {
@@ -308,7 +313,7 @@ mod tests {
 				shader.into_iter().for_each(|s| gpu.prime(s));
 				let paper = (0..200).find_map(|_| {
 					std::thread::sleep(Duration::from_millis(5));
-					mirror.look(&[reach]).unwrap().and_then(|_| mirror.next(&gpu).unwrap())
+					mirror.look(&gpu, &[reach]).unwrap().and_then(|_| mirror.next(&gpu).unwrap())
 				});
 				let paper = paper.expect("一秒里没有送来画面");
 				assert!(paper.screen && paper.hdr == hdr);
@@ -319,6 +324,13 @@ mod tests {
 				let start = now();
 				gpu.draw_glass(&layer, &panel, &paper, None, &Look::default()).unwrap();
 				gpu.finish().unwrap();
+				let compare = [(); 3].map(|()| {
+					let start = now();
+					let differs = gpu.differs(&paper.view, &paper.view, &[reach.offset(-area.left, -area.top)]).unwrap();
+					assert!(!differs, "和自己比不会不一样，除非显卡太忙");
+					format!("{:.2}", (now() - start) * 1000.0)
+				});
+				println!("比一比用了 {} 毫秒", compare.join(" / "));
 				let spans = [begun - at, opened - at, arrived - at, now() - start].map(|s| format!("{:.2}", s * 1000.0)).join(" / ");
 				println!("浮点格式 {hdr}：占住主线程 / 打开 / 有画面 / 画一次玻璃，毫秒：{spans}，排除不掉的有 {} 个", refused.len());
 			}

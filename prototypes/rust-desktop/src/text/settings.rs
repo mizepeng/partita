@@ -578,6 +578,7 @@ texts! {
 	file_preview_frame: "仅显示首帧", "First frame only";
 	file_preview_reduced: "已缩小预览", "Reduced resolution";
 	file_preview_no_media: "系统无法播放此文件", "Windows could not play this file";
+	file_preview_soundless: "系统放不了这种声音，只播放画面", "Windows can't play this audio, so only the picture plays";
 	file_preview_elevated: "请在普通权限下预览媒体", "Run Partita without elevation to preview media";
 }
 

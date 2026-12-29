@@ -2,6 +2,8 @@
 //!
 //! 几个入口都是用到时才找：没有媒体功能的 Windows（欧洲的 N 版）上，预览别的文件不受影响。
 
+use std::ffi::c_void;
+
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_IGNORE, D2D1_PIXEL_FORMAT};
 use windows::Win32::Graphics::Direct2D::{D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_PROPERTIES1, ID2D1Bitmap1};
@@ -11,7 +13,8 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::IDXGISurface;
 use windows::Win32::Media::MediaFoundation::{
-	CLSID_MFMediaEngineClassFactory, IMFAttributes, IMFDXGIDeviceManager, IMFMediaEngine, IMFMediaEngineClassFactory, IMFMediaEngineNotify, IMFMediaEngineNotify_Impl, MF_MEDIA_ENGINE_CALLBACK,
+	CLSID_MFMediaEngineClassFactory, IMFAsyncResult, IMFAttributes, IMFDXGIDeviceManager, IMFMediaEngine, IMFMediaEngineClassFactory, IMFMediaEngineEx, IMFMediaEngineNotify, IMFMediaEngineNotify_Impl,
+	MF_MEDIA_ENGINE_CALLBACK,
 	MF_MEDIA_ENGINE_DXGI_MANAGER, MF_MEDIA_ENGINE_EVENT, MF_MEDIA_ENGINE_EVENT_CANPLAY, MF_MEDIA_ENGINE_EVENT_ENDED, MF_MEDIA_ENGINE_EVENT_ERROR, MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY,
 	MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA, MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, MF_VERSION, MFSTARTUP_FULL,
 };
@@ -19,7 +22,9 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows::core::{BSTR, Error, HRESULT, Interface, PCSTR, Result, implement, s, w};
 
+use super::stream;
 use crate::metrics::now;
+use crate::preview::mp4::Mend;
 use crate::ui::window::Poster;
 use crate::ui::{Area, Canvas};
 
@@ -33,7 +38,8 @@ pub enum Signal {
 	/// 有新的画面。
 	Frame,
 	Ended,
-	Failed,
+	/// 放不了：播放器的错误编号，和系统的错误码。
+	Failed { error: usize, code: i32 },
 }
 
 #[implement(IMFMediaEngineNotify)]
@@ -43,12 +49,12 @@ struct Ear {
 }
 
 impl IMFMediaEngineNotify_Impl for Ear_Impl {
-	fn EventNotify(&self, event: u32, _: usize, _: u32) -> Result<()> {
+	fn EventNotify(&self, event: u32, error: usize, code: u32) -> Result<()> {
 		let signal = match MF_MEDIA_ENGINE_EVENT(event as i32) {
 			MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA | MF_MEDIA_ENGINE_EVENT_CANPLAY => Signal::Ready,
 			MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY => Signal::Frame,
 			MF_MEDIA_ENGINE_EVENT_ENDED => Signal::Ended,
-			MF_MEDIA_ENGINE_EVENT_ERROR => Signal::Failed,
+			MF_MEDIA_ENGINE_EVENT_ERROR => Signal::Failed { error, code: code as i32 },
 			_ => return Ok(()),
 		};
 		self.poster.send(Heard(signal, self.number));
@@ -56,8 +62,8 @@ impl IMFMediaEngineNotify_Impl for Ear_Impl {
 	}
 }
 
-/// 找到 Media Foundation 的三个入口，装好环境和显卡设备。
-fn prepare(device: &ID3D11Device) -> Result<(IMFAttributes, IMFDXGIDeviceManager)> {
+/// 找到 Media Foundation 的几个入口，装好环境和显卡设备。
+fn prepare(device: &ID3D11Device) -> Result<(IMFAttributes, IMFDXGIDeviceManager, stream::Entries)> {
 	type Any = unsafe extern "system" fn() -> isize;
 	unsafe {
 		let library = LoadLibraryExW(w!("mfplat.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
@@ -65,6 +71,10 @@ fn prepare(device: &ID3D11Device) -> Result<(IMFAttributes, IMFDXGIDeviceManager
 		let start = std::mem::transmute::<Any, unsafe extern "system" fn(u32, u32) -> HRESULT>(get(s!("MFStartup"))?);
 		let attributes = std::mem::transmute::<Any, unsafe extern "system" fn(*mut Option<IMFAttributes>, u32) -> HRESULT>(get(s!("MFCreateAttributes"))?);
 		let manager = std::mem::transmute::<Any, unsafe extern "system" fn(*mut u32, *mut Option<IMFDXGIDeviceManager>) -> HRESULT>(get(s!("MFCreateDXGIDeviceManager"))?);
+		let entries = stream::Entries {
+			create: std::mem::transmute::<Any, unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void, *mut Option<IMFAsyncResult>) -> HRESULT>(get(s!("MFCreateAsyncResult"))?),
+			invoke: std::mem::transmute::<Any, unsafe extern "system" fn(*mut c_void) -> HRESULT>(get(s!("MFInvokeCallback"))?),
+		};
 		start(MF_VERSION, MFSTARTUP_FULL).ok()?;
 		// 解码在别的线程里，和界面共用一个设备要打开保护。
 		let _ = device.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true);
@@ -73,7 +83,7 @@ fn prepare(device: &ID3D11Device) -> Result<(IMFAttributes, IMFDXGIDeviceManager
 		manager(&mut token, &mut held).ok()?;
 		let (made, held) = (made.ok_or_else(Error::empty)?, held.ok_or_else(Error::empty)?);
 		held.ResetDevice(device, token)?;
-		Ok((made, held))
+		Ok((made, held, entries))
 	}
 }
 
@@ -99,8 +109,8 @@ pub struct Movie {
 
 impl Movie {
 	/// 打开以后先停着。`silent` 是自动检查时不出声。
-	pub fn open(path: &str, number: u32, device: &ID3D11Device, poster: Poster, volume: f64, silent: bool) -> Result<Self> {
-		let (attributes, manager) = prepare(device)?;
+	pub fn open(path: &str, mend: &Mend, (number, poster): (u32, Poster), device: &ID3D11Device, volume: f64, silent: bool) -> Result<Self> {
+		let (attributes, manager, entries) = prepare(device)?;
 		unsafe {
 			let ear: IMFMediaEngineNotify = Ear { poster, number }.into();
 			attributes.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &ear)?;
@@ -112,8 +122,13 @@ impl Movie {
 			engine.SetMuted(silent)?;
 			engine.SetVolume(volume)?;
 			// 只给本机的完整路径，解码进程已经核对过文件头，不会是播放列表或者网址。
-			engine.SetSource(&BSTR::from(path))?;
-			engine.Load()?;
+			if mend.patches.is_empty() {
+				engine.SetSource(&BSTR::from(path))?;
+				engine.Load()?;
+			} else {
+				// 这样给的会自己开始打开，再叫它打开的话，它会按路径去读原来的文件。
+				engine.cast::<IMFMediaEngineEx>()?.SetSourceFromByteStream(&stream::open(path, mend.patches.clone(), entries)?, &BSTR::from(path))?;
+			}
 			Ok(Self { engine, device: device.clone(), _manager: manager, number, ready: false, playing: false, screen: None, awaited: None })
 		}
 	}
@@ -179,6 +194,7 @@ impl Movie {
 		unsafe {
 			let (mut width, mut height) = (0, 0);
 			self.engine.GetNativeVideoSize(Some(&mut width), Some(&mut height))?;
+			// 每一帧都重新问：刚打开时报的可能是补齐到整倍数的大小，第一帧解码出来以后才是真的。
 			let size = (width.max(1), height.max(1));
 			if self.screen.as_ref().is_none_or(|s| s.size != size) {
 				let desc = D3D11_TEXTURE2D_DESC {
@@ -252,6 +268,59 @@ pub fn clock(at: f64, whole: f64) -> String {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::gpu::{DeviceOptions, Gpu, Layer, create_device};
+	use crate::snapshot;
+	use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+
+	/// 有没有声音、多大、像素。
+	type Seen = (bool, (u32, u32), Vec<u8>);
+
+	/// 打开一个文件，等到第一帧画面。静音，没有窗口。
+	fn first(gpu: &Gpu, path: &str, mend: &Mend) -> std::result::Result<Seen, String> {
+		let mut movie = Movie::open(path, mend, (1, Poster::nobody()), &gpu.device, 0.0, true).map_err(|e| e.to_string())?;
+		let start = now();
+		while now() - start < 8.0 {
+			std::thread::sleep(std::time::Duration::from_millis(5));
+			if let Some(error) = unsafe { movie.engine.GetError() }.ok().filter(|e| unsafe { e.GetErrorCode() } != 0) {
+				return Err(format!("{:#010X}", unsafe { error.GetExtendedErrorCode() }.err().map_or(0, |e| e.code().0)));
+			}
+			movie.ready = unsafe { movie.engine.GetReadyState() } >= 2;
+			if movie.step() {
+				let screen = movie.screen.take().expect("刚取到");
+				let layer = Layer { width: screen.size.0 as i32, height: screen.size.1 as i32, ..gpu.create_layer(1, 1).unwrap() };
+				let layer = Layer { texture: screen.texture, ..layer };
+				return Ok((unsafe { movie.engine.HasAudio() }.as_bool(), screen.size, snapshot::read(gpu, &layer).unwrap()));
+			}
+		}
+		Err("等不到画面".to_owned())
+	}
+
+	/// 测试视频是蓝底，四边各有 6 像素的白框，见 `fixtures/media/README.md`。
+	#[test]
+	fn every_kind_of_mp4_plays_and_shows_its_very_edges() {
+		unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap() };
+		let options = DeviceOptions::default();
+		let (device, context) = create_device(&options).unwrap();
+		let gpu = Gpu::new(device, context, &options).unwrap();
+		for (name, sound, plain) in [("h264-aac", true, true), ("h264-ipcm", true, false), ("h264-ipcm24", true, false), ("h264-fpcm", false, false), ("hevc-aac", true, true), ("hevc-ipcm", true, false)] {
+			let path = format!(r"{}\fixtures\media\{name}.mp4", env!("CARGO_MANIFEST_DIR"));
+			let mut file = std::fs::File::open(&path).unwrap();
+			let length = file.metadata().unwrap().len();
+			let mend = crate::preview::mp4::read(&mut file, length);
+			assert_eq!((mend.patches.is_empty(), mend.mute), (plain, !sound), "{name}");
+			// 不照顾就放不了，不然这些步骤都是多余的。
+			if !plain {
+				assert_eq!(first(&gpu, &path, &Mend::default()).unwrap_err(), "0xC00D5212", "{name}");
+			}
+			let (heard, size, pixels) = first(&gpu, &path, &mend).unwrap_or_else(|e| panic!("{name}：{e}"));
+			assert_eq!((heard, size), (sound, (314, 178)), "{name}");
+			let at = |x: u32, y: u32| &pixels[((y * size.0 + x) * 4) as usize..][..3];
+			let white = |p: &[u8]| p.iter().all(|&c| c > 200);
+			let edges = [(157, 1), (157, 176), (1, 89), (312, 89)].map(|(x, y)| white(at(x, y)));
+			assert_eq!(edges, [true; 4], "{name} 的上下左右");
+			assert!(at(157, 89)[0] > 200 && at(157, 89)[2] < 60, "{name} 的中间 {:?}", at(157, 89));
+		}
+	}
 
 	#[test]
 	fn hours_show_only_when_needed() {

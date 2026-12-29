@@ -63,7 +63,7 @@ fn revived(app: &App, times: u32) -> bool {
 }
 
 /// 每一处的图标都重新取到了。
-fn everything(app: &App) -> bool {
+pub(super) fn everything(app: &App) -> bool {
 	app.tabs().flat_map(Tab::all).all(|i| i.icon.is_some()) && app.screens.iter().flat_map(|s| s.loose.icons()).all(|i| i.item.icon.is_some())
 }
 

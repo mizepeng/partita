@@ -14,7 +14,7 @@ use windows::Win32::Graphics::Gdi::{
 	BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDIBits, GetObjectW, HBITMAP,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IPersistFile, STGM_READ};
-use windows::Win32::System::Threading::BELOW_NORMAL_PRIORITY_CLASS;
+use windows::Win32::System::Threading::NORMAL_PRIORITY_CLASS;
 use windows::Win32::UI::Shell::{
 	IShellItem, IShellItemImageFactory, IShellLinkW, ShellLink, SHCreateItemFromParsingName, SIGDN_NORMALDISPLAY, SIIGBF, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT,
 	SHDefExtractIconW, SHFILEINFOW, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES, SHGSI_ICONLOCATION, SHGetFileInfoW, SHGetStockIconInfo, SHSTOCKICONINFO, SHSTOCKICONID, SIID_DRIVEFIXED, SIID_FOLDER,
@@ -51,7 +51,9 @@ pub struct Helper {
 
 impl Helper {
 	pub fn start() -> std::io::Result<Self> {
-		let mut child = Command::new(std::env::current_exe()?).arg("--shell-helper").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(BELOW_NORMAL_PRIORITY_CLASS.0).spawn()?;
+		// 不能降低优先级：处理器被别的程序占满时，低一级就几乎轮不到，图标要等一两分钟才出来。
+		// 动画不怕它抢，那时画面线程的优先级更高。
+		let mut child = Command::new(std::env::current_exe()?).arg("--shell-helper").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(NORMAL_PRIORITY_CLASS.0).spawn()?;
 		let (requests, answers) = (child.stdin.take().expect("已要求建管道"), child.stdout.take().expect("已要求建管道"));
 		Ok(Self { child, requests: BufWriter::new(requests), answers: BufReader::new(answers), strange: Vec::new() })
 	}

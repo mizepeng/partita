@@ -18,6 +18,7 @@ mod sheets;
 mod side;
 mod sizing;
 mod stage;
+mod stream;
 mod window;
 
 use std::io::{BufRead, BufReader, Write};

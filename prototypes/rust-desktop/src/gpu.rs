@@ -16,6 +16,7 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::System::Threading::CreateEventW;
 use windows::core::{Error, Interface, Result};
 
+use crate::metrics::now;
 use crate::model::{Metrics, Rect};
 use crate::motion::{LAMPS, Look, WAVES};
 use crate::settings::glass::GlassStyle;
@@ -33,6 +34,8 @@ const FULL_GLASS: &[u8] = include_bytes!("../../../src/MyDesktop/Assets/Shaders/
 const FROST: &[u8] = include_bytes!("../../../src/MyDesktop/Assets/Shaders/Frosted.ps");
 const PLATE: &[u8] = include_bytes!("../shaders/Plate.ps");
 const GLOW: &[u8] = include_bytes!("../shaders/Glow.ps");
+/// 比较前后两帧，用到才建。
+const CHANGED: &[u8] = include_bytes!("../shaders/Changed.ps");
 /// 把横竖对调存放的壁纸照原样画出来，检查画面时才加载。
 const TURNED: &[u8] = include_bytes!("../shaders/Turned.ps");
 const LAYER: &[u8] = include_bytes!("../../../src/MyDesktop/Assets/Shaders/GlassLayer.ps");
@@ -155,6 +158,7 @@ pub struct Gpu {
 	/// 玻璃的着色器读得了横竖对调存放的壁纸。
 	pub turns: bool,
 	turned: OnceCell<ID3D11PixelShader>,
+	changed: OnceCell<ID3D11PixelShader>,
 	sampler: ID3D11SamplerState,
 	blend: ID3D11BlendState,
 }
@@ -278,6 +282,7 @@ impl Gpu {
 				quality: GlassQuality::STANDARD,
 				turns: !options.full_glass && options.glass_file.is_none(),
 				turned: OnceCell::new(),
+				changed: OnceCell::new(),
 				adapter,
 				composition,
 				vertex: vertex.unwrap(),
@@ -611,6 +616,41 @@ impl Gpu {
 			self.finish()?;
 		}
 		Ok(())
+	}
+
+	/// 两张一样大的纹理在 `areas` 里有没有不一样的像素。显卡忙得一直没有结果时也算有。
+	pub fn differs(&self, before: &ID3D11ShaderResourceView, after: &ID3D11ShaderResourceView, areas: &[Rect]) -> Result<bool> {
+		/// 结果通常不到一毫秒就有，最多等这么久，秒。
+		const PATIENCE: f64 = 0.003;
+		let shader = shader(&self.device, &self.changed, CHANGED)?;
+		let desc = D3D11_QUERY_DESC { Query: D3D11_QUERY_OCCLUSION_PREDICATE, MiscFlags: 0 };
+		let mut query = None;
+		unsafe {
+			self.device.CreateQuery(&desc, Some(&mut query))?;
+			let (query, c) = (query.unwrap(), &self.context);
+			c.OMSetRenderTargets(None, None);
+			c.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+			c.VSSetShader(&self.vertex, None);
+			c.PSSetShader(shader, None);
+			c.Begin(&query);
+			areas.iter().for_each(|&area| self.draw(area, [Some(before), Some(after)]));
+			c.End(&query);
+			self.unbind();
+			c.Flush();
+			let start = now();
+			loop {
+				// 没做完时返回 S_FALSE，不改写结果。
+				let mut answer = windows::core::BOOL(-1);
+				c.GetData(&query, Some((&raw mut answer).cast()), size_of_val(&answer) as u32, 0)?;
+				if answer.0 != -1 {
+					return Ok(answer.as_bool());
+				}
+				if now() - start > PATIENCE {
+					return Ok(true);
+				}
+				std::hint::spin_loop();
+			}
+		}
 	}
 
 	/// 等显卡做完已经提交的全部工作。

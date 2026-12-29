@@ -1,7 +1,7 @@
 """生成文件预览要看的各类测试文件，内容都是编的。用法：python Make-PreviewFiles.py 目录
 
 `--check-preview` 从环境变量 PARTITA_PREVIEW_FILES 里的目录拿它们。要装 Pillow。"""
-import os,sys,zipfile,tarfile,io,gzip
+import os,sys,shutil,zipfile,tarfile,io,gzip
 from PIL import Image,ImageDraw
 d=sys.argv[1]+'/'
 os.makedirs(d,exist_ok=True)
@@ -112,4 +112,6 @@ shots=[]
 for n in range(75):
     shot=Image.new('RGB', (640, 360), (20, 30, 60)); g=ImageDraw.Draw(shot); g.ellipse((n * 7, 120, n * 7 + 90, 210), fill=(240, 180, 40)); g.rectangle((0, 340, n * 640 // 75, 360), fill=(80, 200, 120)); shots.append(shot)
 avi(d + '片子.avi', shots, 25)
+media=os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'fixtures', 'media')
+for n in ('h264-aac', 'h264-ipcm', 'h264-fpcm', 'hevc-ipcm'): shutil.copyfile(os.path.join(media, n + '.mp4'), d + n + '.mp4')
 for n in range(1, 31): w(f'夹/子/第 {n} 个.txt', '内容' * n)

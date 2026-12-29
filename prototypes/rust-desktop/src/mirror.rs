@@ -27,6 +27,7 @@ use windows_collections::{IIterable, IVectorView};
 
 use crate::clock::pretend_old;
 use crate::gpu::{Gpu, Wallpaper};
+use crate::metrics::now;
 use crate::model::Rect;
 
 /// 一帧里报上来的变化多过这么多块，就当成全变了。
@@ -80,6 +81,34 @@ impl Changes {
 	}
 }
 
+/// 什么时候要逐个像素比一比画面。
+///
+/// 玻璃重画以后系统会马上再送来一帧，把玻璃自己占的地方也算成变了。照着再画一次，就会一直画下去。
+/// 比过发现没有变就不画，这个圈才断得开。真的一直在变时越比越少，最多隔 [`Doubt::MOST`] 帧比一次。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Doubt {
+	/// 再过几帧才比。
+	wait: u32,
+	/// 上次定的是隔几帧。
+	gap: u32,
+}
+
+impl Doubt {
+	const MOST: u32 = 7;
+
+	/// 这一帧要不要比。
+	fn compares(&mut self) -> bool {
+		let compares = self.wait == 0;
+		self.wait = self.wait.saturating_sub(1);
+		compares
+	}
+
+	fn learn(&mut self, differs: bool) {
+		self.gap = if differs { (self.gap * 2 + 1).min(Self::MOST) } else { 0 };
+		self.wait = self.gap;
+	}
+}
+
 pub struct Mirror {
 	session: GraphicsCaptureSession,
 	pool: Direct3D11CaptureFramePool,
@@ -97,6 +126,9 @@ pub struct Mirror {
 	/// 送来了还没换上的一帧。
 	waiting: Option<Direct3D11CaptureFrame>,
 	changes: Changes,
+	doubt: Doubt,
+	/// 比过几次，其中几次没有变，用了多少秒。
+	pub compared: (u32, u32, f64),
 	/// 帧池里的几张纹理轮流用，各建一次视图。
 	views: Vec<(ID3D11Texture2D, ID3D11ShaderResourceView)>,
 }
@@ -164,7 +196,7 @@ impl Mirror {
 			Ok(())
 		}))?;
 		let session = pool.CreateCaptureSession(&item)?;
-		let mut mirror = Self { exclusions: session.cast()?, session, pool, place, hidden: Vec::new(), version: 0, told, hdr, frame: None, waiting: None, changes: Changes::All, views: Vec::new() };
+		let mut mirror = Self { exclusions: session.cast()?, session, pool, place, hidden: Vec::new(), version: 0, told, hdr, frame: None, waiting: None, changes: Changes::All, doubt: Doubt::default(), compared: (0, 0, 0.0), views: Vec::new() };
 		// 旧一些的系统不报告哪里变了，那就每一帧都当成全变了。
 		let _ = mirror.session.SetDirtyRegionMode(GraphicsCaptureDirtyRegionMode::ReportOnly);
 		mirror.session.SetIsCursorCaptureEnabled(false)?;
@@ -212,9 +244,27 @@ impl Mirror {
 	}
 
 	/// 送来了新画面没有，`areas` 里变了没有。画面先不换上，好让调用方看看有没有窗口盖上来。
-	pub fn look(&mut self, areas: &[Rect]) -> Result<Option<bool>> {
+	pub fn look(&mut self, gpu: &Gpu, areas: &[Rect]) -> Result<Option<bool>> {
 		self.collect()?;
-		Ok(self.waiting.is_some().then(|| self.changes.touches(areas)))
+		let Some(waiting) = &self.waiting else {
+			return Ok(None);
+		};
+		if !self.changes.touches(areas) {
+			return Ok(Some(false));
+		}
+		let Some(frame) = self.frame.as_ref().filter(|_| self.doubt.compares()) else {
+			return Ok(Some(true));
+		};
+		let (before, after) = (texture(frame)?, texture(waiting)?);
+		let (before, after) = (view(&mut self.views, gpu, before)?, view(&mut self.views, gpu, after)?);
+		let place = self.place;
+		let areas: Vec<Rect> = areas.iter().filter_map(|a| a.intersect(place)).map(|a| a.offset(-place.left, -place.top)).collect();
+		let start = now();
+		let differs = gpu.differs(&before, &after, &areas)?;
+		self.doubt.learn(differs);
+		let (times, same, seconds) = &mut self.compared;
+		(*times, *same, *seconds) = (*times + 1, *same + u32::from(!differs), *seconds + now() - start);
+		Ok(Some(differs))
 	}
 
 	/// 收下送来的画面，只留最新的一帧。
@@ -246,20 +296,26 @@ impl Mirror {
 			return Ok(None);
 		}
 		self.changes = Changes::Parts(Vec::new());
-		let texture: ID3D11Texture2D = unsafe { frame.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()? };
-		let view = match self.views.iter().find(|v| v.0 == texture) {
-			Some((_, view)) => view.clone(),
-			None => {
-				let view = gpu.view(&texture)?;
-				self.views.push((texture, view.clone()));
-				view
-			}
-		};
+		let view = view(&mut self.views, gpu, texture(&frame)?)?;
 		if let Some(old) = self.frame.replace(frame) {
 			let _ = old.Close();
 		}
 		Ok(Some(Wallpaper { screen: true, hdr: self.hdr, ..Wallpaper::new(view, self.place) }))
 	}
+}
+
+fn texture(frame: &Direct3D11CaptureFrame) -> Result<ID3D11Texture2D> {
+	unsafe { frame.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface() }
+}
+
+/// `views` 里有这张纹理的视图就用它，没有就建一个。
+fn view(views: &mut Vec<(ID3D11Texture2D, ID3D11ShaderResourceView)>, gpu: &Gpu, texture: ID3D11Texture2D) -> Result<ID3D11ShaderResourceView> {
+	if let Some((_, view)) = views.iter().find(|v| v.0 == texture) {
+		return Ok(view.clone());
+	}
+	let view = gpu.view(&texture)?;
+	views.push((texture, view.clone()));
+	Ok(view)
 }
 
 /// 取景用什么格式。HDR 显示器上比白色更亮的部分，普通格式会直接截掉。
@@ -291,6 +347,7 @@ mod tests {
 	use super::*;
 	use crate::gpu::{DeviceOptions, create_device};
 	use windows::Win32::Foundation::POINT;
+	use windows::Win32::Graphics::Direct3D11::{D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT};
 	use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint};
 	use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 	use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
@@ -309,6 +366,49 @@ mod tests {
 		changes.add(None);
 		changes.add(Some(vec![Rect::new(50, 50, 10, 10)]));
 		assert!(changes.touches(&[right]));
+	}
+
+	#[test]
+	fn an_echo_stops_the_redrawing_and_real_changes_are_compared_less_and_less() {
+		// 第一帧就比。没有变的话，之后每一帧都比，直到真的变了。
+		let mut doubt = Doubt::default();
+		for _ in 0..3 {
+			assert!(doubt.compares());
+			doubt.learn(false);
+		}
+		// 一直在变时，隔 1、3、7、7 帧比一次。
+		let mut gaps = Vec::new();
+		for _ in 0..5 {
+			gaps.push(std::iter::from_fn(|| (!doubt.compares()).then_some(())).count());
+			doubt.learn(true);
+		}
+		assert_eq!(gaps, [0, 1, 3, 7, 7]);
+		// 不再变了，最多再白画几帧。
+		assert_eq!(std::iter::from_fn(|| (!doubt.compares()).then_some(())).count(), Doubt::MOST as usize);
+		doubt.learn(false);
+		assert!(doubt.compares());
+	}
+
+	#[test]
+	fn only_pixels_within_the_areas_are_compared() {
+		let options = DeviceOptions::default();
+		let (device, context) = create_device(&options).unwrap();
+		let gpu = Gpu::new(device, context, &options).unwrap();
+		let make = |changed: Option<(usize, usize)>| {
+			let mut pixels = vec![[90u8, 60, 30, 255]; 64 * 64];
+			if let Some((x, y)) = changed {
+				pixels[y * 64 + x][1] += 1;
+			}
+			let texture = gpu.create_texture(64, 64, D3D11_BIND_SHADER_RESOURCE.0 as u32, D3D11_USAGE_DEFAULT, 0).unwrap();
+			unsafe { gpu.context.UpdateSubresource(&texture, 0, None, pixels.as_ptr().cast(), 64 * 4, 0) };
+			gpu.view(&texture).unwrap()
+		};
+		let (left, right) = (Rect::new(0, 0, 20, 64), Rect::new(40, 10, 24, 40));
+		let (plain, same, other) = (make(None), make(None), make(Some((45, 12))));
+		assert!(!gpu.differs(&plain, &same, &[left, right]).unwrap());
+		assert!(gpu.differs(&plain, &other, &[left, right]).unwrap());
+		assert!(!gpu.differs(&plain, &other, &[left]).unwrap());
+		assert!(!gpu.differs(&plain, &other, &[]).unwrap());
 	}
 
 	/// 真的取一次景：不显示窗口，画面不读回也不保存，只看有没有送来。平时不跑，用 `cargo test -- --ignored mirror` 单独跑。
@@ -345,7 +445,7 @@ mod tests {
 				let (mut told, mut parts) = ((0, 0), Vec::new());
 				for _ in 0..500 {
 					std::thread::sleep(Duration::from_millis(10));
-					if mirror.look(&[]).unwrap().is_some() {
+					if mirror.look(&gpu, &[]).unwrap().is_some() {
 						match &mirror.changes {
 							Changes::All => told.0 += 1,
 							Changes::Parts(list) => {
