@@ -90,6 +90,8 @@ pub fn process_age() -> f64 {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Memory {
 	pub private: u64,
+	/// 已提交、但系统不算在私有内存里的，主要是带共享标志的纹理。
+	pub shared: u64,
 	pub working_set: u64,
 	pub private_working_set: u64,
 	pub driver: u64,
@@ -103,6 +105,7 @@ impl Memory {
 		let counters = counters(unsafe { GetCurrentProcess() });
 		Self {
 			private: counters.PrivateUsage as u64,
+			shared: counters.SharedCommitUsage as u64,
 			working_set: counters.WorkingSetSize as u64,
 			private_working_set: counters.PrivateWorkingSetSize as u64,
 			driver: driver_bytes(),
@@ -114,6 +117,7 @@ impl Memory {
 	pub fn max(self, other: Self) -> Self {
 		Self {
 			private: self.private.max(other.private),
+			shared: self.shared.max(other.shared),
 			working_set: self.working_set.max(other.working_set),
 			private_working_set: self.private_working_set.max(other.private_working_set),
 			driver: self.driver.max(other.driver),
@@ -128,9 +132,10 @@ impl fmt::Display for Memory {
 		let mb = |bytes: u64| bytes as f64 / MB;
 		write!(
 			f,
-			"私有 {:.1} MB（其中显卡驱动 {:.1} MB），工作集 {:.1} MB（私有部分 {:.1} MB），显存专用 {:.1} MB、共享 {:.1} MB",
+			"私有 {:.1} MB（其中显卡驱动 {:.1} MB），另有共享提交 {:.1} MB，工作集 {:.1} MB（私有部分 {:.1} MB），显存专用 {:.1} MB、共享 {:.1} MB",
 			mb(self.private),
 			mb(self.driver),
+			mb(self.shared),
 			mb(self.working_set),
 			mb(self.private_working_set),
 			mb(self.video),

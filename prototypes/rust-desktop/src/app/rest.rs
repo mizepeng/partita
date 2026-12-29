@@ -17,6 +17,8 @@ const NEXT_NOTE: f64 = 3600.0;
 pub(super) struct Rest {
 	seen: (u64, usize),
 	due: Option<f64>,
+	/// 到这时收拾一次画玻璃的中间画面，不管停没停下来。
+	tidy: f64,
 	/// 收拾过几次，检查用。
 	pub times: usize,
 	/// 上一次记内存的时刻。
@@ -26,6 +28,11 @@ pub(super) struct Rest {
 impl App {
 	/// 一直没有动静就收拾一次。返回下次看的时刻，收拾过以后不再醒来。
 	pub(super) fn tend_rest(&mut self) -> Result<Option<f64>> {
+		// 动态壁纸播着时一直在画，等不到停下来。
+		if now() >= self.rest.tidy {
+			self.rest.tidy = now() + PAUSE;
+			self.gpu.tidy_resized();
+		}
 		let seen = (self.commits, self.received);
 		if seen != self.rest.seen || self.animating() || self.flying() {
 			self.rest.seen = seen;

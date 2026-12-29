@@ -3,7 +3,7 @@
 //! 玻璃着色器用 WPF 版的源码按 5.0 重新编译，分区背景的是自己写的，见 `shaders/Build-Shaders.py`。
 //! 常量布局与 `src/MyDesktop/Native/GlassDevice.cs` 的 `DrawRegion` 逐项对应。
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 
 use windows::Win32::Foundation::{CloseHandle, D2DERR_RECREATE_TARGET, HANDLE, HMODULE, POINT, RECT};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_11_0, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST};
@@ -61,6 +61,8 @@ pub struct DeviceOptions {
 	pub video: bool,
 	/// 用 WPF 版原样的完整玻璃着色器，用来核对画面和内存。
 	pub full_glass: bool,
+	/// 演示内容的玻璃按百分之几的大小画，接管桌面时用配置里的。
+	pub glass_size: Option<i32>,
 	/// 换成这个文件里编译好的玻璃着色器，用来试哪种效果占多少内存。
 	pub glass_file: Option<std::path::PathBuf>,
 }
@@ -154,6 +156,8 @@ pub struct Gpu {
 	layer_constants: ID3D11Buffer,
 	/// 玻璃不按原尺寸画时的中间画面。
 	resized: RefCell<Option<Layer>>,
+	/// 上次收拾以来，中间画面用到过多大。
+	reached: Cell<(i32, i32)>,
 	pub quality: GlassQuality,
 	/// 玻璃的着色器读得了横竖对调存放的壁纸。
 	pub turns: bool,
@@ -279,7 +283,8 @@ impl Gpu {
 				plate_constants: constant_buffer(&device, PLATE_FLOATS)?,
 				layer_constants: constant_buffer(&device, 8)?,
 				resized: RefCell::new(None),
-				quality: GlassQuality::STANDARD,
+				reached: Cell::default(),
+				quality: GlassQuality { percent: options.glass_size.unwrap_or(GlassQuality::STANDARD.percent), ..GlassQuality::STANDARD },
 				turns: !options.full_glass && options.glass_file.is_none(),
 				turned: OnceCell::new(),
 				changed: OnceCell::new(),
@@ -476,10 +481,14 @@ impl Gpu {
 	/// 先画小一些的一张，再放大到 `layer` 里原来的大小。
 	fn draw_resized(&self, layer: &Layer, (width, height): (i32, i32), scaled: impl Fn(i32) -> i32, paint: impl Fn(&Layer, (i32, i32))) -> Result<()> {
 		let small = (scaled(width).max(1), scaled(height).max(1));
+		let reached = self.reached.get();
+		self.reached.set((reached.0.max(small.0), reached.1.max(small.1)));
 		let mut resized = self.resized.borrow_mut();
 		if resized.as_ref().is_none_or(|r| r.width < small.0 || r.height < small.1) {
-			let room = resized.as_ref().map_or((0, 0), |r| (r.width, r.height));
-			*resized = Some(self.create_layer(small.0.max(room.0), small.1.max(room.1))?);
+			// 不够大时一次换成放得下整张 `layer` 的，展开分区时不会每次刷新都重建。
+			let room = resized.take().map_or((0, 0), |r| (scaled(layer.width).max(r.width), scaled(layer.height).max(r.height)));
+			// 普通的纹理放在驱动的池子里，换几次就撑大一截，放掉也不还。
+			*resized = Some(self.create_temporary_layer(small.0.max(room.0), small.1.max(room.1))?);
 		}
 		let resized = resized.as_ref().expect("刚建好");
 		self.clear(resized);
@@ -487,6 +496,12 @@ impl Gpu {
 		let whole = |v: i32, part: i32, all: i32| (i64::from(v) * i64::from(all) / i64::from(part)) as i32;
 		self.draw_layer(layer, &resized.view, (whole(resized.width, small.0, width), whole(resized.height, small.1, height)), (0, 0), Rect::new(0, 0, width, height));
 		Ok(())
+	}
+
+	/// 还在不停地画时也收拾一次：上次收拾以来只用到不到一半大，就放掉，下次按用得着的大小重建。
+	pub fn tidy_resized(&self) {
+		let (width, height) = self.reached.take();
+		self.resized.borrow_mut().take_if(|r| 2 * width * height < r.width * r.height);
 	}
 
 	/// 放掉缩放用的中间画面。返回原来有没有。
@@ -774,4 +789,33 @@ fn glass_constants(panel: &Panel, m: &GlassStyle, quality: &GlassQuality, ratio:
 		*to = *from;
 	}
 	values
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn the_resized_picture_grows_once_and_shrinks_while_drawing_goes_on() {
+		let options = DeviceOptions::default();
+		let (device, context) = create_device(&options).unwrap();
+		let gpu = Gpu::new(device, context, &options).unwrap();
+		let layer = gpu.create_layer(400, 300).unwrap();
+		let size = || gpu.resized.borrow().as_ref().map(|r| (r.width, r.height));
+		let draw = |width, height| {
+			gpu.draw_resized(&layer, (width, height), |v| v * 150 / 100, |target, small| assert!(target.width >= small.0 && target.height >= small.1)).unwrap();
+			size()
+		};
+		// 展开时只重建一次，直接放得下整张。
+		assert_eq!([draw(400, 40), draw(400, 44), draw(400, 48), draw(200, 300)], [Some((600, 60)), Some((600, 450)), Some((600, 450)), Some((600, 450))]);
+		// 还用得着这么大时留着，只剩标题栏了就换小的，一直不用就放掉。
+		gpu.tidy_resized();
+		assert_eq!([size(), draw(400, 40)], [Some((600, 450)); 2]);
+		gpu.tidy_resized();
+		assert_eq!([size(), draw(400, 40)], [None, Some((600, 60))]);
+		gpu.tidy_resized();
+		assert_eq!(size(), Some((600, 60)));
+		gpu.tidy_resized();
+		assert_eq!(size(), None);
+	}
 }
