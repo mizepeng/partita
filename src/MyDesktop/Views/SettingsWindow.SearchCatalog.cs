@@ -129,7 +129,7 @@ internal partial class SettingsWindow
 		}
 		if (FindName("SnapGuidesBox") is CheckBox snapGuides)
 		{
-			Add(snapGuides, () => L.SearchSnapGuides, Alias.SnapGuides);
+			Add(snapGuides, () => L.SearchSnapGuides, Alias.SnapGuides, () => new(SnapBox, L.SearchEnable(L.SnapLabel)));
 		}
 		Section(() => L.FolderZones);
 		Add(ShowHiddenBox, () => L.ShowHiddenLabel);

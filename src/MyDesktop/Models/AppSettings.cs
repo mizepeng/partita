@@ -405,7 +405,8 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 	public bool SnapToEdges { get; set; } = true;
 
 	/// <summary>
-	/// 拖动、缩放分区吸附时显示对齐和间距的辅助线。
+	/// 拖动、缩放分区时还吸到其他分区的边缘、中心和等间距的位置，并显示辅助线。
+	/// 关着时只吸屏幕边缘和挨着的分区。键名是只管辅助线时定的，为了兼容旧配置没有改。
 	/// </summary>
 	public bool ShowSnapGuides { get; set; }
 

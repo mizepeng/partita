@@ -11,7 +11,8 @@ internal sealed class ZoneSnap
 {
 	internal readonly record struct Neighbor(RECT Bounds, bool Visible);
 	internal readonly record struct Guide(bool Horizontal, int From, int To, int At, bool Gap);
-	internal readonly record struct Options(RECT Work, double Scale, double Gap, double Margin, bool Edges, bool Grid);
+	// Edges 只吸屏幕边缘和挨着的分区。Align 再加上中心、等间距和远处分区的边，单独开不起作用。
+	internal readonly record struct Options(RECT Work, double Scale, double Gap, double Margin, bool Edges, bool Align, bool Grid);
 	internal readonly record struct Result(RECT Bounds, List<Guide> Guides);
 
 	enum Action { Fixed, Move, Start, End }
@@ -208,6 +209,10 @@ internal sealed class ZoneSnap
 				int d = Math.Abs(raw.End - Math.Clamp(raw.End, high, other.End));
 				Add(high - raw.End, screen ? Kind.Screen : Kind.Edge, high, other, distance: d);
 			}
+			if (!options.Align)
+			{
+				return;
+			}
 			// 移动时中心对中心，调整大小时把拖动的边对齐中心。
 			int point = move ? raw.Center : start ? raw.Start : raw.End;
 			Add(other.Center - point, Kind.Center, other.Center, other);
@@ -224,7 +229,11 @@ internal sealed class ZoneSnap
 					continue;
 				}
 				var other = Span.Project(neighbor.Bounds, x);
-				Align(other, false);
+				// 只做基础吸附时，上下（左右）挨着的分区才对齐边，隔着留缝也算挨着。
+				if (options.Align || (raw.High + gap + release >= other.Low && raw.Low - gap - release <= other.High))
+				{
+					Align(other, false);
+				}
 				if (raw.High + release < other.Low || raw.Low - release > other.High)
 				{
 					continue;
@@ -254,7 +263,7 @@ internal sealed class ZoneSnap
 					}
 				}
 			}
-			if (before is Span a && after is Span b)
+			if (options.Align && before is Span a && after is Span b)
 			{
 				// 中间的分区移动时均分两侧空隙，缩放时保持另一条边不动。
 				int difference = (b.Start - raw.End) - (raw.Start - a.End);
@@ -267,7 +276,7 @@ internal sealed class ZoneSnap
 			Span? earlier = null, later = null;
 			foreach (var neighbor in neighbors)
 			{
-				if (!neighbor.Visible || !neighbor.Bounds.IntersectsWith(options.Work))
+				if (!options.Align || !neighbor.Visible || !neighbor.Bounds.IntersectsWith(options.Work))
 				{
 					continue;
 				}

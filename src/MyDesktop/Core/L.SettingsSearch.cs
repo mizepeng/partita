@@ -19,7 +19,7 @@ internal static partial class L
 	public static string SearchDetectEverything => T("重新检测 Everything", "Detect Everything again");
 	public static string SearchIconLayout => T("图标大小和间距", "Icon size and spacing");
 	public static string SearchScreenMargin => T("吸附时屏幕边缘留白", "Screen margin when snapping");
-	public static string SearchSnapGuides => T("吸附时显示对齐辅助线", "Show alignment guides when snapping");
+	public static string SearchSnapGuides => T("吸附时对齐其他分区，并显示辅助线", "Align with other zones and show guides");
 	public static string SearchFenceFontSize => T("分区文字大小", "Zone font size");
 	public static string SearchDesktopFontSize => T("桌面图标文字大小", "Desktop icon font size");
 	public static string SearchVersion => T("版本信息", "Version information");

@@ -17,8 +17,8 @@ internal static partial class L
 	public static string ZoneNoSpace => T("可用空间不足，请拉开分区后重试。", "There isn’t enough room. Move the zones farther apart and try again.");
 	public static string ZoneWouldOverlap => T("这样排列会让分区重叠。请先留出空间，或更换排列方向。", "Zones would overlap. Make room or choose another direction.");
 
-	public static string ZoneGuidesLabel => T("吸附时显示对齐辅助线", "Show alignment guides when snapping");
-	public static string ZoneGuidesHint => T("蓝线表示对齐，金线表示间距。框选后右键点击分区可批量排列", "Blue shows alignment, gold shows gaps. Right-click a selected zone to arrange the group.");
+	public static string ZoneGuidesLabel => T("吸附时对齐其他分区，并显示辅助线", "Align with other zones and show guides");
+	public static string ZoneGuidesHint => T("还会吸到边缘、中心和等间距的位置。蓝线表示对齐，金线表示间距。框选后右键点击分区可批量排列", "Also snaps to edges, centers and equal gaps. Blue shows alignment, gold shows gaps. Right-click a selected zone to arrange the group.");
 	public static string ScreenMarginLabel => T("吸附时屏幕边缘留白", "Screen margin when snapping");
 	public static string ScreenMarginHint => T("从每块屏幕的工作区边缘算起，调整留白不会移动现有分区", "Measured from each display’s work area. Existing zones stay in place.");
 }

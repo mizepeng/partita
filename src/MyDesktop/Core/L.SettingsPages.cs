@@ -166,9 +166,9 @@ internal static partial class L
 
 	public static string SectionMoveResize => T("移动与调整大小", "Move and resize");
 
-	public static string SnapLabel => T("移动或调整分区时自动吸附对齐", "Snap zones when moving or resizing");
+	public static string SnapLabel => T("移动或调整分区时自动吸附", "Snap zones when moving or resizing");
 
-	public static string SnapHint => T("对齐工作区和分区的边缘、中心与间距。拖动时按住 Ctrl 暂停吸附", "Snap to edges, centers and equal gaps. Hold Ctrl while dragging to pause snapping.");
+	public static string SnapHint => T("吸到屏幕边缘和相邻的分区。拖动时按住 Ctrl 暂停吸附", "Snap to screen edges and neighboring zones. Hold Ctrl while dragging to pause snapping.");
 
 	public static string SnapGridLabel => T("调整大小时按图标整行整列吸附", "Snap size to whole rows and columns of icons");
 

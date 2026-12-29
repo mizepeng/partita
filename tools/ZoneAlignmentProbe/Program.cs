@@ -16,7 +16,7 @@ void Check(bool ok, string name)
 }
 
 var work = new RECT(0, 0, 1200, 900);
-var options = new Options(work, 1, 8, 0, true, true);
+var options = new Options(work, 1, 8, 0, true, true, true);
 var snap = new ZoneSnap();
 static RECT Box(int x, int y, int width = 160, int height = 100) => new(x, y, x + width, y + height);
 static Neighbor Visible(RECT rect) => new(rect, true);
@@ -172,28 +172,80 @@ var aligned = Move(Box(198, 120), [Visible(Box(30, 120)), Visible(Box(366, 120))
 Check(aligned.Guides.Count(g => g.Gap && g.To - g.From == 8) == 2, "固定间距也满足均分时展示两段");
 var missing = Move(origin, [], options with { Work = default });
 Check(missing.Bounds.Equals(origin) && missing.Guides.Count == 0, "工作区切换失败时取消辅助线");
+
+// 关掉对齐以后只剩基础吸附：屏幕边缘、相邻分区的留缝，以及挨着的分区的边。
+var basic = options with { Align = false };
+Result Basic(RECT raw, List<Neighbor> others, Options? settings = null)
+{
+	snap.Clear();
+	return Move(raw, others, settings ?? basic);
+}
+Check(Basic(Box(517, 356, 161, 180), []).Bounds.Equals(Box(517, 356, 161, 180)), "基础吸附不吸工作区中心");
+Check(Basic(Box(315, 216), [Visible(Box(300, 600, 200))]).Bounds.Left == 315, "基础吸附不吸远处分区的中心");
+Check(Basic(Box(104, 270), targets).Bounds.Left == 104, "基础吸附不吸远处分区的边");
+Check(Basic(Box(231, 120), neighbors).Bounds.Left == 231, "基础吸附不均分两侧");
+Check(Basic(Box(826, 120), neighbors).Bounds.Left == 826, "基础吸附不延续间距");
+Check(Basic(Box(5, 270), []).Bounds.Left == 0, "基础吸附仍吸屏幕边缘");
+Check(Basic(Box(20, 270), [], basic with { Margin = 28 }).Bounds.Left == 28, "基础吸附仍有屏幕留白");
+Check(Basic(Box(273, 130), [Visible(Box(100, 120))]).Bounds.Left == 268, "基础吸附仍贴邻区并留缝");
+var stacked = Basic(Box(105, 233), [Visible(Box(100, 120))]);
+Check(stacked.Bounds.Left == 100 && stacked.Bounds.Top == 228, "上下挨着时左右边仍对齐");
+stacked = Basic(Box(105, 245), [Visible(Box(100, 120))], basic with { Gap = 24 });
+Check(stacked.Bounds.Left == 100 && stacked.Bounds.Top == 244, "留缝较大时仍算挨着");
+Check(Basic(Box(105, 270), [Visible(Box(100, 120))]).Bounds.Left == 105, "离开邻区后不再对齐");
+snap.Clear();
+Check(Resize(origin, Box(80, 90, 317), WMSZ_RIGHT, [Visible(Box(240, 600))], basic).Bounds.Right == 397, "基础吸附缩放时不吸远处分区");
+Check(Resize(origin, Box(80, 90, 213), WMSZ_RIGHT, [], basic, [216]).Bounds.Right == 296, "基础吸附不影响图标网格");
+Check(Basic(Box(5, 270), [], basic with { Edges = false }).Bounds.Left == 5 && Basic(Box(315, 216), [Visible(Box(300, 600, 200))], options with { Edges = false }).Bounds.Left == 315, "吸附总开关关掉时对齐也不起作用");
 Console.WriteLine($"通过 {checks} 项分区对齐检查。");
 
 // 固定种子，重复拖过拥挤的多目标场景。所有出线帧都必须能按最终占位落下。
 var random = new Random(20261226);
 const int frames = 4000;
-for (int i = 0; i < frames; i++)
+
+// 不用生产代码的判断，直接按几何关系核对这一轴的落点有没有正当来源。
+bool Explained(bool x, RECT rect, RECT raw, Options opt, List<Neighbor> others)
 {
-	var opt = options with { Scale = 1 + (i % 5) * 0.25, Gap = random.Next(25), Margin = random.Next(49) };
-	var others = Enumerable.Range(0, 10).Select(_ => Visible(Box(random.Next(1000), random.Next(700), random.Next(120, 300), random.Next(50, 150)))).ToList();
-	int edge = i % 9;
-	var raw = Proposed(origin, origin, edge, random.Next(-100, 950), random.Next(-110, 682), 120, 32);
-	var r = snap.Resolve(origin, raw, edge, 120, 32, opt, others, ([190, 260, 330, 400], [180, 260, 340]), false);
-	var rect = r.Bounds;
-	Check(rect.Width >= 120 && rect.Height >= 32, "随机缩放不小于下限");
-	Check(edge != 0 || (rect.Width == raw.Width && rect.Height == raw.Height), "随机移动不改变尺寸");
-	Check(r.Guides.Count == 0 || !others.Any(o => o.Bounds.IntersectsWith(rect)), "出线帧不与障碍重叠");
-	foreach (var g in r.Guides)
+	static (int Start, int End, int Low, int High) On(RECT r, bool x) => x ? (r.Left, r.Right, r.Top, r.Bottom) : (r.Top, r.Bottom, r.Left, r.Right);
+	var (start, end, _, _) = On(rect, x);
+	var (_, _, low, high) = On(raw, x);
+	var area = On(opt.Work, x);
+	int margin = (int)Math.Round(opt.Margin * opt.Scale);
+	int gap = (int)Math.Round(opt.Gap * opt.Scale);
+	int reach = gap + (int)Math.Round(18 * opt.Scale);
+	return start == area.Start + margin || end == area.End - margin || others.Any(o =>
 	{
-		int low = g.Horizontal ? rect.Top : rect.Left;
-		int high = g.Horizontal ? rect.Bottom : rect.Right;
-		int lastPixel = (g.Horizontal ? work.Bottom : work.Right) - 1;
-		Check(g.To > g.From && (g.Gap || g.At == low || g.At == Math.Min(high, lastPixel) || g.At == low + (high - low) / 2), "辅助线在最终边缘或中心");
+		var n = On(o.Bounds, x);
+		return low - reach <= n.High && high + reach >= n.Low && (start == n.End + gap || end == n.Start - gap || start == n.Start || end == n.End);
+	});
+}
+
+foreach (bool align in new[] { true, false })
+{
+	random = new Random(20261226);
+	snap.Clear();
+	for (int i = 0; i < frames; i++)
+	{
+		var opt = options with { Align = align, Scale = 1 + (i % 5) * 0.25, Gap = random.Next(25), Margin = random.Next(49) };
+		var others = Enumerable.Range(0, 10).Select(_ => Visible(Box(random.Next(1000), random.Next(700), random.Next(120, 300), random.Next(50, 150)))).ToList();
+		int edge = i % 9;
+		var raw = Proposed(origin, origin, edge, random.Next(-100, 950), random.Next(-110, 682), 120, 32);
+		var r = snap.Resolve(origin, raw, edge, 120, 32, opt, others, ([190, 260, 330, 400], [180, 260, 340]), false);
+		var rect = r.Bounds;
+		Check(rect.Width >= 120 && rect.Height >= 32, "随机缩放不小于下限");
+		Check(edge != 0 || (rect.Width == raw.Width && rect.Height == raw.Height), "随机移动不改变尺寸");
+		Check(r.Guides.Count == 0 || !others.Any(o => o.Bounds.IntersectsWith(rect)), "出线帧不与障碍重叠");
+		foreach (var g in r.Guides)
+		{
+			int low = g.Horizontal ? rect.Top : rect.Left;
+			int high = g.Horizontal ? rect.Bottom : rect.Right;
+			int lastPixel = (g.Horizontal ? work.Bottom : work.Right) - 1;
+			Check(g.To > g.From && (g.Gap || g.At == low || g.At == Math.Min(high, lastPixel) || g.At == low + (high - low) / 2), "辅助线在最终边缘或中心");
+		}
+		if (edge == 0 && !align)
+		{
+			Check((rect.Left == raw.Left || Explained(true, rect, raw, opt, others)) && (rect.Top == raw.Top || Explained(false, rect, raw, opt, others)), "基础吸附只落在屏幕边缘和挨着的分区上");
+		}
 	}
 }
 
@@ -207,4 +259,4 @@ for (int i = 0; i < batches; i++)
 	Check(result[0].Left == zones[0].Bounds.Left && result[^1].Right == zones[^1].Bounds.Right, "随机分布保持首尾");
 	Check(gaps.Min() >= 0 && gaps.Max() - gaps.Min() <= 1, "随机分布间距误差不超过一个物理像素");
 }
-Console.WriteLine($"通过 {frames} 组拖动与缩放、{batches} 组异宽分布，累计 {checks} 项断言。");
+Console.WriteLine($"两种吸附各通过 {frames} 组拖动与缩放，另有 {batches} 组异宽分布，累计 {checks} 项断言。");
