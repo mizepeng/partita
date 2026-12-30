@@ -258,6 +258,8 @@ internal partial class SettingsWindow
 		Add(UpdateVersionText, () => L.SearchUpdateNotes, fallback: UpdatePrerequisite);
 		Add(InstallUpdateButton, () => L.InstallUpdate, fallback: UpdatePrerequisite);
 		Add(SkipUpdateButton, () => L.SkipUpdate, fallback: UpdatePrerequisite);
+		Add(RustTrialButton, () => L.RustTrialLabel, Alias.RustTrial,
+				() => StoreUpdateCard.IsVisible ? new(StoreUpdateCard, L.StoreUpdatesLabel) : new(RustTrialCard, L.SearchBusy));
 		Section(() => L.SectionData);
 		Add(DataDirText, () => L.DataDirLabel, Alias.Data);
 		Section(() => L.SectionFeedback);

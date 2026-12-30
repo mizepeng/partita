@@ -1520,7 +1520,36 @@
 							</DockPanel>
 						</StackPanel>
 					</Border>
-					<!-- 商店版由 Microsoft Store 更新，代替上面两张卡片（见 Core/StoreEdition） -->
+					<!-- 试用 Rust 版：下载、核对的过程都在这里显示（见 Services/RustTrial 和 RenderTrial） -->
+					<Border x:Name="RustTrialCard" Style="{StaticResource Card}">
+						<StackPanel>
+							<DockPanel>
+								<Button x:Name="RustTrialButton"
+										VerticalAlignment="Center"
+										Content="{x:Static core:L.RustTrialButton}"
+										DockPanel.Dock="Right"
+										Click="RustTrial_Click" />
+								<StackPanel Margin="0,0,12,0">
+									<TextBlock Text="{x:Static core:L.RustTrialLabel}" />
+									<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.RustTrialHint}" />
+								</StackPanel>
+							</DockPanel>
+							<DockPanel x:Name="RustTrialPanel" Margin="0,10,0,0" Visibility="Collapsed">
+								<Button x:Name="CancelRustTrialButton"
+										MinWidth="96"
+										Margin="12,0,0,0"
+										VerticalAlignment="Center"
+										Content="{x:Static core:L.Cancel}"
+										DockPanel.Dock="Right"
+										Click="CancelRustTrial_Click" />
+								<StackPanel VerticalAlignment="Center">
+									<TextBlock x:Name="RustTrialText" FontSize="12" TextWrapping="Wrap" />
+									<ProgressBar x:Name="RustTrialBar" Margin="0,6,0,0" Maximum="1" />
+								</StackPanel>
+							</DockPanel>
+						</StackPanel>
+					</Border>
+					<!-- 商店版由 Microsoft Store 更新，代替上面几张卡片（见 Core/StoreEdition） -->
 					<Border x:Name="StoreUpdateCard" Style="{StaticResource Card}" Visibility="Collapsed">
 						<StackPanel>
 							<TextBlock Text="{x:Static core:L.StoreUpdatesLabel}" />

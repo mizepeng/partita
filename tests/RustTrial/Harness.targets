@@ -1,0 +1,8 @@
+<Project>
+	<!-- 只编入试用 Rust 版的后台测试入口，不生成右键菜单扩展包。 -->
+	<Target Name="PackDesktopMenu" />
+	<ItemGroup>
+		<Compile Include="$(MSBuildThisFileDirectory)RustTrialChecks.cs" />
+		<Compile Include="$(MSBuildThisFileDirectory)TrialSettingsWindow.cs" />
+	</ItemGroup>
+</Project>

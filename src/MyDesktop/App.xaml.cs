@@ -69,6 +69,8 @@ public partial class App : Application
 		}
 		var folders = ParseFolders(e.Args);
 		bool restart = e.Args.Contains(RestartArgument, StringComparer.OrdinalIgnoreCase);
+		// 试用的 Rust 版结束或崩溃后由它的桌面助手打开（见 RustTrial）
+		int ended = Array.FindIndex(e.Args, a => string.Equals(a, RustTrial.EndedArgument, StringComparison.OrdinalIgnoreCase));
 		if (!AcquireSingleInstance(restart ? TimeSpan.FromSeconds(20) : TimeSpan.Zero))
 		{
 			if (folders != null)
@@ -78,7 +80,7 @@ public partial class App : Application
 				return;
 			}
 			// 已有实例在运行：把命令（默认打开设置）转交给它；开机自启重复拉起时（如旧的 Run 项还没迁移）什么也不做
-			if (!e.Args.Contains(AutoStart.Argument, StringComparer.OrdinalIgnoreCase))
+			if (!e.Args.Contains(AutoStart.Argument, StringComparer.OrdinalIgnoreCase) && ended < 0)
 			{
 				AppCommands.Broadcast(command ?? AppCommand.ShowSettings);
 			}
@@ -95,6 +97,8 @@ public partial class App : Application
 				+ $".NET 运行时：{Environment.Version}，Windows：{WindowsVersion()}"
 				+ (StoreEdition.IsStore ? $"，商店版：{StoreEdition.PackageFullName}，单实例互斥体：{InstanceMutexName()}" : string.Empty)
 				+ (SponsorLicense.Current is { } sponsor ? $"，赞助版激活码：密钥 {sponsor.KeyId}，批次 {sponsor.Batch}，第 {sponsor.Serial} 号" : string.Empty));
+		// 要在占住单实例互斥体以后：试用版的桌面助手看到本程序在运行，就不会再打开一个
+		RustTrial.EndRunning();
 		StartupTimeline.Begin(e.Args.Contains(AutoStart.Argument, StringComparer.OrdinalIgnoreCase), SessionState.Query());
 		var settings = SettingsStore.Load(out bool firstRun);
 		if (settings.PrivacyAreasMigrated)
@@ -105,6 +109,15 @@ public partial class App : Application
 		FenceManager.ApplyRenderMode(settings.HardwareAcceleration);
 		Manager = new FenceManager(settings);
 		StartWhenDesktopReady(Manager, firstRun, command, folders);
+		if (ended >= 0)
+		{
+			bool crashed = e.Args.ElementAtOrDefault(ended + 1) == RustTrial.CrashedValue;
+			Log.Info(crashed ? "Rust 版意外退出，回到正式版" : "试用 Rust 版结束，回到正式版");
+			if (crashed)
+			{
+				Manager.RustTrial.ReportCrash();
+			}
+		}
 	}
 
 	public void ExitApp()
@@ -127,25 +140,55 @@ public partial class App : Application
 		try
 		{
 			SettingsStore.Save(settings);
-			var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
-			start.ArgumentList.Add(RestartArgument);
-			if (AppPaths.IsCustomDataDir)
-			{
-				start.ArgumentList.Add("--data");
-				start.ArgumentList.Add(AppPaths.DataDir);
-			}
-			if (_languageArgument != null)
-			{
-				start.ArgumentList.Add("--lang");
-				start.ArgumentList.Add(_languageArgument);
-			}
-			Process.Start(start)?.Dispose();
+			StartAgain();
 		}
 		catch (Exception ex)
 		{
 			Log.Error("重新启动失败", ex);
 		}
 		Shutdown();
+	}
+
+	/// <summary>
+	/// 退出并打开试用的 Rust 版：先正常退出（保存当前配置、恢复桌面图标），再把配置复制给它。打不开就重新启动本程序。
+	/// </summary>
+	internal void StartTrial(string file)
+	{
+		Manager?.Shutdown();
+		try
+		{
+			RustTrial.Launch(file, _languageArgument);
+		}
+		catch (Exception ex)
+		{
+			Log.Error("打开 Rust 版失败，重新启动本程序", ex);
+			StartAgain(RustTrial.EndedArgument, RustTrial.CrashedValue);
+		}
+		Shutdown();
+	}
+
+	/// <summary>
+	/// 启动一个新的本程序，它等本进程退出后接着运行。
+	/// </summary>
+	static void StartAgain(params string[] arguments)
+	{
+		var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
+		start.ArgumentList.Add(RestartArgument);
+		foreach (var argument in arguments)
+		{
+			start.ArgumentList.Add(argument);
+		}
+		if (AppPaths.IsCustomDataDir)
+		{
+			start.ArgumentList.Add("--data");
+			start.ArgumentList.Add(AppPaths.DataDir);
+		}
+		if (_languageArgument != null)
+		{
+			start.ArgumentList.Add("--lang");
+			start.ArgumentList.Add(_languageArgument);
+		}
+		Process.Start(start)?.Dispose();
 	}
 
 	protected override void OnExit(ExitEventArgs e)
@@ -294,7 +337,14 @@ public partial class App : Application
 	static string InstanceMutexName()
 	{
 		// 按数据目录命名；商店版没装过免费版的，配置放在包里，仍按 %APPDATA%\MyDesktop 命名，和免费版互相认得
-		var dataDir = AppPaths.IsCustomDataDir ? AppPaths.DataDir : AppPaths.SharedDataDir;
+		return InstanceMutexName(AppPaths.IsCustomDataDir ? AppPaths.DataDir : AppPaths.SharedDataDir);
+	}
+
+	/// <summary>
+	/// 使用这个数据目录的实例的互斥体，试用的 Rust 版也用同样的名字。
+	/// </summary>
+	static string InstanceMutexName(string dataDir)
+	{
 		var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(dataDir.ToUpperInvariant())))[..16];
 		return $"Local\\MyDesktop-{hash}";
 	}
@@ -302,9 +352,16 @@ public partial class App : Application
 	/// <summary>
 	/// 同一数据目录的主程序已在运行（开机跳板据此不重复启动）。
 	/// </summary>
-	static bool IsInstanceRunning()
+	static bool IsInstanceRunning() => IsRunning(InstanceMutexName());
+
+	/// <summary>
+	/// 有没有实例在用这个数据目录。
+	/// </summary>
+	internal static bool IsInstanceRunning(string dataDir) => IsRunning(InstanceMutexName(dataDir));
+
+	static bool IsRunning(string mutexName)
 	{
-		if (!Mutex.TryOpenExisting(InstanceMutexName(), out var mutex))
+		if (!Mutex.TryOpenExisting(mutexName, out var mutex))
 		{
 			return false;
 		}
@@ -322,6 +379,8 @@ public partial class App : Application
 		AppCommands.Broadcast(AppCommand.Exit);
 		AcquireSingleInstance(TimeSpan.FromSeconds(20));
 		WaitForOtherProcesses();
+		// 正在试用的 Rust 版用着安装目录里的搜索组件，也让它退出；这时占着互斥体，它不会打开正式版
+		RustTrial.EndRunning();
 	}
 
 	/// <summary>

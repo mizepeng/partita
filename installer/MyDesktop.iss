@@ -181,6 +181,8 @@ Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile
 Type: filesandordirs; Name: "{localappdata}\MyDesktop\Everything"
 ; 扩展包的注册记录，不删的话重装同一版本时程序会以为已经注册过
 Type: files; Name: "{localappdata}\MyDesktop\desktop-menu-package.txt"
+; 试用的 Rust 版和它复制的配置
+Type: filesandordirs; Name: "{localappdata}\MyDesktop\RustTrial"
 Type: dirifempty; Name: "{localappdata}\MyDesktop"
 ; 自动更新时下载到临时目录的安装包
 Type: filesandordirs; Name: "{%TEMP}\MyDesktop-Update"

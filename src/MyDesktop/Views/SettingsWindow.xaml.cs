@@ -106,6 +106,7 @@ internal partial class SettingsWindow : Window
 		if (StoreEdition.IsStore)
 		{
 			UpdateCard.Visibility = Visibility.Collapsed;
+			RustTrialCard.Visibility = Visibility.Collapsed;
 			StoreUpdateCard.Visibility = Visibility.Visible;
 			return;
 		}
@@ -113,6 +114,14 @@ internal partial class SettingsWindow : Window
 		manager.Updater.StateChanged += RenderUpdate;
 		Closed += (_, _) => manager.Updater.StateChanged -= RenderUpdate;
 		RenderUpdate();
+		InitTrial();
+	}
+
+	void InitTrial()
+	{
+		_manager.RustTrial.StateChanged += RenderTrial;
+		Closed += (_, _) => _manager.RustTrial.StateChanged -= RenderTrial;
+		RenderTrial();
 	}
 
 	/// <summary>
@@ -2153,6 +2162,47 @@ internal partial class SettingsWindow : Window
 		{
 			Updater.OpenPage(release);
 		}
+	}
+
+	void RustTrial_Click(object sender, RoutedEventArgs e)
+	{
+		_ = _manager.RustTrial.BeginAsync(ConfirmTrial, App.Current.StartTrial);
+	}
+
+	/// <summary>
+	/// 取到版本和大小以后先说清楚会发生什么，同意了再下载。
+	/// </summary>
+	bool ConfirmTrial(RustTrial.Package package) => MessageDialog.Show(_manager, L.RustTrialConsentTitle(package.Version.ToString(3)),
+			L.RustTrialConsent((package.Size / 1048576.0).ToString("0.0")), L.RustTrialStart, L.Cancel) == 0;
+
+	void CancelRustTrial_Click(object sender, RoutedEventArgs e) => _manager.RustTrial.Cancel();
+
+	/// <summary>
+	/// 按 RustTrial 的状态刷新试用卡片，时机和 RenderUpdate 一样。
+	/// </summary>
+	void RenderTrial()
+	{
+		var trial = _manager.RustTrial;
+		var status = trial.Status;
+		var version = trial.Current?.Version.ToString(3);
+		bool downloading = status == RustTrialStatus.Downloading;
+		RustTrialButton.IsEnabled = !trial.IsBusy;
+		var text = status switch
+		{
+			RustTrialStatus.Idle => trial.Message,
+			RustTrialStatus.Checking => L.RustTrialChecking,
+			RustTrialStatus.Downloading => L.RustTrialDownloading(version),
+			RustTrialStatus.Verifying => L.RustTrialVerifying,
+			RustTrialStatus.Starting => L.RustTrialStarting,
+			RustTrialStatus.Failed => trial.Message,
+		};
+		RustTrialText.Text = downloading && trial.Current is { } package
+				? $"{text}  {package.Size * trial.Progress / 1048576.0:0.0} / {package.Size / 1048576.0:0.0} MB" : text;
+		RustTrialPanel.Visibility = text == null ? Visibility.Collapsed : Visibility.Visible;
+		RustTrialBar.Visibility = trial.IsBusy ? Visibility.Visible : Visibility.Collapsed;
+		RustTrialBar.IsIndeterminate = trial.IsBusy && !downloading;
+		RustTrialBar.Value = trial.Progress;
+		CancelRustTrialButton.Visibility = trial.IsBusy && status != RustTrialStatus.Starting ? Visibility.Visible : Visibility.Collapsed;
 	}
 
 	/// <summary>
