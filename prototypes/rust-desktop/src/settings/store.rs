@@ -5,9 +5,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::SYSTEMTIME;
-use windows::Win32::Storage::FileSystem::{REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW};
 use windows::Win32::System::SystemInformation::GetLocalTime;
-use windows::core::HSTRING;
 
 use super::AppSettings;
 use crate::metrics::log;
@@ -119,11 +117,14 @@ impl Store {
 		output.write_all(settings.to_json()?.as_bytes())?;
 		output.sync_all()?;
 		drop(output);
-		if !file.exists() {
-			return fs::rename(&temporary, &file);
+		// 留不下上一版也照样存。
+		if file.exists()
+			&& let Err(error) = fs::copy(&file, self.previous())
+		{
+			log(format_args!("留不下上一版配置：{error}"));
 		}
-		let [file, temporary, previous] = [&file, &temporary, &self.previous()].map(|p| HSTRING::from(p.as_path()));
-		unsafe { ReplaceFileW(&file, &temporary, &previous, REPLACEFILE_IGNORE_MERGE_ERRORS, None, None) }.map_err(io::Error::other)
+		// 一次改名直接盖过去。系统的 ReplaceFile 要改两次名，中间配置文件不在，处理器被占满时能有半秒，这时断电就像第一次运行。
+		fs::rename(&temporary, &file)
 	}
 
 	/// 写一份备份，并清掉超出份数的旧备份。清理失败不算备份失败。
@@ -225,6 +226,25 @@ mod tests {
 		// 只看一眼时，读不到也不拿上一版写回去。
 		fs::remove_file(store.file()).unwrap();
 		assert!(store.peek().is_err() && !store.file().exists());
+	}
+
+	/// 替换到一半时程序要是被强行结束，配置文件也还在。少了它，下次启动会当成第一次运行。
+	#[test]
+	fn the_file_is_there_all_the_time_while_saving() {
+		let Folder(store) = &Folder::new("replace");
+		let mut settings = AppSettings::default();
+		store.save(&settings).unwrap();
+		std::thread::scope(|scope| {
+			let writer = scope.spawn(move || {
+				for i in 1..=200 {
+					settings.snap_gap = f64::from(i % 20);
+					store.save(&settings).unwrap();
+				}
+			});
+			while !writer.is_finished() {
+				store.peek().unwrap();
+			}
+		});
 	}
 
 	#[test]

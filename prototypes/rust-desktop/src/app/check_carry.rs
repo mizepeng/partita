@@ -131,12 +131,7 @@ fn round() -> Vec<Step> {
 		check("它展开了，拖出来的那个收起", |a| only(a, "映射") && shut(a, "工作"), 1.0),
 		act("挪到里面的文件夹上", |a| {
 			let (from, at) = (loose_file(a), center(a, inside(a, "映射", "资料")));
-			lift(a, from, at, false)?;
-			// 转达用的子进程第一次用到时才启动，电脑忙的时候要久一些。
-			if let Some(Next::Simulate(rehearsal)) = &mut a.next {
-				rehearsal.hold = 3.0;
-			}
-			Ok(())
+			lift(a, from, at, false)
 		}),
 		check("交给文件夹", |a| a.aimed.as_ref().is_some_and(|p| p.ends_with("资料")) && a.target.is_none(), 0.0),
 		Step::Wait(LONG),
