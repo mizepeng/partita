@@ -13,7 +13,9 @@
 	-PulseExtension 用现成的 Pulse 预览扩展，不给就用仓库里原来的脚本现做。
 
 	-Publish 只能在用户明确要求发布以后用。要求工作区干净，并且和远端的 main 是同一个提交，公开的代码和程序才对得上。
-	放到 GitHub 上固定的预发布 rust-preview 里，不影响正式版的 latest。先传程序，清单最后换，中断了重新运行就行。
+	放到 GitHub 上固定的预发布 rust-preview 里，不影响正式版的 latest，再放到 OSS 的 releases/rust-preview/。正式版先从 OSS 下载，不行再用 GitHub。
+	两边都是先传程序，匿名下载核对过，最后才换清单，中断了重新运行就行。
+	OSS 用正式发布的那套配置（见 docs/dev/setup-and-release.md），桶策略要允许匿名读取 releases/rust-preview/*。
 	已经放出去的版本不覆盖，内容变了就先改 Cargo.toml 的版本号。
 #>
 #Requires -Version 7.4
@@ -72,6 +74,47 @@ function Assert-PublicSource {
 	return $commit
 }
 
+# 像用户那样匿名下载一遍再核对。
+function Get-PublicFile([string]$Url, [string]$To) {
+	Invoke-WebRequest $Url -OutFile $To -Headers @{ 'Cache-Control' = 'no-cache' } -MaximumRetryCount 5 -RetryIntervalSec 5
+}
+
+# 沿用正式发布的配置和上传函数。放在函数里加载，免得改掉这里的变量。
+function Use-Mirror([scriptblock]$Action) {
+	. (Join-Path $original 'Publish-FreeEdition.ps1')
+	$mirror = Get-MirrorConfig
+	# Invoke-OssObject 按它拼出 releases/rust-preview/<文件名>。
+	$version = $tag = 'rust-preview'
+	& $Action
+}
+
+# 在动任何东西以前先确认 OSS 放得上去，用户也读得到。
+function Assert-Mirror {
+	if (-not (Get-Command ossutil -ErrorAction SilentlyContinue)) { throw '找不到 ossutil，请先加载正式发布的环境' }
+	Use-Mirror {
+		$response = Invoke-WebRequest "$($mirror.Base)/releases/$tag/manifest.json" -SkipHttpErrorCheck
+		if ($response.StatusCode -notin 200, 404) { throw "匿名读不到 OSS 的 releases/$tag/（$($response.StatusCode)），请先在桶策略里放行" }
+		Invoke-OssObject 'manifest.json' | Out-Null
+	}
+}
+
+function Publish-Mirror([string[]]$Files) {
+	$program, $null, $manifest = $Files
+	Use-Mirror {
+		$name = Split-Path $program -Leaf
+		$check = New-Item -ItemType Directory -Path (Join-Path $staging 'mirror')
+		if (-not (Invoke-OssObject $name)) { Invoke-OssObject $name $program | Out-Null }
+		Get-PublicFile "$($mirror.Base)/releases/$tag/$name" (Join-Path $check $name)
+		if ((Get-FileHash -LiteralPath (Join-Path $check $name)).Hash -ne (Get-FileHash -LiteralPath $program).Hash) { throw "OSS 上已有内容不同的 $name，请先改 Cargo.toml 的版本号" }
+		# 清单每次都要换，也不能缓存。不回显工具输出，避免把鉴权失败的内容写进日志。
+		& ossutil api put-object @($mirror.Options) --key "releases/$tag/manifest.json" --body "file://$manifest" --content-type 'application/json; charset=utf-8' --cache-control no-store 2>&1 | Out-Null
+		if ($LASTEXITCODE) { throw '换 OSS 上的清单失败' }
+		Get-PublicFile "$($mirror.Base)/releases/$tag/manifest.json" (Join-Path $check 'manifest.json')
+	}
+	Assert-Preview (Join-Path $staging "mirror\$(Split-Path $program -Leaf)") (Join-Path $staging 'mirror\manifest.json')
+	Write-Host 'OSS 也已放好，匿名下载核对通过'
+}
+
 function Publish-Preview([string]$Commit, [string[]]$Files) {
 	$releases = Invoke-Gh api "repos/$repo/releases?per_page=100" --paginate --slurp | ConvertFrom-Json | ForEach-Object { $_ }
 	$release = $releases | Where-Object tag_name -CEQ $tag
@@ -89,11 +132,10 @@ function Publish-Preview([string]$Commit, [string[]]$Files) {
 	if (-not $there) { Invoke-Gh release upload $tag $program --repo $repo | Out-Host }
 	Invoke-Gh release upload $tag $licenses --repo $repo --clobber | Out-Host
 	Invoke-Gh release upload $tag $manifest --repo $repo --clobber | Out-Host
-	# 像用户那样匿名下载一遍再核对。
 	$check = New-Item -ItemType Directory -Path (Join-Path $staging 'check')
 	foreach ($file in $program, $manifest) {
 		$name = Split-Path $file -Leaf
-		Invoke-WebRequest "https://github.com/$repo/releases/download/$tag/$name" -OutFile (Join-Path $check $name) -MaximumRetryCount 5 -RetryIntervalSec 5
+		Get-PublicFile "https://github.com/$repo/releases/download/$tag/$name" (Join-Path $check $name)
 	}
 	Assert-Preview (Join-Path $check (Split-Path $program -Leaf)) (Join-Path $check (Split-Path $manifest -Leaf))
 	Write-Host "已放到 https://github.com/$repo/releases/tag/$tag，匿名下载核对通过"
@@ -122,7 +164,9 @@ try {
 	if ($Publish) {
 		if (-not $made -or $made.source -cne $source -or $made.changed) { throw '要发布的源码还没有打好验收过的预览版，先不带 -Publish 运行一次' }
 		Assert-Preview $files[0] $files[2]
+		Assert-Mirror
 		Publish-Preview $commit $files
+		Publish-Mirror $files
 		return
 	}
 	$extension = if ($PulseExtension) { (Resolve-Path -LiteralPath $PulseExtension).Path } else { (Resolve-Path -LiteralPath (New-PreviewBundle)).Path }
