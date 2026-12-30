@@ -12,6 +12,9 @@ use crate::settings::AppSettings;
 /// 取图标用的边长。
 const SIZE: i32 = 96;
 
+/// 同一个图标取两次，差这么多以内算一样。系统隔一阵子第一次取的，和之后从图标缓存里取的会差 1 到 2。
+const SAME: u8 = 2;
+
 /// 按这一套取一个图标，返回四个角各自的像素，次序是左上、右上、左下、右下。
 fn corners(looks: &Looks, path: &Path) -> Option<[Vec<u8>; 4]> {
 	let mut helper = Helper::start().ok()?;
@@ -29,7 +32,7 @@ fn changed(path: &Path, one: &Looks, other: &Looks) -> Vec<usize> {
 		return vec![9];
 	};
 	let drawn = |c: &[Vec<u8>; 4]| c.each_ref().map(|c| c.as_chunks::<4>().0.iter().filter(|p| p[3] != 0).count());
-	let changed = (0..4).filter(|&i| a[i] != b[i]).collect();
+	let changed = (0..4).filter(|&i| a[i].iter().zip(&b[i]).any(|(a, b)| a.abs_diff(*b) > SAME)).collect();
 	log(format_args!("前后四个角各有 {:?}、{:?} 个像素，不同的是 {changed:?}", drawn(&a), drawn(&b)));
 	changed
 }
