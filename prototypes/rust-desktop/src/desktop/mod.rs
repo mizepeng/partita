@@ -1,0 +1,10 @@
+//! 接管桌面图标：隐藏资源管理器的图标，改由本程序显示。
+
+pub mod agent;
+pub mod check;
+pub mod folder;
+pub mod host;
+pub mod layout;
+pub mod members;
+pub mod stand_in;
+pub mod view;
