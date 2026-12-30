@@ -45,6 +45,8 @@ static ASKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static SERVER: OnceLock<Rehearsal> = OnceLock::new();
 
 const NEW: &str = "9.9.9";
+/// 正在运行的版本。
+const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const LOG: &str = "# 更新日志\n\n## 9.9.9（2027-01-01）\n- 新增：替身的甲\n- 修复：替身的乙\n## 9.9.8（2026-12-31）\n- 改进：替身的丙\n## 0.1.0（2026-12-25）\n- 新增：旧的\n";
 const SIZE: usize = 3 << 20;
 
@@ -361,11 +363,11 @@ pub fn updating() -> VecDeque<Step> {
 		act("点它", |a| tap(a, t::open_releases_page())),
 		check("打开的是最新一版的页面", |a| a.replies.iter().any(|r| r == RELEASES), 2.0),
 		act("没有更新的版本", |a| {
-			scene(|s| (s.manifest, s.forged) = (Some("0.1.0"), false));
+			scene(|s| (s.manifest, s.forged) = (Some(CURRENT), false));
 			check_now(a)?;
 			look(a)
 		}),
-		check("说已是最新", |a| status(a) == Status::UpToDate && text_line(a, &t::update_up_to_date("0.1.0")), 5.0),
+		check("说已是最新", |a| status(a) == Status::UpToDate && text_line(a, &t::update_up_to_date(CURRENT)), 5.0),
 		act("后台查到新版本", |a| {
 			scene(|s| (s.manifest, s.mirror) = (Some(NEW), true));
 			change(a, |s| (s.skipped_version, s.last_update_check) = (None, None))?;

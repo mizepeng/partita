@@ -20,6 +20,8 @@ struct Check {
 	official: PathBuf,
 	/// 名称里有空格，看参数的引号对不对。
 	home: PathBuf,
+	/// 代替 `%LOCALAPPDATA%`。试用的数据放在它下面和正式版一样的位置，0.1.0 就是在这里被自己拒绝的。
+	local: PathBuf,
 	missed: usize,
 }
 
@@ -55,10 +57,11 @@ impl Check {
 		format!("MyDesktop.exe 打开 {RETURNED}、{how}、--data、{} 在 {}", self.home.display(), self.tools.display())
 	}
 
-	/// 像正式版那样打开试用。
+	/// 像正式版那样打开试用。系统的两个数据文件夹换成 `root` 下面的，不碰真的那份。
 	fn open(&self, rest: &[&str]) -> Child {
 		let mut command = Command::new(std::env::current_exe().expect("正在运行"));
 		command.arg("--on-isolated-desktop").arg("--log").arg(metrics::log_path()).arg("--trial").args([&self.official, &self.home]).args(rest);
+		command.env("LOCALAPPDATA", &self.local).env("APPDATA", self.local.with_file_name("漫游"));
 		command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).spawn().expect("系统无法创建进程")
 	}
 
@@ -86,7 +89,7 @@ fn ended(child: &mut Child, seconds: f64) -> Option<i32> {
 /// 返回是否全部通过。
 pub fn run(root: &Path) -> bool {
 	let tools = root.join("正式版");
-	let mut check = Check { official: tools.join("MyDesktop.exe"), home: root.join("正式 数据"), tools, missed: 0 };
+	let mut check = Check { official: tools.join("MyDesktop.exe"), home: root.join("正式 数据"), local: root.join("本机"), tools, missed: 0 };
 	let prepared = std::fs::create_dir_all(&check.tools).and_then(|()| std::fs::create_dir_all(&check.home)).and_then(|()| std::fs::copy(std::env::current_exe()?, &check.official));
 	if let Err(error) = prepared {
 		log(format_args!("试用检查不符：放不好扮演正式版的程序：{error}"));
@@ -98,7 +101,12 @@ pub fn run(root: &Path) -> bool {
 	let runs = |arguments: &[&str]| Command::new(&own).args(arguments).creation_flags(CREATE_NO_WINDOW.0).status().is_ok_and(|s| s.success());
 	check.expect("自查通过，约定的版本不对就不通过", runs(&[CHECK, AGREEMENT]) && !runs(&[CHECK, "0"]) && !runs(&[CHECK]));
 
-	let folder = |name: &str| root.join(name).to_string_lossy().into_owned();
+	let trial = check.local.join("MyDesktop").join("RustTrial");
+	if let Err(error) = std::fs::create_dir_all(&trial) {
+		log(format_args!("试用检查不符：建不了试用的文件夹：{error}"));
+		return false;
+	}
+	let folder = |name: &str| trial.join(name).to_string_lossy().into_owned();
 	let mut child = check.open(&["--check-trial-window", &folder("正常结束")]);
 	let code = ended(&mut child, 60.0);
 	check.expect("试用时的界面都对，从托盘正常退出", code == Some(0));
