@@ -202,7 +202,9 @@ pwsh -NoProfile -File prototypes/rust-desktop/installer/Build-Preview.ps1
 
 默认只在本机编译和签名，结果在 `artifacts\rust-preview\X.Y.Z`：程序、签名清单和开源库的许可。用这一份验收。
 
-用户明确要求发布后，在和远端一致的干净 `main` 上加 `-Publish` 运行。它原样上传验收过的那一份，不重新编译，放进 GitHub 固定的预发布 `rust-preview`，再匿名下载回来核对。已经放出去的版本不覆盖，内容变了先改版本号。
+用户明确要求发布后，先加载正式发布用的 OSS 环境，再在和远端一致的干净 `main` 上加 `-Publish` 运行。它原样上传验收过的那一份，不重新编译，先放进 GitHub 固定的预发布 `rust-preview`，再放到 OSS 的 `releases/rust-preview/`，两边都匿名下载回来核对。已经放出去的版本不覆盖，内容变了先改版本号。中断了用原命令重跑。
+
+正式版先从 OSS 下载，不行再换 GitHub。桶策略要另外匿名只读开放 `releases/rust-preview/*`。没放行时脚本在上传任何东西之前就停下。
 
 先发布预览版，再发布带按钮的正式版，免得用户点了没有东西。
 
