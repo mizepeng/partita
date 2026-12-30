@@ -1,6 +1,6 @@
 [package]
 name = "rust-desktop"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 publish = false
 description = "格律的 Rust 最小原型，只用来测内存和拖动，不随版本发布"

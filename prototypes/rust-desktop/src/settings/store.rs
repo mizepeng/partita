@@ -48,6 +48,9 @@ pub struct Backup {
 	pub reason: BackupReason,
 }
 
+/// 正式版把试用的程序和复制出来的数据放在自己文件夹下面的这里，和 `Services/RustTrial.cs` 的 `Folder` 一致。
+const TRIAL: &str = "RustTrial";
+
 /// 配置、备份和分类表所在的文件夹。
 #[derive(Clone)]
 pub struct Store {
@@ -55,10 +58,15 @@ pub struct Store {
 }
 
 impl Store {
-	/// 原型阶段不碰正式版的数据，指到那里就拒绝。
+	/// 原型阶段不碰正式版的数据，指到那里就拒绝。正式版专门留给试用的 [`TRIAL`] 除外，里面是它复制出来的一份。
 	pub fn new(folder: &Path) -> io::Result<Self> {
 		let folder = std::path::absolute(folder)?;
-		let taken = |variable| std::env::var_os(variable).is_some_and(|root| folder.starts_with(Path::new(&root).join("MyDesktop")));
+		let taken = |variable| {
+			std::env::var_os(variable).is_some_and(|root| {
+				let official = Path::new(&root).join("MyDesktop");
+				folder.starts_with(&official) && !folder.starts_with(official.join(TRIAL))
+			})
+		};
 		if ["APPDATA", "LOCALAPPDATA"].into_iter().any(taken) {
 			return Err(io::Error::new(io::ErrorKind::PermissionDenied, "这是正式版的数据文件夹，原型不使用它"));
 		}
@@ -208,7 +216,10 @@ mod tests {
 			let root = PathBuf::from(std::env::var_os(variable).unwrap());
 			assert!(Store::new(&root.join("MyDesktop")).is_err());
 			assert!(Store::new(&root.join("MyDesktop").join("x")).is_err());
+			assert!(Store::new(&root.join("MyDesktop").join("RustTrialX")).is_err());
 			assert!(Store::new(&root.join("mydesktop-rust-test")).is_ok());
+			// 正式版的 `RustTrial.DataFolder` 就在这里。
+			assert!(Store::new(&root.join("MyDesktop").join("RustTrial").join("data")).is_ok());
 		}
 	}
 
