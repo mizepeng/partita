@@ -24,6 +24,7 @@ internal static class SettingsStore
 	public static AppSettings Load(out bool isFirstRun)
 	{
 		var file = AppPaths.SettingsFile;
+		// 只剩上一版（.bak）也算首次运行，不拿它恢复：保存时配置文件不会不在，这种情况是用户自己删了配置文件来重置
 		isFirstRun = !File.Exists(file);
 		if (isFirstRun)
 		{
@@ -118,8 +119,8 @@ internal static class SettingsStore
 	}
 
 	/// <summary>
-	/// 先写临时文件并确保写进磁盘，再替换配置文件、把替换下来的上一版留作 .bak：写到一半断电不会留下坏掉的配置，
-	/// 万一配置文件还是坏了，启动时用上一版恢复。
+	/// 先写临时文件并确保写进磁盘，再替换配置文件、把上一版留作 .bak：写到一半断电不会留下坏掉的配置，
+	/// 万一配置文件还是坏了，启动时用上一版恢复。替换时配置文件一直都在，不然这时断电，下次启动会当成首次运行，分区像是全没了。
 	/// </summary>
 	public static void Save(AppSettings settings)
 	{
@@ -131,16 +132,7 @@ internal static class SettingsStore
 			JsonSerializer.Serialize(stream, settings, Options);
 			stream.Flush(true);
 		}
-		if (File.Exists(file))
-		{
-			// 不合并权限等元数据：商店版的应用装在别的盘时，包的数据目录（LocalState 等）是通到 X:\WpSystem 的联接，
-			// 在那里合并元数据会报「参数错误」，配置一直保存不了（2026-12-07 实测）；配置文件用目录继承的权限就行
-			File.Replace(temp, file, PreviousFile, ignoreMetadataErrors: true);
-		}
-		else
-		{
-			File.Move(temp, file);
-		}
+		FileReplace.Over(temp, file, PreviousFile);
 	}
 
 	/// <summary>

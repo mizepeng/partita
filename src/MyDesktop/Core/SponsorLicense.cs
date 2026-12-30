@@ -130,7 +130,7 @@ internal static class SponsorLicense
 	}
 
 	/// <summary>
-	/// 先写临时文件并刷盘，再替换，写到一半断电不会留下坏文件（同 SettingsStore.Save）。
+	/// 先写临时文件并刷盘，再替换，写到一半断电不会留下坏文件，也不会丢了原来的（同 SettingsStore.Save）。
 	/// </summary>
 	static void Save(string symbols)
 	{
@@ -151,15 +151,7 @@ internal static class SponsorLicense
 		}
 		try
 		{
-			if (File.Exists(file))
-			{
-				// 不合并元数据：商店版装在别的盘时数据目录是联接，合并会报「参数错误」（见 SettingsStore.Save）
-				File.Replace(temp, file, null, ignoreMetadataErrors: true);
-			}
-			else
-			{
-				File.Move(temp, file);
-			}
+			FileReplace.Over(temp, file);
 		}
 		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
 		{
