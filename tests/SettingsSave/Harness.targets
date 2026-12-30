@@ -1,0 +1,7 @@
+<Project>
+	<!-- 只编入配置保存的后台测试入口，不生成右键菜单扩展包。 -->
+	<Target Name="PackDesktopMenu" />
+	<ItemGroup>
+		<Compile Include="$(MSBuildThisFileDirectory)SettingsSaveChecks.cs" />
+	</ItemGroup>
+</Project>
