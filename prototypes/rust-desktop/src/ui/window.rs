@@ -13,7 +13,8 @@ use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap1, ID2D1Device};
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice2, IDCompositionClip, IDCompositionDesktopDevice, IDCompositionTarget, IDCompositionVisual2};
 use windows::Win32::Graphics::Dwm::{
-	DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWINDOWATTRIBUTE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+	DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_ENABLED, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+	DWMWA_WINDOW_CORNER_PREFERENCE, DWMWINDOWATTRIBUTE, DwmExtendFrameIntoClientArea, DwmGetWindowAttribute, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_REMOVED, DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1};
@@ -315,6 +316,8 @@ thread_local! {
 	static DEVICE: RefCell<Option<ID3D11Device>> = const { RefCell::new(None) };
 	/// 正在处理的按键是按住不放重复来的。
 	static REPEATED: Cell<bool> = const { Cell::new(false) };
+	/// 正忙着没有理会 [`MIRRORED`] 的窗口。
+	static MISSED: Cell<isize> = const { Cell::new(0) };
 	static COAT: RefCell<Option<Rc<Wardrobe>>> = const { RefCell::new(None) };
 	/// 窗口底下垫着什么，圆角多大，卡片的圆角多大。
 	static SHOWN: Cell<Shown> = const { Cell::new(Shown::Nothing) };
@@ -896,10 +899,6 @@ pub fn open<T: App>(app: T, options: Options, shared: Option<Shared>) -> Result<
 		let window = CreateWindowExW(extended, w!("PartitaRustWindow"), &HSTRING::from(&title), style, x, y, width, height, owner, None, Some(instance.into()), None)?;
 		WINDOW.set(window.0 as isize);
 		let scale = options.popup.map_or_else(|| GetDpiForWindow(window) as f32 / 96.0, |p| p.scale);
-		if options.frame.is_some() || coat.is_some() {
-			// 边框是建窗口的时候算进去的，再算一遍才去掉。
-			SetWindowPos(window, None, x, y, width, height, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE)?;
-		}
 		let client = client(window);
 		SIZE.set((client.0 as f32 / scale, client.1 as f32 / scale));
 		let surface = Surface::new(window, client, shared.as_ref(), options.video)?;
@@ -973,6 +972,11 @@ fn canvas_on(surface: &Surface, shared: Option<&Shared>, palette: Palette, scale
 	}
 }
 
+/// 有系统的标题栏和边框。
+fn framed(window: HWND) -> bool {
+	WINDOW_STYLE(unsafe { GetWindowLongPtrW(window, GWL_STYLE) } as u32).contains(WS_CAPTION)
+}
+
 fn client(window: HWND) -> (u32, u32) {
 	let mut area = RECT::default();
 	let _ = unsafe { GetClientRect(window, &mut area) };
@@ -981,6 +985,15 @@ fn client(window: HWND) -> (u32, u32) {
 
 unsafe extern "system" fn procedure<T: App>(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
 	unsafe {
+		if message == WM_NCCALCSIZE && !framed(window) {
+			// 整个窗口都是客户区，边和标题栏自己画。建窗口的时候，还有正忙着自己改大小的时候也要这样算，按默认的算顶上会空出一条黑的。
+			if IsZoomed(window).as_bool() {
+				// 最大化时系统给的范围比屏幕大一圈。
+				let (work, _) = around(window);
+				*(lparam.0 as *mut RECT) = RECT { left: work.left, top: work.top, right: work.right, bottom: work.bottom };
+			}
+			return LRESULT(0);
+		}
 		let host = GetWindowLongPtrW(window, GWLP_USERDATA) as *const RefCell<Host<T>>;
 		if message == WM_GETOBJECT && !host.is_null() && reader::asks(lparam) {
 			let page = (*host).try_borrow_mut().ok().map(|mut h| h.spell());
@@ -997,6 +1010,14 @@ unsafe extern "system" fn procedure<T: App>(window: HWND, message: u32, wparam: 
 			if let Some(page) = page {
 				reader::publish(window, page);
 			}
+			let missed = MISSED.take();
+			if missed != 0 {
+				let _ = PostMessageW(Some(HWND(missed as *mut c_void)), MIRRORED, WPARAM(0), LPARAM(0));
+			}
+		} else if message == MIRRORED && !host.is_null() {
+			// 忙完再叫一次。这条丢了的话，取景等着它，不会再送新的来。
+			MISSED.set(window.0 as isize);
+			return LRESULT(0);
 		} else if message == reader::ASKED && !host.is_null() {
 			let _ = PostMessageW(Some(window), message, wparam, lparam);
 			return LRESULT(0);
@@ -1111,15 +1132,6 @@ impl<T: App> Host<T> {
 				self.resized();
 				self.fit(false);
 				self.redraw();
-			}
-			// 整个窗口都是客户区，边和标题栏自己画。
-			WM_NCCALCSIZE if self.bare() && wparam.0 != 0 => {
-				if maximized() {
-					// 最大化时系统给的范围比屏幕大一圈。
-					let to = unsafe { &mut *(lparam.0 as *mut RECT) };
-					let (work, _) = screen();
-					*to = RECT { left: work.left, top: work.top, right: work.right, bottom: work.bottom };
-				}
 			}
 			WM_NCHITTEST if self.bare() => {
 				let (x, y) = spot(lparam);
@@ -1664,21 +1676,18 @@ impl<T: App> Host<T> {
 
 	/// 系统的圆角和亚克力，跟着底下现在有没有画面。
 	fn fit_under(&mut self) {
-		let Under { fill, mut corner } = self.under_all();
+		let Under { fill, corner } = self.under_all();
 		let shown = self.surface.back.as_ref().map(Backdrop::shown).unwrap_or_default();
 		let acrylic = match fill {
 			_ if self.broken == Some(fill) => false,
 			Fill::Bare | Fill::Paper(_) => false,
 			Fill::Acrylic => true,
 			Fill::Frost(..) => shown == Shown::Nothing,
-			// 玻璃拖动时会变形，边上露出来的是亚克力。系统的圆角没有那么大，会从角上伸出来，那就不垫。
-			Fill::Glass(_) => shown == Shown::Nothing || corner <= 8.0,
+			// 玻璃拖动时会变形，边上露出来的是亚克力。
+			Fill::Glass(_) => true,
 		};
-		if acrylic && shown == Shown::Nothing {
-			corner = corner.min(8.0);
-		}
 		let set = |what: DWMWINDOWATTRIBUTE, value: i32| unsafe { DwmSetWindowAttribute(self.window, what, (&raw const value).cast(), 4) }.is_ok();
-		// 1 是直角，2 是大圆角，3 是小圆角。边线自己画。
+		// 1 是直角，2 是大圆角，3 是小圆角，大的是 8，自己裁的不能比它大。边线自己画。
 		set(DWMWA_WINDOW_CORNER_PREFERENCE, if corner <= 0.0 { 1 } else if corner <= 4.0 { 3 } else { 2 });
 		// 3 是亚克力。没有这个接口的系统上，透过自己画的半透明底色直接看到后面。
 		let set = !pretend_old() && set(DWMWA_SYSTEMBACKDROP_TYPE, if acrylic { 3 } else { 1 });
@@ -2949,6 +2958,10 @@ impl<T: App> Host<T> {
 				Shown::Live => "实时画面",
 			};
 			lines.push(format!("底下：{kind} 圆角 {}", CORNER.get()));
+			let (area, inside) = (area_of(self.window), client(self.window));
+			let mut shadow = 0i32;
+			let _ = unsafe { DwmGetWindowAttribute(self.window, DWMWA_NCRENDERING_ENABLED, (&raw mut shadow).cast(), 4) };
+			lines.push(format!("系统的边框：{}×{} {}", area.width() - inside.0 as i32, area.height() - inside.1 as i32, if shadow != 0 { "有影子" } else { "没有影子" }));
 		}
 		let more = self.app.describe();
 		if !more.is_empty() {

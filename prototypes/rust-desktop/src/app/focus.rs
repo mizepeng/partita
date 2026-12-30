@@ -102,7 +102,7 @@ pub(super) fn take(area: Rect) {
 		// 系统只让最近有输入的程序换前台，发一个没人用的键就算有过。
 		keybd_event(VK_NONAME.0 as u8, 0, KEYEVENTF_KEYUP, 0);
 		if !SetForegroundWindow(window).as_bool() || GetForegroundWindow() != window {
-			log("点了分区，但没能让它收到按键");
+			log(format_args!("点了分区，但没能让它收到按键，前台是 {:?}", crate::hook::class(GetForegroundWindow())));
 		}
 	}
 }

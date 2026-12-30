@@ -428,11 +428,12 @@ impl Drop for Mirror {
 mod tests {
 	use super::*;
 	use crate::gpu::{DeviceOptions, create_device};
-	use windows::Win32::Foundation::POINT;
+	use windows::Win32::Foundation::{LRESULT, POINT, RPC_E_CANTCALLOUT_ININPUTSYNCCALL};
 	use windows::Win32::Graphics::Direct3D11::{D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_USAGE_DEFAULT};
 	use crate::model::Point;
 	use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint};
-	use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
+	use std::cell::RefCell;
+	use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RO_INIT_SINGLETHREADED, RoInitialize};
 	use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
 	use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -548,6 +549,62 @@ mod tests {
 			println!("画面里有没有任务栏：没有排除 {:?}，再拍一次 {:?}，排除以后 {:?}", found(&with.1), found(&again.1), found(&without.1));
 			assert!(found(&again.1) != Some(false) && found(&without.1) == Some(false));
 			let _ = DestroyWindow(HWND(own as *mut _));
+		}
+	}
+
+	/// 别的线程发来消息、正等着处理完的时候，换不了排除名单，也打不开取景，所以要过一会儿再做。窗口不显示，画面不看。
+	#[test]
+	#[ignore = "要取真实的屏幕"]
+	fn exclusions_cannot_change_while_another_thread_is_waiting() {
+		thread_local! {
+			static HELD: RefCell<Option<(Mirror, ID3D11Device, HMONITOR, Rect)>> = const { RefCell::new(None) };
+			/// 别的线程在等着没有，换名单和打开各出了什么错。
+			static SAID: RefCell<Vec<(bool, [Option<HRESULT>; 2])>> = const { RefCell::new(Vec::new()) };
+		}
+		unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+			if [WM_WINDOWPOSCHANGED, WM_APP + 1].contains(&message) {
+				HELD.with_borrow_mut(|held| {
+					let Some((mirror, device, monitor, place)) = held else { return };
+					mirror.hidden.clear();
+					let own = window.0 as isize;
+					let changed = mirror.exclude(vec![own]).err().map(|e| e.code());
+					let opened = Mirror::open(device, (*monitor, *place, false), vec![own], window, WM_APP).err().map(|e| e.code());
+					SAID.with_borrow_mut(|said| said.push((unsafe { InSendMessage() }.as_bool(), [changed, opened])));
+				});
+			}
+			unsafe { DefWindowProcW(window, message, wparam, lparam) }
+		}
+		unsafe {
+			SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+			RoInitialize(RO_INIT_SINGLETHREADED).unwrap();
+			let class = WNDCLASSW { lpfnWndProc: Some(procedure), lpszClassName: w!("PartitaRustWaitingTest"), ..Default::default() };
+			RegisterClassW(&class);
+			let own = CreateWindowExW(WINDOW_EX_STYLE(0), class.lpszClassName, None, WS_POPUP, 0, 0, 10, 10, None, None, None, None).unwrap();
+			let monitor = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+			let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+			GetMonitorInfoW(monitor, &mut info).unwrap();
+			let place = Rect { left: info.rcMonitor.left, top: info.rcMonitor.top, right: info.rcMonitor.right, bottom: info.rcMonitor.bottom };
+			let (device, _) = create_device(&DeviceOptions::default()).unwrap();
+			let mirror = Mirror::open(&device, (monitor, place, false), vec![own.0 as isize], own, WM_APP).unwrap();
+			HELD.set(Some((mirror, device, monitor, place)));
+			let target = own.0 as isize;
+			// 自己发给自己，别的线程发来，别的线程来挪窗口。
+			SendMessageW(own, WM_APP + 1, None, None);
+			let other = std::thread::spawn(move || {
+				let window = HWND(target as *mut c_void);
+				SendMessageW(window, WM_APP + 1, None, None);
+				SetWindowPos(window, None, 1, 1, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE).unwrap();
+				PostMessageW(Some(window), WM_APP + 2, WPARAM(0), LPARAM(0)).unwrap();
+			});
+			let mut message = MSG::default();
+			while GetMessageW(&mut message, None, 0, 0).as_bool() && message.message != WM_APP + 2 {
+				DispatchMessageW(&message);
+			}
+			other.join().unwrap();
+			HELD.set(None);
+			let refused = [Some(RPC_E_CANTCALLOUT_ININPUTSYNCCALL); 2];
+			assert_eq!(SAID.take(), [(false, [None; 2]), (true, refused), (true, refused)]);
+			let _ = DestroyWindow(own);
 		}
 	}
 

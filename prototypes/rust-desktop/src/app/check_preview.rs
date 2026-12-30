@@ -191,6 +191,9 @@ pub(super) fn change(app: &mut App, edit: impl FnOnce(&mut crate::settings::AppS
 	Ok(())
 }
 
+/// 整个窗口都归自己画，系统没有在四边留地方。
+const FRAMELESS: &str = "系统的边框：0×0";
+
 /// 挨个看一遍全部文件，存图。
 pub fn preview_tour() -> VecDeque<Step> {
 	let mut steps = VecDeque::from(settled());
@@ -198,6 +201,7 @@ pub fn preview_tour() -> VecDeque<Step> {
 	for _ in 0..44 {
 		steps.extend([
 			Step::Check("读完了", |a| line(a, "读取：读完了"), 5.0),
+			Step::Check("自己改了大小，顶上也没有空出一条", |a| line(a, FRAMELESS), 1.0),
 			Step::Do("存图", |a| {
 				log(format_args!("看到\n{}", lines(a).join("\n")));
 				let name = value(a, "文字：");
@@ -230,6 +234,7 @@ pub fn file_preview() -> VecDeque<Step> {
 		act("看「文章.md」", |a| see(a, "文章.md")),
 		check("排好了，有目录，能换前后的文件", |a| shows(a, &["文字：文章.md", "文字：utf-8    ·    ", "目录：目录 第 1 项，共 13 项", "内容：文字", "打开：按钮", "显示或隐藏目录：按钮", "上一项：按钮", "下一项：按钮"]), 5.0),
 		check("窗口在屏幕正中间，置顶，没有上级窗口", centered, 1.0),
+		check("没有系统的边框", |a| shows(a, &[FRAMELESS]), 1.0),
 		act("鼠标停在关闭按钮上，存图", |a| {
 			let width = bounds(a).map_or(0, |b| b.width()) as f32 / a.screens[0].metrics.scale;
 			tell(a, Probe::Move((width - 26.0, 30.0)))?;
@@ -256,6 +261,7 @@ pub fn file_preview() -> VecDeque<Step> {
 		check("复制到全文", |a| copied(a, "第 12 节") && copied(a, "return a + b"), 1.0),
 		act("换到下一个", |a| press(a, VK_RIGHT)),
 		check("换到了旁边的文件", |a| shows(a, &["文字："]) && (value(a, "文字：") != "文章.md" || says(a, |_| false)), 3.0),
+		check("自己改了大小，还是没有系统的边框", |a| shows(a, &[FRAMELESS]), 1.0),
 		// 表格
 		act("看「大表.csv」", |a| see(a, "大表.csv")),
 		check("按表格显示", |a| shows(a, &["文字：大表.csv", "文字：400 行 × 4 列", "内容：表格 0/0 0/", "表格：按钮", "源码：按钮"]), 5.0),
@@ -448,13 +454,13 @@ pub fn file_preview() -> VecDeque<Step> {
 		act("存图", |a| draw(a, "浅色")),
 		check("还开着", |a| shows(a, &["文字：说明.md"]), 1.0),
 		// 底下的画面用生成的条纹代替，不取用户的屏幕。
-		act("分区换成毛玻璃，圆角 14", |a| {
+		act("分区换成毛玻璃，圆角 6", |a| {
 			change(a, |s| {
-				(s.default_opacity, s.corner_radius) = (0.4, 14.0);
+				(s.default_opacity, s.corner_radius) = (0.4, 6.0);
 				s.set_effect(BackgroundEffect::Blur);
 			})
 		}),
-		check("预览模糊后面的画面，圆角跟着分区", |a| shows(a, &["底下：实时画面 圆角 14"]), 2.0),
+		check("预览模糊后面的画面，圆角跟着分区", |a| shows(a, &["底下：实时画面 圆角 6"]), 2.0),
 		act("存图", |a| draw(a, "毛玻璃")),
 		act("换成深色的液态玻璃", |a| {
 			change(a, |s| {
@@ -462,12 +468,12 @@ pub fn file_preview() -> VecDeque<Step> {
 				s.set_effect(BackgroundEffect::LiquidGlass);
 			})
 		}),
-		check("折射后面的画面", |a| shows(a, &["底下：实时画面 圆角 14"]), 8.0),
+		check("折射后面的画面", |a| shows(a, &["底下：实时画面 圆角 6"]), 8.0),
 		act("存图", |a| draw(a, "液态玻璃")),
 		act("材质自己定圆角", |a| change(a, |s| s.glass_material.radius = 30)),
-		check("用材质的圆角", |a| shows(a, &["底下：实时画面 圆角 30"]), 2.0),
+		check("材质的圆角再大，窗口也只圆到 8，和系统的一样", |a| shows(a, &["底下：实时画面 圆角 8", "系统的边框：0×0 有影子"]), 2.0),
 		act("不许取景", |a| change(a, |s| s.glass_auto_capture = false)),
-		check("改垫系统的亚克力，圆角最多 8", |a| shows(a, &["底下：系统亚克力 圆角 8"]), 2.0),
+		check("改垫系统的亚克力，圆角不变", |a| shows(a, &["底下：系统亚克力 圆角 8", "系统的边框：0×0 有影子"]), 2.0),
 		act("可以取景，不跟随格律，选半透明", |a| {
 			change(a, |s| {
 				(s.glass_auto_capture, s.preview_follows_appearance) = (true, false);
@@ -476,7 +482,7 @@ pub fn file_preview() -> VecDeque<Step> {
 		}),
 		check("什么也不垫，圆角是默认的", |a| shows(a, &["底下：没有画面 圆角 8"]), 2.0),
 		act("跟随格律", |a| change(a, |s| s.preview_follows_appearance = true)),
-		check("又折射后面的画面", |a| shows(a, &["底下：实时画面 圆角 30"]), 2.0),
+		check("又折射后面的画面", |a| shows(a, &["底下：实时画面 圆角 8"]), 2.0),
 		act("按「打开」", |a| tap(a, "打开")),
 		check("交给默认程序，预览收起", |a| a.opened == 2 && a.preview.is_none(), 2.0),
 		act("再看「说明.md」", |a| see(a, "说明.md")),

@@ -19,7 +19,7 @@ pub struct Look {
 	/// 底下垫什么，空的是不透明。
 	pub under: Option<Fill>,
 	pub border: bool,
-	/// 圆角。垫着系统的亚克力时，实际最大是 8。
+	/// 圆角，最大是 8。
 	pub corner: f32,
 	/// 标题后面画五线谱。
 	pub staff: bool,
@@ -69,7 +69,8 @@ impl Look {
 			light,
 			under,
 			border: !follow || own.and_then(|o| o.border).unwrap_or(all.default_border),
-			corner: radius(if follow { all.corner_radius as f32 } else { 8.0 }, under == Some(Fill::Acrylic), material),
+			// 系统最多只圆到 8，再圆的话四个角上会露出系统画的深色底和影子，不管要不要影子都一样。
+			corner: radius(if follow { all.corner_radius as f32 } else { 8.0 }, under == Some(Fill::Acrylic), material).clamp(0.0, 8.0),
 			staff: follow && all.staff_in_title_bar && !around.contrast,
 			family: family.clone().filter(|f| follow && !f.trim().is_empty()),
 			size: if follow { face.size } else { 13.0 * if all.follow_text_scale { text_scale } else { 1.0 } },
@@ -93,7 +94,7 @@ impl Look {
 
 	/// 工具栏和纸面的圆角。
 	pub fn paper(&self) -> f32 {
-		self.corner.min(16.0)
+		self.corner
 	}
 
 	pub fn button(&self) -> f32 {
@@ -296,11 +297,11 @@ mod tests {
 	#[test]
 	fn frost_and_glass_show_what_is_behind() {
 		let frost = look(|all, own| {
-			(all.blur_radius, all.corner_radius) = (40.0, 12.0);
+			(all.blur_radius, all.corner_radius) = (40.0, 6.0);
 			own.set_effect(Some(BackgroundEffect::Blur));
 		});
-		// 模糊的程度有上限，自己裁的圆角不受系统那三档的限制。
-		assert_eq!((frost.under, frost.corner), (Some(Fill::Frost(12.0, false)), 12.0));
+		// 模糊的程度有上限，自己裁的圆角在 8 以内跟着分区。
+		assert_eq!((frost.under, frost.corner), (Some(Fill::Frost(12.0, false)), 6.0));
 		let made = |edit: fn(&mut AppSettings, &mut GlassStyle)| {
 			look(move |all, own| {
 				let mut style = GlassStyle { refraction: 77, radius: 20, ..GlassStyle::STANDARD };
@@ -311,8 +312,8 @@ mod tests {
 		};
 		let glass = made(|_, _| {});
 		let Some(Fill::Glass(under)) = glass.under else { panic!("要是玻璃") };
-		assert_eq!((under.style.refraction, under.live, under.backup, glass.corner), (77, true, false, 20.0));
-		// 关了硬件加速或者开着隐私模式，用系统的亚克力，圆角也回到那三档。
+		assert_eq!((under.style.refraction, under.live, under.backup, glass.corner), (77, true, false, 8.0));
+		// 关了硬件加速或者开着隐私模式，用系统的亚克力。
 		for made in [made(|all, _| all.hardware_acceleration = false), made(|all, _| all.privacy_mode = true)] {
 			assert_eq!((made.under, made.corner), (Some(Fill::Acrylic), 8.0));
 		}

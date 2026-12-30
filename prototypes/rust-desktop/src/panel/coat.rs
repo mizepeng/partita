@@ -112,9 +112,9 @@ fn cut(all: &AppSettings, state: &State, around: &Ambience, dark: bool, main: bo
 		Some(BackgroundEffect::Blur) => Fill::Paper(all.blur_radius.max(1.0)),
 		Some(BackgroundEffect::LiquidGlass) => Fill::Glass(Glass { style, quality, light, live: state.mirror, hdr: state.hdr, backup: true, animated: around.animations }),
 	};
-	let wanted = if follow { all.corner_radius.clamp(0.0, 16.0) as f32 } else { 8.0 };
-	// 分区的材质可以圆到 64，这里要给关闭按钮留出地方。
-	let corner = radius(wanted, effect == Some(BackgroundEffect::Acrylic), if glass { style.radius } else { -1 }).min(32.0);
+	let wanted = if follow { all.corner_radius as f32 } else { 8.0 };
+	// 系统给窗口画的影子最多圆到 8。再圆的话，四个角上会露出影子，关闭按钮的红底也会盖住圆弧。
+	let corner = radius(wanted, effect == Some(BackgroundEffect::Acrylic), if glass { style.radius } else { -1 }).clamp(0.0, 8.0);
 	if around.contrast {
 		let (window, text) = (clear(around.window, 1.0), clear(around.window_text, 1.0));
 		return Coat { light, contrast: true, fill, corner: 0.0, tint: window, paper: window, fading: false, rim: Some(text), ink: text, card: None, list: (0.0, window) };
@@ -141,7 +141,7 @@ fn cut(all: &AppSettings, state: &State, around: &Ambience, dark: bool, main: bo
 		ink: if light { [0.0, 0.0, 0.0, 1.0] } else { [1.0; 4] },
 		// 深色主题的卡片只有很淡的白，后面花的时候会透进说明里。
 		card: (main && glass && !light).then(|| clear(rgb([43, 45, 50]), 150.0 / 255.0)),
-		list: (corner.min(12.0), shade(sheet, if glass { 0.78 } else if effect.is_none() { 0.83 } else { 0.73 })),
+		list: (corner, shade(sheet, if glass { 0.78 } else if effect.is_none() { 0.83 } else { 0.73 })),
 	}
 }
 
@@ -196,8 +196,8 @@ mod tests {
 			state.draft = Some((draft, GlassQuality::STANDARD));
 			state.mirror = true;
 		});
-		// 编辑器里正调着的材质先用上，圆角最多 32。
-		assert_eq!((coat.light, coat.rim, coat.corner, coat.list.0), (true, None, 32.0, 12.0));
+		// 编辑器里正调着的材质先用上，圆角最多 8。
+		assert_eq!((coat.light, coat.rim, coat.corner, coat.list.0), (true, None, 8.0, 8.0));
 		let Fill::Glass(under) = coat.fill else { panic!("要是玻璃") };
 		assert_eq!((under.style, under.light, under.live), (draft, true, true));
 	}

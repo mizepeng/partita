@@ -271,7 +271,7 @@ impl Hooked {
 	}
 }
 
-fn class(window: HWND) -> String {
+pub fn class(window: HWND) -> String {
 	let mut name = [0u16; 32];
 	let length = unsafe { GetClassNameW(window, &mut name) } as usize;
 	String::from_utf16_lossy(&name[..length])

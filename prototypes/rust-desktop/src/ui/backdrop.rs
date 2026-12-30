@@ -4,7 +4,7 @@
 //! 后面的画面能取就取，取不到用静态壁纸，再没有就让窗口垫系统的亚克力。
 
 use serde::{Deserialize, Serialize};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::Win32::Graphics::DirectComposition::{IDCompositionDesktopDevice, IDCompositionVisual2};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -12,6 +12,7 @@ use windows::Win32::Graphics::Dxgi::{DXGI_PRESENT, DXGI_SWAP_CHAIN_FLAG, IDXGISw
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
 use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, IWICImagingFactory};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::UI::WindowsAndMessaging::{InSendMessage, PostMessageW};
 use windows::core::Result;
 
 use super::window::{MIRRORED, area_of, swap_chain};
@@ -120,8 +121,10 @@ pub struct Backdrop {
 	origin: Origin,
 	mirror: Option<Mirror>,
 	paper: Option<Wallpaper>,
-	/// 从哪块显示器取的。
+	/// 从哪块显示器取的，0 是还没有取。
 	monitor: isize,
+	/// 窗口动过，要对一下是不是还在那块显示器上、上面盖着哪些窗口。
+	late: bool,
 	motion: Motion,
 	/// 鼠标在窗口里的位置，像素。
 	pointer: Option<[f32; 2]>,
@@ -147,6 +150,11 @@ fn monitor_of(window: HWND) -> (HMONITOR, Rect) {
 	}
 }
 
+/// 让窗口过一会儿来叫 [`Backdrop::arrived`]。
+fn call(window: HWND) {
+	let _ = unsafe { PostMessageW(Some(window), MIRRORED, WPARAM(0), LPARAM(0)) };
+}
+
 impl Backdrop {
 	pub fn new(device: &ID3D11Device, composition: &IDCompositionDesktopDevice, size: (u32, u32)) -> Result<Self> {
 		unsafe {
@@ -168,6 +176,7 @@ impl Backdrop {
 				mirror: None,
 				paper: None,
 				monitor: 0,
+				late: false,
 				motion: Motion::default(),
 				pointer: None,
 				moving: false,
@@ -226,9 +235,17 @@ impl Backdrop {
 		}
 	}
 
-	/// 窗口动了，或者别的窗口盖了上来。
+	/// 窗口动了，或者别的窗口盖了上来。这条消息常常是别的程序等着处理完的，这时调用取景会被系统拒绝（RPC_E_CANTCALLOUT_ININPUTSYNCCALL），所以过一会儿再对。
 	pub fn moved(&mut self, window: HWND) {
 		self.dirty = true;
+		if !self.late && !self.asleep && self.origin != Origin::Nothing {
+			self.late = true;
+			call(window);
+		}
+	}
+
+	fn catch_up(&mut self, window: HWND) {
+		self.late = false;
 		if self.asleep || self.origin == Origin::Nothing {
 			return;
 		}
@@ -253,6 +270,12 @@ impl Backdrop {
 	fn fetch(&mut self, window: HWND) {
 		self.origin = self.fill.origin();
 		(self.mirror, self.paper, self.dirty) = (None, None, true);
+		if self.real && matches!(self.origin, Origin::Screen(_)) && unsafe { InSendMessage() }.as_bool() {
+			// 别的程序正等着，现在打不开取景。
+			(self.monitor, self.late) = (0, true);
+			call(window);
+			return;
+		}
 		let (monitor, place) = monitor_of(window);
 		self.monitor = monitor.0 as isize;
 		if let (Origin::Screen(hdr), true) = (self.origin, self.real) {
@@ -297,14 +320,15 @@ impl Backdrop {
 		self.paper = made.inspect_err(|error| log(format_args!("读不出窗口底下的壁纸：{error}"))).ok();
 	}
 
-	/// 屏幕上的画面送来了新的一帧。返回垫着的东西变了没有。
+	/// 屏幕上的画面送来了新的一帧，或者窗口动过。返回垫着的东西变了没有。
 	pub fn arrived(&mut self, window: HWND) -> bool {
 		let before = self.shown();
 		// 变了的都在窗口范围以外时，换上新的一帧就行，不用重画。
 		let elsewhere = self.paper.is_some() && self.mirror.as_mut().is_some_and(|m| matches!(m.look(&self.gpu, &[area_of(window)]), Ok(Some(false))));
-		if !elsewhere {
+		if self.late || !elsewhere {
 			// 先看有没有窗口盖上来，不然这一帧里会有它。
-			self.moved(window);
+			self.dirty = true;
+			self.catch_up(window);
 		}
 		if let Some(mirror) = &mut self.mirror {
 			match mirror.next(&self.gpu) {

@@ -63,7 +63,7 @@ pub fn window_looks() -> VecDeque<Step> {
 			a.open_settings(Some(Page::Appearance));
 			look(a)
 		}),
-		check("默认是实色，圆角 8", |a| wears(a, "没有画面 圆角 8"), 5.0),
+		check("默认是实色，圆角 8，没有系统的边框", |a| wears(a, "没有画面 圆角 8") && finds(a, |l| l == "系统的边框：0×0 有影子"), 5.0),
 		check("有自己画的标题栏按钮", |a| shows(a, &format!("{}：按钮", t::minimize_window())) && shows(a, &format!("{}：按钮", t::maximize_window())), 2.0),
 		act("存一张", |a| shot(a, "默认")),
 		check("没有说明", |a| silent(a, t::settings_solid_hint()) && silent(a, t::settings_glass_hint()), 2.0),
@@ -124,9 +124,9 @@ pub fn window_looks() -> VecDeque<Step> {
 		act("开硬件加速", |a| set(a, |s| s.hardware_acceleration = true)),
 		check("玻璃回来了", |a| wears(a, "静态画面") && hinted(a, t::settings_glass_hint()), 2.0),
 		// 跟随全局。
-		act("全局用浅色的液态玻璃，圆角 14", |a| set(a, |s| {
+		act("全局用浅色的液态玻璃，圆角 6", |a| set(a, |s| {
 			s.set_effect(BackgroundEffect::LiquidGlass);
-			(s.default_color, s.default_opacity, s.corner_radius) = ("#E8ECF4".to_owned(), 0.35, 14.0);
+			(s.default_color, s.default_opacity, s.corner_radius) = ("#E8ECF4".to_owned(), 0.35, 6.0);
 		})),
 		// 主程序自己也要读壁纸，调试版要好几秒。
 		check("没有跟随，不变", |a| wears(a, "静态画面 圆角 8"), 8.0),
@@ -134,10 +134,10 @@ pub fn window_looks() -> VecDeque<Step> {
 			tap(a, t::settings_follow())?;
 			look(a)
 		}),
-		check("圆角跟着变，背景那一行没有了", |a| current(a).settings_follows_appearance && wears(a, "静态画面 圆角 14") && silent(a, &format!("{}：下拉", t::settings_background())), 2.0),
+		check("圆角跟着变，背景那一行没有了", |a| current(a).settings_follows_appearance && wears(a, "静态画面 圆角 6") && silent(a, &format!("{}：下拉", t::settings_background())), 2.0),
 		act("存一张", |a| shot(a, "跟随浅色玻璃")),
 		act("全局材质的圆角改成 40", |a| set(a, |s| s.glass_material.radius = 40)),
-		check("最多 32", |a| wears(a, "静态画面 圆角 32"), 2.0),
+		check("最多 8，和系统画的影子一样圆", |a| wears(a, "静态画面 圆角 8"), 2.0),
 		act("存一张", |a| shot(a, "跟随大圆角")),
 		// 标题栏。
 		act("最大化", |a| {
@@ -149,7 +149,7 @@ pub fn window_looks() -> VecDeque<Step> {
 			tap(a, t::restore_window())?;
 			look(a)
 		}),
-		check("圆角回来了", |a| wears(a, "圆角 32") && shows(a, &format!("{}：按钮", t::maximize_window())), 2.0),
+		check("圆角回来了", |a| wears(a, "圆角 8") && shows(a, &format!("{}：按钮", t::maximize_window())), 2.0),
 		// 恢复默认，再开别的窗口。
 		act("恢复这一页的默认", |a| {
 			tap(a, t::reset_page_button())?;
