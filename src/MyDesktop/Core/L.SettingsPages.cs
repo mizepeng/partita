@@ -501,6 +501,13 @@ internal static partial class L
 
 	public static string StoreUpdatesHint => T("也可以在 Microsoft Store 的「库」里手动获取更新", "You can also get updates manually from Library in the Microsoft Store");
 
+	public static string RustTrialLabel => T("试用 Rust 版（预览）", "Try the Rust version (preview)");
+
+	public static string RustTrialHint => T($"用 Rust 重写的{ProductName}，占用内存更少。不用安装，随时可以回到现在这一版",
+			$"{ProductName} rewritten in Rust, using less memory. Nothing to install, and you can return to this version at any time");
+
+	public static string RustTrialButton => T("试用…", "Try it…");
+
 	public static string SectionData => T("数据", "Data");
 
 	public static string Open => T("打开", "Open");

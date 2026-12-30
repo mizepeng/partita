@@ -99,10 +99,11 @@ internal static class AppCommands
 	/// <summary>
 	/// 把命令广播给正在运行的实例，并允许它把窗口带到前台（本进程须有前台权限才能转让）。
 	/// </summary>
-	public static void Broadcast(AppCommand command)
+	/// <param name="message">命令消息的名字，试用的 Rust 版用自己的（见 RustTrial）。</param>
+	public static void Broadcast(AppCommand command, string message = MessageName)
 	{
 		AllowSetForegroundWindow(ASFW_ANY);
-		PostMessage(HWND_BROADCAST, RegisterWindowMessage(MessageName), new IntPtr((int)command), IntPtr.Zero);
+		PostMessage(HWND_BROADCAST, RegisterWindowMessage(message), new IntPtr((int)command), IntPtr.Zero);
 	}
 
 	/// <summary>

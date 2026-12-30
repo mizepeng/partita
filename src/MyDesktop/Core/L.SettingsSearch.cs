@@ -92,6 +92,7 @@ internal static partial class L
 		public const string Backup = "恢复备份|还原|删除备份|restore backup|delete backup";
 		public const string Reset = "重置|还原默认|restore defaults";
 		public const string Sponsor = "激活码|支持作者|购买赞助版|爱发电|activation code|support the author|buy supporter edition";
+		public const string RustTrial = "预览版|体验版|测试版|内测|beta";
 		public const string Data = "配置文件|日志文件|数据目录|app.log|settings.json|data folder";
 		public const string Feedback = "问题反馈|建议|GitHub|issue|feedback";
 	}

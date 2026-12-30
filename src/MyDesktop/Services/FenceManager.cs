@@ -139,6 +139,7 @@ internal sealed partial class FenceManager
 		_anyForegroundCallback = OnAnyForegroundChanged;
 		Organizer = new DesktopOrganizer(this);
 		Updater = new Updater(this);
+		RustTrial = new RustTrial(this);
 	}
 
 	public AppSettings Settings { get; }
@@ -183,6 +184,8 @@ internal sealed partial class FenceManager
 	public DesktopOrganizer Organizer { get; }
 
 	public Updater Updater { get; }
+
+	public RustTrial RustTrial { get; }
 
 	/// <summary>
 	/// 分区毛玻璃背景用的模糊壁纸。

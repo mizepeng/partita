@@ -59,7 +59,7 @@ internal sealed class Updater
 	/// <summary>
 	/// GitHub 仓库。2026-12 由 mizepeng/my-desktop 改名而来，旧地址 GitHub 会自动跳转。
 	/// </summary>
-	const string Repo = "mizepeng/partita";
+	internal const string Repo = "mizepeng/partita";
 	const string LatestReleaseApi = $"https://api.github.com/repos/{Repo}/releases/latest";
 	const string ReleasesApi = $"https://api.github.com/repos/{Repo}/releases?per_page=30";
 	const string ReleasesPage = $"https://github.com/{Repo}/releases/latest";
@@ -82,13 +82,13 @@ internal sealed class Updater
 
 	static readonly TimeSpan StartupDelay = TimeSpan.FromMinutes(1);
 	static readonly TimeSpan CheckInterval = TimeSpan.FromDays(1);
-	static readonly HttpClient Http = CreateClient();
+	internal static readonly HttpClient Http = CreateClient();
 
 	/// <summary>
 	/// 发行版安装包与 OSS 清单共用的签名证书，取自随程序嵌入的 installer/MyDesktop.cer。
 	/// </summary>
-	static readonly X509Certificate2 Publisher = LoadPublisher();
-	static readonly string? MirrorBase = typeof(Updater).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+	internal static readonly X509Certificate2 Publisher = LoadPublisher();
+	internal static readonly string? MirrorBase = typeof(Updater).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
 			.FirstOrDefault(attribute => attribute.Key == "PartitaDownloadBase")?.Value;
 	const int MaxManifestBytes = 512 * 1024;
 
@@ -815,7 +815,7 @@ internal sealed class Updater
 		return IsSignedByPublisher(file) && FileVersionInfo.GetVersionInfo(file).ProductVersion?.Trim() == release.Version.ToString(3);
 	}
 
-	static async Task DownloadAsync(HttpClient http, string url, long total, string file, Action<double> progress, CancellationToken token, bool mirror)
+	internal static async Task DownloadAsync(HttpClient http, string url, long total, string file, Action<double> progress, CancellationToken token, bool mirror)
 	{
 		Directory.CreateDirectory(Path.GetDirectoryName(file)!);
 		var partial = file + ".part";
@@ -871,7 +871,7 @@ internal sealed class Updater
 	/// 安装包必须由 MyDesktop 签名证书签名：系统核对签名完好（证书是自签名的，「根证书不受信任」也算完好），
 	/// 并且签名证书正是随程序带着的那一张，防止下载到被替换或篡改的安装包。
 	/// </summary>
-	static bool IsSignedByPublisher(string file)
+	internal static bool IsSignedByPublisher(string file)
 	{
 		int result = WinTrust.Verify(file);
 		if (result != 0 && result != CERT_E_UNTRUSTEDROOT)
@@ -931,7 +931,7 @@ internal sealed class Updater
 		}
 	}
 
-	static void TryDelete(string file)
+	internal static void TryDelete(string file)
 	{
 		try
 		{

@@ -192,6 +192,20 @@ pwsh -NoProfile -File installer/Publish-FreeEdition.ps1 -Publish
 3. 复查 main、目标标签及草稿附件，最后才把草稿公开为最新正式版。验证匿名 GitHub latest、标签提交和全部公开附件后，再以一次 PUT 更新 OSS 签名清单并匿名验签。
 4. [官网工作流](../../.github/workflows/site.yml) 收到发布事件后在 main 触发 Pages 部署。发布脚本核对 `data/release.json` 和中英文页面标记。另需在实际页面核对两种包的四条直链和摘要。
 
+### Rust 预览版
+
+「关于」页的「试用 Rust 版」下载的是单独发布的预览版，有自己的版本号（`prototypes/rust-desktop/Cargo.toml`），不随正式版一起打包。要先让 `cargo` 在 PATH 里。
+
+```powershell
+pwsh -NoProfile -File prototypes/rust-desktop/installer/Build-Preview.ps1
+```
+
+默认只在本机编译和签名，结果在 `artifacts\rust-preview\X.Y.Z`：程序、签名清单和开源库的许可。用这一份验收。
+
+用户明确要求发布后，在和远端一致的干净 `main` 上加 `-Publish` 运行。它原样上传验收过的那一份，不重新编译，放进 GitHub 固定的预发布 `rust-preview`，再匿名下载回来核对。已经放出去的版本不覆盖，内容变了先改版本号。
+
+先发布预览版，再发布带按钮的正式版，免得用户点了没有东西。
+
 ### 中断恢复和验收
 
 保留 `artifacts/releases/X.Y.Z/` 整个目录。`build.json` 绑定提交、下载基址和附件摘要。随流程产生的签名包、`notes.md`、`update-manifest.json`、`draft.id` 和锁文件也在其中。

@@ -268,6 +268,50 @@ internal static partial class L
 
 	public static string UpdateInstallCanceled => T("已取消安装，可以再点「立即更新」", "Installation canceled. You can click Update now again.");
 
+	public static string RustTrialChecking => T("正在查找试用版…", "Looking for the preview…");
+
+	public static string RustTrialConsentTitle(string version) => T($"试用 Rust 版 {version}", $"Try the Rust version {version}");
+
+	/// <summary>
+	/// 下载之前的说明，一行一条。
+	/// </summary>
+	public static string RustTrialConsent(string size)
+	{
+		return T($"这是用 Rust 重写的{ProductName}，还在预览阶段，可能有没发现的问题。\n"
+				+ $"• 下载约 {size} MB，不安装，也不改动现在这一版。\n"
+				+ "• 会复制一份现在的分区和设置给它用，试用时改的设置不会带回来。\n"
+				+ "• 桌面上的文件是真的：试用时移动、改名、删除文件，和平时一样会生效。\n"
+				+ "• 想回来时，右键托盘图标选「结束试用，回到正式版」。它意外退出时会自动回来，重启电脑后用的也是现在这一版。",
+				$"This is {ProductName} rewritten in Rust. It's still a preview and may have undiscovered problems.\n"
+				+ $"• Downloads about {size} MB. Nothing is installed, and your current version isn't changed.\n"
+				+ "• It uses a copy of your current zones and settings. Settings you change in the preview aren't brought back.\n"
+				+ "• Your desktop files are real: moving, renaming or deleting them in the preview works as usual.\n"
+				+ "• To return, right-click the tray icon and choose \"End preview and return to Partita\". If the preview crashes, you return automatically, "
+				+ "and restarting your PC also brings back this version.");
+	}
+
+	public static string RustTrialStart => T("下载并试用", "Download and try");
+
+	public static string RustTrialDownloading(string? version) => T($"正在下载试用版 {version}", $"Downloading preview {version}");
+
+	public static string RustTrialVerifying => T("正在核对试用版…", "Verifying the preview…");
+
+	public static string RustTrialStarting => T($"正在打开试用版，{ProductName}会先退出…", $"Opening the preview. {ProductName} will close first…");
+
+	public static string RustTrialCanceled => T("已取消", "Canceled");
+
+	public static string RustTrialNotAvailable => T("现在没有可以试用的版本", "No preview is available right now");
+
+	public static string RustTrialUnsupported => T("试用版在这台电脑上运行不了，没有做任何改动", "The preview can't run on this PC. Nothing was changed.");
+
+	public static string RustTrialSignatureFailed => T("试用版未通过完整性或签名校验，请重试。", "The preview failed the integrity or signature check. Please try again.");
+
+	public static string RustTrialTimeout => T("连接超时", "The connection timed out");
+
+	public static string RustTrialFailed(string error) => T($"没能打开试用版：{error}", $"Couldn't open the preview: {error}");
+
+	public static string RustTrialCrashed => T("试用的 Rust 版意外退出，已回到正式版", "The Rust preview closed unexpectedly. You're back on the regular version.");
+
 	public static string UpdateInstallerFailed(string error) => T($"无法启动安装程序：{error}", $"Couldn't start the installer: {error}");
 
 	/// <summary>

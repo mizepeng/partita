@@ -167,6 +167,15 @@ Partita/updates/v1
 - 通过校验后以 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /autoupdate=1` 启动安装。用户拒绝管理员确认时回到可更新状态，再次点击仍要校验缓存。
 - 安装完成后以原用户身份重启。程序发现版本高于 `LastRunVersion` 时提示一次已更新，手动覆盖安装也一样。
 
+### 试用 Rust 版
+
+[RustTrial.cs](../../src/MyDesktop/Services/RustTrial.cs) 下载并打开用 Rust 重写的预览版，和自动更新是两回事：只在用户点「关于」页的「试用…」时联网，不安装，也不改正式版的配置。
+
+- 清单和程序都用安装包的证书签名，位置先 OSS 后 GitHub 的固定预发布 `rust-preview`。清单的签名开头和更新清单不同，不能互相冒充。
+- 退出正式版以前，先让预览版自查能不能在这台电脑上运行。没通过就什么都不改。
+- 预览版结束或崩溃后，由它的桌面助手用 `--trial-ended` 打开正式版。正式版启动时总是先让正在运行的预览版退出（`RustTrial.EndRunning`），要在占住单实例互斥体以后做，否则桌面助手会再开一个正式版。
+- 参数、环境和退出的约定见[方案](requirements/20261231-rust-trial/README.md)，和 Rust 版的 `src/trial.rs` 要一起改。
+
 ### 检查时机与界面状态
 
 - `FenceManager` 为普通免费版启动定时检查，`--data` 测试实例不自动检查。启用自动检查时启动约一分钟后检查一次，此后每小时判断距上次检查是否已满一天。
