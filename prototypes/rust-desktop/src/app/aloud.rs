@@ -2,7 +2,7 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 
 use super::*;
 use crate::reader::{self, Ask, Do, Kind, Page, Part, State};
@@ -12,6 +12,15 @@ use crate::settings::FenceView;
 const EVERY: f64 = 0.05;
 /// 放过去焦点以后多久以内的操作算是一起的，秒。
 const SAME: f64 = 0.5;
+
+/// 说给哪个窗口听的，说的是哪一层。
+#[derive(Clone, Copy)]
+struct Stand {
+	window: HWND,
+	screen: usize,
+	/// 盖住别的程序的那一层。
+	front: bool,
+}
 
 /// 一个控件是哪样东西。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,10 +60,29 @@ const fn many(name: String, area: Rect) -> Part {
 }
 
 impl App {
-	/// 一个窗口现在的样子。`front` 是盖住别的程序的那一个。
-	fn spell(&self, screen: usize, front: bool) -> Book {
+	/// 有哪些窗口要给屏幕阅读器看。
+	///
+	/// 焦点在接键盘的小窗口上，屏幕阅读器从它问起，所以它也说一份，说的是焦点在的那一层。
+	fn stands(&self) -> Vec<Stand> {
+		let all = self.ordered();
+		let fence = |screen: usize, fence: usize| (screen, self.screens[screen].fences[fence].lifted);
+		let chosen = self.current(&all).map(|i| match all[i] {
+			At { screen, home: Home::Fence(at), .. } => fence(screen, at),
+			At { screen, home: Home::Desktop, .. } => (screen, false),
+		});
+		let listed = || self.focus.and_then(|number| self.find_tab(number)).map(|(screen, at, _)| fence(screen, at));
+		let here = || (self.screens.iter().position(|s| s.area.contains(focus::place())).unwrap_or(0), false);
+		let (screen, front) = chosen.or_else(listed).unwrap_or_else(here);
+		let layers = self.screens.iter().enumerate().flat_map(|(screen, s)| [(s.input, false), (s.windows()[3], true)].map(|(window, front)| Stand { window, screen, front }));
+		layers.chain([Stand { window: focus::window(), screen, front }]).collect()
+	}
+
+	/// 一个窗口现在的样子。
+	fn spell(&self, Stand { window, screen, front }: Stand) -> Book {
 		let s = &self.screens[screen];
-		let mut book = Book { origin: Point { x: s.area.left, y: s.area.top }, ..Default::default() };
+		let mut origin = POINT::default();
+		let _ = unsafe { ClientToScreen(window, &mut origin) };
+		let mut book = Book { origin: Point { x: origin.x, y: origin.y }, ..Default::default() };
 		let title = if front { text::fence_window_title() } else { text::desktop_layer_title() };
 		book.add(0, "", Subject::None, Part { name: title, area: s.area, ..Default::default() });
 		book.page.parts[0].id = 0;
@@ -75,9 +103,12 @@ impl App {
 		let place = |wanted: Subject| book.subjects.iter().position(|&s| s == wanted);
 		let focus = subject.and_then(place).or_else(|| self.focus.and_then(|number| place(Subject::List(number))));
 		book.page.focus = focus.map_or(0, |i| book.page.parts[i].id);
-		let window = if front { s.windows()[3] } else { s.input };
-		// 桌面在前台时按键由钩子拦下来，焦点不在本程序，但按键管的是这里的图标。
-		book.page.active = self.isolated || focus.is_some() && unsafe { GetFocus() == window || crate::desktop::host::is_desktop(GetForegroundWindow()) };
+		book.page.active = if window == focus::window() {
+			focus.is_some() && focus::held()
+		} else {
+			// 桌面在前台时按键由钩子拦下来，焦点不在本程序，但按键管的是这里的图标。
+			!focus::held() && (self.isolated || focus.is_some() && crate::desktop::host::is_desktop(unsafe { GetForegroundWindow() }))
+		};
 		book
 	}
 
@@ -153,8 +184,8 @@ impl App {
 
 	/// 有人来问过的窗口，变了就告诉系统。返回下次整理的时刻。
 	pub(super) fn tend_reader(&mut self) -> Option<f64> {
-		let windows: Vec<_> = self.screens.iter().enumerate().flat_map(|(i, s)| [(i, false, s.input), (i, true, s.windows()[3])]).filter(|w| reader::is_read(w.2)).collect();
-		if windows.is_empty() {
+		let stands: Vec<Stand> = if reader::is_used() { self.stands().into_iter().filter(|s| reader::is_read(s.window)).collect() } else { Vec::new() };
+		if stands.is_empty() {
 			return None;
 		}
 		let at = now();
@@ -162,18 +193,18 @@ impl App {
 			return Some(self.read_at + EVERY);
 		}
 		self.read_at = at;
-		for (screen, front, window) in windows {
-			reader::publish(window, self.spell(screen, front).page);
+		for stand in stands {
+			reader::publish(stand.window, self.spell(stand).page);
 		}
 		None
 	}
 
 	/// 照屏幕阅读器的要求做。
 	pub(super) fn obey(&mut self, window: HWND, ask: &Ask) -> Result<()> {
-		let Some(screen) = self.screens.iter().position(|s| s.owns(window)) else {
+		let Some(stand) = self.stands().into_iter().find(|s| s.window == window) else {
 			return Ok(());
 		};
-		let book = self.spell(screen, window != self.screens[screen].input);
+		let book = self.spell(stand);
 		let Some(subject) = book.page.parts.iter().position(|p| p.id == ask.id).map(|i| book.subjects[i]) else {
 			return Ok(());
 		};

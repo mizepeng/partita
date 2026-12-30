@@ -236,6 +236,12 @@ fn on_desktop(app: &App, hand: Hand) -> Result<()> {
 	Ok(())
 }
 
+/// 对接键盘的窗口做，屏幕阅读器从有焦点的窗口问起。
+fn on_focus(_: &App, hand: Hand) -> Result<()> {
+	send(focus::window(), hand);
+	Ok(())
+}
+
 /// 一个子进程正显示着的窗口。
 fn window_of(process: u32) -> Option<HWND> {
 	unsafe extern "system" fn each(window: HWND, into: LPARAM) -> BOOL {
@@ -251,7 +257,7 @@ fn window_of(process: u32) -> Option<HWND> {
 }
 
 fn panel(app: &App) -> Option<HWND> {
-	window_of(app.panels.last()?.process)
+	window_of(app.panels.last()?.process.load(Ordering::Relaxed))
 }
 
 fn on_panel(app: &App, hand: Hand) -> Result<()> {
@@ -260,7 +266,7 @@ fn on_panel(app: &App, hand: Hand) -> Result<()> {
 }
 
 fn on_preview(app: &App, hand: Hand) -> Result<()> {
-	send(window_of(app.preview.as_ref().expect("预览开着").process).expect("预览窗口开着"), hand);
+	send(window_of(app.preview.as_ref().expect("预览开着").process.load(Ordering::Relaxed)).expect("预览窗口开着"), hand);
 	Ok(())
 }
 
@@ -327,6 +333,19 @@ pub fn read_aloud() -> VecDeque<Step> {
 		check("焦点跟过去了", |a| has("一项", &called(a, 2), &["选着", "焦点"]), 10.0),
 		act("焦点放到映射分区里", |a| on_desktop(a, Hand::Focus("一项", "映射甲.txt".to_owned()))),
 		check("只选中它，按键归映射分区管", |a| a.chosen_items().len() == 1 && a.focus == Some(tab(a, "映射").number) && has("一项", "映射甲.txt", &["选着", "焦点"]), 10.0),
+		act("点了分区，焦点在接键盘的窗口上，读它", |a| {
+			super::check_keyboard::ask_to_activate(a.screens[0].input);
+			on_focus(a, Hand::Read)
+		}),
+		check("说的是同一份，焦点也对", |a| focus::held() && has("一项", "映射甲.txt", &["选着", "焦点"]) && count("一项") == a.places().len(), 10.0),
+		check("位置还是在分区里", |a| {
+			let area = a.icon_area(inside(a, "映射", "映射甲.txt"));
+			has("一项", "映射甲.txt", &[&format!("{},{},{},{}", area.left, area.top, area.width(), area.height())])
+		}, 1.0),
+		act("读接鼠标的窗口", |a| on_desktop(a, Hand::Read)),
+		check("焦点不说两遍", |_| has("一项", "映射甲.txt", &["选着"]) && lacks("一项", "映射甲.txt", "焦点"), 10.0),
+		act("从接键盘的窗口选中一个", |a| on_focus(a, Hand::Pick("一项", called(a, 1), false))),
+		check("真的选中了", |a| fence(a, "工作").items()[1].selected && a.chosen_items().len() == 1 && has("一项", &called(a, 1), &["选着", "焦点"]), 10.0),
 		act("按一下就打开", |a| {
 			NOTED.set(a.opened as u64);
 			on_desktop(a, Hand::Press("一项", called(a, 0)))
@@ -403,7 +422,7 @@ pub fn read_aloud() -> VecDeque<Step> {
 			a.land_on(at, false);
 			a.key(crate::keys::Key::Preview, Mods::default())
 		}),
-		check("打开了", |a| a.preview.as_ref().and_then(|p| window_of(p.process)).is_some(), 8.0),
+		check("打开了", |a| a.preview.as_ref().and_then(|p| window_of(p.process.load(Ordering::Relaxed))).is_some(), 8.0),
 		Step::Wait(1.0),
 		act("读正文", |a| on_preview(a, Hand::Words("正文".to_owned()))),
 		check("一个字、一个词、一行地读都对", |_| told(|l| l.starts_with("全文「你好 world")) && told(|l| l == "字「你」「好」1") && told(|l| l == "词「你好 」「world」1") && told(|l| l.starts_with("行「你好 world，再见。") && l.contains("「第二行 123")) && told(|l| l.starts_with("找到「第二」")), 10.0),

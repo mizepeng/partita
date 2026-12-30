@@ -28,7 +28,6 @@ pub(super) type After = Box<dyn FnOnce(&mut App, Outcome) -> Result<()>>;
 
 /// 单击了唯一选中的图标的名称，过了双击的时间还没有第二下就开始改名。
 pub(super) struct NameClick {
-	window: HWND,
 	path: PathBuf,
 	/// 松开以后才开始算时间。
 	due: Option<f64>,
@@ -333,7 +332,7 @@ impl App {
 	/// 过了双击的时间，还是只选中它，按键也松开了，就开始改名。
 	fn name_clicked(&mut self, click: &NameClick) -> Result<()> {
 		let front = unsafe { GetForegroundWindow() };
-		let ready = self.isolated || (unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } >= 0 && (front == click.window || is_desktop(front)));
+		let ready = self.isolated || (unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } >= 0 && (front == focus::window() || is_desktop(front)));
 		match self.chosen_items()[..] {
 			[at] if ready && self.item(at).path.as_ref() == Some(&click.path) && !self.hides_name(at) => self.begin_rename(at),
 			_ => Ok(()),
@@ -341,10 +340,10 @@ impl App {
 	}
 
 	/// 按下了一个图标。它原来就是唯一选中的，又正好按在名称上，就可能是要改名。
-	pub(super) fn press_name(&mut self, window: HWND, at: At, point: Point) {
+	pub(super) fn press_name(&mut self, at: At, point: Point) {
 		let sole = self.item(at).selected && self.chosen_items().len() == 1;
 		if let Some(path) = self.item(at).path.clone().filter(|_| sole && !self.hides_name(at) && self.name_text(at).contains(point)) {
-			self.name_click = Some(NameClick { window, path, due: None });
+			self.name_click = Some(NameClick { path, due: None });
 		}
 	}
 

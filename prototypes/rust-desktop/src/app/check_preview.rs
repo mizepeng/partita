@@ -163,7 +163,7 @@ fn window(app: &App) -> Option<HWND> {
 		}
 		true.into()
 	}
-	let mut found = (app.preview.as_ref()?.process, None);
+	let mut found = (app.preview.as_ref()?.process.load(Ordering::Relaxed), None);
 	let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut found as isize)) };
 	found.1
 }
@@ -230,6 +230,12 @@ pub fn file_preview() -> VecDeque<Step> {
 		act("看「文章.md」", |a| see(a, "文章.md")),
 		check("排好了，有目录，能换前后的文件", |a| shows(a, &["文字：文章.md", "文字：utf-8    ·    ", "目录：目录 第 1 项，共 13 项", "内容：文字", "打开：按钮", "显示或隐藏目录：按钮", "上一项：按钮", "下一项：按钮"]), 5.0),
 		check("窗口在屏幕正中间，置顶，没有上级窗口", centered, 1.0),
+		act("鼠标停在关闭按钮上，存图", |a| {
+			let width = bounds(a).map_or(0, |b| b.width()) as f32 / a.screens[0].metrics.scale;
+			tell(a, Probe::Move((width - 26.0, 30.0)))?;
+			draw(a, "关闭")
+		}),
+		act("移开", |a| tell(a, Probe::Move((300.0, 300.0)))),
 		act("按「源码」", |a| tap(a, "源码")),
 		check("看源码时没有目录", |a| shows(a, &["内容：文字"]) && !lines(a).iter().any(|l| l.starts_with("目录")), 1.0),
 		act("按「阅读」", |a| tap(a, "阅读")),

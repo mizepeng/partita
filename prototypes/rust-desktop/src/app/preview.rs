@@ -1,11 +1,11 @@
 //! 空格预览：从哪些文件里看、看到第几个、还能不能看。窗口开在单独的进程里，见 [`crate::viewer`]。
 //! 规则与 WPF 版 `Services/PreviewController.cs` 一致。
 
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::SystemTime;
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{KEYEVENTF_KEYUP, VK_NONAME, keybd_event};
-use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 
 use super::studio::tried;
 use super::*;
@@ -36,7 +36,8 @@ pub(super) struct Preview {
 	number: u64,
 	to: Sender<Sent>,
 	/// 它的进程号。
-	pub(super) process: u32,
+	/// 还没有启动好的时候是 0。
+	pub(super) process: Arc<AtomicU32>,
 	origin: Origin,
 	/// 可以来回切换的文件，按显示的次序。
 	paths: Vec<PathBuf>,
@@ -207,14 +208,9 @@ impl App {
 			// 桌面在前台时按的键不算本程序的，发一个没人用的键才有权把前台交给预览。
 			unsafe { keybd_event(VK_NONAME.0 as u8, 0, KEYEVENTF_KEYUP, 0) };
 		}
-		match jobs::converse("--preview", watcher.reporter.clone(), move |said| Update::Preview(number, said)) {
-			Ok((to, process)) => {
-				let _ = unsafe { AllowSetForegroundWindow(process) };
-				let _ = to.send(Sent::Start(Box::new(start)));
-				self.preview = Some(Preview { number, to, process, origin, paths, at, show, look, tool, facts });
-			}
-			Err(error) => log(format_args!("打不开预览窗口：{error}")),
-		}
+		let (to, process) = jobs::converse("--preview", true, watcher.reporter.clone(), move |said| Update::Preview(number, said));
+		let _ = to.send(Sent::Start(Box::new(start)));
+		self.preview = Some(Preview { number, to, process, origin, paths, at, show, look, tool, facts });
 	}
 
 	/// 收起预览，`back` 是把前台还给原来的窗口。

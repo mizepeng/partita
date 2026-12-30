@@ -25,6 +25,8 @@ const MIRRORED: u32 = WM_APP + 10;
 const RETRY: f64 = 30.0;
 /// 锁着屏、换了分辨率这类很快会好的，隔这么久再看。
 const SOON: f64 = 1.0;
+/// 核对过这么多次，画面里都没有分区自己，就不再核对。
+const ENOUGH: u32 = 3;
 /// 停在一帧上时，隔这么久看一次能不能接着动。
 const HELD: f64 = 0.25;
 
@@ -36,6 +38,8 @@ pub(super) struct Aloft {
 	pub(super) hdr: bool,
 	/// 系统不支持，不用再试。
 	unsupported: bool,
+	/// 核对过几次，画面里没有分区自己。
+	trusted: u32,
 	/// 有刚放掉的画面，停下来时让驱动真的收回去。
 	spent: bool,
 }
@@ -197,7 +201,7 @@ impl App {
 
 	/// 照看一个显示器的一层，`areas` 是这一层看得见的玻璃。
 	fn tend_layer(&mut self, screen: usize, front: bool, areas: &[Rect]) -> Result<Option<f64>> {
-		let hdr = self.aloft.hdr;
+		let (hdr, moving) = (self.aloft.hdr, self.animating());
 		let Some(reach) = areas.iter().copied().reduce(Rect::union) else {
 			self.stop_layer(screen, front, 0.0);
 			return Ok(None);
@@ -212,6 +216,8 @@ impl App {
 			return Ok(None);
 		}
 		let window = if front { s.windows()[2] } else { s.canvas };
+		// 核对要把分区的内容另画一遍，不和动画抢时间。
+		let doubtful = self.aloft.trusted < ENOUGH && !moving;
 		let film = self.restraint.film(&self.gpu.quality, screen);
 		let held = &mut self.aloft.held[screen][usize::from(front)];
 		if held.hdr != hdr {
@@ -266,6 +272,14 @@ impl App {
 				if let Some(paper) = mirror.next(&self.gpu)? {
 					s.show_aloft(front, Some(paper), true);
 					(held.tally.1, held.tally.2) = (held.tally.1 + 1, held.tally.2 + 1);
+				}
+				if doubtful && mirror.trust.due(at) && let (Some(paper), Some((face, corner))) = (s.aloft(front).cloned(), s.face(&self.gpu, &self.painter, front)?) {
+					match mirror.check(&self.gpu, &paper, &face, corner)? {
+						None => {}
+						Some(true) => self.aloft.trusted += 1,
+						// 有自己的这一帧不能用，先透出壁纸，等下一帧。
+						Some(false) => s.show_aloft(front, None, true),
+					}
 				}
 			}
 		}

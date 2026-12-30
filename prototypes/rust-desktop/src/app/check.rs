@@ -207,6 +207,25 @@ pub(super) fn ours(app: &App, point: Point) -> bool {
 	app.screens.iter().any(|s| s.owns(found))
 }
 
+/// 本程序显示着的窗口里，盖满了整个显示器、又能激活的。点一下就成了前台的全屏窗口，动态壁纸会停下来。
+pub(super) fn screen_fillers(app: &App) -> Vec<HWND> {
+	unsafe extern "system" fn each(window: HWND, into: LPARAM) -> BOOL {
+		let into = unsafe { &mut *(into.0 as *mut Vec<HWND>) };
+		if layers::process_of(window) == std::process::id() && unsafe { IsWindowVisible(window) }.as_bool() {
+			into.push(window);
+		}
+		true.into()
+	}
+	let mut found: Vec<HWND> = Vec::new();
+	let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut found as isize)) };
+	found.retain(|&w| {
+		let mut area = RECT::default();
+		let style = WINDOW_EX_STYLE(unsafe { GetWindowLongPtrW(w, GWL_EXSTYLE) } as u32);
+		unsafe { GetWindowRect(w, &mut area) }.is_ok() && !style.contains(WS_EX_NOACTIVATE) && app.screens.iter().any(|s| rect(area).encloses(s.area))
+	});
+	found
+}
+
 /// 桌面空白处：最下面一行，离分区和图标都远。
 pub(super) fn blank(app: &App) -> Point {
 	let work = app.screens[0].work;

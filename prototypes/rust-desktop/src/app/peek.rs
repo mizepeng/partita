@@ -69,7 +69,6 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
 	match message {
 		// 点它的时候不抢焦点。
 		WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
-		// 它在前台时按 Alt+F4，也当作退出速览。
 		WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_CLOSE => {
 			EVENTS.with_borrow_mut(|events| events.push_back(Event::PeekOver));
 			LRESULT(0)
@@ -149,9 +148,9 @@ impl App {
 		let before = unsafe { GetForegroundWindow() };
 		let shade = Backdrop::new().inspect_err(|error| log(format_args!("显示速览的遮罩失败，只能用 Esc 或快捷键退出：{error}"))).ok();
 		let search = self.desk.as_ref().is_some_and(|d| d.settings.peek_show_search);
-		if !search && let Some(shade) = &shade {
-			// 没有搜索框时由遮罩接过前台，键盘输入才不会落到被盖住的程序里。激活会把它提到最上面，要在分区之前。
-			let _ = unsafe { SetForegroundWindow(shade.0) };
+		if !search && shade.is_some() {
+			// 没有搜索框时把键盘接过来，按键才不会落到被盖住的程序里。
+			focus::deafen(self.screens[0].area);
 		}
 		self.peeking = Some(Peek { before, shade, finder: None, quest: None, over: None, still: pointer::Hand::Real.at(0.0), leave: None, dragging: false, seen: self.received, digest: 0 });
 		self.reveal_all(true);
@@ -182,6 +181,7 @@ impl App {
 		if let Some(tray) = &self.tray {
 			let _ = tray.set_hotkey(ESCAPE_KEY, None);
 		}
+		focus::listen();
 		// 还拿着前台的时候才有权换前台，所以先换，再关窗口。
 		if back && !peek.before.is_invalid() && unsafe { IsWindow(Some(peek.before)) }.as_bool() {
 			let _ = unsafe { SetForegroundWindow(peek.before) };

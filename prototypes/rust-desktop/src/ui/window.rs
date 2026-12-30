@@ -1062,7 +1062,8 @@ impl<T: App> Host<T> {
 			}
 			MIRRORED => {
 				let window = self.window;
-				if self.surface.back.as_mut().is_some_and(|b| b.arrived(window)) {
+				let changed = self.surface.back.as_mut().is_some_and(|b| b.arrived(window));
+				if self.doubt() || changed {
 					self.fit_under();
 					self.changed();
 				}
@@ -1367,6 +1368,22 @@ impl<T: App> Host<T> {
 			back.point(to.map(|(x, y)| (x as f32, y as f32)));
 			self.stir();
 		}
+	}
+
+	/// 核对取来的屏幕画面里有没有自己。有的话玻璃会把界面又折射一遍，字旁边有重影。返回底下的一层变了没有。
+	fn doubt(&mut self) -> bool {
+		if self.stale || !self.surface.back.as_ref().is_some_and(Backdrop::doubtful) {
+			return false;
+		}
+		let Some(mut back) = self.surface.back.take() else {
+			return false;
+		};
+		let changed = back.check(self.window, |face| {
+			let face = face.cast()?;
+			self.canvas.frame(&face, || self.draw_face(true))
+		});
+		self.surface.back = Some(back);
+		changed
 	}
 
 	/// 只重画底下的一层。

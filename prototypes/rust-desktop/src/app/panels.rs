@@ -1,5 +1,6 @@
 //! 设置窗口这些另开进程的窗口：打开它们，把它们改的设置用上，再把主程序这边的变化告诉它们。
 
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
 use serde_json::{Map, Value};
@@ -44,7 +45,8 @@ pub(super) struct Panel {
 	pub(super) aim: Aim,
 	to: Sender<Sent>,
 	/// 它的进程号。
-	pub(super) process: u32,
+	/// 还没有启动好的时候是 0。
+	pub(super) process: Arc<AtomicU32>,
 	/// 它手里的配置和情况，和现在的不一样时再发一份。
 	settings: AppSettings,
 	state: Situation,
@@ -62,7 +64,7 @@ impl Panel {
 	pub(super) fn say(&self, sent: Sent) {
 		if let Sent::Open(_) = sent {
 			// 上次给的机会可能已经用掉了。
-			let _ = unsafe { AllowSetForegroundWindow(self.process) };
+			let _ = unsafe { AllowSetForegroundWindow(self.process.load(Ordering::Relaxed)) };
 		}
 		// 送不到是窗口已经关了，马上会收到它结束的消息。
 		let _ = self.to.send(sent);
@@ -122,15 +124,9 @@ impl App {
 		self.opened_panels += 1;
 		let number = self.opened_panels;
 		let (settings, state) = (desk.settings.clone(), self.situation(aim));
-		match jobs::converse("--panel", watcher.reporter.clone(), move |said| Update::Panel(number, said)) {
-			Ok((to, process)) => {
-				// 窗口打开以后要能到前台来。
-				let _ = unsafe { AllowSetForegroundWindow(process) };
-				let _ = to.send(Sent::Start { which, settings: Box::new(settings.clone()), state: state.clone() });
-				self.panels.push(Panel { number, aim, to, process, settings, state, told: View::default(), heard: 0, owing: false, drafting: false });
-			}
-			Err(error) => log(format_args!("打不开设置窗口：{error}")),
-		}
+		let (to, process) = jobs::converse("--panel", true, watcher.reporter.clone(), move |said| Update::Panel(number, said));
+		let _ = to.send(Sent::Start { which, settings: Box::new(settings.clone()), state: state.clone() });
+		self.panels.push(Panel { number, aim, to, process, settings, state, told: View::default(), heard: 0, owing: false, drafting: false });
 	}
 
 	/// 自动检查时对最后打开的窗口说一句话。

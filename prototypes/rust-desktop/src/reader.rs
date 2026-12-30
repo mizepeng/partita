@@ -274,6 +274,11 @@ thread_local! {
 	static READ: RefCell<HashMap<isize, Arc<Shelf>>> = RefCell::default();
 }
 
+/// 有没有人来问过。
+pub fn is_used() -> bool {
+	READ.with_borrow(|r| !r.is_empty())
+}
+
 /// 有没有人来问过这个窗口。问过才需要整理。
 pub fn is_read(window: HWND) -> bool {
 	READ.with_borrow(|r| r.contains_key(&(window.0 as isize)))

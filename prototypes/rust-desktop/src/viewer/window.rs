@@ -32,6 +32,7 @@ use crate::preview::{Ask, Kind, Reply, SPAN, Status, extension};
 use crate::score::{Score, TITLE_FADE, title_tones};
 use crate::text::settings as t;
 use crate::text::{file_size, menu_select_all};
+use crate::ui::coat::leaving;
 use crate::ui::theme::{Color, Palette};
 use crate::ui::window::{self, App, Fresh, Options, Poster, Sizing as Drag, Stroke, Turn, Under};
 use crate::ui::{Align, Area, Back, Canvas, Node, Picture, Role, Sort, Tone, Voice, column, glyph, nothing, press, row, sketch, slider, space, stack, text, wrap};
@@ -1042,7 +1043,8 @@ impl Viewer {
 			badge,
 			row(vec![name, staff]).fill().margin(12.0, 6.0, 14.0, 6.0),
 			open,
-			self.icon('\u{E8BB}', t::file_preview_close(), true, |v| v.dismiss(true)).margin(12.0, 0.0, 2.0, 0.0),
+			// 和别的窗口一样，鼠标停上去是红底。
+			self.tool(glyph('\u{E8BB}', 14.0).tone(Tone::Flip(ink.ink, ink.leave[1])), t::file_preview_close(), CLEAR, |v| v.dismiss(true)).back(leaving(ink.leave[0])).margin(12.0, 0.0, 2.0, 0.0),
 		])
 		.tall(self.look.header())
 		.margin(5.0, 0.0, 0.0, 0.0)

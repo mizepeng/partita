@@ -26,9 +26,9 @@ use windows::core::{Error, GUID, HRESULT, Interface, Result, factory, s, w};
 use windows_collections::{IIterable, IVectorView};
 
 use crate::clock::pretend_old;
-use crate::gpu::{Gpu, Wallpaper};
-use crate::metrics::now;
-use crate::model::Rect;
+use crate::gpu::{Gpu, Layer, Wallpaper};
+use crate::metrics::{log, now};
+use crate::model::{Point, Rect};
 
 /// 一帧里报上来的变化多过这么多块，就当成全变了。
 const SCATTERED: u32 = 64;
@@ -109,6 +109,61 @@ impl Doubt {
 	}
 }
 
+/// 画面里会不会有窗口自己，核对到哪一步了。有的话玻璃会把自己的字又折射一遍，看着有重影。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Trust {
+	/// 从什么时候开始核对。窗口刚打开时可能还在动，那时对不上不能说明没有。
+	since: f64,
+	/// 下次最早什么时候核对。
+	next: f64,
+	/// 发现自己以后重新排除过几次。
+	again: u32,
+	settled: bool,
+}
+
+impl Trust {
+	/// 开始核对以后过这么久，对不上才算真的没有，秒。
+	const CALM: f64 = 0.3;
+	/// 隔这么久核对一次，每次要把界面另画一遍。
+	const GAP: f64 = 0.06;
+	/// 重新排除这么多次还不行，就不取了。
+	const PATIENCE: u32 = 5;
+
+	const fn new(at: f64) -> Self {
+		Self { since: at, next: at, again: 0, settled: false }
+	}
+
+	/// 现在要不要核对。
+	pub fn due(&self, at: f64) -> bool {
+		!self.settled && at >= self.next
+	}
+
+	/// 核对了一次，`found` 是画面里有没有自己，看不出来就是空的。返回要做什么。
+	fn learn(&mut self, found: Option<bool>, at: f64) -> Verdict {
+		self.next = at + Self::GAP;
+		match found {
+			Some(true) if self.again >= Self::PATIENCE => Verdict::Hopeless,
+			Some(true) => {
+				(self.again, self.since, self.next) = (self.again + 1, at, at);
+				Verdict::Again
+			}
+			Some(false) if at - self.since >= Self::CALM => {
+				self.settled = true;
+				Verdict::Clean
+			}
+			_ => Verdict::Unsure,
+		}
+	}
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Verdict {
+	Clean,
+	Unsure,
+	Again,
+	Hopeless,
+}
+
 pub struct Mirror {
 	session: GraphicsCaptureSession,
 	pool: Direct3D11CaptureFramePool,
@@ -116,7 +171,11 @@ pub struct Mirror {
 	/// 取的显示器在屏幕上哪里。
 	place: Rect,
 	hidden: Vec<isize>,
+	/// 设名单的时候自己已经显示出来了。还没有显示的窗口，系统答应了也不一定真的排除。
+	shown: bool,
 	version: u64,
+	/// 画面里有没有自己，还没有核对清楚。
+	pub trust: Trust,
 	/// 通知已经送出去，窗口还没有处理。
 	told: Arc<AtomicBool>,
 	/// 浮点格式的画面。
@@ -196,7 +255,7 @@ impl Mirror {
 			Ok(())
 		}))?;
 		let session = pool.CreateCaptureSession(&item)?;
-		let mut mirror = Self { exclusions: session.cast()?, session, pool, place, hidden: Vec::new(), version: 0, told, hdr, frame: None, waiting: None, changes: Changes::All, doubt: Doubt::default(), compared: (0, 0, 0.0), views: Vec::new() };
+		let mut mirror = Self { exclusions: session.cast()?, session, pool, place, hidden: Vec::new(), shown: false, version: 0, trust: Trust::new(now()), told, hdr, frame: None, waiting: None, changes: Changes::All, doubt: Doubt::default(), compared: (0, 0, 0.0), views: Vec::new() };
 		// 旧一些的系统不报告哪里变了，那就每一帧都当成全变了。
 		let _ = mirror.session.SetDirtyRegionMode(GraphicsCaptureDirtyRegionMode::ReportOnly);
 		mirror.session.SetIsCursorCaptureEnabled(false)?;
@@ -215,10 +274,14 @@ impl Mirror {
 		let _ = self.session.SetMinUpdateInterval(TimeSpan { duration: interval.as_micros().max(4000) as i64 * 10 });
 	}
 
-	/// 换成排除这些窗口，返回名单变了没有。
+	/// 换成排除这些窗口，头一个是自己。返回有没有重新设名单。自己显示出来以前设的，显示以后要再设一次。
 	pub fn exclude(&mut self, windows: Vec<isize>) -> Result<bool> {
-		if self.hidden == windows {
+		let shown = windows.first().is_some_and(|&w| unsafe { IsWindowVisible(HWND(w as *mut c_void)) }.as_bool());
+		if self.hidden == windows && (self.shown || !shown) {
 			return Ok(false);
+		}
+		if shown && !self.shown {
+			self.trust = Trust::new(now());
 		}
 		// 没有做成时不知道现在是哪一份，下次一定重新设。
 		self.hidden.clear();
@@ -239,8 +302,27 @@ impl Mirror {
 		if ids.iter().any(|id| !kept.contains(&id.Value)) {
 			return Err(Error::new(E_FAIL, "系统没有排除全部窗口"));
 		}
-		(self.hidden, self.version, self.changes) = (windows, version, Changes::All);
+		(self.hidden, self.shown, self.version, self.changes) = (windows, shown, version, Changes::All);
 		Ok(true)
+	}
+
+	/// 核对 `paper` 里有没有窗口自己，`face` 是自己画的，左上角在屏幕上的 `at`。
+	/// 有就再排除一次，这时返回 `Some(false)`，`paper` 不能用。核对清楚没有是 `Some(true)`，还说不准是空的。
+	pub fn check(&mut self, gpu: &Gpu, paper: &Wallpaper, face: &Layer, at: Point) -> Result<Option<bool>> {
+		match self.trust.learn(gpu.echoes(paper, face, at)?, now()) {
+			Verdict::Unsure => Ok(None),
+			Verdict::Clean => {
+				log(format_args!("取来的屏幕画面核对过了，里面没有自己{}", if self.trust.again > 0 { format!("，重新排除了 {} 次", self.trust.again) } else { String::new() }));
+				Ok(Some(true))
+			}
+			Verdict::Again => {
+				log(format_args!("取来的屏幕画面里有自己，第 {} 次重新排除", self.trust.again));
+				let windows = std::mem::take(&mut self.hidden);
+				self.exclude(windows)?;
+				Ok(Some(false))
+			}
+			Verdict::Hopeless => Err(Error::new(E_FAIL, "怎么也排除不掉自己")),
+		}
 	}
 
 	/// 送来了新画面没有，`areas` 里变了没有。画面先不换上，好让调用方看看有没有窗口盖上来。
@@ -347,7 +429,8 @@ mod tests {
 	use super::*;
 	use crate::gpu::{DeviceOptions, create_device};
 	use windows::Win32::Foundation::POINT;
-	use windows::Win32::Graphics::Direct3D11::{D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT};
+	use windows::Win32::Graphics::Direct3D11::{D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_USAGE_DEFAULT};
+	use crate::model::Point;
 	use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint};
 	use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 	use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
@@ -390,6 +473,21 @@ mod tests {
 	}
 
 	#[test]
+	fn a_window_is_excluded_again_until_it_is_gone() {
+		let mut trust = Trust::new(10.0);
+		// 刚打开时对不上不作数，看不出来也不作数。
+		assert_eq!([trust.learn(Some(false), 10.1), trust.learn(None, 11.0)], [Verdict::Unsure; 2]);
+		assert_eq!(trust.learn(Some(true), 11.0), Verdict::Again);
+		// 重新排除以后从头等起。
+		assert_eq!(trust.learn(Some(false), 11.2), Verdict::Unsure);
+		assert!(!trust.due(11.25) && trust.due(11.4));
+		assert_eq!(trust.learn(Some(false), 11.4), Verdict::Clean);
+		assert!(!trust.due(99.0));
+		let mut trust = Trust::new(0.0);
+		assert_eq!([(); 6].map(|()| trust.learn(Some(true), 1.0)), [Verdict::Again, Verdict::Again, Verdict::Again, Verdict::Again, Verdict::Again, Verdict::Hopeless]);
+	}
+
+	#[test]
 	fn only_pixels_within_the_areas_are_compared() {
 		let options = DeviceOptions::default();
 		let (device, context) = create_device(&options).unwrap();
@@ -409,6 +507,48 @@ mod tests {
 		assert!(gpu.differs(&plain, &other, &[left, right]).unwrap());
 		assert!(!gpu.differs(&plain, &other, &[left]).unwrap());
 		assert!(!gpu.differs(&plain, &other, &[]).unwrap());
+	}
+
+	/// 真的取一次景，看排除以后画面里还有没有那个窗口。拿显示着的任务栏试，只在显卡里比，不读回也不保存。
+	#[test]
+	#[ignore = "要取真实的屏幕"]
+	fn an_excluded_window_is_not_in_the_picture() {
+		unsafe {
+			SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+			RoInitialize(RO_INIT_MULTITHREADED).unwrap();
+			let own = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), None, WS_POPUP, 0, 0, 10, 10, None, None, None, None).unwrap();
+			let bar = FindWindowW(w!("Shell_TrayWnd"), None).unwrap();
+			let monitor = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+			let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+			GetMonitorInfoW(monitor, &mut info).unwrap();
+			let whole = |r: RECT| Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+			let place = whole(info.rcMonitor);
+			let mut area = RECT::default();
+			GetWindowRect(bar, &mut area).unwrap();
+			let area = whole(area).intersect(place).expect("任务栏在主显示器上");
+			let options = DeviceOptions::default();
+			let (device, context) = create_device(&options).unwrap();
+			let gpu = Gpu::new(device, context, &options).unwrap();
+			let take = |hidden: Vec<isize>| {
+				let mut mirror = Mirror::open(&gpu.device, (monitor, place, false), hidden, own, WM_APP).unwrap();
+				let paper = (0..200).find_map(|_| {
+					std::thread::sleep(Duration::from_millis(5));
+					mirror.next(&gpu).unwrap()
+				});
+				(mirror, paper.expect("一秒里没有送来画面"))
+			};
+			let own = own.0 as isize;
+			let (with, without) = (take(vec![own]), take(vec![own, bar.0 as isize]));
+			let again = take(vec![own]);
+			// 没有排除时拍到的那一条当作它自己画的，再到各张画面里去找。
+			let face = gpu.create_layer(area.width(), area.height()).unwrap();
+			let part = D3D11_BOX { left: (area.left - place.left) as u32, top: (area.top - place.top) as u32, front: 0, right: (area.right - place.left) as u32, bottom: (area.bottom - place.top) as u32, back: 1 };
+			gpu.context.CopySubresourceRegion(&face.texture, 0, 0, 0, 0, &with.1.view.GetResource().unwrap(), 0, Some(&part));
+			let found = |paper: &Wallpaper| gpu.echoes(paper, &face, Point { x: area.left, y: area.top }).unwrap();
+			println!("画面里有没有任务栏：没有排除 {:?}，再拍一次 {:?}，排除以后 {:?}", found(&with.1), found(&again.1), found(&without.1));
+			assert!(found(&again.1) != Some(false) && found(&without.1) == Some(false));
+			let _ = DestroyWindow(HWND(own as *mut _));
+		}
 	}
 
 	/// 真的取一次景：不显示窗口，画面不读回也不保存，只看有没有送来。平时不跑，用 `cargo test -- --ignored mirror` 单独跑。

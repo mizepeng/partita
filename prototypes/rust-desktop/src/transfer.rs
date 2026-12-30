@@ -3,33 +3,46 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use windows::Win32::Foundation::{COLORREF, GlobalFree, HWND, POINT, POINTL, SIZE};
+use windows::Win32::Foundation::{COLORREF, GlobalFree, HWND, LPARAM, POINT, POINTL, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{BITMAPINFO, BITMAPINFOHEADER, CreateDIBSection, DIB_RGB_COLORS, DeleteObject, HBITMAP};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, TYMED_HGLOBAL};
 use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::System::Ole::{CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop};
 use windows::Win32::System::SystemServices::{MK_CONTROL, MK_SHIFT, MODIFIERKEYS_FLAGS};
+use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
 use windows::Win32::UI::Shell::{
 	BHID_DataObject, CLSID_DragDropHelper, DROPDESCRIPTION, DROPIMAGE_INVALID, DROPIMAGE_NOIMAGE, DROPIMAGETYPE, DSH_ALLOWDROPDESCRIPTIONTEXT, DragQueryFileW, HDROP, IDragSourceHelper2,
 	IDropTargetHelper, IShellItemArray, SHCreateShellItemArrayFromIDLists, SHDRAGIMAGE, SHCreateDataObject, SHDoDragDrop, SHParseDisplayName,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-	DispatchMessageW, KillTimer, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT, SetTimer, TranslateMessage, WindowFromPoint,
+	DispatchMessageW, KillTimer, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjects, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT, SetTimer, TranslateMessage,
+	WM_APP, WindowFromPoint,
 };
 use windows::core::{Error, HSTRING, Ref, Result, implement, w};
 
 use crate::disk;
 use crate::app::{App, Drop, Offer};
+use crate::clock;
 use crate::forward::Forward;
 use crate::metrics::{log, now};
 use crate::model::Point;
 use crate::text::fold;
 
-/// 从本程序拖出时系统占着消息循环，靠这个定时器让界面照常更新。
+/// 从本程序拖出时系统占着消息循环，靠 [`Pacer`] 发的这个消息让界面照常更新。
+pub const TICKED: u32 = WM_APP + 8;
+
+/// 以防系统不转交那个消息，另外用这个定时器兜底。定时器最快只有每秒 60 次左右。
 pub const TICK: usize = 1;
 const TICK_MS: u32 = 10;
+
+/// 发出去的还没有处理。处理完才发下一个，不会积压。
+static PENDING: AtomicBool = AtomicBool::new(false);
+/// 有动画，每次屏幕刷新都要更新。没有的话隔一会儿看一次就够了。
+static EAGER: AtomicBool = AtomicBool::new(false);
 
 /// 拖放时按着 Alt，元数据里没有这个常量。
 const MK_ALT: MODIFIERKEYS_FLAGS = MODIFIERKEYS_FLAGS(0x20);
@@ -198,10 +211,59 @@ pub fn leave() -> bool {
 	with_app(App::leave).is_some()
 }
 
+/// 按屏幕刷新的节拍叫醒界面，扔掉就停。
+///
+/// 界面自己在消息里等下一次刷新的话，鼠标和键盘的消息就一直轮不到。
+struct Pacer(Arc<AtomicBool>);
+
+impl Pacer {
+	fn start(window: HWND) -> Self {
+		let stopped = Arc::new(AtomicBool::new(false));
+		let (window, stop) = (window.0 as isize, stopped.clone());
+		PENDING.store(false, Ordering::Release);
+		std::thread::spawn(move || {
+			let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
+			let mut last = 0.0;
+			while !stop.load(Ordering::Relaxed) {
+				clock::wait();
+				let due = EAGER.load(Ordering::Relaxed) || now() - last >= f64::from(TICK_MS) / 1000.0;
+				if due && !PENDING.swap(true, Ordering::AcqRel) {
+					last = now();
+					if unsafe { PostMessageW(Some(HWND(window as *mut _)), TICKED, WPARAM(0), LPARAM(0)) }.is_err() {
+						PENDING.store(false, Ordering::Release);
+					}
+				}
+			}
+		});
+		Self(stopped)
+	}
+}
+
+impl std::ops::Drop for Pacer {
+	fn drop(&mut self) {
+		self.0.store(true, Ordering::Relaxed);
+	}
+}
+
 /// 系统占着消息循环的时候，界面在这里更新。
 pub fn tick() {
-	if let Some(Err(error)) = with_app(App::tick) {
-		log(format_args!("拖动时更新界面失败：{error}"));
+	LAST.set(now());
+	PENDING.store(false, Ordering::Release);
+	match with_app(|app| (app.tick(), app.animating())) {
+		Some((done, moving)) => {
+			EAGER.store(moving, Ordering::Relaxed);
+			if let Err(error) = done {
+				log(format_args!("拖动时更新界面失败：{error}"));
+			}
+		}
+		None => EAGER.store(false, Ordering::Relaxed),
+	}
+}
+
+/// 兜底的定时器响了。
+pub fn timed() {
+	if now() - LAST.get() > 2.0 * f64::from(TICK_MS) / 1000.0 {
+		tick();
 	}
 }
 
@@ -330,17 +392,17 @@ fn temporary(paths: &[PathBuf]) -> bool {
 }
 
 /// 等一件文件操作做完再返回，中间界面照常更新。
-fn wait_for(number: u64) {
+fn wait_for(window: HWND, number: u64) {
+	let _pacer = Pacer::start(window);
 	while with_app(|app| app.busy_with(number)) == Some(true) {
 		unsafe {
-			MsgWaitForMultipleObjectsEx(None, TICK_MS, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+			MsgWaitForMultipleObjectsEx(None, 10 * TICK_MS, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
 			let mut message = MSG::default();
 			while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
 				let _ = TranslateMessage(&message);
 				DispatchMessageW(&message);
 			}
 		}
-		tick();
 	}
 }
 
@@ -408,7 +470,7 @@ impl IDropTarget_Impl for Target_Impl {
 				if let Some(Some(number)) = with_app(|app| app.finish_drop(self.window(), point, drop))
 					&& brief
 				{
-					wait_for(number);
+					wait_for(self.window(), number);
 				}
 			}
 			Plan::Nothing => unsafe { *result = DROPEFFECT_NONE },
@@ -532,6 +594,7 @@ pub fn drag_out(window: HWND, paths: &[PathBuf], preview: Option<&Preview>) -> R
 		log(format_args!("放不进拖动的预览图：{error}"));
 	}
 	unsafe {
+		let _pacer = Pacer::start(window);
 		let timer = SetTimer(Some(window), TICK, TICK_MS, None);
 		if timer == 0 {
 			log(format_args!("拖动期间界面不会更新：{}", Error::from_thread()));
@@ -558,6 +621,8 @@ pub struct Rehearsal {
 }
 
 thread_local! {
+	/// 上次更新界面的时刻。
+	static LAST: Cell<f64> = const { Cell::new(0.0) };
 	/// 自动测试用：最近一次模拟拖放停在上面时显示什么、松手后告诉来源什么。
 	pub static SHOWN: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
 }
@@ -586,6 +651,7 @@ pub fn simulate(window: HWND, rehearsal: &Rehearsal) -> Result<()> {
 	let (keys, at) = (rehearsal.keys.flags(), POINTL { x: rehearsal.at.x, y: rehearsal.at.y });
 	let allowed = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
 	let mut effect = allowed;
+	let _pacer = Pacer::start(window);
 	unsafe {
 		target.DragEnter(&data, keys, at, &mut effect)?;
 		let end = now() + rehearsal.hold;
@@ -602,8 +668,15 @@ pub fn simulate(window: HWND, rehearsal: &Rehearsal) -> Result<()> {
 			if now() >= end {
 				break;
 			}
-			tick();
-			std::thread::sleep(std::time::Duration::from_millis(u64::from(TICK_MS)));
+			let again = now() + f64::from(TICK_MS) / 1000.0;
+			while now() < again {
+				MsgWaitForMultipleObjects(None, false, 1, QS_ALLINPUT);
+				let mut message = MSG::default();
+				// 真的拖放时别的消息由系统处理，这里只管更新界面的。
+				while PeekMessageW(&mut message, None, TICKED, TICKED, PM_REMOVE).as_bool() {
+					DispatchMessageW(&message);
+				}
+			}
 		}
 		let shown = effect;
 		if rehearsal.release {

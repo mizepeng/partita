@@ -205,9 +205,26 @@ pub fn peek_and_search() -> VecDeque<Step> {
 			a.desk.as_mut().expect("接管着").settings.peek_show_search = false;
 			toggle(a)
 		}),
-		check("只有遮罩", |a| shade(a).is_some() && finder(a, |_| ()).is_none(), 0.5),
+		check("只有遮罩，键盘归小窗口", |a| shade(a).is_some() && finder(a, |_| ()).is_none() && focus::held() && screen_fillers(a).is_empty(), 0.5),
+		act("按 End", |a| super::check_keyboard::key(a, 0x23)),
+		Step::Wait(0.2),
+		check("没有点分区时按键不管用", |a| selected(a) == 0, 0.0),
+		act("点一下分区，再按 End", |a| {
+			a.focus = Some(tab(a, "映射").number);
+			super::check_keyboard::ask_to_activate(a.screens[0].input);
+			super::check_keyboard::key(a, 0x23)
+		}),
+		check("管用了", |a| selected(a) == 1, 1.0),
 		act("再按一次快捷键", toggle),
 		check("也能退出", |a| a.peeking.is_none(), 0.5),
+		act("再进一次，按 Alt+F4", |a| {
+			toggle(a)?;
+			unsafe { PostMessageW(Some(focus::window()), WM_SYSKEYDOWN, WPARAM(0x73), LPARAM(1 << 29)) }
+		}),
+		check("退出速览，程序还在", |a| a.peeking.is_none() && !a.quit, 0.5),
+		act("不在速览时按 Alt+F4", |_| unsafe { PostMessageW(Some(focus::window()), WM_SYSKEYDOWN, WPARAM(0x73), LPARAM(1 << 29)) }),
+		Step::Wait(0.2),
+		check("什么也不发生", |a| a.peeking.is_none() && !a.quit, 0.0),
 		act("快捷键被别的程序占用了，在设置里换一个", |a| {
 			a.tray.as_ref().expect("接管着").taken.set(true);
 			a.open_settings(None);

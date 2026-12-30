@@ -61,7 +61,7 @@ impl App {
 
 	/// 「桌面在前台」：资源管理器的桌面，或者本程序除设置窗口和它弹出的对话框以外的窗口。
 	fn is_home(&self, window: HWND) -> bool {
-		is_desktop(window) || layers::is_ours(window) && !self.panels.iter().any(|p| p.aim == Aim::Settings && p.process == layers::process_of(window))
+		is_desktop(window) || layers::is_ours(window) && !self.panels.iter().any(|p| p.aim == Aim::Settings && p.process.load(Ordering::Relaxed) == layers::process_of(window))
 	}
 
 	/// 前台换成了 `window`。空的不算，点击、框选时前台会短暂地没有。

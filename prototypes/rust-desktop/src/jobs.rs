@@ -6,8 +6,8 @@ use std::io::{BufRead, BufReader, Read, Result, Write};
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use serde::Serialize;
@@ -255,27 +255,41 @@ pub fn spawn(arguments: &[&str], urgent: bool, answers: bool) -> Result<Child> {
 }
 
 /// 启动一个一直用 JSON 交谈的子进程，每行一条。要对它说的话放进返回的通道，丢掉通道它就知道没有话了。
-/// 它说的话经 `heard` 交给界面线程，它结束时说的是空的。
-pub fn converse<S, R>(mode: &'static str, reporter: Reporter, heard: impl Fn(Option<R>) -> Update + Send + 'static) -> Result<(Sender<S>, u32)>
+/// 它说的话经 `heard` 交给界面线程，它结束或者没能启动时说的是空的。`front` 是它的窗口要能到前台来。
+///
+/// 启动进程要二三十毫秒，放在另外的线程里，正在动的画面不会停一下。返回的进程编号要等启动以后才有，之前是 0。
+pub fn converse<S, R>(mode: &'static str, front: bool, reporter: Reporter, heard: impl Fn(Option<R>) -> Update + Send + 'static) -> (Sender<S>, Arc<AtomicU32>)
 where
 	S: Serialize + Send + 'static,
 	R: DeserializeOwned,
 {
-	let mut child = spawn(&[mode], true, true)?;
-	let mut input = child.stdin.take().expect("已要求建管道");
-	let output = BufReader::new(child.stdout.take().expect("已要求建管道"));
-	let process = child.id();
 	let (sender, receiver) = channel::<S>();
-	// 配置有几十 KB，管道装不下时会等，不能在界面线程里写。
+	let process = Arc::new(AtomicU32::new(0));
+	let id = process.clone();
 	std::thread::spawn(move || {
-		for sent in receiver {
-			let line = serde_json::to_string(&sent).expect("只有文字和数");
-			if writeln!(input, "{line}").and_then(|()| input.flush()).is_err() {
+		let mut child = match spawn(&[mode], true, true) {
+			Ok(child) => child,
+			Err(error) => {
+				log(format_args!("启动 {mode} 进程失败：{error}"));
+				let _ = reporter.send(heard(None));
 				return;
 			}
+		};
+		id.store(child.id(), Ordering::Relaxed);
+		if front {
+			let _ = unsafe { AllowSetForegroundWindow(child.id()) };
 		}
-	});
-	std::thread::spawn(move || {
+		let mut input = child.stdin.take().expect("已要求建管道");
+		let output = BufReader::new(child.stdout.take().expect("已要求建管道"));
+		// 配置有几十 KB，管道装不下时会等，不能和听它说话用同一个线程。
+		std::thread::spawn(move || {
+			for sent in receiver {
+				let line = serde_json::to_string(&sent).expect("只有文字和数");
+				if writeln!(input, "{line}").and_then(|()| input.flush()).is_err() {
+					return;
+				}
+			}
+		});
 		for said in output.lines().map_while(Result::ok).filter_map(|line| serde_json::from_str::<R>(&line).ok()) {
 			let _ = reporter.send(heard(Some(said)));
 		}
@@ -284,7 +298,7 @@ where
 		}
 		let _ = reporter.send(heard(None));
 	});
-	Ok((sender, process))
+	(sender, process)
 }
 
 fn report(kind: Kind, result: Result<bool>, start: Option<f64>, reporter: &Reporter) {

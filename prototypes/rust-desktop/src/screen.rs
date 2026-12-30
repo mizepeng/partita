@@ -8,7 +8,7 @@ use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::DirectComposition::{IDCompositionSurface, IDCompositionTarget, IDCompositionVisual, IDCompositionVisual2};
 use windows::Win32::Graphics::Dxgi::IDXGISurface;
 use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RGN_OR, SetWindowRgn};
-use windows::Win32::UI::WindowsAndMessaging::{HWND_TOP, HWND_TOPMOST, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow};
+use windows::Win32::UI::WindowsAndMessaging::{HWND_TOP, HWND_TOPMOST, SW_HIDE, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos, ShowWindow};
 use windows::core::{IUnknown, Interface, Result};
 
 use crate::acrylic::{self, Acrylic};
@@ -1601,12 +1601,16 @@ impl Screen {
 			(self.reach(false), icons)
 		};
 		if self.region != wanted {
-			self.shape_window(self.input, &wanted);
+			Self::shape_window(self.input, self.area, &wanted);
 			self.region = wanted;
 		}
 		let wanted = if self.catching { (vec![(self.area, 0)], Vec::new()) } else { (self.reach(true), Vec::new()) };
 		if self.front.region != wanted {
-			self.shape_window(self.front.input, &wanted);
+			// 它盖在别的程序上面，只留刚好包住分区的大小：铺满屏幕的置顶窗口会被动态壁纸软件当成全屏的程序。
+			let around = wanted.0.iter().map(|r| r.0).reduce(Rect::union).unwrap_or(Rect::new(self.area.left, self.area.top, 1, 1));
+			let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW | SWP_NOCOPYBITS;
+			let _ = unsafe { SetWindowPos(self.front.input, None, around.left, around.top, around.width(), around.height(), flags) };
+			Self::shape_window(self.front.input, around, &wanted);
 			self.front.region = wanted;
 		}
 	}
@@ -1620,12 +1624,12 @@ impl Screen {
 		self.fences.iter().filter(|f| f.lifted == lifted).map(|f| (reveal(f.whole(), f.style().edge, reach(f)), (f.metrics(&self.metrics).radius * 2.0) as i32)).collect()
 	}
 
-	/// 把接鼠标的窗口裁成这些形状。
-	fn shape_window(&self, window: HWND, (fences, icons): &Reach) {
+	/// 把接鼠标的窗口裁成这些形状，`area` 是窗口的范围。
+	fn shape_window(window: HWND, area: Rect, (fences, icons): &Reach) {
 		unsafe {
 			let all = CreateRectRgn(0, 0, 0, 0);
 			for (r, corner) in fences.iter().copied().chain(icons.iter().map(|&r| (r, 0))) {
-				let r = r.offset(-self.area.left, -self.area.top);
+				let r = r.offset(-area.left, -area.top);
 				// 圆角区域的右边和下边不含在内，要多给一像素。
 				let one = if corner > 0 { CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, corner, corner) } else { CreateRectRgn(r.left, r.top, r.right, r.bottom) };
 				CombineRgn(Some(all), Some(all), Some(one), RGN_OR);
@@ -1636,6 +1640,19 @@ impl Screen {
 				let _ = DeleteObject(all.into());
 			}
 		}
+	}
+
+	/// `front` 那一层最上面的一块玻璃分区里的标题、图标和文字，没画的地方是透明的，还有它在屏幕上的左上角。
+	pub fn face(&self, gpu: &Gpu, painter: &Painter, front: bool) -> Result<Option<(gpu::Layer, Point)>> {
+		let Some(f) = self.order.iter().rev().map(|&i| &self.fences[i]).find(|f| f.lifted == front && !f.away()).filter(|f| f.skin().glass() && f.visible() == f.whole()) else {
+			return Ok(None);
+		};
+		let whole = f.whole();
+		let layer = gpu.create_temporary_layer(whole.width(), whole.height())?;
+		gpu.clear(&layer);
+		let clip = Rect::new(0, 0, layer.width, layer.height);
+		painter.paint(gpu, &layer.texture.cast()?, &Region { at: (0, 0), clip }, false, &f.content(&self.metrics, self.line))?;
+		Ok(Some((layer, Point { x: whole.left, y: whole.top })))
 	}
 
 	/// 把一个分区单独画在深色底上，不碰屏幕，只用来看画得对不对。`backed` 时连背景一起画。

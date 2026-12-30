@@ -82,7 +82,7 @@ pub fn back(window: HWND, front: bool) {
 	unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, if front { FRONT_BACK } else { LOW_BACK }) };
 }
 
-/// 记下窗口属于哪一种，并告诉任务栏它们不是全屏的程序：窗口和显示器一样大，拿到焦点时任务栏会以为有全屏程序而躲到下面。
+/// 记下窗口属于哪一种，并告诉任务栏它们不是全屏的程序：窗口和显示器一样大，任务栏会以为有全屏程序而躲到下面。
 pub(super) fn enroll(window: HWND, front: bool) {
 	unsafe {
 		SetWindowLongPtrW(window, GWLP_USERDATA, if front { FRONT } else { LOW });
@@ -92,8 +92,9 @@ pub(super) fn enroll(window: HWND, front: bool) {
 	}
 }
 
+/// 本程序的哪一种窗口，别的都是 0。别的程序在这个位置上放的是自己的东西，不能当真。
 pub(super) fn role(window: HWND) -> isize {
-	unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) }
+	if process_of(window) == std::process::id() { unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } } else { 0 }
 }
 
 fn extended(window: HWND) -> WINDOW_EX_STYLE {
@@ -200,7 +201,7 @@ fn lowest(wanted: isize) -> Option<HWND> {
 		if !extended(window).contains(WS_EX_TOPMOST) {
 			break;
 		}
-		if process_of(window) == std::process::id() && role(window) == wanted {
+		if role(window) == wanted {
 			found = Some(window);
 		}
 		next = unsafe { GetWindow(window, GW_HWNDNEXT) };

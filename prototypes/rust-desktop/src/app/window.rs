@@ -5,13 +5,10 @@ use std::os::windows::ffi::OsStrExt;
 use windows::Win32::Foundation::GlobalFree;
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-use windows::Win32::UI::Input::Ime::{HIMC, ImmAssociateContext};
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_F4, VK_F10, VK_LEFT, VK_RETURN};
 
 use super::edit::Typed;
 use super::*;
 use crate::desktop::host::is_desktop;
-use crate::keys;
 use crate::reader;
 
 /// 鼠标离开窗口。常量在 `Win32_UI_Controls` 里，为它一个不值得多开一项。
@@ -53,7 +50,7 @@ pub(super) enum Event {
 	Hotkey(i32),
 	/// 屏幕阅读器要窗口做一件事。
 	Asked(HWND, reader::Ask),
-	/// 点了速览的遮罩。
+	/// 点了速览的遮罩，或者在不弹搜索框的速览里按了 Alt+F4。
 	PeekOver,
 	/// 搜索框里的事。
 	Searched(super::search_box::Told),
@@ -160,16 +157,16 @@ pub(super) fn register_classes() -> Result<()> {
 pub(super) type WindowProcedure = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
 
 /// 画面和鼠标分在两个窗口里：窗口区域会连同画面一起裁掉，合在一起时外投影要么显示不出来，要么挡住桌面的点击。
+///
+/// 两个都不能激活，键盘归 [`focus`]：建的时候和显示器一样大，当了前台会被当成全屏的程序。
 pub(super) fn create_windows(area: Rect, topmost: bool) -> Result<(HWND, HWND)> {
-	let base = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | if topmost { WS_EX_TOPMOST } else { WINDOW_EX_STYLE(0) };
+	let base = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | if topmost { WS_EX_TOPMOST } else { WINDOW_EX_STYLE(0) };
 	unsafe {
 		let instance = GetModuleHandleW(None)?.into();
 		let create = |style, class| CreateWindowExW(style, class, w!("格律 Rust 原型"), WS_POPUP, area.left, area.top, area.width(), area.height(), None, None, Some(instance), None);
-		let canvas = create(base | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT, w!("PartitaRustCanvas"))?;
+		let canvas = create(base | WS_EX_LAYERED | WS_EX_TRANSPARENT, w!("PartitaRustCanvas"))?;
 		SetLayeredWindowAttributes(canvas, COLORREF(0), 255, LWA_ALPHA)?;
 		let input = create(base, w!("PartitaRustInput"))?;
-		// 打字是用来找图标的，不经过输入法。
-		ImmAssociateContext(input, HIMC::default());
 		for window in [canvas, input] {
 			layers::enroll(window, topmost);
 		}
@@ -189,6 +186,9 @@ unsafe extern "system" fn input_procedure(window: HWND, message: u32, wparam: WP
 		let _ = unsafe { windows::Win32::Graphics::Gdi::ClientToScreen(window, &mut p) };
 		Point { x: p.x, y: p.y }
 	};
+	if let Some(answer) = focus::answer_reader(window, message, wparam, lparam) {
+		return answer;
+	}
 	match message {
 		WM_MOUSEMOVE => EVENTS.with_borrow_mut(|events| {
 			// 只留最新的位置，免得积压。
@@ -206,30 +206,16 @@ unsafe extern "system" fn input_procedure(window: HWND, message: u32, wparam: WP
 		WM_XBUTTONUP if (wparam.0 >> 16) as u16 == XBUTTON1 => push(Event::Back(window, point())),
 		WM_CAPTURECHANGED => push(Event::Lost),
 		WM_CLIPBOARDUPDATE => push(Event::Clipboard),
-		reader::ASKED => push(Event::Asked(window, unsafe { reader::Ask::take(lparam) })),
-		WM_GETOBJECT if reader::asks(lparam) => {
-			// 这里拿不到现在的样子，叫醒主循环去整理，问的那一边会等一会儿。
-			let _ = unsafe { PostMessageW(Some(window), WM_NULL, WPARAM(0), LPARAM(0)) };
-			return reader::answer(window, wparam, lparam, None).unwrap_or_default();
-		}
-		WM_DESTROY => reader::forget(window),
-		WM_TIMER if wparam.0 == transfer::TICK => transfer::tick(),
+		transfer::TICKED => transfer::tick(),
+		WM_TIMER if wparam.0 == transfer::TICK => transfer::timed(),
 		WM_SETCURSOR if CURSOR.get() != IDC_ARROW => {
 			if let Ok(cursor) = unsafe { LoadCursorW(None, CURSOR.get()) } {
 				unsafe { SetCursor(Some(cursor)) };
 			}
 			return LRESULT(1);
 		}
-		// 点了就拿到焦点，才收得到按键。层级由 `WM_WINDOWPOSCHANGING` 保持不变。
-		WM_MOUSEACTIVATE => return LRESULT(MA_ACTIVATE as isize),
-		// 按住不放时，预览会开了又关，文件会打开好几次。
-		WM_KEYDOWN | WM_SYSKEYDOWN if keys::is_once(wparam.0 as u16) && lparam.0 & 1 << 30 != 0 => {}
-		WM_KEYDOWN => push(Event::Key(wparam.0 as u16)),
-		// 吞掉 Alt+F4，分区不能被这样关掉。其余带 Alt 的归系统，只有这几个是本程序的。
-		WM_SYSKEYDOWN if wparam.0 == usize::from(VK_F4.0) => {}
-		WM_SYSKEYDOWN if [VK_RETURN, VK_LEFT, VK_F10].iter().any(|k| wparam.0 == usize::from(k.0)) => push(Event::Key(wparam.0 as u16)),
-		// 不吞掉的话，按 Alt+回车会响一声。
-		WM_SYSCHAR => {}
+		// 点了就让小窗口拿到焦点，才收得到按键。
+		WM_MOUSEACTIVATE => return focus::activate(window),
 		_ => return unsafe { common(window, message, wparam, lparam) },
 	}
 	LRESULT(0)

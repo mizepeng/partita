@@ -6,6 +6,7 @@ use crate::settings::glass::GlassStyle;
 use crate::settings::{AppSettings, BackgroundEffect, FenceSettings, parse_color};
 use crate::skin::{Faces, Surroundings, luminance, radius, rim, suppressed, surface, title_shade};
 use crate::ui::backdrop::{Fill, Glass};
+use crate::ui::coat::RED;
 use crate::ui::theme::{Color, Palette};
 
 /// 主程序算好交过来的。
@@ -119,6 +120,8 @@ pub struct Ink {
 	pub badge: Color,
 	pub hover: Color,
 	pub selection: Color,
+	/// 鼠标停在关闭按钮上时的底和叉。
+	pub leave: [Color; 2],
 	pub accent: Color,
 	pub on_accent: Color,
 	pub ink: Color,
@@ -183,6 +186,7 @@ impl Ink {
 			badge: mix(base, accent, part(0.1, 0.18)),
 			hover: mix(base, ink, part(0.13, 0.16)),
 			selection: mix(solid, accent, part(0.2, 0.25)),
+			leave: [RED, [1.0; 4]],
 			accent,
 			on_accent: pick(rgb(255, 255, 255), rgb(13, 33, 48)),
 			ink,
@@ -212,6 +216,7 @@ impl Ink {
 			badge: window,
 			hover: chosen,
 			selection: chosen,
+			leave: [chosen, text],
 			accent: system.accent,
 			on_accent: system.on_accent,
 			ink: text,
@@ -319,6 +324,9 @@ mod tests {
 		let around = Surroundings { contrast: true, ..Default::default() };
 		let made = Look::new(&all, Some(&own), &around, (true, true, false, true), &Faces::new(&all, "Segoe UI", 1.0), 1.0);
 		assert_eq!((made.under, made.staff), (None, false));
+		// 平时关闭按钮停着鼠标时是红底白叉，高对比度跟着系统的颜色。
+		let leave = |contrast: bool| Ink::new(&made, &Palette { contrast, ..Palette::plain(true, [[0; 3]; 7]) }).leave;
+		assert!(leave(false) == [RED, [1.0; 4]] && leave(true)[0] != RED);
 	}
 
 	#[test]

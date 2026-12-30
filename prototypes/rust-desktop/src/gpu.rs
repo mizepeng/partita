@@ -17,7 +17,7 @@ use windows::Win32::System::Threading::CreateEventW;
 use windows::core::{Error, Interface, Result};
 
 use crate::metrics::now;
-use crate::model::{Metrics, Rect};
+use crate::model::{Metrics, Point, Rect};
 use crate::motion::{LAMPS, Look, WAVES};
 use crate::settings::glass::GlassStyle;
 use crate::settings::glass::GlassQuality;
@@ -36,6 +36,7 @@ const PLATE: &[u8] = include_bytes!("../shaders/Plate.ps");
 const GLOW: &[u8] = include_bytes!("../shaders/Glow.ps");
 /// 比较前后两帧，用到才建。
 const CHANGED: &[u8] = include_bytes!("../shaders/Changed.ps");
+const ECHO: &[u8] = include_bytes!("../shaders/Echo.ps");
 /// 把横竖对调存放的壁纸照原样画出来，检查画面时才加载。
 const TURNED: &[u8] = include_bytes!("../shaders/Turned.ps");
 const LAYER: &[u8] = include_bytes!("../../../src/MyDesktop/Assets/Shaders/GlassLayer.ps");
@@ -163,6 +164,7 @@ pub struct Gpu {
 	pub turns: bool,
 	turned: OnceCell<ID3D11PixelShader>,
 	changed: OnceCell<ID3D11PixelShader>,
+	echo: OnceCell<ID3D11PixelShader>,
 	sampler: ID3D11SamplerState,
 	blend: ID3D11BlendState,
 }
@@ -288,6 +290,7 @@ impl Gpu {
 				turns: !options.full_glass && options.glass_file.is_none(),
 				turned: OnceCell::new(),
 				changed: OnceCell::new(),
+				echo: OnceCell::new(),
 				adapter,
 				composition,
 				vertex: vertex.unwrap(),
@@ -633,6 +636,68 @@ impl Gpu {
 		Ok(())
 	}
 
+	/// 用 `shader` 比这两张纹理，`area` 里有多少像素留了下来。要等显卡做完。
+	fn count(&self, shader: &ID3D11PixelShader, area: Rect, textures: [&ID3D11ShaderResourceView; 2]) -> Result<u64> {
+		let desc = D3D11_QUERY_DESC { Query: D3D11_QUERY_OCCLUSION, MiscFlags: 0 };
+		let mut query = None;
+		unsafe {
+			self.device.CreateQuery(&desc, Some(&mut query))?;
+			let (query, c) = (query.unwrap(), &self.context);
+			c.OMSetRenderTargets(None, None);
+			c.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+			c.VSSetShader(&self.vertex, None);
+			c.PSSetShader(shader, None);
+			c.Begin(&query);
+			self.draw(area, textures.map(Some));
+			c.End(&query);
+			self.unbind();
+			self.finish()?;
+			let mut count = 0u64;
+			c.GetData(&query, Some((&raw mut count).cast()), size_of_val(&count) as u32, 0)?;
+			Ok(count)
+		}
+	}
+
+	/// 屏幕画面 `paper` 里有没有窗口自己。`face` 是自己画的，左上角在屏幕上的 `at`，没画的地方是透明的。看不出来时是空的。
+	///
+	/// 只看不透明的字和图案在不在原处。后面的窗口碰巧是同一种颜色时，挪开几个像素再比也一样，据此分得开。
+	pub fn echoes(&self, paper: &Wallpaper, face: &Layer, at: Point) -> Result<Option<bool>> {
+		/// 自己画的东西太少就看不出来。
+		const ENOUGH: u64 = 400;
+		if paper.hdr {
+			return Ok(None);
+		}
+		let whole = Rect::new(at.x, at.y, face.width, face.height);
+		let place = Rect::new(paper.left, paper.top, paper.width, paper.height);
+		// 伸到显示器外面的不比。
+		let Some(inside) = whole.intersect(place).map(|r| r.offset(-at.x, -at.y)) else {
+			return Ok(None);
+		};
+		let shader = shader(&self.device, &self.echo, ECHO)?;
+		let own = self.count(shader, inside, [&face.view, &face.view])?;
+		if own < ENOUGH {
+			return Ok(None);
+		}
+		let part = self.create_temporary_layer(face.width, face.height)?;
+		let matching = |dx: i32, dy: i32| {
+			self.clear(&part);
+			let Some(from) = whole.offset(dx, dy).intersect(place) else {
+				return Ok(0);
+			};
+			let (x, y) = (from.left - whole.left - dx, from.top - whole.top - dy);
+			let from = from.offset(-place.left, -place.top);
+			let area = D3D11_BOX { left: from.left as u32, top: from.top as u32, front: 0, right: from.right as u32, bottom: from.bottom as u32, back: 1 };
+			unsafe { self.context.CopySubresourceRegion(&part.texture, 0, x as u32, y as u32, 0, &paper.view.GetResource()?, 0, Some(&area)) };
+			self.count(shader, inside, [&part.view, &face.view])
+		};
+		let there = matching(0, 0)?;
+		if there * 2 < own {
+			return Ok(Some(false));
+		}
+		let beside = matching(5, 3)?.min(matching(-7, 6)?);
+		Ok((beside * 4 < there * 3).then_some(true))
+	}
+
 	/// 两张一样大的纹理在 `areas` 里有没有不一样的像素。显卡忙得一直没有结果时也算有。
 	pub fn differs(&self, before: &ID3D11ShaderResourceView, after: &ID3D11ShaderResourceView, areas: &[Rect]) -> Result<bool> {
 		/// 结果通常不到一毫秒就有，最多等这么久，秒。
@@ -794,6 +859,40 @@ fn glass_constants(panel: &Panel, m: &GlassStyle, quality: &GlassQuality, ratio:
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn a_window_finds_itself_on_the_screen() {
+		let options = DeviceOptions::default();
+		let (device, context) = create_device(&options).unwrap();
+		let gpu = Gpu::new(device, context, &options).unwrap();
+		let (screen, own, at) = ((640usize, 480usize), (300usize, 200usize), Point { x: 1100, y: 80 });
+		// 窗口自己画的：几行两像素宽的竖笔画，别处透明。
+		let stroke = |x: usize, y: usize| x % 9 < 2 && y % 20 < 12;
+		let white = [250u8, 250, 250, 255];
+		let make = |(width, height): (usize, usize), color: &dyn Fn(usize, usize) -> [u8; 4]| {
+			let pixels: Vec<[u8; 4]> = (0..width * height).map(|i| color(i % width, i / width)).collect();
+			let layer = gpu.create_layer(width as i32, height as i32).unwrap();
+			unsafe { gpu.context.UpdateSubresource(&layer.texture, 0, None, pixels.as_ptr().cast(), width as u32 * 4, 0) };
+			layer
+		};
+		let face = make(own, &|x, y| if stroke(x, y) { white } else { [0; 4] });
+		let place = Rect::new(1000, 0, screen.0 as i32, screen.1 as i32);
+		let echoes = |color: &dyn Fn(usize, usize) -> [u8; 4], at: Point| gpu.echoes(&Wallpaper::new(make(screen, color).view, place), &face, at).unwrap();
+		let inside = |x: usize, y: usize| (100..100 + own.0).contains(&x) && (80..80 + own.1).contains(&y);
+		// 屏幕上有它自己，颜色差一点点也认得。
+		let with = |x: usize, y: usize| if inside(x, y) && stroke(x - 100, y - 80) { [248, 249, 250, 255] } else { [40, 30, 20, 255] };
+		assert_eq!(echoes(&with, at), Some(true));
+		// 后面是别的东西。
+		assert_eq!(echoes(&|x, y| [x as u8, y as u8, 90, 255], at), Some(false));
+		// 后面是一片和字同样颜色的白，说不准，但不能当成是自己。
+		assert_eq!(echoes(&|_, _| white, at), None);
+		// 有一半伸到显示器外面也认得出来。
+		let edge = |x: usize, y: usize| if x < 150 && (80..280).contains(&y) && stroke(x + 100, y - 80) { white } else { [40, 30, 20, 255] };
+		assert_eq!(echoes(&edge, Point { x: 900, y: 80 }), Some(true));
+		// 自己什么也没有画。
+		let empty = make(own, &|_, _| [0; 4]);
+		assert_eq!(gpu.echoes(&Wallpaper::new(make(screen, &with).view, place), &empty, at).unwrap(), None);
+	}
 
 	#[test]
 	fn the_resized_picture_grows_once_and_shrinks_while_drawing_goes_on() {

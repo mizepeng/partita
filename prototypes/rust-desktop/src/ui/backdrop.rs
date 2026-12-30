@@ -20,7 +20,7 @@ use crate::film::stripes;
 use crate::gpu::{DeviceOptions, Gpu, Layer, Panel, Wallpaper};
 use crate::metrics::{log, now};
 use crate::mirror::{Mirror, covering};
-use crate::model::{Metrics, Rect};
+use crate::model::{Metrics, Point, Rect};
 use crate::motion::{Look, Manner, Motion, Pace, Scene};
 use crate::settings::glass::{GlassQuality, GlassStyle};
 use crate::skin::Skin;
@@ -314,6 +314,36 @@ impl Backdrop {
 					log(format_args!("重新取窗口后面的画面：{error}"));
 					self.fetch(window);
 				}
+			}
+		}
+		self.shown() != before
+	}
+
+	/// 该核对一下取来的画面里有没有窗口自己了。
+	pub fn doubtful(&self) -> bool {
+		self.paper.is_some() && self.mirror.as_ref().is_some_and(|m| m.trust.due(now()))
+	}
+
+	/// 核对取来的画面里有没有窗口自己，`paint` 把界面画到给它的一张透明的画面上。返回垫着的东西变了没有。
+	pub fn check(&mut self, window: HWND, paint: impl FnOnce(&ID3D11Texture2D) -> Result<()>) -> bool {
+		let before = self.shown();
+		let (Some(paper), Some(mirror)) = (&self.paper, &mut self.mirror) else {
+			return false;
+		};
+		let gpu = &self.gpu;
+		let checked = gpu.create_temporary_layer(self.layer.width, self.layer.height).and_then(|face| {
+			gpu.clear(&face);
+			paint(&face.texture)?;
+			let area = area_of(window);
+			mirror.check(gpu, paper, &face, Point { x: area.left, y: area.top })
+		});
+		match checked {
+			Ok(None | Some(true)) => {}
+			// 等按新名单拍的。
+			Ok(Some(false)) => (self.paper, self.dirty) = (None, true),
+			Err(error) => {
+				log(format_args!("不再取屏幕画面：{error}"));
+				self.fall_back(window);
 			}
 		}
 		self.shown() != before

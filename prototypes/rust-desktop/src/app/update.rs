@@ -142,21 +142,11 @@ impl App {
 		};
 		self.updates.jobs += 1;
 		let number = self.updates.jobs;
-		match jobs::converse("--update", watcher.reporter.clone(), move |said| Update::Updating(number, said)) {
-			Ok((to, process)) => {
-				if kind == Kind::Install {
-					// 系统的管理员确认要弹在前面。
-					let _ = unsafe { AllowSetForegroundWindow(process) };
-				}
-				let order = Order { errand, english: text::language() == Language::English, folder: self.update_folder(), rehearsal: self.updates.rehearsal.clone() };
-				let _ = to.send(Sent::Start(Box::new(order)));
-				self.updates.job = Some(Job { number, kind, to });
-			}
-			Err(error) => {
-				log(format_args!("启动更新进程失败：{error}"));
-				self.update_failed(kind, &text::reason(&error));
-			}
-		}
+		// 安装时系统的管理员确认要弹在前面。
+		let (to, _) = jobs::converse("--update", kind == Kind::Install, watcher.reporter.clone(), move |said| Update::Updating(number, said));
+		let order = Order { errand, english: text::language() == Language::English, folder: self.update_folder(), rehearsal: self.updates.rehearsal.clone() };
+		let _ = to.send(Sent::Start(Box::new(order)));
+		self.updates.job = Some(Job { number, kind, to });
 	}
 
 	/// 子进程没能做成，说法按在做什么来定。

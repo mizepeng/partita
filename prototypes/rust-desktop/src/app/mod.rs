@@ -56,6 +56,7 @@ mod edit;
 mod fences;
 mod file_search;
 mod flights;
+mod focus;
 mod global;
 mod icons;
 mod keyboard;
@@ -297,6 +298,8 @@ pub struct App {
 	grip: Option<Grip>,
 	/// 正请合成器跑满。
 	boosted: bool,
+	/// 系统占着消息循环，由它转交的消息来更新。
+	ticking: bool,
 	/// 已经起飞、还没落地的图标。
 	flying: Vec<Flying>,
 	/// 等着起飞的图标，按起飞的先后。
@@ -365,6 +368,8 @@ pub struct App {
 	held: Mods,
 	/// 按键归哪个标签管，空的是桌面。
 	focus: Option<usize>,
+	/// 接键盘的窗口。
+	_keyboard: focus::Focus,
 	/// 上次给屏幕阅读器整理是什么时候。
 	read_at: f64,
 	/// 屏幕阅读器什么时候把焦点放到了哪个图标上，在那以前选着哪些。
@@ -603,6 +608,7 @@ impl App {
 		}
 		let pretend = options.split.then(|| monitors.clone());
 		register_classes()?;
+		let keyboard = focus::Focus::new()?;
 		let ambience = Ambience::read();
 		let mut painter = Painter::new(&gpu, &monitors.iter().map(|m| m.scale).collect::<Vec<_>>(), Faces::plain(&ambience.font))?;
 		if let Some(desk) = &mut desk {
@@ -653,6 +659,7 @@ impl App {
 			tab_drag: None,
 			grip: None,
 			boosted: false,
+			ticking: false,
 			flying: Vec::new(),
 			boarding: VecDeque::new(),
 			organizer: Organizer::default(),
@@ -685,6 +692,7 @@ impl App {
 			isolated: options.isolated,
 			held: Mods::default(),
 			focus: None,
+			_keyboard: keyboard,
 			read_at: 0.0,
 			focused_by_reader: None,
 			lead: None,
@@ -846,7 +854,10 @@ impl App {
 		if self.quit {
 			return Ok(());
 		}
-		match self.step()? {
+		self.ticking = true;
+		let stepped = self.step();
+		self.ticking = false;
+		match stepped? {
 			Next::Again | Next::Wait(..) | Next::Quit => {}
 			next @ (Next::DragOut(..) | Next::Simulate(_)) => self.next = Some(next),
 		}
@@ -894,7 +905,10 @@ impl App {
 		if self.animating() {
 			self.set_running(true);
 			let waited = now();
-			clock::wait();
+			// 系统占着消息循环时，叫醒这里的已经等过了。
+			if !self.ticking {
+				clock::wait();
+			}
 			self.frame(waited)?;
 			return Ok(Next::Again);
 		}
@@ -971,7 +985,7 @@ impl App {
 		Some(self.look_at)
 	}
 
-	fn animating(&self) -> bool {
+	pub(crate) fn animating(&self) -> bool {
 		now() < self.lively || self.banding() || self.drag.is_some() || self.tab_drag.is_some() || self.screens.iter().flat_map(|s| &s.fences).any(|f| f.roll.is_some() || f.scrolling.is_some() || f.slide.is_some()) || self.screens.iter().any(|s| s.misting() || s.wisping())
 	}
 

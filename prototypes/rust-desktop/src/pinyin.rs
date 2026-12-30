@@ -35,6 +35,12 @@ impl Table {
 	}
 }
 
+/// 单元测试用：这个字的一种读音，不是汉字的没有。
+#[cfg(test)]
+pub fn first(letter: char) -> Option<&'static str> {
+	TABLE.of(letter).next()
+}
+
 /// 去掉空白并转成小写，作为 [`rank`] 的输入。
 pub fn query(text: &str) -> String {
 	text.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase()

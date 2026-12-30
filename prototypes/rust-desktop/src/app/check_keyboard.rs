@@ -1,6 +1,6 @@
 //! 在隔离桌面和替身桌面上检查键盘、框选和点选。只动自己生成的测试文件夹。
 
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_APPS, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, VK_APPS, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT};
 
 use super::check::*;
 use super::check_commands::number;
@@ -16,14 +16,19 @@ pub fn prepare_keyboard(root: &Path) -> Result<Takeover> {
 	prepare_with(root, false, |settings| settings.fences[3].members.clear())
 }
 
-/// 本程序的窗口收到一个按键。
-pub(super) fn key(app: &App, code: u16) -> Result<()> {
-	unsafe { PostMessageW(Some(app.screens[0].input), WM_KEYDOWN, WPARAM(usize::from(code)), LPARAM(0)) }
+/// 接键盘的窗口收到一个按键。
+pub(super) fn key(_: &App, code: u16) -> Result<()> {
+	unsafe { PostMessageW(Some(focus::window()), WM_KEYDOWN, WPARAM(usize::from(code)), LPARAM(0)) }
 }
 
 /// 同 `key`，这个键一直按着没松。
-fn again(app: &App, code: u16) -> Result<()> {
-	unsafe { PostMessageW(Some(app.screens[0].input), WM_KEYDOWN, WPARAM(usize::from(code)), LPARAM(1 << 30)) }
+fn again(code: u16) -> Result<()> {
+	unsafe { PostMessageW(Some(focus::window()), WM_KEYDOWN, WPARAM(usize::from(code)), LPARAM(1 << 30)) }
+}
+
+/// 当作在这个窗口上按下了鼠标，系统来问要不要激活它。
+pub(super) fn ask_to_activate(window: HWND) -> u64 {
+	unsafe { SendMessageW(window, WM_MOUSEACTIVATE, Some(WPARAM(0)), Some(LPARAM((WM_LBUTTONDOWN as isize) << 16 | HTCLIENT as isize))) }.0 as u64
 }
 
 /// 当作钩子看到了这些，和真的一样从后台线程那边过来。
@@ -95,6 +100,18 @@ pub fn keyboard() -> VecDeque<Step> {
 	steps.extend(settled());
 	steps.extend([
 		check("钩子装好了", |a| a.hook.is_some(), 1.0),
+		// 点了分区以后谁是前台。
+		check("键盘还不归本程序", |_| !focus::held(), 0.0),
+		act("点一下分区，系统来问要不要激活", |a| {
+			NOTED.set(ask_to_activate(a.screens[0].input));
+			Ok(())
+		}),
+		check("不激活和屏幕一样大的窗口，键盘归 1×1 的小窗口", |a| {
+			let mut area = RECT::default();
+			let _ = unsafe { GetWindowRect(focus::window(), &mut area) };
+			NOTED.get() == u64::from(MA_NOACTIVATE) && focus::held() && unsafe { GetActiveWindow() } == focus::window() && rect(area) == Rect::new(a.screens[0].area.left, a.screens[0].area.top, 1, 1)
+		}, 0.0),
+		check("盖满屏幕的窗口都不能激活", |a| screen_fillers(a).is_empty(), 0.0),
 		// 桌面空白处。
 		act("选中一个散放图标，再点桌面空白处", |a| {
 			click(a, At { screen: 0, home: Home::Desktop, index: 0 }, false)?;
@@ -142,6 +159,7 @@ pub fn keyboard() -> VecDeque<Step> {
 			NOTED.set(a.menus as u64);
 			let at = pointer::HELD.get().unwrap_or_default();
 			see(a, &[Seen::Released { right: true, at, alt: false }])?;
+			// 正接着整个屏幕，和显示器一样大。
 			unsafe { PostMessageW(Some(a.screens[0].windows()[3]), WM_RBUTTONUP, WPARAM(0), LPARAM((at.y as isize) << 16 | at.x as isize)) }
 		}),
 		check("只弹出一个框住的图标的菜单", |a| a.menus as u64 == NOTED.get() + 1 && loose_selected(a) > 1 && a.band.is_none(), 2.0),
@@ -276,7 +294,7 @@ pub fn keyboard() -> VecDeque<Step> {
 		act("按住回车不放", |a| {
 			NOTED.set(a.opened as u64);
 			key(a, VK_RETURN.0)?;
-			(0..3).try_for_each(|_| again(a, VK_RETURN.0))
+			(0..3).try_for_each(|_| again(VK_RETURN.0))
 		}),
 		Step::Wait(0.2),
 		check("只打开一次", |a| a.opened as u64 == NOTED.get() + 1, 0.0),
@@ -294,6 +312,13 @@ pub fn keyboard() -> VecDeque<Step> {
 			let cell = s.frame(f).cell(&s.fences[f].flow, s.fences[f].tab().scroll, all - 1);
 			s.fences[f].tab().scroll > 0 && s.frame(f).view().encloses(cell) && picked(a, "工作") == [all - 1]
 		}, 2.0),
+		act("滚轮的消息到了接键盘的窗口", |a| {
+			NOTED.set(fence(a, "工作").tab().scroll as u64);
+			let at = middle(fence(a, "工作").visible());
+			unsafe { PostMessageW(Some(focus::window()), WM_MOUSEWHEEL, WPARAM((WHEEL_DELTA as usize) << 16), LPARAM((at.y as isize) << 16 | at.x as isize)) }
+		}),
+		check("鼠标下面的分区往上滚了", |a| (fence(a, "工作").tab().scroll as u64) < NOTED.get(), 1.0),
+		Step::Wait(0.3),
 		act("把它滚到看不见，按菜单键", |a| {
 			let f = index(a, "工作");
 			a.screens[0].fences[f].tab_mut().scroll = 0;

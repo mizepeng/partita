@@ -782,7 +782,7 @@ impl App {
 		let deferred = self.item(target).selected && !control && !shift;
 		self.press = Some(Press { window, from: point, target, deferred, plain: !control && !shift });
 		if deferred && !self.opens_at_once(target) {
-			self.press_name(window, target, point);
+			self.press_name(target, point);
 		}
 		if shift {
 			self.select_range(target);

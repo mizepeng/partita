@@ -328,15 +328,13 @@ impl App {
 			return;
 		};
 		self.focus = Some(number);
-		if !self.isolated {
-			let _ = unsafe { SetForegroundWindow(self.screens[screen].input) };
-		}
+		focus::take(self.screens[screen].area);
 	}
 
 	/// 改完名，接下来的按键还归这个图标。要在关掉输入框之前做，不然系统会把焦点交给别的程序。
 	fn focus_item(&self, path: &Path) {
-		if let Some(at) = self.find_item(path).filter(|_| !self.isolated) {
-			let _ = unsafe { SetForegroundWindow(self.screens[at.screen].input) };
+		if let Some(at) = self.find_item(path) {
+			focus::take(self.screens[at.screen].area);
 		}
 	}
 

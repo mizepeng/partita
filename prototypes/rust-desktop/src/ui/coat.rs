@@ -18,7 +18,7 @@ pub const BAR: f32 = 34.0;
 /// 标题栏的按钮多宽。
 const BUTTON: f32 = 44.0;
 /// 关闭按钮停着鼠标时的红色，和 Windows 11 的标题栏一样，深浅主题相同。
-const RED: Color = [196.0 / 255.0, 43.0 / 255.0, 28.0 / 255.0, 1.0];
+pub const RED: Color = [196.0 / 255.0, 43.0 / 255.0, 28.0 / 255.0, 1.0];
 /// 下拉列表的亚克力把后面的界面模糊多少。
 const HAZE: f32 = 12.0;
 
@@ -50,6 +50,11 @@ fn banded([r, g, b, a]: Color) -> [(f32, Color); 4] {
 	[(0.0, faint(0.22)), (0.025, faint(0.9)), (0.975, faint(0.9)), (1.0, faint(0.22))]
 }
 
+/// 关闭按钮的底，鼠标停上去才有，按着时淡一点。
+pub const fn leaving(fill: Color) -> Back {
+	Back::Shade([[0.0; 4], fill, [fill[0], fill[1], fill[2], 0.8]])
+}
+
 impl Coat {
 	/// 导航里各项和卡片的圆角。
 	pub fn card_corner(&self) -> f32 {
@@ -58,7 +63,6 @@ impl Coat {
 
 	/// 套在界面上面的标题栏。`sizable` 是能改大小，`full` 是最大化着。
 	pub fn bar<T: 'static>(&self, title: &str, icon: Option<Rc<Picture>>, sizable: bool, full: bool, chosen: [Color; 2]) -> Node<T> {
-		const CLEAR: Color = [0.0; 4];
 		let ink = Tone::Fixed(self.ink);
 		let action = |symbol: char, name: &str, act: fn()| {
 			let face = stack(vec![glyph(symbol, 11.0).tone(ink).at(Align::Center)]).fixed(BUTTON).tall(BAR);
@@ -72,7 +76,7 @@ impl Coat {
 			text(title).unwrapped().trimmed().tone(ink).fill().at(Align::Center),
 			action('\u{E921}', t::minimize_window(), window::minimize).when(sizable),
 			if full { action('\u{E923}', t::restore_window(), window::restore) } else { action('\u{E922}', t::maximize_window(), window::maximize) }.when(sizable),
-			press(close, |_| window::ask_to_close()).back(Back::Shade([CLEAR, fill, [fill[0], fill[1], fill[2], 0.8]])).corner(0.0).aside().tip(text::close()).named(text::close()),
+			press(close, |_| window::ask_to_close()).back(leaving(fill)).corner(0.0).aside().tip(text::close()).named(text::close()),
 		])
 		.tall(BAR)
 	}

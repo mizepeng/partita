@@ -155,6 +155,11 @@ pub fn layers() -> VecDeque<Step> {
 		act("点分区露出来的地方", |a| click_exposed(a)),
 		check("整个分区浮到应用上面，任务栏还在它上面", |a| raised(a) && above_desktop(a, false) && under_window(a), 1.0),
 		check("被挡住的地方也点得到", |a| ours(a, middle(fence(a, "工作").bounds)), 1.0),
+		check("盖着应用的窗口只有分区那么大", |a| {
+			let mut area = RECT::default();
+			let _ = unsafe { GetWindowRect(a.screens[0].windows()[3], &mut area) };
+			rect(area) == fence(a, "工作").visible() && screen_fillers(a).is_empty()
+		}, 0.0),
 		Step::Wait(0.7),
 		check("鼠标还在上面就一直浮着", raised, 0.0),
 		act("鼠标移开", |a| {

@@ -1,4 +1,5 @@
-//! 左上角的搜索框：按名称、别名、分组和页名找设置，点了就切到那一页，滚过去圈起来。规则与 WPF 版 `SettingsWindow.Search` 和 `SettingsWindow.SearchCatalog` 一致。
+//! 左上角的搜索框：按名称、别名、分组和页名找设置，点了就切到那一页，滚过去圈起来。规则与 WPF 版 `SettingsWindow.Search` 和 `SettingsWindow.SearchCatalog` 一致，
+//! 另外和文件搜索一样认英文单词的首字母。
 //!
 //! 只收界面上固定的名称，用户自己填的路径、规则和激活码都不收。
 
@@ -10,7 +11,7 @@ use crate::settings::{BackgroundEffect, OverlayMode, PreviewProvider, StartupVis
 use crate::text::find::{self, alias};
 use crate::text::{arrange, icons, read};
 use crate::update::{Status, Version};
-use crate::{bundled::Service, pinyin};
+use crate::{bundled::Service, pinyin, search};
 
 /// 一个名称，和去掉空白、转成小写以后两种语言的写法。
 struct Both {
@@ -25,9 +26,15 @@ impl Both {
 		Self { shown: name().into(), chinese: plain(Language::Chinese), english: plain(Language::English) }
 	}
 
+	/// 首字母只看界面上显示的，另一种语言的名称用户看不见，搜出来会莫名其妙。
 	fn rank(&self, query: &str) -> Option<u8> {
-		[&self.chinese, &self.english].into_iter().filter_map(|name| rank(name, query)).min()
+		[&self.chinese, &self.english].into_iter().filter_map(|name| rank(name, query)).chain(initials(&self.shown, query)).min()
 	}
+}
+
+/// 英文单词的首字母，规则和文件搜索一样。正好是全部单词的，和名称以输入开头一样靠前。
+fn initials(name: &str, query: &str) -> Option<u8> {
+	search::initials(name, query).map(|(_, complete)| if complete { 1 } else { 3 })
 }
 
 /// 匹配的程度，越小越靠前。没有汉字的名称不用管拼音。
@@ -67,7 +74,8 @@ struct Entry {
 	title: Both,
 	/// 在哪一页的哪一组。
 	path: String,
-	aliases: Vec<String>,
+	/// 原来的写法，和去掉空白、转成小写以后的。
+	aliases: Vec<(String, String)>,
 	section: Option<Rc<Both>>,
 	page_name: Rc<Both>,
 	/// 控件叫什么。
@@ -94,7 +102,9 @@ impl Entry {
 		if title.is_some_and(|rank| rank < 2) {
 			return title;
 		}
-		let alias = self.aliases.iter().filter_map(|alias| rank(alias, query)).min().map(|rank| rank + 1);
+		// 别名在界面上看不见，首字母要一个不少才算。
+		let whole = |name: &str| initials(name, query).filter(|&rank| rank == 1);
+		let alias = self.aliases.iter().filter_map(|(name, plain)| rank(plain, query).into_iter().chain(whole(name)).min()).min().map(|rank| rank + 1);
 		// 同分的算标题的，别名要更好才算数。
 		let best = title.into_iter().chain(alias).min();
 		best.or_else(|| self.section.as_ref()?.rank(query).map(|r| r + 6)).or_else(|| self.page_name.rank(query).map(|r| r + 12))
@@ -134,7 +144,7 @@ impl Build {
 			page: self.page,
 			title: shown,
 			path,
-			aliases: aliases.split('|').filter(|a| !a.is_empty()).map(pinyin::query).collect(),
+			aliases: aliases.split('|').filter(|a| !a.is_empty()).map(|a| (a.to_owned(), pinyin::query(a))).collect(),
 			section: self.section.clone(),
 			page_name: self.page_name.clone(),
 			name: Box::new(move |_| title().into()),
@@ -677,6 +687,40 @@ mod tests {
 		found: Vec<(String, Vec<usize>)>,
 	}
 
+	/// 有没有哪个名称的首字母是输入的这几个。正式版没有这条规则。
+	fn abbreviated(entry: &Entry, typed: &str) -> bool {
+		let names = [&entry.title.shown, &entry.page_name.shown].into_iter().chain(entry.section.iter().map(|s| &s.shown)).chain(entry.aliases.iter().map(|a| &a.0));
+		let words: Vec<String> = typed.split_whitespace().map(str::to_owned).chain([pinyin::query(typed)]).collect();
+		names.into_iter().any(|name| words.iter().any(|word| initials(name, word).is_some()))
+	}
+
+	#[test]
+	fn words_can_be_shortened_to_their_initials() {
+		let titles = |language, typed: &str| {
+			let entries = read(language, catalog);
+			search(&entries, typed).into_iter().map(|i| entries[i].title.shown.clone()).collect::<Vec<_>>()
+		};
+		let (chinese, english) = (|typed| titles(Language::Chinese, typed), |typed| titles(Language::English, typed));
+		assert_eq!([&chinese("ql")[0], &chinese("ptp")[0], &chinese("tp")[0]], ["QuickLook", "PowerToys Peek", "PowerToys Peek"]);
+		// Windows Hello 只写在别名里，几个单词都打全了才算。
+		assert!(chinese("wh").iter().any(|title| title == t::lock_method_label()));
+		assert_eq!(english("be")[0], "Background effect");
+		// 单词的次序不对就搜不到。
+		assert_eq!(english("dcthq"), [""; 0]);
+	}
+
+	/// 拼音和首字母每一项都搜得到。
+	#[test]
+	fn everything_is_found_by_sound() {
+		let entries = read(Language::Chinese, catalog);
+		for (i, entry) in entries.iter().enumerate() {
+			let sounds = |short: bool| entry.title.shown.chars().filter(|c| c.is_alphanumeric()).map(|c| pinyin::first(c).map_or_else(|| c.to_string(), |s| s[..if short { 1 } else { s.len() }].to_owned())).collect::<String>();
+			for typed in [sounds(false), sounds(true)] {
+				assert!(search(&entries, &typed).contains(&i), "{} 用 {typed} 搜不到", entry.title.shown);
+			}
+		}
+	}
+
 	#[test]
 	fn finds_the_same_as_the_original() {
 		let samples: [Sample; 2] = serde_json::from_str(include_str!("../../../fixtures/settings-search.json")).unwrap();
@@ -690,7 +734,10 @@ mod tests {
 					wanted.clear();
 				}
 				let found = search(&entries, &typed);
-				assert_eq!(found, wanted, "{typed}：{:?}", found.iter().map(|&i| &all[i]).collect::<Vec<_>>());
+				assert!(wanted.iter().all(|i| found.contains(i)), "{typed} 少了几项");
+				// 按首字母找到的是多出来的，去掉以后要一样。
+				let others = |all: &[usize]| all.iter().copied().filter(|&i| !abbreviated(&entries[i], &typed)).collect::<Vec<_>>();
+				assert_eq!(others(&found), others(&wanted), "{typed}：{:?}", found.iter().map(|&i| &all[i]).collect::<Vec<_>>());
 			}
 		}
 	}

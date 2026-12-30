@@ -106,6 +106,10 @@ fn round() -> Vec<Step> {
 			bring(a, at, LONG)
 		}),
 		check("展开了，盖住应用", |a| only(a, "映射"), 0.0),
+		check("系统占着消息循环，展开的动画也跟得上屏幕刷新", |a| {
+			let seen = a.frames.summary();
+			seen.refreshes > 10 && seen.missed * 4 <= seen.refreshes
+		}, 0.0),
 		Step::Wait(LONG),
 		check("停着不走就一直开着", |a| only(a, "映射"), 0.0),
 		act("不放，拖走", away),
