@@ -291,7 +291,10 @@ impl Desk {
 		let (reporter, turn) = (reporter.clone(), self.turn);
 		let report = move |event| _ = reporter.send(Update::Desktop(turn, event));
 		match Link::start(&self.source, report) {
-			Ok(link) => self.link = Some(link),
+			Ok(link) => {
+				self.link = Some(link);
+				crate::trial::entrust(true);
+			}
 			Err(error) => {
 				log(format_args!("启动桌面助手失败：{error}"));
 				self.stumble();
@@ -301,6 +304,7 @@ impl Desk {
 
 	fn stumble(&mut self) {
 		(self.link, self.relaying) = (None, false);
+		crate::trial::entrust(false);
 		self.stumbles = if now() - self.started < STEADY { self.stumbles + 1 } else { 0 };
 		self.restart = Some(now() + (RESTART * f64::from(1 << self.stumbles.min(5))).min(RESTART_MOST));
 	}

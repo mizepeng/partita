@@ -559,6 +559,10 @@ impl App {
 		match started {
 			Ok(_) => {
 				log("重启");
+				crate::trial::stay();
+				if let Some(desk) = &mut self.desk {
+					desk.send(&crate::desktop::agent::Command::Stay);
+				}
 				self.quit = true;
 			}
 			Err(error) => log(format_args!("重启失败：{error}")),

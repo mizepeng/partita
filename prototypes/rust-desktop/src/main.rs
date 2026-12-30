@@ -73,6 +73,7 @@ mod text;
 mod tip;
 mod tools;
 mod transfer;
+mod trial;
 mod ui;
 mod update;
 mod usage;
@@ -130,13 +131,16 @@ fn main() -> ExitCode {
 	if let Some("--shell-helper") = arguments.first().map(String::as_str) {
 		return serve();
 	}
+	if arguments.first().is_some_and(|a| a == trial::CHECK) {
+		return if trial::check(arguments.get(1).map(String::as_str)).unwrap_or(false) { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+	}
 	if let Some(mode @ ("--menu" | "--operate" | "--ask" | "--open" | "--panel" | "--search" | "--fake-search" | "--forward" | "--switch-autostart" | "--decode" | "--preview" | "--launch" | "--launch-peek" | "--update")) = arguments.first().map(String::as_str) {
 		return serve_job(mode, &arguments[1..]);
 	}
 	if let Some(mode @ ("--desktop" | "--stand-in" | "--hold-desktop")) = arguments.first().map(String::as_str) {
 		return serve_desktop(mode);
 	}
-	let Parsed { mut options, log: log_path, made, check_desktop, check_takeover, start, language } = match parse(&arguments) {
+	let Parsed { mut options, log: log_path, made, check_desktop, check_takeover, check_trial, trial, start, language } = match parse(&arguments) {
 		Ok(parsed) => parsed,
 		Err(unknown) => {
 			let _ = metrics::open_log(&default_log());
@@ -144,6 +148,10 @@ fn main() -> ExitCode {
 			return ExitCode::FAILURE;
 		}
 	};
+	if let Some((exe, home)) = &trial {
+		trial::begin(exe, home);
+	}
+	trial::take_charge();
 	if log_path.ends_with(single::LOG) {
 		metrics::turn_log(&log_path);
 	}
@@ -152,7 +160,12 @@ fn main() -> ExitCode {
 		return ExitCode::FAILURE;
 	}
 	// 日志里没有的话，意外退出时什么也查不到。
-	std::panic::set_hook(Box::new(|info| metrics::log(format_args!("意外退出：{info}"))));
+	std::panic::set_hook(Box::new(|info| {
+		metrics::log(format_args!("意外退出：{info}"));
+		if std::thread::current().name() == Some("main") {
+			trial::give_up(false);
+		}
+	}));
 	metrics::log(format_args!("---- 启动，参数：{}", arguments.join(" ")));
 	unsafe {
 		let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -200,13 +213,20 @@ fn main() -> ExitCode {
 			}
 		};
 	}
+	if let Some(root) = check_trial {
+		if desktop::host::on_real_desktop() {
+			metrics::log("试用的检查只能在隔离桌面上跑，前面要加 --isolated");
+			return ExitCode::FAILURE;
+		}
+		return if trial::check::run(&root) { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+	}
 	if let Some((root, suite)) = check_takeover {
 		if desktop::host::on_real_desktop() {
 			metrics::log("接管桌面的检查只能在隔离桌面上跑，前面要加 --isolated");
 			return ExitCode::FAILURE;
 		}
 		let prepared = match suite {
-			Suite::Takeover | Suite::Free => app::prepare(&root, suite == Suite::Free),
+			Suite::Takeover | Suite::Free | Suite::Trial => app::prepare(&root, suite == Suite::Free),
 			Suite::Glassy => app::prepare_glassy(&root),
 			Suite::Fences | Suite::Commands | Suite::Displays | Suite::Operations | Suite::Drops | Suite::Disks | Suite::Layers | Suite::Together | Suite::Cells | Suite::Badges => app::prepare_fences(&root),
 			Suite::Carries => app::prepare_carries(&root),
@@ -287,10 +307,12 @@ fn main() -> ExitCode {
 			Suite::Find => app::setting_search(),
 			Suite::Coat => app::window_looks(),
 			Suite::Icons => app::icon_layout(),
+			Suite::Trial => app::trying(),
 			Suite::Badges => app::badges(),
 			Suite::Global => app::global(),
 		};
 		let result = report(app::run(options));
+		trial::give_up(result == ExitCode::SUCCESS);
 		return if app::restored() && app::passed() { result } else { ExitCode::FAILURE };
 	}
 	if options.steps.is_empty() {
@@ -298,6 +320,7 @@ fn main() -> ExitCode {
 		options.steps.extend([Step::Until(240.0), Step::Memory("启动后第二次")]);
 	}
 	let result = report(app::run(options));
+	trial::give_up(result == ExitCode::SUCCESS);
 	if app::passed() { result } else { ExitCode::FAILURE }
 }
 
@@ -459,7 +482,8 @@ fn start_alone(data: &std::path::Path, start: Start, arguments: &[String], tasks
 			metrics::log("接管桌面只能在真实桌面上做，隔离桌面上请用各项检查");
 			return Err(ExitCode::FAILURE);
 		}
-		if single::crowded() {
+		let gone = trial::official().map_or_else(|| !single::crowded(), trial::wait_for_official);
+		if !gone {
 			metrics::log("正式版还在运行，不接管桌面");
 			ask::say(text::quit_installed_first());
 			return Err(ExitCode::FAILURE);
@@ -509,6 +533,10 @@ struct Parsed {
 	check_desktop: Option<PathBuf>,
 	/// 在隔离桌面和替身桌面上检查什么，在哪个文件夹里。
 	check_takeover: Option<(PathBuf, Suite)>,
+	/// 检查试用怎么开始、怎么结束，在哪个文件夹里。
+	check_trial: Option<PathBuf>,
+	/// 从正式版里点了试用：正式版的程序和数据文件夹。
+	trial: Option<(PathBuf, PathBuf)>,
 	start: Start,
 	/// 指定的界面语言，开发和测试用。
 	language: Option<text::Language>,
@@ -584,6 +612,8 @@ enum Suite {
 	/// 吸附的提示线，一次排好几个分区。
 	Align,
 	Icons,
+	/// 从正式版里试用时的界面。
+	Trial,
 	/// 设置窗口里的搜索。
 	Find,
 	/// 设置窗口自己的外观。
@@ -637,6 +667,7 @@ impl Suite {
 			"--check-find" => Self::Find,
 			"--check-coat" => Self::Coat,
 			"--check-icons" => Self::Icons,
+			"--check-trial-window" => Self::Trial,
 			_ => return None,
 		})
 	}
@@ -648,6 +679,8 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 	let mut made = None;
 	let mut check_desktop = None;
 	let mut check_takeover = None;
+	let mut check_trial = None;
+	let mut trial = None;
 	let mut start = Start::default();
 	let mut language = None;
 	let mut rest = arguments.iter();
@@ -679,6 +712,8 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 			autostart::STARTED => start = Start::Automatic,
 			autostart::LAUNCHER => start = Start::Launcher,
 			"--restart" => start = Start::Again,
+			"--check-trial" => check_trial = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
+			"--trial" => trial = Some((value()?.into(), value()?.into())),
 			"--check-desktop" => check_desktop = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
 			"--log" => log = Some(value()?.into()),
 			"--sketches" => options.sketches = Some(value()?.into()),
@@ -800,7 +835,7 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 	{
 		let _ = std::fs::create_dir_all(folder);
 	}
-	Ok(Parsed { options, log, made, check_desktop, check_takeover, start, language })
+	Ok(Parsed { options, log, made, check_desktop, check_takeover, check_trial, trial, start, language })
 }
 
 #[cfg(test)]

@@ -213,8 +213,10 @@ pub struct Bundle {
 }
 
 impl Bundle {
-	/// `store` 是格律的数据目录。
+	/// `store` 是格律的数据目录。试用时用正式版的那一份组件、索引和服务，它这时没有开着。
 	pub fn new(store: &Path) -> Self {
+		let official = crate::trial::official();
+		let store = official.map_or(store, |o| &o.home);
 		let folder = |name: &str| std::env::var_os(name).map(|f| PathBuf::from(f).join("MyDesktop"));
 		let custom = !folder("APPDATA").is_some_and(|f| same(&f.to_string_lossy(), &store.to_string_lossy()));
 		let data = match folder("LOCALAPPDATA").filter(|_| !custom) {
@@ -222,7 +224,7 @@ impl Bundle {
 			None => store.join("Everything"),
 		};
 		let instance = if custom { format!("PartitaTest{}", &hex(&sha256(data.to_string_lossy().as_bytes()).unwrap_or_default())[..16]) } else { INSTANCE.to_owned() };
-		let program = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join(r"Components\Everything\Everything.exe"))).unwrap_or_default();
+		let program = official.map(|o| o.exe.clone()).or_else(|| std::env::current_exe().ok()).and_then(|exe| Some(exe.parent()?.join(r"Components\Everything\Everything.exe"))).unwrap_or_default();
 		Self { program, data, instance, custom, stand_in: false }
 	}
 

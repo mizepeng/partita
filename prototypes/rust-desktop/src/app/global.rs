@@ -75,13 +75,16 @@ impl App {
 			when(there, o.item(text::menu_reset_positions(), Command::ResetPositions)),
 			Entry::default(),
 			Entry { main: true, ..o.item(text::menu_settings(), Command::Settings) },
-			Entry { startup: true, ..o.item(text::menu_autostart(), Command::Autostart) },
-			o.item(text::check_for_updates(), Command::CheckUpdate),
 		]);
+		// 开机启动和更新都是正式版的事，试用时不给。
+		let trying = crate::trial::active();
+		if !trying {
+			entries.extend([Entry { startup: true, ..o.item(text::menu_autostart(), Command::Autostart) }, o.item(text::check_for_updates(), Command::CheckUpdate)]);
+		}
 		if self.desk.as_ref().is_some_and(|d| d.supporter.is_none()) {
 			entries.push(o.item(text::settings::support_author_menu(), Command::Support));
 		}
-		entries.extend([Entry::default(), o.item(text::menu_exit(), Command::Exit)]);
+		entries.extend([Entry::default(), o.item(if trying { text::end_trial() } else { text::menu_exit() }, Command::Exit)]);
 		Some(offer.finish(entries))
 	}
 

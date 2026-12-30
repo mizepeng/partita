@@ -93,6 +93,8 @@ texts! {
 	running_in_background_title: "格律已在后台运行", "Partita is running in the background";
 	running_in_background_text: "右键托盘图标可以新建分区或打开设置。", "Right-click the tray icon to create a zone or open settings.";
 	updated_text: "新版本已安装完成，分区和设置保持不变。", "The new version is installed. Your zones and settings are unchanged.";
+	trying_title: "正在试用 Rust 版", "You're trying the Rust preview";
+	trying_text: "想回到正式版时，右键这个托盘图标，选「结束试用，回到正式版」。", "To return, right-click this tray icon and choose \"End preview and return to Partita\".";
 	elevated_title: "格律正以管理员身份运行", "Partita is running as administrator";
 	elevated_text: "图标右键菜单会缺少火绒、WinRAR 等部分软件的菜单项。以普通权限启动即可恢复。",
 		"Icon context menus will be missing items from some apps, such as WinRAR. Start it without administrator rights to get them back.";
@@ -170,6 +172,7 @@ texts! {
 	desktop_not_ready_retry: "资源管理器的桌面尚未就绪，请稍后重试", "The File Explorer desktop isn't ready yet. Try again in a moment.";
 	check_for_updates: "检查更新…", "Check for updates…";
 	menu_exit: "退出", "Exit";
+	end_trial: "结束试用，回到正式版", "End preview and return to Partita";
 	tray_new_fence: "新建分区", "New zone";
 	tray_new_portal_fence: "新建文件夹映射分区…", "New folder zone…";
 	tray_new_smart_fence: "新建智能分区", "New smart zone";

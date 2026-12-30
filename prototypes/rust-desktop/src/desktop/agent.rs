@@ -40,6 +40,7 @@ use crate::metrics::{self, log, now};
 use crate::model::Point;
 use crate::registry::KeyWatch;
 use crate::text::fold;
+use crate::trial;
 
 /// 主程序让助手做的事，一行一条。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -62,6 +63,8 @@ pub enum Command {
 	Run(u32),
 	/// 缩放变了：让系统列表显示出来重新排好，再藏回去。
 	Relayout,
+	/// 主程序只是要重启自己。试用时据此知道不用把正式版开回来。
+	Stay,
 	/// 自动测试用：发一条角标变化的通知。隔离桌面上没有外壳转发，只能收到自己进程发的。
 	Notify { path: PathBuf, folder: bool },
 }
@@ -335,13 +338,16 @@ fn tell(event: &Event) {
 }
 
 /// 收尾：恢复系统图标，然后退出。主线程这时可能正卡在资源管理器的调用里，所以不经过它。
-fn finish() -> ! {
+fn finish(main: Option<&trial::Main>) -> ! {
 	// 先改标记，主线程就算正要隐藏，也会看到它再恢复回来。
 	if HIDDEN.swap(false, Ordering::SeqCst) {
 		let restored = host::restore();
 		// 主线程可能刚好在这之间又藏了一次。
 		std::thread::sleep(std::time::Duration::from_millis(50));
 		log(if restored && host::restore() { "桌面助手：主程序已经退出，恢复了系统图标" } else { "桌面助手：主程序已经退出，没有恢复系统图标（用户关掉了，或桌面还没准备好）" });
+	}
+	if let Some(main) = main {
+		main.see_off();
 	}
 	unsafe { ExitProcess(0) }
 }
@@ -352,6 +358,7 @@ pub fn serve(source: Source) -> Result<()> {
 	let commands: Arc<Mutex<VecDeque<Command>>> = Arc::default();
 	let arrived = unsafe { CreateEventW(None, false, false, None)? };
 	let (queue, signal) = (commands.clone(), arrived.0 as isize);
+	let main = trial::Main::open();
 	std::thread::spawn(move || {
 		for line in BufReader::new(std::io::stdin().lock()).lines().map_while(std::result::Result::ok) {
 			match serde_json::from_str(&line) {
@@ -360,6 +367,7 @@ pub fn serve(source: Source) -> Result<()> {
 					match command {
 						Command::Hide => HIDDEN.store(true, Ordering::SeqCst),
 						Command::Show => HIDDEN.store(false, Ordering::SeqCst),
+						Command::Stay => trial::stay(),
 						_ => {}
 					}
 					queue.lock().expect("没有线程会在持有时崩溃").push_back(command);
@@ -368,7 +376,7 @@ pub fn serve(source: Source) -> Result<()> {
 				Err(error) => log(format_args!("桌面助手：看不懂的命令：{error}")),
 			}
 		}
-		finish();
+		finish(main.as_ref());
 	});
 	let window = listen_for_taskbar()?;
 	if let Err(error) = listen_for_changes(window) {
@@ -554,6 +562,8 @@ impl Agent {
 				}
 				self.soon();
 			}
+			// 读命令的线程收到时就记下了。
+			Command::Stay => {}
 			Command::Notify { path, folder } => {
 				let path = HSTRING::from(path.as_path());
 				unsafe { SHChangeNotify(if folder { SHCNE_UPDATEDIR } else { SHCNE_UPDATEITEM }, SHCNF_PATHW, Some(path.as_ptr().cast()), None) };

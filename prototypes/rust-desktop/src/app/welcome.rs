@@ -47,6 +47,9 @@ impl App {
 		if upgraded {
 			self.notify(&text::updated_title(VERSION), text::updated_text().to_owned(), None);
 		}
+		if crate::trial::active() {
+			self.notify(text::trying_title(), text::trying_text().to_owned(), None);
+		}
 		if elevated {
 			self.notify(text::elevated_title(), text::elevated_text().to_owned(), None);
 		}

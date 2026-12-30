@@ -26,6 +26,8 @@ texts! {
 	section_startup: "启动", "Startup";
 	auto_start_label: "开机自动启动", "Start with Windows";
 	auto_start_hint: "登录 Windows 后自动显示分区", "Show zones automatically after you sign in to Windows";
+	auto_start_in_trial: "正在试用 Rust 版。重启电脑后打开的是正式版，开机启动在正式版里设置", "You're trying the Rust preview. The regular version opens after a restart. Change this setting there.";
+	update_in_trial: "正在试用 Rust 版，新的试用版在正式版里下载", "You're trying the Rust preview. Get newer previews from the regular version.";
 	section_search: "搜索", "Search";
 	clear: "清除", "Clear";
 	peek_hotkey_label: "速览的快捷键", "Peek shortcut";

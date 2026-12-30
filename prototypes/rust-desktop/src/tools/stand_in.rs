@@ -56,6 +56,9 @@ pub fn serve() -> bool {
 	let given: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
 	let place = std::env::current_dir().unwrap_or_default();
 	record(&format!("{name} 打开 {} 在 {}", given.join("、"), place.display()));
+	if crate::trial::active() {
+		record(&format!("{name} 以为自己在试用"));
+	}
 	std::thread::spawn(|| {
 		// 检查完了，或者检查半路停了，都不留在后台。
 		for _ in 0..900 {

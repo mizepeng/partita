@@ -113,18 +113,18 @@ impl Window {
 		let s = &self.settings;
 		const LANGUAGES: [LanguagePreference; 3] = [LanguagePreference::FollowSystem, LanguagePreference::Chinese, LanguagePreference::English];
 		let language = combo(LANGUAGES.map(t::language_name), LANGUAGES.iter().position(|&l| l == s.language), |w: &mut Self, i| w.choose_language(LANGUAGES[i]));
-		let startup = self.startup.unwrap_or(false);
+		let (startup, trying) = (self.startup.unwrap_or(false), crate::trial::active());
 		vec![
 			page_title(t::page_general()),
 			section(t::language_section()),
 			card(beside(words(t::language_title(), t::language_hint()), language.named(t::language_title()).fixed(150.0))),
 			section(t::section_startup()),
 			usable(
-				tick(t::auto_start_label(), t::auto_start_hint(), startup, move |w: &mut Self| {
+				tick(t::auto_start_label(), if trying { t::auto_start_in_trial() } else { t::auto_start_hint() }, startup && !trying, move |w: &mut Self| {
 					w.startup = Some(!startup);
 					w.ask_startup(Some(!startup));
 				}),
-				self.startup.is_some(),
+				self.startup.is_some() && !trying,
 			),
 			section(t::section_search()),
 			self.hotkey_row(t::peek_hotkey_label(), t::peek_hotkey_hint(), (&s.peek_hotkey, self.state.peek_taken), |s, key| s.peek_hotkey = key),

@@ -44,6 +44,7 @@ mod check_peek;
 mod check_privacy;
 mod check_studio;
 mod check_together;
+mod check_trial;
 mod check_update;
 mod check_welcome;
 mod command;
@@ -146,6 +147,7 @@ pub use check_details::{details, prepare_details};
 pub use check_cells::free_cells;
 pub use check_badges::badges;
 pub use check_about::{about_page, prepare_about};
+pub use check_trial::trying;
 pub use check_align::{aligning, prepare_align};
 pub use check_coat::{prepare_coat, window_looks};
 pub use check_find::{prepare_find, setting_search};
@@ -628,7 +630,8 @@ impl App {
 		}
 		unsafe { gpu.composition.Commit()? };
 		let tray = desk.as_ref().map(|d| Tray::new(d.store_folder(), options.isolated)).transpose()?;
-		if !options.isolated {
+		// 从正式版里试用的有托盘可以退出，不占用户的快捷键。
+		if !options.isolated && !crate::trial::active() {
 			let modifiers = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
 			// 系统占着消息循环的时候，只有交给窗口的才收得到。
 			if let Err(error) = unsafe { RegisterHotKey(tray.as_ref().map(|t| t.window), global::QUIT_KEY, modifiers, u32::from(VK_Q.0)) } {

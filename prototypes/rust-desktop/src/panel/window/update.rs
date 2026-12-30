@@ -9,6 +9,9 @@ use crate::update::{RELEASES, Release, Status, Version};
 impl Window {
 	/// 检查更新的卡片，有新版本时底下再多一张。
 	pub(super) fn updates(&self) -> Vec<N> {
+		if crate::trial::active() {
+			return vec![card(hint(t::update_in_trial()))];
+		}
 		let view = &self.update;
 		let busy = matches!(view.status, Status::Checking | Status::Downloading | Status::Verifying | Status::Installing);
 		let auto = mark(t::auto_update_label(), t::auto_update_hint(), self.settings.auto_check_updates, |s, on| s.auto_check_updates = on);
