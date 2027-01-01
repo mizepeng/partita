@@ -175,6 +175,18 @@ pub(super) fn create_windows(area: Rect, topmost: bool) -> Result<(HWND, HWND)> 
 	}
 }
 
+/// 散放图标的窗口，只有画面，垫在这个显示器的其他窗口下面。
+pub(super) fn create_ground(area: Rect) -> Result<HWND> {
+	let style = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT;
+	unsafe {
+		let instance = GetModuleHandleW(None)?.into();
+		let window = CreateWindowExW(style, w!("PartitaRustCanvas"), &HSTRING::from(text::product()), WS_POPUP, area.left, area.top, area.width(), area.height(), None, None, Some(instance), None)?;
+		SetLayeredWindowAttributes(window, COLORREF(0), 255, LWA_ALPHA)?;
+		layers::enroll_ground(window);
+		Ok(window)
+	}
+}
+
 unsafe extern "system" fn canvas_procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
 	unsafe { common(window, message, wparam, lparam) }
 }

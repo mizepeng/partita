@@ -67,6 +67,15 @@ pub(super) fn prepare_with(root: &Path, free: bool, edit: impl FnOnce(&mut AppSe
 	Ok(Takeover { data, source, language: None })
 }
 
+/// 换一个新的替身桌面，和资源管理器重启一样。
+pub(super) fn restart_desktop(app: &App) -> Result<()> {
+	let folder = desk(app).folders[0].clone();
+	let free = desk(app).snapshot.as_ref().is_some_and(|s| !s.auto_arrange);
+	STAND_IN.set(None);
+	STAND_IN.set(Some(StandIn::start(&folder, free).map_err(failed)?));
+	Ok(())
+}
+
 /// 退出以后系统图标要马上恢复。返回是否恢复。
 pub fn restored() -> bool {
 	let start = now();
@@ -405,13 +414,7 @@ pub fn takeover(free: bool) -> VecDeque<Step> {
 			unsafe { windows::Win32::System::Threading::TerminateProcess(process, 1) }
 		}),
 		check("助手重新启动，图标还在", |a| desk(a).turns() as u64 > NOTED.get() && desk(a).settled() && count_loose(a) > 5 && !list_visible(), 8.0),
-		act("重启替身桌面", |a| {
-			let folder = desk(a).folders[0].clone();
-			let free = desk(a).snapshot.as_ref().is_some_and(|s| !s.auto_arrange);
-			STAND_IN.set(None);
-			STAND_IN.set(Some(StandIn::start(&folder, free).map_err(failed)?));
-			Ok(())
-		}),
+		act("重启替身桌面", |a| restart_desktop(a)),
 		check("重启以后重新藏起系统图标", |a| !list_visible() && desk(a).settled() && count_loose(a) > 5, 8.0),
 		act("删掉自己建的文件", |a| {
 			for name in ["改过名.txt", PORTAL[1]] {

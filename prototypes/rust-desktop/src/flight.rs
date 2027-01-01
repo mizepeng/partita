@@ -160,6 +160,7 @@ impl Sprite {
 			let visual = gpu.composition.CreateVisual()?;
 			visual.SetContent(surface)?;
 			flight.play(gpu, &visual, size, pad)?;
+			// 没有参照时，真是放到最下面：和正式版一样，后起飞的从先起飞的下面过去。
 			parent.AddVisual(&visual, true, None)?;
 			Ok(Self { parent: parent.clone(), visual })
 		}

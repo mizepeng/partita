@@ -35,7 +35,8 @@ impl Blocks {
 		let dots = colors.iter().map(dot).collect::<Result<_>>()?;
 		unsafe {
 			let root = gpu.composition.CreateVisual()?;
-			parent.AddVisual(&root, true, None)?;
+			// 没有参照时，假才是放到最上面。
+			parent.AddVisual(&root, false, None)?;
 			Ok(Self { parent: parent.clone(), root, dots, parts: Vec::new() })
 		}
 	}
@@ -51,7 +52,7 @@ impl Blocks {
 				// 不插值，边缘才是实的。
 				part.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR)?;
 				part.SetBorderMode(DCOMPOSITION_BORDER_MODE_HARD)?;
-				self.root.AddVisual(&part, true, None)?;
+				self.root.AddVisual(&part, false, None)?;
 				self.parts.push(part);
 			}
 			for (part, &(area, color)) in self.parts.iter().zip(blocks) {

@@ -398,7 +398,9 @@ struct Front {
 }
 
 pub struct Screen {
-	/// 只负责显示，鼠标整个穿透。
+	/// 散放图标的窗口，在亚克力和分区下面，亚克力才能把重叠的图标一起模糊掉。鼠标整个穿透。
+	pub ground: HWND,
+	/// 分区的窗口，只负责显示，鼠标整个穿透。
 	pub canvas: HWND,
 	/// 没有画面，只接鼠标，用窗口区域裁成分区的形状。
 	pub input: HWND,
@@ -424,7 +426,7 @@ pub struct Screen {
 	scratch: Scratch,
 	below: Option<Below>,
 	root: IDCompositionVisual,
-	/// 贴着桌面的分区都在这里，在散放图标上面，藏起来时一起淡出。
+	/// 贴着桌面的分区都在这里，藏起来时一起淡出。
 	zones: IDCompositionVisual,
 	/// 分区都藏着。
 	veiled: bool,
@@ -434,7 +436,7 @@ pub struct Screen {
 	misted: Option<f64>,
 	/// 飞行的图标都在这里，里面用屏幕坐标。
 	sky: IDCompositionVisual2,
-	_target: IDCompositionTarget,
+	_targets: [IDCompositionTarget; 2],
 	front: Front,
 	/// 自动隐藏的分区藏着时画的细线的颜色，不画时为空。
 	pub line: Option<[f32; 4]>,
@@ -461,6 +463,8 @@ pub struct Screen {
 
 /// 建一个显示器所需的窗口和位置。
 pub struct Setup {
+	/// 散放图标的窗口，在这个显示器的其他窗口下面。
+	pub ground: HWND,
 	pub canvas: HWND,
 	pub input: HWND,
 	/// 置顶的一对窗口，也是先画面后鼠标。
@@ -492,26 +496,29 @@ impl Plan {
 
 impl Screen {
 	pub fn new(gpu: &Gpu, painter: &Painter, setup: Setup, papers: Papers, radius: f64, plans: Vec<Plan>) -> Result<Self> {
-		let Setup { canvas, input, front, area, work, metrics, line } = setup;
-		let (target, root) = unsafe {
+		let Setup { ground, canvas, input, front, area, work, metrics, line } = setup;
+		let loose = Layer::new(gpu, area)?;
+		let (targets, root) = unsafe {
+			let bottom = gpu.composition.CreateTargetForHwnd(ground, true)?;
+			bottom.SetRoot(&loose.visual)?;
 			let target = gpu.composition.CreateTargetForHwnd(canvas, true)?;
 			let root: IDCompositionVisual = gpu.composition.CreateVisual()?.cast()?;
 			target.SetRoot(&root)?;
-			(target, root)
+			([bottom, target], root)
 		};
 		let fences = plans.into_iter().map(|plan| create_fence(gpu, painter, &metrics, plan)).collect::<Result<Vec<_>>>()?;
-		let loose = Layer::new(gpu, area)?;
 		let zones: IDCompositionVisual = unsafe { gpu.composition.CreateVisual()?.cast()? };
 		let sky = unsafe {
-			root.AddVisual(&loose.visual, true, None)?;
-			root.AddVisual(&zones, true, None)?;
+			// 没有参照时和字面相反：假是放到最上面，真是放到最下面。
+			root.AddVisual(&zones, false, None)?;
 			let sky = gpu.composition.CreateVisual()?;
 			sky.SetOffsetX2(-area.left as f32)?;
 			sky.SetOffsetY2(-area.top as f32)?;
-			root.AddVisual(&sky, true, None)?;
+			root.AddVisual(&sky, false, None)?;
 			sky
 		};
 		let mut screen = Self {
+			ground,
 			canvas,
 			input,
 			area,
@@ -547,7 +554,7 @@ impl Screen {
 			shells: Vec::new(),
 			bridge: None,
 			sky,
-			_target: target,
+			_targets: targets,
 			front: Front { canvas: front.0, input: front.1, root: None, region: Default::default(), shown: false },
 			line,
 		};
@@ -579,7 +586,7 @@ impl Screen {
 	pub fn sky(&self) -> Result<&IDCompositionVisual2> {
 		unsafe {
 			self.root.RemoveVisual(&self.sky)?;
-			self.root.AddVisual(&self.sky, true, None)?;
+			self.root.AddVisual(&self.sky, false, None)?;
 		}
 		Ok(&self.sky)
 	}
@@ -638,7 +645,7 @@ impl Screen {
 		window == self.input || window == self.front.input
 	}
 
-	/// 这个显示器的全部窗口。
+	/// 这个显示器上平时和盖住应用的两对窗口，散放图标的 [`Self::ground`] 不在里面。
 	pub fn windows(&self) -> [HWND; 4] {
 		[self.canvas, self.input, self.front.canvas, self.front.input]
 	}
@@ -1582,6 +1589,7 @@ impl Screen {
 		let (visual, lifted, root) = (&self.fences[index].visual, self.fences[index].lifted, self.root_of(index));
 		match self.order.iter().copied().take_while(|&i| i != index).filter(|&i| self.fences[i].lifted == lifted).last() {
 			Some(below) => unsafe { root.AddVisual(visual, true, &self.fences[below].visual) },
+			// 下面没有分区。这时它是这一层里唯一的，放到最上面，盖住空壳和液桥。
 			None => unsafe { root.AddVisual(visual, false, None) },
 		}
 	}
@@ -1732,7 +1740,7 @@ fn create_fence(gpu: &Gpu, painter: &Painter, metrics: &Metrics, plan: Plan) -> 
 		glass_visual.SetContent(&surfaces.glass)?;
 		let content_visual = gpu.composition.CreateVisual()?;
 		content_visual.SetContent(&surfaces.content)?;
-		visual.AddVisual(&glass_visual, true, None)?;
+		visual.AddVisual(&glass_visual, false, None)?;
 		visual.AddVisual(&content_visual, true, &glass_visual)?;
 		(visual, glass_visual, content_visual)
 	};

@@ -63,8 +63,8 @@ fn taskbar() -> HWND {
 }
 
 /// 贴着桌面的，或者盖住应用的那几个分区下面都垫着亚克力，正好和分区一样大，夹在 `above` 和 `below` 两个窗口之间。
-fn backed(app: &App, front: bool, above: HWND, below: HWND) -> bool {
-	app.screens[0].fences.iter().filter(|f| f.lifted == front && !f.away()).all(|f| {
+fn backed(screen: &Screen, front: bool, above: HWND, below: HWND) -> bool {
+	screen.fences.iter().filter(|f| f.lifted == front && !f.away()).all(|f| {
 		f.acrylic().is_some_and(|a| {
 			let (mut area, window) = (RECT::default(), a.window());
 			let placed = unsafe { GetWindowRect(window, &mut area) }.is_ok() && Rect { left: area.left, top: area.top, right: area.right, bottom: area.bottom } == f.visible();
@@ -73,21 +73,24 @@ fn backed(app: &App, front: bool, above: HWND, below: HWND) -> bool {
 	})
 }
 
-/// 平时那一对窗口都在桌面上面，亚克力在它们和桌面之间，是不是在置顶那一层。
-fn above_desktop(app: &App, topmost: bool) -> bool {
+/// 从下到上是桌面、散放图标、亚克力、分区那一对窗口，是不是在置顶那一层。
+pub(super) fn above_desktop(app: &App, topmost: bool) -> bool {
 	let desktop = host::find().expect("有替身桌面").host;
-	let windows = app.screens[0].windows();
-	windows[..2].iter().all(|&w| rank(w) < rank(desktop) && on_top(w) == topmost && rank(w) > rank(taskbar())) && backed(app, false, desktop, windows[0])
+	app.screens.iter().all(|s| {
+		let windows = [s.ground, s.canvas, s.input];
+		windows.iter().all(|&w| unsafe { IsWindowVisible(w) }.as_bool() && rank(w) < rank(desktop) && on_top(w) == topmost && rank(w) > rank(taskbar())) && windows.is_sorted_by_key(|&w| std::cmp::Reverse(rank(w))) && backed(s, false, s.ground, s.canvas)
+	})
 }
 
 fn under_window(app: &App) -> bool {
-	app.screens[0].windows()[..2].iter().all(|&w| rank(w) > rank(WINDOW.get()))
+	let s = &app.screens[0];
+	[s.ground, s.canvas, s.input].iter().all(|&w| rank(w) > rank(WINDOW.get()))
 }
 
 /// 盖住应用的那一对在应用上面、任务栏下面。
 fn front_shown(app: &App) -> bool {
 	let front = &app.screens[0].windows()[2..];
-	front.iter().all(|&w| unsafe { IsWindowVisible(w) }.as_bool() && rank(w) < rank(WINDOW.get()) && rank(w) > rank(taskbar())) && backed(app, true, WINDOW.get(), front[0])
+	front.iter().all(|&w| unsafe { IsWindowVisible(w) }.as_bool() && rank(w) < rank(WINDOW.get()) && rank(w) > rank(taskbar())) && backed(&app.screens[0], true, WINDOW.get(), front[0])
 }
 
 /// 「工作」露在应用外面的一处空白。
@@ -235,6 +238,9 @@ pub fn layers() -> VecDeque<Step> {
 			Ok(())
 		}),
 		check("又进到置顶那一层", |a| above_desktop(a, true), 1.0),
+		act("重启替身桌面", |a| restart_desktop(a)),
+		check("重新藏起系统图标", |a| !list_visible() && desk(a).settled(), 8.0),
+		check("散放图标、亚克力和分区的层次没有乱", |a| above_desktop(a, true), 3.0),
 		Step::Wait(1.5),
 		Step::Quit,
 	]);

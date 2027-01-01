@@ -403,7 +403,7 @@ impl App {
 
 /// 撤掉这些画面和它们的窗口。
 fn discard(screens: &[Screen]) {
-	for window in screens.iter().flat_map(Screen::windows) {
+	for window in screens.iter().flat_map(|s| s.windows().into_iter().chain([s.ground])) {
 		transfer::refuse(window);
 		let _ = unsafe { DestroyWindow(window) };
 	}
@@ -426,11 +426,12 @@ fn papers(gpu: &Gpu, wic: &IWICImagingFactory, area: Rect, radius: f64, (sharp, 
 pub(super) fn create_screen(gpu: &Gpu, painter: &Painter, wic: &IWICImagingFactory, monitor: &Monitor, settings: Option<&AppSettings>, plans: Vec<Plan>) -> Result<Screen> {
 	let radius = softness(settings);
 	let papers = papers(gpu, wic, monitor.area, radius, needs(plans.iter().flat_map(|p| &p.tabs)))?;
-	let (canvas, input) = create_windows(monitor.area, false)?;
-	let front = create_windows(monitor.area, true).inspect_err(|_| destroy(&[canvas, input]))?;
+	let ground = create_ground(monitor.area)?;
+	let (canvas, input) = create_windows(monitor.area, false).inspect_err(|_| destroy(&[ground]))?;
+	let front = create_windows(monitor.area, true).inspect_err(|_| destroy(&[ground, canvas, input]))?;
 	let metrics = Metrics::new(monitor.scale).with_gap(settings.map_or(0.0, |s| s.snap_gap)).with_line(painter.fence_line(monitor.scale));
-	let setup = Setup { canvas, input, front, area: monitor.area, work: monitor.work, metrics, line: settings.and_then(manage::hidden_line) };
-	Screen::new(gpu, painter, setup, papers, radius, plans).inspect_err(|_| destroy(&[canvas, input, front.0, front.1]))
+	let setup = Setup { ground, canvas, input, front, area: monitor.area, work: monitor.work, metrics, line: settings.and_then(manage::hidden_line) };
+	Screen::new(gpu, painter, setup, papers, radius, plans).inspect_err(|_| destroy(&[ground, canvas, input, front.0, front.1]))
 }
 
 fn destroy(windows: &[HWND]) {

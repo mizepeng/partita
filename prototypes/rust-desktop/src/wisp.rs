@@ -42,6 +42,7 @@ impl Wisp {
 			effect.SetOpacity2(0.0)?;
 			visual.SetEffect(&effect)?;
 			visual.SetContent(&surface)?;
+			// 没有参照时，真是放到最下面：和正式版一样垫在所有分区下面。
 			parent.AddVisual(&visual, true, None)?;
 			Ok(Self { kind, bounds, metrics, skin, lifted: false, parent: parent.clone(), visual, effect, surface, uploaded: room, drawn: None })
 		}

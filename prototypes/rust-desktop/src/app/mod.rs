@@ -43,6 +43,7 @@ mod check_tools;
 mod check_peek;
 mod check_privacy;
 mod check_rescue;
+mod check_stack;
 mod check_studio;
 mod check_switch;
 mod check_together;
@@ -158,6 +159,7 @@ pub use check_appearance::{appearance, prepare_appearance};
 pub use check_effects::{effects, film_pace, prepare_effects};
 pub use check_settings::{prepare_settings, settings_window};
 pub use check_dialogs::{dialogs, prepare_dialogs};
+pub use check_stack::{prepare_stack, stacking};
 pub use check_studio::{prepare_studio, studio};
 pub use check_marks::{marks, prepare_marks};
 pub use check_disks::disks;
@@ -843,12 +845,12 @@ impl App {
 	}
 
 	fn show_windows(&mut self) -> Result<()> {
-		for screen in &mut self.screens {
-			for window in [screen.canvas, screen.input] {
-				unsafe { SetWindowPos(window, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)? };
-			}
-			screen.open();
+		for window in layers::low_windows(&self.screens) {
+			unsafe { SetWindowPos(window, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)? };
 		}
+		self.screens.iter_mut().for_each(Screen::open);
+		// 换显示器时，亚克力先垫在了还没撤的旧窗口下面。
+		layers::settle_backs(&self.screens);
 		Ok(())
 	}
 

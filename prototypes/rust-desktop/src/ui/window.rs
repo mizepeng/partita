@@ -605,7 +605,7 @@ impl Surface {
 			let target = composition.CreateTargetForHwnd(window, true)?;
 			let (root, face) = (composition.CreateVisual()?, composition.CreateVisual()?);
 			face.SetContent(&chain)?;
-			root.AddVisual(&face, true, None)?;
+			root.AddVisual(&face, false, None)?;
 			target.SetRoot(&root)?;
 			composition.Commit()?;
 			let watch = if shared.is_none() { Watch::over(&device, window) } else { None };

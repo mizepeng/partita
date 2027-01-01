@@ -40,6 +40,13 @@ pub fn read(gpu: &Gpu, layer: &Layer) -> Result<Vec<u8>> {
 
 /// 让系统把窗口合成后的画面画出来，核对合成表面和视觉对象的位置，不含壁纸。
 pub fn capture(window: HWND, width: i32, height: i32, path: &Path) -> Result<()> {
+	let mut pixels = grab(window, width, height)?;
+	pixels.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
+	encode(&pixels, width as u32, height as u32, path)
+}
+
+/// 同 [`capture`]，只要像素：每个四字节，从上往下排，颜色预乘过透明度。
+pub fn grab(window: HWND, width: i32, height: i32) -> Result<Vec<u8>> {
 	let mut pixels = vec![0u8; (width * height * 4) as usize];
 	unsafe {
 		let screen = GetDC(None);
@@ -67,8 +74,7 @@ pub fn capture(window: HWND, width: i32, height: i32, path: &Path) -> Result<()>
 		ReleaseDC(None, screen);
 		printed?;
 	}
-	pixels.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
-	encode(&pixels, width as u32, height as u32, path)
+	Ok(pixels)
 }
 
 pub fn encode(pixels: &[u8], width: u32, height: u32, path: &Path) -> Result<()> {

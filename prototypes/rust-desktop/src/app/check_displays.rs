@@ -113,8 +113,9 @@ pub fn displays() -> VecDeque<Step> {
 		check("分区按相对位置换算到对应的那个上，都在工作区里、互不重叠", |a| arranged(a) && a.screens.len() == 2 && a.screens[0].fences.len() == 3 && (before("映射").width() / 2 - fence(a, "映射").bounds.width()).abs() <= 1, 5.0),
 		check("旧窗口关掉了，新窗口显示着，压在桌面上", |a| {
 			let old = BEFORE.with_borrow(|b| b.1.clone());
-			old.iter().all(|&w| !unsafe { IsWindow(Some(w)) }.as_bool()) && a.screens.iter().all(|s| [s.canvas, s.input].iter().all(|&w| unsafe { IsWindowVisible(w) }.as_bool()))
+			old.iter().all(|&w| !unsafe { IsWindow(Some(w)) }.as_bool()) && a.screens.iter().all(|s| [s.ground, s.canvas, s.input].iter().all(|&w| unsafe { IsWindowVisible(w) }.as_bool()))
 		}, 1.0),
+		check("两个显示器上，散放图标都在亚克力和分区下面", |a| super::check_layers::above_desktop(a, true), 2.0),
 		act("拖一个分区到第二个显示器", |a| {
 			haul(a, "映射", Point { x: 2600, y: 400 })?;
 			drop_here(a)

@@ -269,6 +269,7 @@ fn main() -> ExitCode {
 			Suite::Explorer => app::prepare_explorer(&root),
 			Suite::Update => app::prepare_update(&root),
 			Suite::Switch => app::prepare_switch(&root),
+			Suite::Stack => app::prepare_stack(&root),
 			Suite::Align => app::prepare_align(&root),
 			Suite::Find => app::prepare_find(&root),
 			Suite::Coat => app::prepare_coat(&root),
@@ -327,6 +328,7 @@ fn main() -> ExitCode {
 			Suite::Explorer => app::explorer(),
 			Suite::Update => app::updating(),
 			Suite::Switch => app::switching(),
+			Suite::Stack => app::stacking(),
 			Suite::Align => app::aligning(),
 			Suite::Find => app::setting_search(),
 			Suite::Coat => app::window_looks(),
@@ -697,6 +699,8 @@ enum Suite {
 	Find,
 	/// 设置窗口自己的外观。
 	Coat,
+	/// 画面里谁盖着谁。
+	Stack,
 }
 
 impl Suite {
@@ -746,6 +750,7 @@ impl Suite {
 			"--check-align" => Self::Align,
 			"--check-find" => Self::Find,
 			"--check-coat" => Self::Coat,
+			"--check-stack" => Self::Stack,
 			"--check-icons" => Self::Icons,
 			"--check-trial-window" => Self::Trial,
 			_ => return None,
