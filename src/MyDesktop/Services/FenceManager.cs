@@ -1578,9 +1578,7 @@ internal sealed partial class FenceManager
 		foreach (var window in _windows.Where(w => !w.Model.IsPortal && w != target))
 		{
 			int removed = window.Model.Members.RemoveAll(set.Contains);
-			window.Model.CustomOrder.RemoveAll(set.Contains);
-			window.Model.FreeCells.RemoveAll(c => set.Contains(c.Key));
-			window.Model.Pinned.RemoveAll(set.Contains);
+			window.Model.RemoveRecords(set.Contains);
 			if (removed > 0)
 			{
 				window.RefreshItems();
@@ -1922,7 +1920,8 @@ internal sealed partial class FenceManager
 
 	/// <summary>
 	/// 文件被删除或移走的成员在宽限期后移出分区，免得以后桌面上出现同名文件时被自动拉进分区。
-	/// 系统图标（此电脑等）只是可能被设置为不显示，一律保留。返回成员是否有变化。
+	/// 系统图标（此电脑等）只是可能被设置为不显示，一律保留；所在的文件夹也读不到的（桌面在网络位置、移动硬盘上，暂时没接上）分不清是不是删了，也保留。
+	/// 已经不是成员的顺序、置顶和格子记录一起去掉，1.27.0 及以前删除文件后留下的也在这里清掉（#46）。返回是否有变化。
 	/// </summary>
 	bool PruneMembers()
 	{
@@ -1933,11 +1932,26 @@ internal sealed partial class FenceManager
 		}
 		var now = DateTime.Now;
 		bool changed = RemapMovedMembers(snapshot);
+		// 成员都在一两个桌面文件夹里，每次清理每个文件夹只查一次
+		var folders = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+		bool FolderMissing(string key)
+		{
+			if (Path.GetDirectoryName(key) is not string folder)
+			{
+				return false;
+			}
+			if (!folders.TryGetValue(folder, out bool exists))
+			{
+				exists = Directory.Exists(folder);
+				folders[folder] = exists;
+			}
+			return !exists;
+		}
 		foreach (var model in Settings.Fences.Where(f => !f.IsPortal))
 		{
 			changed |= model.Members.RemoveAll(key =>
 			{
-				if (snapshot.ByKey.ContainsKey(key) || !Path.IsPathFullyQualified(key) || File.Exists(key) || Directory.Exists(key))
+				if (snapshot.ByKey.ContainsKey(key) || !Path.IsPathFullyQualified(key) || FolderMissing(key) || File.Exists(key) || Directory.Exists(key))
 				{
 					_missingMembers.Remove(key);
 					return false;
@@ -1947,8 +1961,20 @@ internal sealed partial class FenceManager
 					_missingMembers[key] = now;
 					return false;
 				}
-				return now - since > MissingMemberGrace;
+				if (now - since <= MissingMemberGrace)
+				{
+					return false;
+				}
+				_missingMembers.Remove(key);
+				return true;
 			}) > 0;
+			var members = model.Members.ToHashSet(StringComparer.OrdinalIgnoreCase);
+			int stale = model.RemoveRecords(k => !members.Contains(k));
+			if (stale > 0)
+			{
+				changed = true;
+				Log.Info($"分区「{model.Title}」清掉 {stale} 条已不在分区里的图标的顺序、置顶和格子记录");
+			}
 		}
 		if (changed)
 		{
