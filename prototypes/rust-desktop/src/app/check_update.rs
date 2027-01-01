@@ -230,6 +230,22 @@ pub(super) fn text_line(app: &App, words: &str) -> bool {
 }
 
 /// 这个文件夹里剩下什么。
+/// 删掉放安装包的文件夹。上一步的子进程刚结束时安装包可能还占着，没删掉的话下一步会直接用它，所以要等到真的删掉。
+pub(super) fn sweep(folder: &Path) -> Result<()> {
+	let until = now() + 2.0;
+	loop {
+		match std::fs::remove_dir_all(folder) {
+			Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+				if now() > until {
+					return Err(failed(error));
+				}
+				std::thread::sleep(std::time::Duration::from_millis(10));
+			}
+			_ => return Ok(()),
+		}
+	}
+}
+
 pub(super) fn left(folder: &Path) -> Vec<String> {
 	std::fs::read_dir(folder).map(|all| all.flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default()
 }
@@ -370,7 +386,7 @@ pub fn updating() -> VecDeque<Step> {
 			scene(|s| s.good.0 = false);
 			a.updates.rehearsal.as_mut().expect("用着替身").spoiled = false;
 			ending(a, Ending::Running);
-			std::fs::remove_dir_all(a.update_folder()).map_err(failed)?;
+			sweep(&a.update_folder())?;
 			tap(a, t::install_update())
 		}),
 		check("改从 GitHub 下载，启动了安装程序", |a| status(a) == Status::Installing && a.updates.view.message.as_deref() == Some(t::update_installer_started()) && asked("GET /web/releases/download/rust-v9.9.9/"), 5.0),
@@ -382,7 +398,7 @@ pub fn updating() -> VecDeque<Step> {
 		act("当作没装，关掉设置，两边的安装包都写着经典版的产品名称", |a| {
 			scene(|s| (s.good, s.posing) = ((true, true), true));
 			a.forget_update();
-			let _ = std::fs::remove_dir_all(a.update_folder());
+			sweep(&a.update_folder())?;
 			a.updates.view.status = Status::Available;
 			a.notices.clear();
 			a.tell_panel(Sent::Close);

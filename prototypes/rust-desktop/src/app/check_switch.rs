@@ -5,7 +5,7 @@
 use super::check::*;
 use super::check_preview::change;
 use super::check_settings::{finds, look, now, shows, tap};
-use super::check_update::{CLASSIC, CURRENT, SERVER, Scene, asked, ending, left, scene, serve, sketch, text_line};
+use super::check_update::{CLASSIC, CURRENT, SERVER, Scene, asked, ending, left, scene, serve, sketch, sweep, text_line};
 use super::*;
 use crate::edition::Version;
 use crate::panel::Sent;
@@ -224,7 +224,7 @@ pub fn switching() -> VecDeque<Step> {
 		act("都好了，先备好安装包", |a| {
 			a.updates.rehearsal.as_mut().expect("用着替身").spoiled = false;
 			ending(a, Ending::Exit(2));
-			let _ = std::fs::remove_dir_all(a.switch_folder());
+			sweep(&a.switch_folder())?;
 			a.find_classic();
 			look(a)
 		}),
@@ -266,7 +266,7 @@ pub fn switching() -> VecDeque<Step> {
 		act("当作没换，只有 1.27.1", |a| {
 			a.forget_update();
 			a.updates.back = Default::default();
-			std::fs::remove_dir_all(a.switch_folder()).map_err(failed)?;
+			sweep(&a.switch_folder())?;
 			scene(|s| *s = Scene { classic: Some("1.27.1"), page: Some("1.27.1"), ..Scene::plain() });
 			look(a)
 		}),
@@ -286,7 +286,8 @@ pub fn switching() -> VecDeque<Step> {
 		check("直接从 GitHub 下载，照样核对产品名称和版本", |a| back(a) == (Status::Idle, Some(swap::declined())) && asked("GET /web/releases/download/v1.29.0/") && !asked("/mirror/releases/1.29.0/"), 5.0),
 		act("最新的下载不了，可是备好了一份旧一点的", |a| {
 			let folder = a.switch_folder();
-			std::fs::remove_dir_all(&folder).and_then(|()| std::fs::create_dir_all(&folder)).and_then(|()| std::fs::write(folder.join("Partita-Setup-1.28.0.exe"), "Partita/1.28.0\n")).map_err(failed)?;
+			sweep(&folder)?;
+			std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(folder.join("Partita-Setup-1.28.0.exe"), "Partita/1.28.0\n")).map_err(failed)?;
 			scene(|s| *s = Scene { good: (false, false), ..Scene::plain() });
 			a.find_classic();
 			look(a)
@@ -306,7 +307,7 @@ pub fn switching() -> VecDeque<Step> {
 		act("取消", |a| tap(a, text::cancel())),
 		act("关掉设置，什么都没有，服务器出错", |a| {
 			a.updates.back = Default::default();
-			std::fs::remove_dir_all(a.switch_folder()).map_err(failed)?;
+			sweep(&a.switch_folder())?;
 			scene(|s| s.broken = true);
 			a.notices.clear();
 			a.tell_panel(Sent::Close);
