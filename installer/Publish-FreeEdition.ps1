@@ -78,7 +78,8 @@ function Get-ManifestPayload($Manifest) {
 }
 
 function Assert-Manifest($Manifest) {
-	if ($Manifest.version -notmatch '^\d+\.\d+\.\d+$' -or $Manifest.sha256 -cnotmatch '^[a-f0-9]{64}$' -or
+	Assert-EditionVersion classic $Manifest.version
+	if ($Manifest.sha256 -cnotmatch '^[a-f0-9]{64}$' -or
 			$Manifest.size -le 0 -or -not $Manifest.changelog -or -not $Manifest.signature) { throw '更新清单字段错误' }
 	$cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new((Join-Path $PSScriptRoot 'MyDesktop.cer'))
 	$key = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($cert)
@@ -95,7 +96,10 @@ function Assert-Manifest($Manifest) {
 }
 
 function New-UpdateManifest($Online) {
-	if ($Online.Name -cne "Partita-Setup-$version.exe") { throw '更新清单只允许引用本版在线包' }
+	# 所有经典版用户都按这份清单更新，只能是经典版自己的安装包，Rust 版的一律不收。
+	Assert-EditionInstaller classic $Online.Path $version
+	if ($Online.Name -cne (Split-Path $Online.Path -Leaf) -or $Online.Size -ne (Get-Item -LiteralPath $Online.Path).Length -or
+			$Online.Hash -cne (Get-FileHash -LiteralPath $Online.Path -Algorithm SHA256).Hash.ToLowerInvariant()) { throw '更新清单里的大小或摘要和在线包不符' }
 	$manifest = [ordered]@{
 		version = $version
 		size = $Online.Size
@@ -191,8 +195,7 @@ function Get-MainCommit {
 
 function Assert-ReleaseTarget($Release) {
 	$latest = Invoke-ReleaseApi 'releases/latest'
-	if ($latest.tag_name -notmatch '^v(\d+\.\d+\.\d+)$') { throw '无法识别 GitHub 最新版本' }
-	$latestVersion = [version]$Matches[1]
+	$latestVersion = Assert-ClassicLatest $latest
 	$refs = @(Invoke-ReleaseApi "git/matching-refs/tags/$tag" | Where-Object ref -eq "refs/tags/$tag")
 	if ($Release -and -not $Release.draft) {
 		if ($latest.id -ne $Release.id -or $refs.Count -ne 1 -or $refs[0].object.sha -ne $commit) {
@@ -245,7 +248,7 @@ function Get-ReleaseNotes($Files) {
 		'- 如果出现「Windows 已保护你的电脑」，确认安装包来自官网或本页后，点「更多信息」→「仍要运行」。',
 		'- 如果提示「安装程序无法创建目录」，右键安装包选「以管理员身份运行」。',
 		'- 支持 Windows 11（64 位）。Windows 10 可自行试用，但没有经过测试，不保证兼容。',
-		'- 卸载时在「设置 → 应用 → 已安装的应用」里找到「格律」（英文版 Windows 上叫「Partita」）。',
+		'- 卸载时在「设置 → 应用 → 已安装的应用」里找到「格律 经典版」（英文版 Windows 上叫「Partita Classic」）。',
 		'', "[官网]($site/) · [安装常见问题]($site/faq/)", '', '## 主要功能', $features)
 	return $lines -join [Environment]::NewLine
 }
@@ -395,7 +398,8 @@ function Wait-PublicCheck($Description, [int]$Attempts, [scriptblock]$Check) {
 function Test-PublishedRelease($Release) {
 	Wait-PublicCheck '匿名 latest 和标签' 12 {
 		$public = Get-PublicJson "https://api.github.com/repos/$repo/releases/latest"
-		if ($public.draft -or $public.id -ne $Release.id) { throw '匿名 latest 尚未更新' }
+		Assert-ClassicLatest $public | Out-Null
+		if ($public.id -ne $Release.id) { throw '匿名 latest 尚未更新' }
 		Assert-ReleaseAssets $public -Complete
 		if ((Invoke-ReleaseApi "git/ref/tags/$tag").object.sha -ne $commit) { throw '标签没有指向发版提交' }
 	}
@@ -421,6 +425,12 @@ function Test-PublishedRelease($Release) {
 			$html = Invoke-WebRequest -Uri $page -ConnectionTimeoutSeconds 15 -OperationTimeoutSeconds 30
 			if ($html.Content -notmatch 'data-package="offline"' -or $html.Content -notmatch 'data-package="installer"') { throw "下载区未更新：$page" }
 		}
+	}
+	# 等官网的这段时间 Rust 版也可能在发布，最后再匿名看一次，latest 必须还是这一版经典版。
+	Wait-PublicCheck 'GitHub latest 仍是经典版' 3 {
+		$public = Get-PublicJson "https://api.github.com/repos/$repo/releases/latest"
+		Assert-ClassicLatest $public | Out-Null
+		if ($public.id -ne $Release.id) { throw "latest 已经变成 $($public.tag_name)" }
 	}
 }
 

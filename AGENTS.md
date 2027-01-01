@@ -16,7 +16,7 @@ MyDesktop：Windows 10 / 11 桌面分区整理工具（对标 Fences），.NET 1
 	- 合进过 `dev` 的需求已全部完整发布或确认废弃、`dev` 相对最新 `main` 没有未发布的有效改动时，按[重建 dev](docs/dev/setup-and-release.md#重建-dev)删除本地和远端 `dev`，从最新 `main` 重新创建并推送，不强推。用户已长期授权这项删除和重推，删除须限定预期旧 SHA，有疑问就保留。
 	- 只发布了一部分时保留 `dev`，照常将已核实的最新 `main` 同步到 `dev`，等下次满足条件再重建。所有在用需求分支同样同步最新 `main`，再清理已结束的需求。
 - 用户已长期授权自动清理符合条件的需求工作树、本地分支及对应远端分支，无需逐次确认。仅限确认停用、完整合入正式版且无新增或独有提交、在途改动、活跃占用或开放 PR 的需求。逐端核对完整 SHA，远端删除须限定预期旧 SHA。有疑问就保留。
-- 保留 `main`、`dev`、归档备份、WinUI 实验、在用需求、标签和验收制品。`test` 只按验收流程管理。其他远端分支删除仍须先征得用户明确同意。
+- 保留 `main`、`dev`、归档备份、在用需求、标签和验收制品。`test` 只按验收流程管理。其他远端分支删除仍须先征得用户明确同意。
 - 除上述清理授权外，提交、推送、发布或代用户发送消息仍按用户的明确授权执行。每次给出提交信息时，在代码块外分别标明是否已提交、是否已推送。
 ## 按需阅读的文档
 | 文档 | 什么时候读 |
@@ -26,7 +26,7 @@ MyDesktop：Windows 10 / 11 桌面分区整理工具（对标 Fences），.NET 1
 | [docs/dev/constraints.md](docs/dev/constraints.md) | 改窗口层级、透明窗口、钩子、Shell 图标、亚克力与毛玻璃、动画、内存相关代码前（必读，都是实测结论） |
 | [docs/dev/setup-and-release.md](docs/dev/setup-and-release.md) | 配置环境和签名、打开发测试包、准备 `test` 验收、复核文件树或从 `main` 正式发布时 |
 | [docs/dev/brand.md](docs/dev/brand.md) | 改应用图标、官网视觉、更新视频合成台前（图标 SVG 源稿在 `docs/dev/brand/`） |
-| [docs/dev/winui-migration-retrospective.md](docs/dev/winui-migration-retrospective.md) | 想重新考虑换界面框架（如 WinUI 3）时；2026-10 的 WinUI 迁移已暂停，记录了原因、内存实测和经验教训 |
+| [docs/dev/winui-migration-retrospective.md](docs/dev/winui-migration-retrospective.md) | 想重新考虑换界面框架（如 WinUI 3）时；2026-10 的 WinUI 迁移已放弃，记录了原因、内存实测和经验教训 |
 ## 常用命令
 ```bash
 dotnet build src/MyDesktop/MyDesktop.csproj

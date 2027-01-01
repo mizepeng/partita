@@ -81,6 +81,7 @@ pwsh -NoProfile -File tools/Test-FreeEditionRelease.ps1
 普通测试构建会清理同目录的旧测试包，带 `-Label <场景>` 时只清理同一场景名的。只打在线包时，同名的旧离线包也会删掉。离线演练使用不带场景名、带 `-IncludeOffline` 打的两个测试包。
 
 [演练脚本](../../tools/Test-FreeEditionRelease.ps1) 用原证书签本地模拟清单，用模拟服务验证草稿、上传、校验、清单切换、异常重试及官网历史版本兼容。
+它也验证经典版和 Rust 版不会发混：更新清单只收经典版自己的在线包，GitHub 的 latest 在发布前后都必须是 `v1.x.y`。冒充的安装包在演练目录里临时生成，用原证书签名，用完就删。
 产物在 `artifacts/rehearsal-*/`，不访问真实 GitHub 或 OSS，不验证远端权限。可将演练目录的 `release.json` 传给 `site/Build-Site.ps1 -ReleaseFile` 预览。
 
 首次打包需从微软下载 Windows x64 .NET 10 桌面运行时安装程序和同版基础运行时归档，之后可复用 `artifacts/runtime/<运行时版本>/`。每次都核对安装程序的固定 SHA-256 和微软签名。
@@ -96,6 +97,7 @@ pwsh -NoProfile -File tools/Test-FreeEditionRelease.ps1
 | `Partita-Offline-X.Y.Z.exe` | 离线包，内置微软原版安装程序和许可声明 | 是 | 是 |
 
 [InstallerFiles.ps1](../../installer/InstallerFiles.ps1) 统一决定版本、证书和安装包清单。
+经典版（1.x）和 Rust 版（2.0.0 以上）的版本号、文件名、产品名称和 latest 的规则在 [EditionRules.ps1](../../installer/EditionRules.ps1)，两版的发布脚本共用，见[两版约定](requirements/20270101-rust-release/contract.md#8-发布时的检查)。
 原先每版另附的 `MyDesktop-Setup-X.Y.Z.exe` 旧名副本于 2026-12-18 停发，原定截止日为 2027-03-01。1.17.0 及以前的客户端只认旧名前缀且只看最新版，从此收不到自动更新。
 停发前构建的批次在 `build.json` 中记有 `legacy: true`，当前脚本拒绝续发，只能在其发布提交上用当时的脚本处理。
 
@@ -189,12 +191,12 @@ pwsh -NoProfile -File installer/Publish-FreeEdition.ps1 -Publish
 
 1. 构建签名包，保存本批记录，生成签名清单和 UTF-8 发行说明。`Get-ReleaseNotes` 使用本版更新日志首节、上版主要功能和实际下载地址，用表格说明两种包的区别和适合的人。脚本输出正文后会继续发布。
 2. 先建或复用 GitHub 草稿，下载附件逐一核对。向 `releases/X.Y.Z/<文件名>` 上传相同的两份 Partita 包，从匿名下载域名完整读回，比较大小和 SHA-256。
-3. 复查 main、目标标签及草稿附件，最后才把草稿公开为最新正式版。验证匿名 GitHub latest、标签提交和全部公开附件后，再以一次 PUT 更新 OSS 签名清单并匿名验签。
-4. [官网工作流](../../.github/workflows/site.yml) 收到发布事件后在 main 触发 Pages 部署。发布脚本核对 `data/release.json` 和中英文页面标记。另需在实际页面核对两种包的四条直链和摘要。
+3. 复查 main、目标标签及草稿附件，最后才把草稿公开为最新正式版。验证匿名 GitHub latest、标签提交和全部公开附件后，再以一次 PUT 更新 OSS 签名清单并匿名验签。发布前 latest 已经不是经典版的 `v1.x.y` 时停下，先在 GitHub 上把最新的经典版设回 latest。
+4. [官网工作流](../../.github/workflows/site.yml) 收到发布事件后在 main 触发 Pages 部署。发布脚本核对 `data/release.json` 和中英文页面标记。另需在实际页面核对两种包的四条直链和摘要。脚本最后再匿名查一次 latest，仍是本版才算通过。
 
 ### Rust 预览版
 
-「关于」页的「试用 Rust 版」下载的是单独发布的预览版，有自己的版本号（`prototypes/rust-desktop/Cargo.toml`），不随正式版一起打包。要先让 `cargo` 在 PATH 里。
+「关于」页的「先试用…」下载的是单独发布的预览版，有自己的版本号（`prototypes/rust-desktop/Cargo.toml`），不随正式版一起打包。要先让 `cargo` 在 PATH 里。
 
 ```powershell
 pwsh -NoProfile -File prototypes/rust-desktop/installer/Build-Preview.ps1
@@ -235,7 +237,7 @@ pwsh -NoProfile -File prototypes/rust-desktop/installer/Build-Preview.ps1
 2. 核对 `origin` 的读取和推送地址均指向 `mizepeng/partita`。用 `git worktree list --porcelain` 记录工作树绝对路径、分支及 HEAD。
 	- 用 `git for-each-ref --format='%(refname) %(objectname) %(upstream)' refs/heads` 和 `git ls-remote --heads origin` 记录精确引用、上游及各端完整 SHA。
 3. 包括无工作树的本地分支、仅远端分支及往期遗留。结合任务、验收和发布记录、会话占用及仓库全部开放 PR（含草稿、源分支和目标分支）区分**在用、已结束、待核实**。不能只凭命名、时间、与主线同头或已合入 `dev` 判定停用。
-4. `main`、`dev`、`test`、归档备份、明确保留的 WinUI 实验（`features/20261018_winui3-rewrite`）和标签不参与清理。`test` 仅按[验收步骤](#准备发布前验收)管理。仍在开发的需求（如 Everything）只参加同步。待核实项保留并说明。
+4. `main`、`dev`、`test`、归档备份和标签不参与清理。`test` 仅按[验收步骤](#准备发布前验收)管理。仍在开发的需求（如 Everything）只参加同步。待核实项保留并说明。
 
 ### 同步在用分支
 

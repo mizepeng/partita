@@ -33,7 +33,8 @@
 AppId={{26C2B19F-E49A-4CA1-B523-E8932B5A74F6}
 ; 产品显示名 2026-12-06 由「MyDesktop 桌面分区」改为英文 Partita、中文「格律」（见 [CustomMessages] 的 ProductName）；
 ; 程序文件名、AppId、数据目录都不变；安装包叫 Partita-Setup-。原先另发的旧名副本 MyDesktop-Setup- 已于 2026-12-18 停发（见 InstallerFiles.ps1）
-AppName={cm:ProductName}
+; 安装界面和「已安装的应用」里写明是经典版，同一个位置也可能装的是 Rust 版（见 docs/dev/requirements/20270101-rust-release/contract.md）
+AppName={cm:EditionName}
 AppVersion={#AppVersion}
 VersionInfoVersion={#AppVersion}
 VersionInfoProductTextVersion={#AppVersion}
@@ -56,7 +57,7 @@ OutputDir=..\dist\发布
 OutputBaseFilename=Partita-Setup-{#AppVersion}
 SetupIconFile=..\src\MyDesktop\Assets\app.ico
 UninstallDisplayIcon={app}\MyDesktop.exe
-UninstallDisplayName={cm:ProductName}
+UninstallDisplayName={cm:EditionName}
 WizardStyle=modern
 Compression=lzma2
 SolidCompression=yes
@@ -78,6 +79,8 @@ Name: "chs"; MessagesFile: "ChineseSimplified.isl"
 ; 安装界面自己的文字，en、chs 两份的键要成对（tools\Check-I18n.ps1 会检查）；ProductName 与程序里的 L.ProductName 一致
 en.ProductName=Partita
 chs.ProductName=格律
+en.EditionName=Partita Classic
+chs.EditionName=格律 经典版
 en.IndexServiceRemoveFailed=Partita could not remove its dedicated indexing service. Please check the service before reinstalling.
 chs.IndexServiceRemoveFailed=格律专属索引服务移除失败，请在重新安装前检查服务状态。
 en.IndexServiceStopFailed=Setup couldn't stop Partita's dedicated indexing service "Everything (PartitaSearch)", so its files can't be updated. Stop the service in Services (services.msc), then run Setup again.
@@ -142,6 +145,9 @@ Source: "MyDesktop.cer"; DestDir: "{tmp}"; Flags: deleteafterinstall
 Type: files; Name: "{autoprograms}\MyDesktop 桌面分区.lnk"
 Type: files; Name: "{usersendto}\MyDesktop 映射分区.lnk"
 Type: files; Name: "{usersendto}\MyDesktop 智能分区.lnk"
+; 从 Rust 版换回来时，删掉只有它才有的许可文件
+Type: files; Name: "{app}\licenses\Rust.txt"
+Type: dirifempty; Name: "{app}\licenses"
 
 [Icons]
 Name: "{autoprograms}\{cm:ProductName}"; Filename: "{app}\MyDesktop.exe"
@@ -183,6 +189,8 @@ Type: filesandordirs; Name: "{localappdata}\MyDesktop\Everything"
 Type: files; Name: "{localappdata}\MyDesktop\desktop-menu-package.txt"
 ; 试用的 Rust 版和它复制的配置
 Type: filesandordirs; Name: "{localappdata}\MyDesktop\RustTrial"
+; 经典版和 Rust 版之间更换时下载的安装包
+Type: filesandordirs; Name: "{localappdata}\MyDesktop\Switch"
 Type: dirifempty; Name: "{localappdata}\MyDesktop"
 ; 自动更新时下载到临时目录的安装包
 Type: filesandordirs; Name: "{%TEMP}\MyDesktop-Update"
@@ -241,6 +249,8 @@ var
 	DownloadPage: TDownloadWizardPage;
 	// 安装前快速索引服务在运行、由本安装程序停下：装完（或安装中途退出时）要重新启动它
 	SearchServiceWasRunning: Boolean;
+	// 已经让正在运行的程序退出，还没有装完
+	ProgramClosed: Boolean;
 
 function SearchProgram: String;
 begin
@@ -559,7 +569,7 @@ begin
 	end;
 end;
 
-// 覆盖安装或升级前，用新版程序让正在运行的 MyDesktop 正常退出并恢复桌面图标，不论它是从哪里启动的；
+// 覆盖安装或升级前，用新版程序让正在运行的 MyDesktop 正常退出并恢复桌面图标，不论它是从哪里启动的，是经典版还是 Rust 版；
 // 它退出时会关掉自己启动的 Everything 客户端。随后停掉格律自己的快速索引服务。
 // 本函数在 Restart Manager 检查文件占用之前调用，两者都停掉后不会再出现「关闭应用程序」页
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -567,27 +577,36 @@ var
 	ResultCode: Integer;
 begin
 	ExtractTemporaryFile('MyDesktop.exe');
+	ProgramClosed := True;
 	Exec(ExpandConstant('{tmp}\MyDesktop.exe'), '--command exit', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 	Result := '';
 	if not StopSearchService then
-	begin
 		Result := CustomMessage('IndexServiceStopFailed');
-		// 中止的自动更新不会走到 [Run]，把刚退出的程序以原用户身份重新打开，旧版文件都还在
-		if IsAutoUpdate then
-			ExecAsOriginalUser(ExpandConstant('{app}\MyDesktop.exe'), '', '', SW_SHOWNORMAL, ewNoWait, ResultCode);
-	end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
 	if CurStep = ssPostInstall then
+	begin
+		ProgramClosed := False;
 		RestartSearchService;
+	end;
 end;
 
-// 停了服务但没装完（取消、出错、停服务超时）也要恢复安装前的状态
+// 停了服务但没装完（取消、出错、停服务超时）也要恢复安装前的状态。
+// 自动更新和换版本是静默安装，中止了用户看不到，也不会走到 [Run]：不论停在哪一步，都把刚退出的程序以原用户身份重新打开，
+// 装到一半的文件 Inno 已经还原。--install-failed 让它说明没有装成，以前的版本不认识这个参数，照常启动
 procedure DeinitializeSetup;
+var
+	ResultCode: Integer;
 begin
 	RestartSearchService;
+	if ProgramClosed and IsAutoUpdate then
+	begin
+		Log('没有装完，重新打开原来的程序');
+		if not ExecAsOriginalUser(ExpandConstant('{app}\MyDesktop.exe'), '--install-failed', '', SW_SHOWNORMAL, ewNoWait, ResultCode) then
+			Log(Format('重新打开失败，错误 %d', [ResultCode]));
+	end;
 end;
 
 // 卸载完成后询问是否一并删除分区设置、日志和备份，默认保留（重新安装后可以接着用）；静默卸载时一律保留。

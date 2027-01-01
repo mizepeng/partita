@@ -218,8 +218,9 @@ internal static partial class PreviewTests
 			SettingsStore.SaveTo(settings, config);
 			Check(SettingsStore.ReadFrom(config).PreviewTool == expected, "roundtrip " + value);
 			using var doc = JsonDocument.Parse(File.ReadAllText(config));
-			string stored = expected is PreviewProvider.BuiltIn or PreviewProvider.Pulse ? "None" : expected.ToString();
-			Check(doc.RootElement.GetProperty("PreviewTool").GetString() == stored, "compat");
+			// 不认识的值原样写回去，留给认识它的版本
+			string stored = value is "99" or "\"Later\"" ? value : $"\"{(expected is PreviewProvider.BuiltIn or PreviewProvider.Pulse ? PreviewProvider.None : expected)}\"";
+			Check(doc.RootElement.GetProperty("PreviewTool").GetRawText() == stored, "compat");
 		}
 		Check(FilePreview.BuildCustomArgs("--test \"{path}\"", @"C:\a b\文件.txt") == "--test \"C:\\a b\\文件.txt\"", "custom quote");
 		Check(FilePreview.BuildCustomArgs("--test", @"C:\目录\") == "--test \"C:\\目录\\\\\"", "custom trailing slash");

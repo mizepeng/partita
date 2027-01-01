@@ -3668,7 +3668,11 @@ internal partial class FenceWindow : Window
 		}
 		// 看不到的图标的记录留在后面，回来时格子还空着就回到原处；格子已经给了别的图标、文件也确实没了的，不再留
 		var kept = hidden.Where(h => !used.Contains(h.Value) || !IsDeleted(h.Key));
-		Model.FreeCells = placed.Concat(kept).Select(p => new FreeCell { Key = p.Key, Column = p.Value.Column, Row = p.Value.Row }).ToList();
+		Model.FreeCells = placed.Concat(kept).Select(p => new FreeCell
+		{
+			Key = p.Key, Column = p.Value.Column, Row = p.Value.Row,
+			Unknown = Model.FreeCells.Find(c => string.Equals(c.Key, p.Key, StringComparison.OrdinalIgnoreCase))?.Unknown,
+		}).ToList();
 		_manager.SaveSoon();
 	}
 

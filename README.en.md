@@ -84,7 +84,7 @@ The installer also takes care of the following, with nothing else to do:
 - Partita is added to the desktop context menu
 - Start with Windows (you can untick this during setup, and turn it on or off later from the tray menu)
 ### 2.2 Uninstall
-In "Settings → Apps → Installed apps", find "Partita" (called 「格律」 on Chinese Windows) and click "Uninstall". The desktop goes back to how it was. You will be asked whether to also delete your zone settings and backups; they are kept by default, so you can pick up where you left off after reinstalling.
+In "Settings → Apps → Installed apps", find "Partita Classic" (called 「格律 经典版」 on Chinese Windows; older versions are listed as "Partita" or 「格律」) and click "Uninstall". The desktop goes back to how it was. You will be asked whether to also delete your zone settings and backups; they are kept by default, so you can pick up where you left off after reinstalling.
 ## 3. Feedback and suggestions
 Problems and ideas are welcome in [Issues](https://github.com/mizepeng/partita/issues/new/choose) (writing in English is fine). When reporting a problem, attach `app.log` from the data folder (Settings → About → Settings and log folder); it makes the cause much easier to find.
 

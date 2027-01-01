@@ -140,6 +140,7 @@ internal sealed partial class FenceManager
 		Organizer = new DesktopOrganizer(this);
 		Updater = new Updater(this);
 		RustTrial = new RustTrial(this);
+		EditionSwitch = new EditionSwitch(this);
 	}
 
 	public AppSettings Settings { get; }
@@ -186,6 +187,13 @@ internal sealed partial class FenceManager
 	public Updater Updater { get; }
 
 	public RustTrial RustTrial { get; }
+
+	public EditionSwitch EditionSwitch { get; }
+
+	/// <summary>
+	/// 换成另一份配置并重新启动（见 App.RestartWithSettings），后台测试换成自己的。
+	/// </summary>
+	internal Action<AppSettings, Action?> RestartWith { private get; set; } = (settings, restoreOthers) => App.Current.RestartWithSettings(settings, restoreOthers);
 
 	/// <summary>
 	/// 分区毛玻璃背景用的模糊壁纸。
@@ -780,6 +788,7 @@ internal sealed partial class FenceManager
 		}
 		model.Title = result.Title;
 		model.FolderPath = result.Folder;
+		result.Filter.Unknown = filter.Unknown;
 		model.Smart = result.Filter;
 		window.UpdateTitle();
 		window.OnFolderChanged();
@@ -2853,7 +2862,35 @@ internal sealed partial class FenceManager
 			return;
 		}
 		Log.Info($"恢复配置：{file}");
-		App.Current.RestartWithSettings(restored);
+		// 备份里记的是那时的版本，照搬会误报「已更新」或「已换回经典版」
+		restored.LastRunVersion = Settings.LastRunVersion;
+		RestartWith(restored, null);
+	}
+
+	/// <summary>
+	/// 恢复换版本前的整套设置，版本不变，程序随即重新启动；替换前先把当前配置备份一份。
+	/// </summary>
+	public void RestoreSwitchBackup(SwitchBackup.Entry entry)
+	{
+		SwitchBackup.Content content;
+		try
+		{
+			content = SwitchBackup.Read(entry);
+		}
+		catch (Exception ex)
+		{
+			Log.Warn($"读取换版本备份失败：{entry.Folder}", ex);
+			MessageDialog.Show(this, L.RestoreSwitchBackupTitle, L.SwitchBackupUnreadable(ex.Message), L.Ok);
+			return;
+		}
+		if (MessageDialog.Show(this, L.RestoreSwitchBackupTitle, L.RestoreSwitchBackupConfirm(entry.TimeText), L.RestoreAndRestart, L.Cancel) != 0
+				|| !SettingsBackup.CreateBefore(this, BackupReason.Restore, L.RestoreSwitchBackupTitle, false))
+		{
+			return;
+		}
+		Log.Info($"恢复换版本前的设置：{entry.Folder}");
+		content.Settings.LastRunVersion = Settings.LastRunVersion;
+		RestartWith(content.Settings, () => SwitchBackup.RestoreOthers(content));
 	}
 
 	/// <summary>
@@ -3785,7 +3822,7 @@ internal sealed partial class FenceManager
 	void NotifyIfUpgraded(bool firstRun)
 	{
 		var current = Updater.CurrentVersion;
-		bool upgraded = Version.TryParse(Settings.LastRunVersion, out var last) ? last < current : !firstRun;
+		var (upgraded, switched) = CompareLastRun(Settings.LastRunVersion, current, firstRun);
 		if (Settings.LastRunVersion != current.ToString(3))
 		{
 			Settings.LastRunVersion = current.ToString(3);
@@ -3795,6 +3832,35 @@ internal sealed partial class FenceManager
 		{
 			_dispatcher.InvokeAsync(() => _tray?.ShowBalloon(L.UpdatedTitle(current.ToString(3)), L.UpdatedText), DispatcherPriority.Background);
 		}
+		if (switched)
+		{
+			Log.Info("从 Rust 版换回了经典版");
+			_dispatcher.InvokeAsync(() => ShowNotification(L.SwitchedBackTitle(current.ToString(3)), L.SwitchedBackText, () => ShowSettingsPage(SettingsPage.Backup)),
+					DispatcherPriority.Background);
+		}
+	}
+
+	/// <summary>
+	/// 上次运行的是另一版就是刚换过来，不算更新：两版的版本号不能比大小。没有记录的是 1.0.2 及以前的版本。
+	/// </summary>
+	internal static (bool Upgraded, bool Switched) CompareLastRun(string? lastRun, Version current, bool firstRun)
+	{
+		if (!Version.TryParse(lastRun, out var last))
+		{
+			return (!firstRun, false);
+		}
+		bool switched = Editions.Of(last) != Editions.Mine;
+		return (!switched && last < current, switched);
+	}
+
+	/// <summary>
+	/// 自动更新或换版本时，安装程序让本程序退出以后没有装成，刚被它重新打开。
+	/// </summary>
+	public void ReportInstallFailed()
+	{
+		Log.Warn("安装程序没有装成，已重新打开原来的版本");
+		_dispatcher.InvokeAsync(() => ShowNotification(L.InstallFailedTitle, L.InstallFailedText(Updater.CurrentVersion.ToString(3)), () => ShowSettingsPage(SettingsPage.About)),
+				DispatcherPriority.Background);
 	}
 
 	/// <summary>
@@ -3936,7 +4002,11 @@ internal sealed partial class FenceManager
 		var unsaved = new List<FenceSettings>();
 		foreach (var model in Settings.Fences)
 		{
-			model.LayoutByDisplay[old] = new FenceLayout(model.X, model.Y, model.Width, model.Height, model.LayoutDpi, model.RollEdge);
+			model.LayoutByDisplay[old] = new FenceLayout
+			{
+				X = model.X, Y = model.Y, Width = model.Width, Height = model.Height, Dpi = model.LayoutDpi, RollEdge = model.RollEdge,
+				Unknown = model.LayoutByDisplay.GetValueOrDefault(old)?.Unknown,
+			};
 			if (model.LayoutByDisplay.TryGetValue(key, out var saved))
 			{
 				(model.X, model.Y, model.Width, model.Height) = (saved.X, saved.Y, saved.Width, saved.Height);
@@ -4157,7 +4227,7 @@ internal sealed partial class FenceManager
 			{
 				continue;
 			}
-			model.BoundsByDpi[oldDpi] = new FenceBounds(model.X, model.Y, model.Width, model.Height);
+			model.BoundsByDpi[oldDpi] = new FenceBounds(model.X, model.Y, model.Width, model.Height) { Unknown = model.BoundsByDpi.GetValueOrDefault(oldDpi)?.Unknown };
 			if (model.BoundsByDpi.TryGetValue(dpi, out var saved))
 			{
 				(model.X, model.Y, model.Width, model.Height) = (saved.X, saved.Y, saved.Width, saved.Height);

@@ -233,6 +233,7 @@ internal partial class SettingsWindow
 		Add(BackupNowButton, () => L.BackupNow);
 		Add(ExportSettingsButton, () => L.ExportSettingsButton);
 		Add(ImportSettingsButton, () => L.ImportSettingsButton, Alias.Import);
+		Add(SwitchBackupsHeading, () => L.RestoreSwitchBackupTitle, Alias.SwitchBackup, () => new(SectionBackupsHeading, L.SearchNoSwitchBackup));
 		Add(SectionBackupsHeading, () => L.SectionBackups, Alias.Backup);
 
 		Page(SettingsPage.ResetDefaults);
@@ -258,8 +259,8 @@ internal partial class SettingsWindow
 		Add(UpdateVersionText, () => L.SearchUpdateNotes, fallback: UpdatePrerequisite);
 		Add(InstallUpdateButton, () => L.InstallUpdate, fallback: UpdatePrerequisite);
 		Add(SkipUpdateButton, () => L.SkipUpdate, fallback: UpdatePrerequisite);
-		Add(RustTrialButton, () => L.RustTrialLabel, Alias.RustTrial,
-				() => StoreUpdateCard.IsVisible ? new(StoreUpdateCard, L.StoreUpdatesLabel) : new(RustTrialCard, L.SearchBusy));
+		Add(SwitchButton, () => L.SwitchLabel, Alias.Switch, RustPrerequisite);
+		Add(RustTrialButton, () => L.RustTrialLabel, Alias.RustTrial, RustPrerequisite);
 		Section(() => L.SectionData);
 		Add(DataDirText, () => L.DataDirLabel, Alias.Data);
 		Section(() => L.SectionFeedback);
@@ -302,6 +303,8 @@ internal partial class SettingsWindow
 
 		SearchLocation GlassPrerequisite() => !GlassCard.IsEnabled ? new(BackgroundBox, L.SearchGlassHardware)
 				: !GlassCard.IsVisible ? new(BackgroundBox, L.SearchGlassEffect) : new(GlassEditButton, L.SearchGlassEditing);
+
+		SearchLocation RustPrerequisite() => StoreUpdateCard.IsVisible ? new(StoreUpdateCard, L.StoreUpdatesLabel) : new(RustCard, L.SearchBusy);
 
 		SearchLocation UpdatePrerequisite() => StoreUpdateCard.IsVisible ? new(StoreUpdateCard, L.StoreUpdatesLabel)
 				: UpdateAvailableCard.IsVisible ? new(UpdateVersionText, L.SearchBusy)

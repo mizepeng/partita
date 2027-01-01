@@ -36,6 +36,7 @@
 - 分区单独的外观（颜色、不透明度、背景效果、边框、图标大小、水平间距、垂直间距、是否显示图标名称）是 `FenceSettings` 里的可空字段，图标大小和间距在分区菜单「查看」里改，其他项在「外观」里改（不透明度用非模态的滑块对话框 `Views/OpacityDialog`，1% 一档，开着时分区照常能拖动，删除分区、退出程序时按取消关掉；存的一直是 0～1 的小数，以前的预设档原样显示成对应百分比），为空时跟随全局（`AppSettings.Default*`、`ShowIconNames`）；分区菜单「外观 → 应用到所有分区」确认并备份后把这些设置照搬到其他分区（`FenceManager.ApplyAppearanceToAll`）；设置「外观」页的「全部重置」把它们清空（`FenceManager.ResetAllAppearance`）。分区菜单「全部跟随全局设置…」（`FenceWindow.FollowGlobalSettings`、`CustomizedSettings`）列出该分区单独改过的项（背景颜色、不透明度、背景效果、边框、图标大小、水平间距、垂直间距、图标名称、标题栏、卷起后自动隐藏标题栏），确认后一并清空改回跟随全局（排序、卷起方向、锁定、密码锁没有全局设置，不在其列）；菜单里所有「跟随默认」统一写成「跟随全局」。
 - [分区图标大小与间距](requirements/20261226-icon-layout/README.md)只影响图标视图。四档预设和精确尺寸共用 `IconLayoutOptions.Resolve`，三项分别跟随全局。`IconLayoutDialog` 预览时只调整窗口资源，确认后写回配置并按当前 DPI 请求图标。
 - `Services/SettingsStore`：保存时先写临时文件并刷盘，再用 `Core/FileReplace` 替换、留下上一版 `settings.json.bak`；配置文件读不出来时从 `.bak` 恢复并写回，两份都坏才用默认设置。配置文件不在就是首次运行，不看 `.bak`，用户删掉它可以重置。
+- 配置文件由经典版（本项目）和 Rust 版共用，用户会换来换去，[两版约定](requirements/20270101-rust-release/contract.md#7-共用的-settingsjson)的兼容规则改字段前必读。每一层都有 `Unknown`（`JsonExtensionData`，在 `Models/UnknownSettings`）保留不认识的字段，不认识的选项值按默认值用、原样写回。给模型加一层对象，或者新建、复制、重建某一层时，都要把 `Unknown` 带上。来回读写的测试：`pwsh -NoProfile -File tests/SettingsRoundTrip/Test-SettingsRoundTrip.ps1`。
 - `Core/FileReplace`：用 POSIX 语义的改名（`FileRenameInfoEx`）一次盖过去，配置文件和激活文件在替换时一直都在，别的程序正开着也能换。`File.Replace` 要改两次名，中间文件不在，正好断电会当成首次运行；`File.Move` 在文件被开着时换不了。系统或磁盘不支持时退回 `File.Replace`。后台测试：`pwsh -NoProfile -File tests/SettingsSave/Test-SettingsSave.ps1`。
 - `Services/SettingsBackup`：整份配置备份到数据目录的 `backups`，一键整理、删除分区、恢复配置之前自动备份，保留最近 30 份。恢复配置时写入新配置后以 `--restart` 重启程序，新进程等旧进程释放单实例互斥体后再启动。
 - 整理动画（`DesktopOrganizer.ExecuteAnimatedAsync`，一键整理和自动整理都播）：按规则顺序逐个分区归入，图标从桌面原处飞进分区的格子。`FenceManager.FlightInsertAfter` 让动画层紧贴在最上面的分区之上，跟随分区的层级并让文件预览在上方。轮到之前图标仍留在桌面（`DesktopTakeover` 的待起飞集合不算已归入），飞行期间分区里先不显示（`FenceItem.IsInFlight`）。启动时（包括恢复配置后重启）也一样：分区里的图标先不显示，接管桌面、藏起资源管理器图标列表的那一刻，从列表里的原处飞进分区（`DesktopOrganizer.FlyInAtStartupAsync`，起点按快照推算 `DesktopTakeover.ExplorerIconRects`）。资源管理器开着自动排列时，散放图标层接管时先停在资源管理器排的原处（`DesktopTakeover.KeepExplorerPlaces`），起飞时重排，换了格子的图标同时飞过去，落点上还停着要飞进分区的图标时跟它同时出发（`DesktopOrganizer.SettleAsync`），不然会补进还没飞走的图标的格子、叠在一起。接管不等动画：打开分区窗口之前用 `WTSQuerySessionInformation(WTSSessionInfoEx)` 查会话（`Core/StartupTimeline` 的 `SessionState`），只有会话活动且已解锁才播启动动画，锁屏（开机 ARSO 自动登录后立即锁屏）、断开、锁定状态未知、查询失败都立即接管、不播，并记下原因（以前等登录界面 LogonUI 退出再接管，ARSO 时白等约 20 秒）；接管后先等分区图标的图像加载好（最多 3 秒，`FenceManager.WaitForFenceIconsAsync`）再藏起列表、起飞：分区读到桌面视图才有图标，图像没出来的图标飞不起来；30 秒内接管不了就直接显示。一键整理归入同一组的几个标签时，等前一个标签的图标都落定再切到下一个。删除桌面分区时反过来（`FenceManager.FlyHomeAsync`）：关分区前在每个图标的位置放上飞行的图标，图标层立即重排，回到桌面的图标落地前不显示。
@@ -94,7 +95,7 @@
 ### 从构建到对外发布
 
 [发布入口](../../installer/Publish-FreeEdition.ps1) 调用 [构建脚本](../../installer/Build-Installer.ps1)，将同一份 win-x64 程序打成两个签名安装包。
-版本和签名规则集中在 [InstallerFiles.ps1](../../installer/InstallerFiles.ps1)。环境、命令及失败恢复见 [开发环境与发版](setup-and-release.md)。
+版本和签名规则集中在 [InstallerFiles.ps1](../../installer/InstallerFiles.ps1)，经典版和 Rust 版怎么区分在 [EditionRules.ps1](../../installer/EditionRules.ps1)，两版的发布脚本共用。环境、命令及失败恢复见 [开发环境与发版](setup-and-release.md)。
 
 | 产物 | 由谁读取 | 何时可用 |
 | --- | --- | --- |
@@ -122,7 +123,8 @@
 - 运行时低于 `FenceManager.MinimumRuntime` 时，程序按 `RuntimeNoticeDate` 每天最多提示一次。点击通知经资源管理器用默认浏览器下载。
 - 升级运行时时同步核对 `RuntimeVersion`、`RuntimeSha256`、许可归档的 `NoticesSha512` 及 `FenceManager` 中的 `MinimumRuntime` 和 `RuntimeDownloadUrl`。构建缓存的下载与校验见开发环境文档。
 - 安装和卸载前先让运行中的实例正常退出。卸载会注销扩展包、清理证书和开机自启，并询问是否删除配置。默认及静默卸载都保留配置。
-- 升级会覆盖 `Components\Everything\Everything.exe`，本机文件搜索必需的索引服务 `Everything (PartitaSearch)` 开着时文件被占用，Restart Manager 停不掉它（1.23.0 手动安装停在「关闭应用程序」页）。`PrepareToInstall` 在 Restart Manager 检查之前核对服务 `ImagePath` 指向本安装目录且带 `-svc`，经服务控制管理器停止并等服务进程退出，最多约 30 秒。停不下来时中止安装并提示，自动更新会重新打开原程序。装完或中途退出时，只重新启动安装前在运行的服务。用户自己的 Everything 和其他实例不受影响。
+- 静默的自动更新和换版本在程序退出以后，不论停在哪一步（`DeinitializeSetup` 里 `ProgramClosed` 还是真），都以原用户身份重新打开安装目录里的程序，带 `--install-failed`，程序据此通知没有装成。
+- 升级会覆盖 `Components\Everything\Everything.exe`，本机文件搜索必需的索引服务 `Everything (PartitaSearch)` 开着时文件被占用，Restart Manager 停不掉它（1.23.0 手动安装停在「关闭应用程序」页）。`PrepareToInstall` 在 Restart Manager 检查之前核对服务 `ImagePath` 指向本安装目录且带 `-svc`，经服务控制管理器停止并等服务进程退出，最多约 30 秒。停不下来时中止安装并提示。装完或中途退出时，只重新启动安装前在运行的服务。用户自己的 Everything 和其他实例不受影响。
 
 ### 客户端如何选源
 
@@ -168,12 +170,24 @@ Partita/updates/v1
 - `VerifyInstaller` 总是核对大小、产品版本和发布者签名。来自签名清单的包还要核对 SHA-256。GitHub API 返回 `sha256:` 摘要时同样核对，单独从页面取得的版本可能没有摘要。
 - OSS 下载失败、超时或校验不通过时，改从 GitHub 下载一次，沿用用户已确认的版本、清单大小和摘要。用户主动取消时停止下载并清理临时文件，不触发回退。
 - `WinVerifyTrust` 检查签名完整性，不联网检查吊销。仅接受成功或自签根不受信任的结果，并要求签名者指纹匹配内置证书。最终校验失败不启动安装。
-- 通过校验后以 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /autoupdate=1` 启动安装。用户拒绝管理员确认时回到可更新状态，再次点击仍要校验缓存。
-- 安装完成后以原用户身份重启。程序发现版本高于 `LastRunVersion` 时提示一次已更新，手动覆盖安装也一样。
+- 通过校验后以 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /autoupdate=1` 启动安装（`Services/InstallerRun`），并等它的退出码。安装包以普通权限启动、自己再请求管理员权限，用户点「否」时是**退出码 2**，不是启动失败，这时回到可更新状态，再次点击仍要校验缓存。安装程序结束而本程序还在运行，其他退出码都按没有装成处理。
+- 只认经典版：版本号的主版本必须是 1，安装包的产品名称必须是 `Partita`。Rust 版的安装包放错了地方也装不上。
+- 安装完成后以原用户身份重启。程序发现版本高于 `LastRunVersion` 时提示一次已更新，手动覆盖安装也一样。`LastRunVersion` 是 Rust 版的版本号时，说明刚换回来，只提示「已换回经典版」（`FenceManager.CompareLastRun`）。
+
+### 换成 Rust 版
+
+「关于」页的「换成 Rust 版…」由 [EditionSwitch.cs](../../src/MyDesktop/Services/EditionSwitch.cs) 处理。两个版本的安装包装在同一个位置，同时只有一个。清单、文件名、步骤、参数和备份的格式见[两版约定](requirements/20270101-rust-release/contract.md)，改之前先改约定。
+
+- 顺序固定：取清单、用户同意、下载并核对 Rust 版、备好和自己同一版本的经典版安装包、整套备份、启动安装程序。前面任何一步没成，都不会启动安装程序。
+- Rust 版还没有发布（明确回答 404 或 403）、被召回、连不上、没有通过核对，分别有说明，都留在经典版。
+- 启动之前再核对一次安装包，并占住文件直到安装程序结束，别的程序换不掉它。
+- 整套备份在 `Services/SwitchBackup`，放在 `backups\<时间>-Switch\`，先写成 `.partial`、读回核对后才改名。设置「备份」页列出它们，可以恢复换版本前的设置。没有换成就删掉刚写的那份。
+- 更新、换版本和试用同一时间只进行一个。
+- 后台测试：`pwsh -NoProfile -File tests/EditionSwitch/Test-EditionSwitch.ps1`，下载来源和安装程序都是替身，窗口在非输入桌面上，不会真的安装。
 
 ### 试用 Rust 版
 
-[RustTrial.cs](../../src/MyDesktop/Services/RustTrial.cs) 下载并打开用 Rust 重写的预览版，和自动更新是两回事：只在用户点「关于」页的「试用…」时联网，不安装，也不改正式版的配置。
+[RustTrial.cs](../../src/MyDesktop/Services/RustTrial.cs) 下载并打开用 Rust 重写的预览版，和自动更新是两回事：只在用户点「关于」页的「先试用…」时联网，不安装，也不改正式版的配置。
 
 - 清单和程序都用安装包的证书签名，位置先 OSS 后 GitHub 的固定预发布 `rust-preview`。清单的签名开头和更新清单不同，不能互相冒充。
 - 退出正式版以前，先让预览版自查能不能在这台电脑上运行。没通过就什么都不改。

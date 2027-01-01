@@ -106,7 +106,7 @@ internal partial class SettingsWindow : Window
 		if (StoreEdition.IsStore)
 		{
 			UpdateCard.Visibility = Visibility.Collapsed;
-			RustTrialCard.Visibility = Visibility.Collapsed;
+			RustCard.Visibility = Visibility.Collapsed;
 			StoreUpdateCard.Visibility = Visibility.Visible;
 			return;
 		}
@@ -114,14 +114,24 @@ internal partial class SettingsWindow : Window
 		manager.Updater.StateChanged += RenderUpdate;
 		Closed += (_, _) => manager.Updater.StateChanged -= RenderUpdate;
 		RenderUpdate();
-		InitTrial();
+		InitRust();
 	}
 
-	void InitTrial()
+	/// <summary>
+	/// 换成 Rust 版和试用它在同一张卡片里。自动更新、换版本、试用同时只能进行一个，任何一个的状态变了都要重画按钮。
+	/// </summary>
+	void InitRust()
 	{
-		_manager.RustTrial.StateChanged += RenderTrial;
-		Closed += (_, _) => _manager.RustTrial.StateChanged -= RenderTrial;
-		RenderTrial();
+		_manager.EditionSwitch.StateChanged += RenderRust;
+		_manager.RustTrial.StateChanged += RenderRust;
+		_manager.Updater.StateChanged += RenderRust;
+		Closed += (_, _) =>
+		{
+			_manager.EditionSwitch.StateChanged -= RenderRust;
+			_manager.RustTrial.StateChanged -= RenderRust;
+			_manager.Updater.StateChanged -= RenderRust;
+		};
+		RenderRust();
 	}
 
 	/// <summary>
@@ -2074,6 +2084,9 @@ internal partial class SettingsWindow : Window
 
 	void LoadBackups()
 	{
+		var switches = SwitchBackup.List();
+		SwitchBackupList.ItemsSource = switches;
+		SwitchBackupPanel.Visibility = switches.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
 		var backups = SettingsBackup.List();
 		BackupList.ItemsSource = backups;
 		NoBackupText.Visibility = backups.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -2133,6 +2146,23 @@ internal partial class SettingsWindow : Window
 		}
 	}
 
+	void RestoreSwitchBackup_Click(object sender, RoutedEventArgs e)
+	{
+		if ((sender as FrameworkElement)?.DataContext is SwitchBackup.Entry entry)
+		{
+			_manager.RestoreSwitchBackup(entry);
+		}
+	}
+
+	void DeleteSwitchBackup_Click(object sender, RoutedEventArgs e)
+	{
+		if ((sender as FrameworkElement)?.DataContext is SwitchBackup.Entry entry)
+		{
+			SwitchBackup.Delete(entry);
+			LoadBackups();
+		}
+	}
+
 	void DeleteBackup_Click(object sender, RoutedEventArgs e)
 	{
 		if ((sender as FrameworkElement)?.DataContext is BackupEntry entry)
@@ -2177,16 +2207,71 @@ internal partial class SettingsWindow : Window
 
 	void CancelRustTrial_Click(object sender, RoutedEventArgs e) => _manager.RustTrial.Cancel();
 
+	void Switch_Click(object sender, RoutedEventArgs e) => _ = _manager.EditionSwitch.BeginAsync(ConfirmSwitch);
+
 	/// <summary>
-	/// 按 RustTrial 的状态刷新试用卡片，时机和 RenderUpdate 一样。
+	/// 取到版本以后先说清楚会发生什么，同意了再下载。
 	/// </summary>
+	bool ConfirmSwitch(EditionSwitch.Package package)
+	{
+		if (MessageDialog.Show(_manager, L.SwitchConsentTitle(package.Version.ToString(3)),
+				L.SwitchConsent((package.Size / 1048576.0).ToString("0.0"), Updater.CurrentVersion.ToString(3)), L.SwitchStart, L.Cancel) != 0)
+		{
+			return false;
+		}
+		// 正在改、还没存下来的规则也要进备份，带到 Rust 版
+		SaveRules();
+		return true;
+	}
+
+	void CancelSwitch_Click(object sender, RoutedEventArgs e) => _manager.EditionSwitch.Cancel();
+
+	/// <summary>
+	/// 刷新「换成 Rust 版」卡片，时机和 RenderUpdate 一样。
+	/// </summary>
+	void RenderRust()
+	{
+		var (change, trial, updater) = (_manager.EditionSwitch, _manager.RustTrial, _manager.Updater);
+		bool idle = !change.IsBusy && !trial.IsBusy && !updater.IsInstalling;
+		SwitchButton.IsEnabled = idle;
+		RustTrialButton.IsEnabled = idle;
+		InstallUpdateButton.IsEnabled = !change.IsBusy && !trial.IsBusy;
+		RenderSwitch();
+		RenderTrial();
+	}
+
+	void RenderSwitch()
+	{
+		var change = _manager.EditionSwitch;
+		var status = change.Status;
+		bool downloading = status == EditionSwitchStatus.Downloading;
+		var text = status switch
+		{
+			EditionSwitchStatus.Idle => change.Message,
+			EditionSwitchStatus.Checking => L.SwitchChecking,
+			EditionSwitchStatus.Downloading => L.SwitchDownloading(change.Current?.Version.ToString(3)),
+			EditionSwitchStatus.Verifying => L.SwitchVerifying,
+			EditionSwitchStatus.KeepingClassic => L.SwitchKeepingClassic(Updater.CurrentVersion.ToString(3)),
+			EditionSwitchStatus.BackingUp => L.SwitchBackingUp,
+			EditionSwitchStatus.Installing => L.SwitchInstalling,
+			EditionSwitchStatus.Failed => change.Message,
+		};
+		SwitchText.Text = downloading && change.Current is { } package
+				? $"{text}  {package.Size * change.Progress / 1048576.0:0.0} / {package.Size / 1048576.0:0.0} MB" : text;
+		// 正在试用时不再留着上次换版本的结果，反过来也一样，免得两句话混在一起
+		SwitchPanel.Visibility = text == null || _manager.RustTrial.IsBusy ? Visibility.Collapsed : Visibility.Visible;
+		SwitchBar.Visibility = change.IsBusy ? Visibility.Visible : Visibility.Collapsed;
+		SwitchBar.IsIndeterminate = change.IsBusy && !downloading;
+		SwitchBar.Value = change.Progress;
+		CancelSwitchButton.Visibility = change.CanCancel ? Visibility.Visible : Visibility.Collapsed;
+	}
+
 	void RenderTrial()
 	{
 		var trial = _manager.RustTrial;
 		var status = trial.Status;
 		var version = trial.Current?.Version.ToString(3);
 		bool downloading = status == RustTrialStatus.Downloading;
-		RustTrialButton.IsEnabled = !trial.IsBusy;
 		var text = status switch
 		{
 			RustTrialStatus.Idle => trial.Message,
@@ -2198,7 +2283,7 @@ internal partial class SettingsWindow : Window
 		};
 		RustTrialText.Text = downloading && trial.Current is { } package
 				? $"{text}  {package.Size * trial.Progress / 1048576.0:0.0} / {package.Size / 1048576.0:0.0} MB" : text;
-		RustTrialPanel.Visibility = text == null ? Visibility.Collapsed : Visibility.Visible;
+		RustTrialPanel.Visibility = text == null || _manager.EditionSwitch.IsBusy ? Visibility.Collapsed : Visibility.Visible;
 		RustTrialBar.Visibility = trial.IsBusy ? Visibility.Visible : Visibility.Collapsed;
 		RustTrialBar.IsIndeterminate = trial.IsBusy && !downloading;
 		RustTrialBar.Value = trial.Progress;

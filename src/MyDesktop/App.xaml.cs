@@ -19,6 +19,11 @@ public partial class App : Application
 	const string RestartArgument = "--restart";
 
 	/// <summary>
+	/// 自动更新或换版本时，安装程序让本程序退出以后没有装成，重新打开时带上（见 installer/MyDesktop.iss，Rust 版的安装程序也一样）。
+	/// </summary>
+	const string InstallFailedArgument = "--install-failed";
+
+	/// <summary>
 	/// 把要映射的文件夹交给已在运行的实例时最多等多久（那个实例可能刚开机启动，还在等桌面就绪，见 StartWhenDesktopReady）。
 	/// </summary>
 	static readonly TimeSpan MapFolderWait = TimeSpan.FromSeconds(70);
@@ -71,6 +76,7 @@ public partial class App : Application
 		bool restart = e.Args.Contains(RestartArgument, StringComparer.OrdinalIgnoreCase);
 		// 试用的 Rust 版结束或崩溃后由它的桌面助手打开（见 RustTrial）
 		int ended = Array.FindIndex(e.Args, a => string.Equals(a, RustTrial.EndedArgument, StringComparison.OrdinalIgnoreCase));
+		bool installFailed = e.Args.Contains(InstallFailedArgument, StringComparer.OrdinalIgnoreCase);
 		if (!AcquireSingleInstance(restart ? TimeSpan.FromSeconds(20) : TimeSpan.Zero))
 		{
 			if (folders != null)
@@ -80,7 +86,7 @@ public partial class App : Application
 				return;
 			}
 			// 已有实例在运行：把命令（默认打开设置）转交给它；开机自启重复拉起时（如旧的 Run 项还没迁移）什么也不做
-			if (!e.Args.Contains(AutoStart.Argument, StringComparer.OrdinalIgnoreCase) && ended < 0)
+			if (!e.Args.Contains(AutoStart.Argument, StringComparer.OrdinalIgnoreCase) && ended < 0 && !installFailed)
 			{
 				AppCommands.Broadcast(command ?? AppCommand.ShowSettings);
 			}
@@ -101,6 +107,8 @@ public partial class App : Application
 		RustTrial.EndRunning();
 		StartupTimeline.Begin(e.Args.Contains(AutoStart.Argument, StringComparer.OrdinalIgnoreCase), SessionState.Query());
 		var settings = SettingsStore.Load(out bool firstRun);
+		// 自己装安装包从 Rust 版换回来的，要赶在第一次保存之前
+		SwitchBackup.KeepOnArrival(settings.LastRunVersion);
 		if (settings.PrivacyAreasMigrated)
 		{
 			// 下次保存配置时写回新字段，之后不再迁移；保存之前重启的话，按同样的旧开关再迁移一次，结果相同
@@ -118,6 +126,10 @@ public partial class App : Application
 				Manager.RustTrial.ReportCrash();
 			}
 		}
+		if (installFailed)
+		{
+			Manager.ReportInstallFailed();
+		}
 	}
 
 	public void ExitApp()
@@ -134,12 +146,14 @@ public partial class App : Application
 	/// <summary>
 	/// 换成另一份配置并重新启动：先正常退出（保存当前配置、恢复桌面图标），再写入新配置，由新进程等本进程退出后接着启动。
 	/// </summary>
-	internal void RestartWithSettings(AppSettings settings)
+	/// <param name="restoreOthers">写好配置以后再恢复别的文件，这时本程序不会再写它们。</param>
+	internal void RestartWithSettings(AppSettings settings, Action? restoreOthers = null)
 	{
 		Manager?.Shutdown();
 		try
 		{
 			SettingsStore.Save(settings);
+			restoreOthers?.Invoke();
 			StartAgain();
 		}
 		catch (Exception ex)

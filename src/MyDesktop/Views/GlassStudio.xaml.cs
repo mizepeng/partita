@@ -228,7 +228,7 @@ internal partial class GlassStudio : Window
 		int Choice(int i) => _qualityControls[i].SelectedIndex;
 		if (sender == _qualityControls[0] && Choice(0) is >= 0 and < 4)
 		{
-			_quality = GlassQuality.Levels[Choice(0)];
+			_quality = GlassQuality.Levels[Choice(0)] with { Unknown = _quality.Unknown };
 		}
 		else
 		{
@@ -236,6 +236,7 @@ internal partial class GlassStudio : Window
 			{
 				Percent = GlassQuality.Sizes[Choice(1)], Fps = GlassQuality.Rates[Choice(2)], Antialias = Choice(3),
 				Samples = Choice(4), Lighting = Choice(5), Motion = Choice(6), Fullscreen = Choice(7), Saver = Choice(8), FollowTransparency = Choice(9) == 1,
+				Unknown = _quality.Unknown,
 			};
 		}
 		ShowQuality();
@@ -416,7 +417,8 @@ internal partial class GlassStudio : Window
 		}
 		try
 		{
-			File.WriteAllText(dialog.FileName, JsonSerializer.Serialize(_style, new JsonSerializerOptions { WriteIndented = true }));
+			// 另一版独有的参数不导出，导入时只认已知的参数
+			File.WriteAllText(dialog.FileName, JsonSerializer.Serialize(_style with { Unknown = null }, new JsonSerializerOptions { WriteIndented = true }));
 		}
 		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
 		{

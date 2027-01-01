@@ -1,4 +1,3 @@
-using System.ComponentModel;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
@@ -78,7 +77,6 @@ internal sealed class Updater
 	/// </summary>
 	static readonly string[] InstallerPrefixes = ["Partita-Setup-", "MyDesktop-Setup-"];
 	const int CERT_E_UNTRUSTEDROOT = unchecked((int)0x800B0109);
-	const int ERROR_CANCELLED = 1223;
 
 	static readonly TimeSpan StartupDelay = TimeSpan.FromMinutes(1);
 	static readonly TimeSpan CheckInterval = TimeSpan.FromDays(1);
@@ -91,6 +89,10 @@ internal sealed class Updater
 	internal static readonly string? MirrorBase = typeof(Updater).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
 			.FirstOrDefault(attribute => attribute.Key == "PartitaDownloadBase")?.Value;
 	const int MaxManifestBytes = 512 * 1024;
+	/// <summary>
+	/// 没有发布记录可以对照大小时，安装包最多这么大。
+	/// </summary>
+	internal const long MaxInstallerBytes = 200L * 1024 * 1024;
 
 	/// <summary>
 	/// 下载的安装包放在临时目录的这个文件夹里。
@@ -169,9 +171,9 @@ internal sealed class Updater
 	public event Action? StateChanged;
 
 	/// <summary>
-	/// 正在下载、校验或启动安装：这期间不再检查，以免盖掉进度。
+	/// 正在下载、校验或启动安装：这期间不再检查，以免盖掉进度，也不能换成 Rust 版。
 	/// </summary>
-	bool IsInstalling => Status is UpdateStatus.Downloading or UpdateStatus.Verifying or UpdateStatus.Installing;
+	public bool IsInstalling => Status is UpdateStatus.Downloading or UpdateStatus.Verifying or UpdateStatus.Installing;
 
 	bool IsBusy => IsInstalling || !_manualCheck.IsCompleted || !_autoCheck.IsCompleted;
 
@@ -298,7 +300,7 @@ internal sealed class Updater
 	/// </summary>
 	public async Task InstallAsync()
 	{
-		if (Latest is not Release release || Status is not (UpdateStatus.Available or UpdateStatus.Failed))
+		if (Latest is not Release release || Status is not (UpdateStatus.Available or UpdateStatus.Failed) || _manager.EditionSwitch.IsBusy)
 		{
 			return;
 		}
@@ -374,10 +376,10 @@ internal sealed class Updater
 		var hash = root.GetProperty("sha256").GetString();
 		var changes = root.GetProperty("changelog").GetString();
 		var signature = Convert.FromBase64String(root.GetProperty("signature").GetString() ?? string.Empty);
-		if (!Version.TryParse(number, out var version) || version.Build < 0 || version.ToString(3) != number || version < CurrentVersion
+		if (Editions.ParseNumber(number) is not { } version || Editions.Of(version) != Editions.Mine || version < CurrentVersion
 				|| size <= 0 || hash is not { Length: 64 } || !hash.All(Uri.IsHexDigit) || string.IsNullOrWhiteSpace(changes))
 		{
-			throw new InvalidDataException("OSS 清单字段无效或版本低于当前版本");
+			throw new InvalidDataException("OSS 清单字段无效、不是经典版或版本低于当前版本");
 		}
 		// 签名字段顺序和换行与发布脚本一致，不依赖 JSON 的排版或属性顺序。清单不能指定下载域名和文件路径。
 		var payload = FormattableString.Invariant($"Partita/updates/v1\n{number}\n{size}\n{hash}\n{changes}");
@@ -451,8 +453,10 @@ internal sealed class Updater
 		using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
 		var root = json.RootElement;
 		var tag = root.GetProperty("tag_name").GetString() ?? string.Empty;
-		if (!Version.TryParse(tag.TrimStart('v', 'V'), out var version))
+		// Rust 版的发行版不会是 latest，万一是也不能当成经典版的更新
+		if (!Version.TryParse(tag.TrimStart('v', 'V'), out var version) || Editions.Of(version) != Editions.Mine)
 		{
+			Log.Warn($"GitHub 最新的发行版 {tag} 不是经典版，不当成更新");
 			return null;
 		}
 		var assets = root.GetProperty("assets").EnumerateArray().ToList();
@@ -497,7 +501,7 @@ internal sealed class Updater
 		var path = final?.AbsolutePath ?? string.Empty;
 		var marker = path.IndexOf(TagPathMarker, StringComparison.OrdinalIgnoreCase);
 		var tag = marker >= 0 ? Uri.UnescapeDataString(path[(marker + TagPathMarker.Length)..]) : string.Empty;
-		if (!Version.TryParse(tag.TrimStart('v', 'V'), out var parsed))
+		if (!Version.TryParse(tag.TrimStart('v', 'V'), out var parsed) || Editions.Of(parsed) != Editions.Mine)
 		{
 			throw new InvalidOperationException($"发行版页面跳转到了意料之外的地址：{final}");
 		}
@@ -736,20 +740,30 @@ internal sealed class Updater
 		{
 			_downloadCancel = null;
 		}
+		await RunInstallerAsync(release, file);
+	}
+
+	async Task RunInstallerAsync(Release release, string file)
+	{
 		SetState(UpdateStatus.Installing, release, L.UpdateConfirmInstaller);
 		try
 		{
-			// 安装程序需要管理员权限，系统会弹出确认；它会先让本程序正常退出，装完再重新启动
-			Process.Start(new ProcessStartInfo(file, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /autoupdate=1") { UseShellExecute = true })?.Dispose();
-			Log.Info($"开始安装更新 {release.Tag}");
-			SetState(UpdateStatus.Installing, release, L.UpdateInstallerStarted);
-		}
-		catch (Win32Exception ex) when (ex.NativeErrorCode == ERROR_CANCELLED)
-		{
-			// 用户在管理员确认里点了「否」：退回可以再点「立即更新」的状态，下载好的安装包留着
-			Log.Info($"在管理员确认里取消了安装更新 {release.Tag}");
-			_releaseFromManual = true;
-			SetState(UpdateStatus.Available, release, L.UpdateInstallCanceled);
+			// 安装程序需要管理员权限，系统会弹出确认；它会先让本程序正常退出，装完再重新启动。等到它结束说明没有装成
+			int code = await InstallerRun.RunAsync(file, InstallerRun.UpdateArguments, () =>
+			{
+				Log.Info($"开始安装更新 {release.Tag}");
+				SetState(UpdateStatus.Installing, release, L.UpdateInstallerStarted);
+			});
+			if (code == InstallerRun.Declined)
+			{
+				// 用户在管理员确认里点了「否」：退回可以再点「立即更新」的状态，下载好的安装包留着
+				Log.Info($"在管理员确认里取消了安装更新 {release.Tag}");
+				_releaseFromManual = true;
+				SetState(UpdateStatus.Available, release, L.UpdateInstallCanceled);
+				return;
+			}
+			Log.Warn($"安装程序以 {code} 结束，没有装上 {release.Tag}");
+			Fail(L.InstallerExited(code), release);
 		}
 		catch (Exception ex)
 		{
@@ -812,10 +826,22 @@ internal sealed class Updater
 		{
 			return false;
 		}
-		return IsSignedByPublisher(file) && FileVersionInfo.GetVersionInfo(file).ProductVersion?.Trim() == release.Version.ToString(3);
+		return IsSignedByPublisher(file) && IsInstaller(file, Editions.Mine, release.Version);
 	}
 
-	internal static async Task DownloadAsync(HttpClient http, string url, long total, string file, Action<double> progress, CancellationToken token, bool mirror)
+	/// <summary>
+	/// 版本信息里的产品名称和版本号是不是这一版的安装包。
+	/// </summary>
+	internal static bool IsInstaller(string file, Edition edition, Version version)
+	{
+		var info = FileVersionInfo.GetVersionInfo(file);
+		return info.ProductName?.Trim() == Editions.ProductName(edition) && info.ProductVersion?.Trim() == version.ToString(3);
+	}
+
+	/// <summary>
+	/// 先下载成 .part，大小对上才改成正式的名字。expected 为 null 表示没有发布记录可以对照，以服务器说的大小为准。
+	/// </summary>
+	internal static async Task DownloadAsync(HttpClient http, string url, long? expected, string file, Action<double> progress, CancellationToken token, bool mirror)
 	{
 		Directory.CreateDirectory(Path.GetDirectoryName(file)!);
 		var partial = file + ".part";
@@ -827,7 +853,9 @@ internal sealed class Updater
 		{
 			using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
 			response.EnsureSuccessStatusCode();
-			if (total <= 0 || (response.Content.Headers.ContentLength is long length && length != total))
+			var length = response.Content.Headers.ContentLength;
+			long total = expected ?? length ?? 0;
+			if (total <= 0 || (length != null && length != total) || (expected == null && total > MaxInstallerBytes))
 			{
 				throw new InvalidDataException("安装包大小与发布记录不符");
 			}

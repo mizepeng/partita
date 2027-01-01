@@ -18,14 +18,16 @@ foreach ($file in $testFiles) {
 $sha = '1' * 40
 $base = 'https://downloads.example.org/partita'
 @{ commit = $sha; hashes = $testFiles.Hash; downloadBase = $base } | ConvertTo-Json | Set-Content -LiteralPath $receipt
-$mock = @{ release = $null; objects = @{}; patch = 0; create = 0; uploads = 0; puts = 0; site = $null; fail = ''; pointer = $null; switches = 0 }
+$mock = @{ release = $null; objects = @{}; patch = 0; create = 0; uploads = 0; puts = 0; site = $null; fail = ''; pointer = $null; switches = 0
+	latest = 'v1.0.0'; public = $null; wait = $false
+}
 
 function Assert-Condition($Value, $Message) {
 	if (-not $Value) { throw $Message }
 }
 
-function Assert-Failure([string]$Expected) {
-	try { Invoke-FreeEditionRelease }
+function Assert-Failure([string]$Expected, [scriptblock]$Action = { Invoke-FreeEditionRelease }) {
+	try { & $Action | Out-Null }
 	catch {
 		if ($_.Exception.Message -notlike "*$Expected*") { throw }
 		Write-Host "已拦截：$Expected"
@@ -39,7 +41,7 @@ function powershell.exe { throw '禁止实际构建正式包' }
 function gh { throw '禁止实际调用 gh' }
 function curl.exe { throw '禁止实际下载' }
 function Invoke-RestMethod { throw '禁止真实请求' }
-function Start-Sleep { throw '测试不应进入线上轮询' }
+function Start-Sleep { if (-not $mock.wait) { throw '测试不应进入线上轮询' } }
 function ossutil {
 	if ("$args" -ne 'version') { throw '禁止真实上传' }
 	$global:LASTEXITCODE = 0
@@ -60,7 +62,7 @@ function Invoke-ReleaseApi($Route, $Method, $Payload) {
 		'git/ref/*' { return @{ object = @{ sha = $sha } } }
 		'releases/latest' {
 			if ($mock.patch) { return $mock.release }
-			return @{ tag_name = 'v0.0.1'; id = 1; body = '## 主要功能' + [Environment]::NewLine + '- 自动更新' }
+			return @{ tag_name = $mock.latest; id = 1; body = '## 主要功能' + [Environment]::NewLine + '- 自动更新' }
 		}
 		'releases' {
 			Assert-Condition ($Payload.draft -and -not $mock.release -and $Method -eq 'POST') '未先创建唯一草稿'
@@ -141,7 +143,12 @@ function Save-ReleaseDownload($Url, $Destination, $AssetId) {
 
 function Get-PublicJson($Url) {
 	if ($Url -eq "$base/releases/latest.json") { return $mock.pointer }
-	if ($Url -eq "$site/data/release.json") { return $mock.site }
+	if ($Url -eq "$site/data/release.json") {
+		# 等官网的时候，别的发布把 latest 抢走了。
+		if ($mock.fail -eq 'taken') { $mock.public = @{ id = 3; tag_name = 'rust-v2.0.0'; draft = $false; prerelease = $false } }
+		return $mock.site
+	}
+	if ($mock.public) { return $mock.public }
 	return $mock.release
 }
 
@@ -154,6 +161,70 @@ function Invoke-WebRequest($Uri) {
 }
 
 Write-Host '以下均为本地模拟，未连接真实 GitHub、OSS 或官网。'
+# 版本号决定是哪一版：经典版 1.x，Rust 版 2.0.0 以上。
+foreach ($good in @('classic', '1.28.0'), @('classic', '1.0.0'), @('rust', '2.0.0'), @('rust', '10.3.1')) { Assert-EditionVersion @good }
+foreach ($bad in @('classic', '2.0.0'), @('classic', '0.9.0'), @('classic', '10.0.0'), @('classic', '1.28'), @('classic', '1.028.0'), @('classic', "1.28.0`n"),
+		@('rust', '1.99.0'), @('rust', '0.1.1'), @('rust', '2.0')) {
+	Assert-Failure '版本号不对' { Assert-EditionVersion @bad }
+}
+# 经典版的更新清单只收经典版的在线包。冒充的文件用原证书签名，只在这里用，用完就删。
+$fakes = Join-Path $directory 'fakes'
+New-Item -ItemType Directory $fakes | Out-Null
+function New-FakeInstaller([string]$Name, [string]$Product, [string]$FileVersion, [switch]$Unsigned) {
+	$path = Join-Path $fakes $Name
+	$code = "[assembly: System.Reflection.AssemblyProduct(`"$Product`")] " +
+			"[assembly: System.Reflection.AssemblyInformationalVersion(`"$FileVersion`")] class P { static void Main() { } }"
+	$command = "`$ProgressPreference = 'SilentlyContinue'; Add-Type -TypeDefinition '$code' -OutputAssembly '$path' -OutputType ConsoleApplication"
+	$encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+	# 只有 Windows PowerShell 的编译器会写进产品名称和版本。
+	& (Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe') -NoProfile -NonInteractive -EncodedCommand $encoded | Out-Null
+	Assert-Condition (Test-Path -LiteralPath $path) "没有生成冒充的安装包：$Name"
+	if (-not $Unsigned) {
+		Set-AuthenticodeSignature -LiteralPath $path -Certificate (Get-Item -LiteralPath "Cert:\CurrentUser\My\$publisherThumbprint") -HashAlgorithm SHA256 | Out-Null
+	}
+	return [pscustomobject]@{
+		Name = $Name; Path = $path; Size = (Get-Item -LiteralPath $path).Length
+		Hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+	}
+}
+try {
+	$rust = New-FakeInstaller 'Partita-Rust-Setup-2.0.0.exe' 'Partita Rust' '2.0.0'
+	Assert-Failure '只接受 Partita-Setup' { New-UpdateManifest $rust }
+	Assert-EditionInstaller rust $rust.Path '2.0.0'
+	Write-Host 'Rust 版的安装包按 Rust 版的规则通过'
+	$fake = New-FakeInstaller "Partita-Setup-$version.exe" 'Partita Rust' $version
+	Assert-Failure '不是经典版的安装包' { New-UpdateManifest $fake }
+	$renamed = [pscustomobject]@{ Name = "Partita-Setup-$version.exe"; Path = $rust.Path; Size = $rust.Size; Hash = $rust.Hash }
+	Assert-Failure '只接受 Partita-Setup' { New-UpdateManifest $renamed }
+	Remove-Item -LiteralPath $fake.Path
+	$old = New-FakeInstaller "Partita-Setup-$version.exe" 'Partita' '1.0.0'
+	Assert-Failure '安装包版本不符' { New-UpdateManifest $old }
+	Remove-Item -LiteralPath $old.Path
+	$unsigned = New-FakeInstaller "Partita-Setup-$version.exe" 'Partita' $version -Unsigned
+	Assert-Failure '签名无效' { New-UpdateManifest $unsigned }
+	$real = Get-Item -LiteralPath (Join-Path $directory "Partita-Setup-$version.exe")
+	$wrong = [pscustomobject]@{ Name = $real.Name; Path = $real.FullName; Size = $real.Length; Hash = '0' * 64 }
+	Assert-Failure '大小或摘要' { New-UpdateManifest $wrong }
+	# 整个流程里换掉在线包，同样停在创建草稿之前。
+	$keep = Join-Path $directory 'keep.exe'
+	Move-Item -LiteralPath $real.FullName -Destination $keep
+	$fake = New-FakeInstaller 'swap.exe' 'Partita Rust' $version
+	Copy-Item -LiteralPath $fake.Path -Destination $real.FullName
+	Assert-Failure '不是经典版的安装包'
+	Move-Item -LiteralPath $keep -Destination $real.FullName -Force
+}
+finally {
+	Remove-Item -LiteralPath $fakes -Recurse -Force
+}
+# 签名没有问题，但版本是 Rust 版的清单，经典版也不认。
+Assert-Failure '版本号不对' { Assert-Manifest ([pscustomobject]@{ version = '2.0.0'; size = 1; sha256 = '0' * 64; changelog = 'x'; signature = 'x' }) }
+# 发布前 latest 已经不是经典版，不能在这个状态上继续发。
+foreach ($taken in 'rust-v2.0.0', 'v2.0.0', 'rust-preview-0.1.1') {
+	$mock.latest = $taken
+	Assert-Failure 'latest 必须是经典版'
+}
+$mock.latest = 'v1.0.0'
+Assert-Condition ($mock.create -eq 0 -and $mock.puts -eq 0) '拦下以后不应创建草稿或写入镜像'
 $mock.fail = 'denied'
 Assert-Failure '匿名读取权限'
 Assert-Condition ($mock.create -eq 0 -and $mock.puts -eq 0) '预检失败时不应创建草稿或写入镜像'
@@ -182,6 +253,16 @@ $mock.fail = ''
 Invoke-FreeEditionRelease
 Invoke-FreeEditionRelease
 Assert-Condition ($mock.switches -eq 1 -and $mock.pointer.sha256 -ceq $testFiles[0].Hash) '清单重复上传或摘要不符'
+# 发布后 latest 被别的版本抢走，要报出来。一种是一直不对，一种是等官网的时候才变。
+$mock.wait = $true
+$mock.public = @{ id = 3; tag_name = 'rust-v2.0.0'; draft = $false; prerelease = $false }
+Assert-Failure 'latest 必须是经典版'
+$mock.public = $null
+$mock.fail = 'taken'
+Assert-Failure 'latest 必须是经典版'
+$mock.public = $null
+$mock.fail = ''
+$mock.wait = $false
 $mock.pointer.size++
 Assert-Failure '更新清单签名错误'
 $mock.pointer.size--
