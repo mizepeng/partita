@@ -1,0 +1,4 @@
+<Project>
+	<!-- 只看启动程序，跳过右键扩展。 -->
+	<Target Name="PackDesktopMenu" />
+</Project>

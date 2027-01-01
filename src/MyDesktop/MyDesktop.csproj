@@ -25,6 +25,10 @@
 		<Description>Desktop zones for Windows</Description>
 		<Version>1.27.1</Version>
 		<SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>
+		<!-- .NET 9 起默认给启动程序打上 CET 影子堆栈的标记。较旧的 Windows 10（19045.2965）加支持它的处理器上一打开就崩溃，
+			 错误 0x80131506（2027-01 虚拟机实测，关掉就正常），所以关掉。只改命令行参数时增量编译不会重做启动程序，
+			 打包时由 installer/Build-Installer.ps1 先删掉旧的，打好后再核对 -->
+		<CETCompat>false</CETCompat>
 		<!-- 枚举 switch 表达式漏掉分支时直接编译失败；未命名枚举值的提示无意义，关闭 -->
 		<WarningsAsErrors>$(WarningsAsErrors);CS8509</WarningsAsErrors>
 		<NoWarn>$(NoWarn);CS8524;WPF0001</NoWarn>

@@ -55,6 +55,10 @@ ArchitecturesInstallIn64BitMode=x64os
 MinVersion=10.0
 OutputDir=..\dist\发布
 OutputBaseFilename=Partita-Setup-{#AppVersion}
+; 打进安装包的文件和摘要，Build-Installer.ps1 用它核对装进去的是不是查过的那一份程序
+#ifdef Manifest
+OutputManifestFile={#Manifest}
+#endif
 SetupIconFile=..\src\MyDesktop\Assets\app.ico
 UninstallDisplayIcon={app}\MyDesktop.exe
 UninstallDisplayName={cm:EditionName}

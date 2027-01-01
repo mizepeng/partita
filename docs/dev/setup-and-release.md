@@ -97,6 +97,8 @@ pwsh -NoProfile -File tools/Test-FreeEditionRelease.ps1
 | `Partita-Offline-X.Y.Z.exe` | 离线包，内置微软原版安装程序和许可声明 | 是 | 是 |
 
 [InstallerFiles.ps1](../../installer/InstallerFiles.ps1) 统一决定版本、证书和安装包清单。
+程序必须关掉 CET 影子堆栈的标记（csproj 的 `CETCompat`），不然较旧的 Windows 10 上一打开就崩溃，原因见 [constraints.md](constraints.md)。打包脚本先删掉上次编译留下的启动程序，编译安装包后再按 Inno 写的清单核对装进去的那一份，带着标记就停下。
+升级 .NET、改打包脚本以后运行 `pwsh -NoProfile -File tests/ShadowStack/Test-ShadowStack.ps1`，它会故意打开标记，确认拦得住。
 经典版（1.x）和 Rust 版（2.0.0 以上）的版本号、文件名、产品名称和 latest 的规则在 [EditionRules.ps1](../../installer/EditionRules.ps1)，两版的发布脚本共用，见[两版约定](requirements/20270101-rust-release/contract.md#8-发布时的检查)。
 原先每版另附的 `MyDesktop-Setup-X.Y.Z.exe` 旧名副本于 2026-12-18 停发，原定截止日为 2027-03-01。1.17.0 及以前的客户端只认旧名前缀且只看最新版，从此收不到自动更新。
 停发前构建的批次在 `build.json` 中记有 `legacy: true`，当前脚本拒绝续发，只能在其发布提交上用当时的脚本处理。

@@ -153,6 +153,7 @@ $staging = Join-Path $root "artifacts\installer-$([guid]::NewGuid())"
 New-Item -ItemType Directory $staging | Out-Null
 try {
 	if (-not $onlineOnly) { Copy-OfflineRuntime }
+	Clear-AppHost (Join-Path (Split-Path $project -Parent) 'obj\Release')
 	dotnet publish $project -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:BundlePulsePreview=true @downloadOption -o $staging -nologo -v q
 	if ($LASTEXITCODE -ne 0) { throw '发布程序失败' }
 	Copy-EverythingBundle $staging
@@ -161,14 +162,17 @@ try {
 	if ($menu.Status -ne 'Valid' -or $menu.SignerCertificate.Thumbprint -ne $publisherThumbprint) { throw '右键菜单扩展包签名或证书不符' }
 	$exe = Get-Item (Join-Path $staging 'MyDesktop.exe')
 	if (([version]$exe.VersionInfo.FileVersion).ToString(3) -ne $version) { throw '程序版本不符' }
+	Assert-ShadowStackOff $exe.FullName
 
 	$kinds = if ($onlineOnly) { @('Setup') } else { @('Setup', 'Offline') }
 	foreach ($kind in $kinds) {
 		$name = "Partita-$kind-$version$suffix"
-		$options = @('/Q', "/DPublishFrom=$staging", "/O$staging", "/F$name")
+		$packed = Join-Path $staging "$name.txt"
+		$options = @('/Q', "/DPublishFrom=$staging", "/DManifest=$packed", "/O$staging", "/F$name")
 		if ($kind -eq 'Offline') { $options += '/DOffline=1' }
 		& $iscc @options $iss
 		if ($LASTEXITCODE -ne 0) { throw "编译安装包失败：$name" }
+		Assert-PackedProgram $packed $exe.FullName
 		Set-AuthenticodeSignature -LiteralPath (Join-Path $staging "$name.exe") -Certificate $cert -HashAlgorithm SHA256 | Out-Null
 	}
 	$files = Get-InstallerFiles $staging $version $suffix -OnlineOnly:$onlineOnly
