@@ -606,6 +606,7 @@ internal sealed partial class FenceManager
 		_iconReloadTimer.Stop();
 		_registryWatchers.ForEach(w => w.Dispose());
 		_shellChanges?.Dispose();
+		_shellChanges = null;
 		foreach (var hook in new[] { _foregroundHook, _reorderHook, _anyForegroundHook })
 		{
 			if (hook != IntPtr.Zero)
@@ -927,6 +928,7 @@ internal sealed partial class FenceManager
 		var homing = Settings.FlightAnimation && !model.IsPortal && window.IsVisible && _takeover?.LayersVisible == true ? LiftIcons(window) : [];
 		LeaveGroup(window);
 		_windows.Remove(window);
+		FollowShellChanges();
 		Settings.Fences.Remove(model);
 		foreach (var rule in Settings.Rules.Where(r => r.FenceId == model.Id))
 		{
@@ -2507,6 +2509,15 @@ internal sealed partial class FenceManager
 			return;
 		}
 		_shellChanges.Changed += OnShellChanged;
+		FollowShellChanges();
+	}
+
+	/// <summary>
+	/// 桌面和各映射分区正显示的文件夹逐个登记角标变更通知，没显示的标签也算。分区增删、换文件夹、进出子文件夹后调用；资源管理器换了进程由看门狗发现。
+	/// </summary>
+	public void FollowShellChanges()
+	{
+		_shellChanges?.Follow([AppPaths.Desktop, AppPaths.CommonDesktop, .. _windows.Select(w => w.ShownFolder).OfType<string>()]);
 	}
 
 	void OnShellChanged(IconChanges changes)
@@ -4559,6 +4570,8 @@ internal sealed partial class FenceManager
 		}
 		// 兜底校正层级（Explorer 重启、桌面图标视图被挪到 WorkerW 等情况）
 		KeepFencesAboveDesktop();
+		// 换了进程就重新登记，并把图标全部重新加载
+		FollowShellChanges();
 		_takeover?.Watchdog();
 		if (_takeover?.IsActive != true && _iconsHidden && DesktopHost.AreIconsVisible())
 		{

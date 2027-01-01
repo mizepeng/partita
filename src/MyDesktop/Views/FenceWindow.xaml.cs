@@ -339,6 +339,11 @@ internal partial class FenceWindow : Window
 	string CurrentFolder => _subFolder ?? Model.FolderPath;
 
 	/// <summary>
+	/// 内容直接来自哪个文件夹；桌面分区没有，为 null。
+	/// </summary>
+	public string? ShownFolder => IsDesktopFence ? null : CurrentFolder;
+
+	/// <summary>
 	/// 当前显示的内容要按哪个条件筛选：智能分区的顶层，以及开了「子文件夹里也筛选」时的子文件夹；其余为 null，和映射分区一样显示全部。
 	/// </summary>
 	SmartFilter? ActiveSmart => _subFolder == null || Model.Smart?.FilterSubfolders == true ? Model.Smart : null;
@@ -3768,6 +3773,7 @@ internal partial class FenceWindow : Window
 	void StartWatcher()
 	{
 		StopWatcher();
+		_manager.FollowShellChanges();
 		var folder = CurrentFolder;
 		if (!Directory.Exists(folder))
 		{

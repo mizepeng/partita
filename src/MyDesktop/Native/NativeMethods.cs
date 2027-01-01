@@ -694,6 +694,9 @@ internal static class NativeMethods
 	public static extern void ILFree(IntPtr pidl);
 
 	[DllImport("shell32.dll")]
+	public static extern bool ILRemoveLastID(IntPtr pidl);
+
+	[DllImport("shell32.dll")]
 	public static extern bool ILIsEqual(IntPtr first, IntPtr second);
 
 	[DllImport("shell32.dll")]
@@ -740,6 +743,12 @@ internal static class NativeMethods
 
 	[DllImport("shell32.dll", EntryPoint = "SHGetPathFromIDListW", CharSet = CharSet.Unicode)]
 	public static extern bool SHGetPathFromIDList(IntPtr pidl, StringBuilder path);
+
+	/// <summary>
+	/// 只按路径拼出 PIDL，不访问磁盘：断开的网络盘不会卡住，路径不存在也能取到。最后一级一律当成文件，前面各级是文件夹。
+	/// </summary>
+	[DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+	public static extern IntPtr SHSimpleIDListFromPath(string path);
 
 	[DllImport("shell32.dll")]
 	public static extern int SHGetSpecialFolderLocation(IntPtr hwnd, int folder, out IntPtr pidl);
