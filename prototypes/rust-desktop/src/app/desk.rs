@@ -85,6 +85,8 @@ pub(super) struct Desk {
 	restart: Option<f64>,
 	/// 连着几次没撑住。
 	stumbles: i32,
+	/// 告诉过这个助手的映射文件夹，还没说过时为空。
+	portals: Option<Vec<PathBuf>>,
 	/// 各个图标的高亮颜色，键已经折叠过大小写。
 	pub(super) marks: HashMap<String, [f32; 3]>,
 	/// 真正的桌面文件夹，第一个是用户自己的。
@@ -162,6 +164,7 @@ impl Desk {
 			started: 0.0,
 			restart: Some(0.0),
 			stumbles: 0,
+			portals: None,
 			marks: super::marks::read(&settings.highlights),
 			folders,
 			store,
@@ -312,9 +315,19 @@ impl Desk {
 		Ok(())
 	}
 
+	/// 映射分区正显示的文件夹和上次说的不一样时告诉助手，它要一个一个登记，才收得全里面的角标变化。
+	fn tell_portals<'a>(&mut self, folders: impl Iterator<Item = &'a PathBuf> + Clone) {
+		if self.link.is_none() || self.portals.as_ref().is_some_and(|told| told.iter().eq(folders.clone())) {
+			return;
+		}
+		let folders: Vec<PathBuf> = folders.cloned().collect();
+		self.send(&Command::Portals(folders.clone()));
+		self.portals = Some(folders);
+	}
+
 	fn start_link(&mut self, reporter: &files::Reporter) {
 		self.turn += 1;
-		(self.started, self.fresh) = (now(), true);
+		(self.started, self.fresh, self.portals) = (now(), true, None);
 		let (reporter, turn) = (reporter.clone(), self.turn);
 		let report = move |event| _ = reporter.send(Update::Desktop(turn, event));
 		match Link::start(&self.source, report) {
@@ -1025,6 +1038,7 @@ impl App {
 		if desk.restart.take_if(|t| at >= *t).is_some() {
 			desk.start_link(&watcher.reporter);
 		}
+		desk.tell_portals(self.screens.iter().flat_map(|s| &s.fences).flat_map(|f| &f.tabs).filter_map(|t| t.group.folder.as_ref()));
 		let mut show = false;
 		let mut next = vec![desk.restart, desk.save_at, self.settle_loose];
 		match desk.phase {

@@ -14,22 +14,19 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
-use windows::Win32::Foundation::{E_FAIL, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Storage::FileSystem::GetFileAttributesW;
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 use windows::Win32::System::Threading::{CREATE_NO_WINDOW, CreateEventW, ExitProcess, SetEvent, WaitForSingleObject};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Controls::LVM_CANCELEDITLABEL;
-use windows::Win32::UI::Shell::Common::ITEMIDLIST;
-use windows::Win32::UI::Shell::{
-	FOLDERID_Desktop, GPFIDL_DEFAULT, SHCNE_ASSOCCHANGED, SHCNE_ID, SHCNE_UPDATEDIR, SHCNE_UPDATEIMAGE, SHCNE_UPDATEITEM, SHCNRF_NewDelivery, SHCNF_PATHW, SHCNRF_ShellLevel,
-	SHChangeNotification_Lock, SHChangeNotification_Unlock, SHChangeNotify, SHChangeNotifyEntry, SHChangeNotifyRegister, SHGetKnownFolderIDList, SHGetPathFromIDListEx,
-};
+use windows::Win32::UI::Shell::{SHCNE_UPDATEDIR, SHCNE_UPDATEITEM, SHCNF_PATHW, SHChangeNotify};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{Error, HSTRING, PCWSTR, Result, w};
+use windows::core::{HSTRING, PCWSTR, Result, w};
 
+use super::changes::{self, Listener};
 use super::folder::{Watch, is_replacement};
 use super::host::{self, Desktop};
 use super::layout::Snapshot;
@@ -65,6 +62,8 @@ pub enum Command {
 	Relayout,
 	/// 主程序只是要重启自己。试用时据此知道不用把正式版开回来。
 	Stay,
+	/// 映射分区正显示这些文件夹，以前说的作废。
+	Portals(Vec<PathBuf>),
 	/// 自动测试用：发一条角标变化的通知。隔离桌面上没有外壳转发，只能收到自己进程发的。
 	Notify { path: PathBuf, folder: bool },
 }
@@ -104,8 +103,6 @@ const LATER: f64 = 1.2;
 const RETRY: f64 = 0.2;
 /// 等系统列表按新的缩放排好，最多等这么久。
 const RELAYOUT_MOST: f64 = 4.0;
-/// 角标变化的通知常常一来一大批，攒这么久再一起说。
-const GATHER: f64 = 0.5;
 
 /// 临时的壁纸窗口最多存在这么久。用户的日志里是 38 到 102 毫秒，留得久的是常驻的壁纸层。
 const PASSING: f64 = 1.0;
@@ -113,9 +110,6 @@ const PASSING: f64 = 1.0;
 const SETTLED: f64 = 0.3;
 /// 两次重画至少隔这么久。
 const REPAINT_EVERY: f64 = 3.0;
-
-/// 系统的角标变化通知送来的消息。
-const CHANGED: u32 = WM_APP + 1;
 
 /// 快捷方式属性里勾的「以管理员身份运行此程序」记在这里，快捷方式文件本身不变。
 const LAYERS: PCWSTR = w!(r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers");
@@ -136,8 +130,6 @@ enum Seen {
 
 thread_local! {
 	static SEEN: RefCell<VecDeque<Seen>> = const { RefCell::new(VecDeque::new()) };
-	/// 攒着的角标变化，和什么时候说。
-	static STALE: RefCell<Option<(f64, Stale)>> = const { RefCell::new(None) };
 	/// Windows 10 上盖住桌面的临时壁纸窗口，和出现的时刻。
 	static COVER: Cell<Option<(HWND, f64)>> = const { Cell::new(None) };
 	/// 它撤走以后什么时候让桌面重画。
@@ -189,53 +181,11 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
 	if message != 0 && message == TASKBAR_CREATED.load(Ordering::Relaxed) {
 		SEEN.with_borrow_mut(|list| list.push_back(Seen::Restarted));
 	}
-	if message == CHANGED {
-		note_change(HANDLE(wparam.0 as *mut _), lparam.0 as u32);
+	if message == changes::CHANGED {
+		changes::note(HANDLE(wparam.0 as *mut _), lparam.0 as u32);
 		return LRESULT(0);
 	}
 	unsafe { DefWindowProcW(window, message, wparam, lparam) }
-}
-
-/// 角标软件发来的一条通知：git 提交、网盘同步完成以后，文件没变，角标变了。资源管理器也是靠它刷新的。
-fn note_change(change: HANDLE, process: u32) {
-	let (mut ids, mut event) = (std::ptr::null_mut::<*mut ITEMIDLIST>(), 0);
-	let lock = unsafe { SHChangeNotification_Lock(change, process, Some(&mut ids), Some(&mut event)) };
-	if lock.is_invalid() {
-		return;
-	}
-	let event = SHCNE_ID(event as u32);
-	let mut path = [0u16; 1024];
-	let all = event.0 & (SHCNE_UPDATEIMAGE.0 | SHCNE_ASSOCCHANGED.0) != 0;
-	// 不在文件系统里的没有路径，不管。
-	let found = !all && !ids.is_null() && unsafe { !(*ids).is_null() && SHGetPathFromIDListEx(*ids, &mut path, GPFIDL_DEFAULT).as_bool() };
-	let _ = unsafe { SHChangeNotification_Unlock(lock) };
-	if !all && !found {
-		return;
-	}
-	STALE.with_borrow_mut(|stale| {
-		let (_, stale) = stale.get_or_insert_with(|| (now() + GATHER, Stale::Some { items: HashSet::new(), folders: HashSet::new() }));
-		if all {
-			*stale = Stale::All;
-		} else if let Stale::Some { items, folders } = stale {
-			let length = path.iter().position(|&c| c == 0).unwrap_or(path.len());
-			let path = fold(String::from_utf16_lossy(&path[..length]).trim_end_matches('\\'));
-			if event.0 & SHCNE_UPDATEDIR.0 != 0 { folders } else { items }.insert(path);
-		}
-	});
-}
-
-/// 接收所有位置的角标变化通知。收不到只是角标更新得慢，图标照常显示。
-fn listen_for_changes(window: HWND) -> Result<()> {
-	unsafe {
-		// 以管理员身份运行时，放行资源管理器发来的。
-		let _ = ChangeWindowMessageFilterEx(window, CHANGED, MSGFLT_ALLOW, None);
-		let desktop = SHGetKnownFolderIDList(&FOLDERID_Desktop, 0, None)?;
-		let entry = SHChangeNotifyEntry { pidl: desktop, fRecursive: true.into() };
-		let events = SHCNE_UPDATEITEM.0 | SHCNE_UPDATEDIR.0 | SHCNE_UPDATEIMAGE.0 | SHCNE_ASSOCCHANGED.0;
-		let registered = SHChangeNotifyRegister(window, SHCNRF_ShellLevel | SHCNRF_NewDelivery, events as i32, CHANGED, 1, &entry);
-		CoTaskMemFree(Some(desktop.cast_const().cast()));
-		if registered == 0 { Err(Error::new(E_FAIL, "注册失败")) } else { Ok(()) }
-	}
 }
 
 /// 收广播用的窗口，从不显示。
@@ -316,6 +266,9 @@ struct Agent {
 	reads: Vec<f64>,
 	next_poll: f64,
 	folders: Vec<Watch>,
+	/// 映射分区正显示的文件夹，主程序盯着里面的文件，这里只收角标变化。
+	portals: Vec<PathBuf>,
+	listener: Listener,
 	/// 「显示桌面图标」等设置所在的键。
 	settings: Option<KeyWatch>,
 	/// 当前用户和所有用户的 [`LAYERS`]。
@@ -384,10 +337,7 @@ pub fn serve(source: Source) -> Result<()> {
 		finish(main.as_ref(), start.as_ref());
 	});
 	let window = listen_for_taskbar()?;
-	if let Err(error) = listen_for_changes(window) {
-		log(format_args!("桌面助手：收不到角标变化的通知，角标不会随状态及时更新：{error}"));
-	}
-	let mut agent = Agent::new(source);
+	let mut agent = Agent::new(source, window);
 	loop {
 		agent.connect();
 		let mut handles = vec![arrived];
@@ -424,7 +374,7 @@ fn is_set(event: HANDLE) -> bool {
 }
 
 impl Agent {
-	fn new(source: Source) -> Self {
+	fn new(source: Source, window: HWND) -> Self {
 		let settings = KeyWatch::open(HKEY_CURRENT_USER, host::ADVANCED, false).inspect_err(|error| log(format_args!("桌面助手：无法监视资源管理器的设置：{error}"))).ok();
 		// 替身桌面只用来测试，不动注册表。所有用户的那个键没有也很正常。
 		let layers = [KeyWatch::open(HKEY_CURRENT_USER, LAYERS, source == Source::Explorer), KeyWatch::open(HKEY_LOCAL_MACHINE, LAYERS, false)];
@@ -438,6 +388,8 @@ impl Agent {
 			reads: vec![0.0],
 			next_poll: 0.0,
 			folders: Vec::new(),
+			portals: Vec::new(),
+			listener: Listener::new(window),
 			settings,
 			touched: HashSet::new(),
 			editing: None,
@@ -488,6 +440,7 @@ impl Agent {
 			self.last = None;
 			tell(&Event::Replaced);
 		}
+		self.hear();
 		self.keep_hidden();
 		self.soon();
 		self.reads.insert(0, now());
@@ -499,8 +452,7 @@ impl Agent {
 
 	fn next_time(&self) -> f64 {
 		let retry = if self.hooked.is_none() { now() + RETRY } else { f64::MAX };
-		let stale = STALE.with_borrow(|stale| stale.as_ref().map_or(f64::MAX, |s| s.0));
-		self.reads.first().copied().unwrap_or(f64::MAX).min(self.next_poll).min(retry).min(stale).min(BARE.get())
+		self.reads.first().copied().unwrap_or(f64::MAX).min(self.next_poll).min(retry).min(changes::due()).min(BARE.get())
 	}
 
 	/// 临时的壁纸窗口撤走了，图标列表又是我们藏的，桌面的背景要有人来画。
@@ -576,6 +528,10 @@ impl Agent {
 			}
 			// 读命令的线程收到时就记下了。
 			Command::Stay => {}
+			Command::Portals(folders) => {
+				self.portals = folders;
+				self.hear();
+			}
 			Command::Notify { path, folder } => {
 				let path = HSTRING::from(path.as_path());
 				unsafe { SHChangeNotify(if folder { SHCNE_UPDATEDIR } else { SHCNE_UPDATEITEM }, SHCNF_PATHW, Some(path.as_ptr().cast()), None) };
@@ -670,22 +626,32 @@ impl Agent {
 			let _ = layer.listen();
 			true
 		});
-		STALE.with_borrow_mut(|stale| {
-			if changed {
-				*stale = Some((now() + GATHER, Stale::All));
-			}
-			if let Some((_, stale)) = stale.take_if(|s| s.0 <= now()) {
-				tell(&Event::Stale(stale));
-			}
-		});
+		if changed {
+			changes::spoil();
+		}
+		if let Some(stale) = changes::take() {
+			tell(&Event::Stale(stale));
+		}
+	}
+
+	fn desktops(&self) -> Vec<PathBuf> {
+		match &self.source {
+			Source::Explorer => desktop_folders(),
+			Source::StandIn(bridge) => vec![bridge.with_extension("")],
+		}
+	}
+
+	/// 收桌面和映射分区里的角标变化。资源管理器还没有的时候没有人转发，等它出来。
+	fn hear(&mut self) {
+		if let Some(desktop) = self.hooked {
+			let folders = self.desktops().into_iter().chain(self.portals.iter().cloned());
+			self.listener.follow(desktop.process, folders);
+		}
 	}
 
 	/// 桌面文件夹可能被 OneDrive 等搬走，换了就改为监视新的。
 	fn follow_folders(&mut self) {
-		let wanted = match &self.source {
-			Source::Explorer => desktop_folders(),
-			Source::StandIn(bridge) => vec![bridge.with_extension("")],
-		};
+		let wanted = self.desktops();
 		if self.folders.iter().map(|f| &f.folder).eq(&wanted) {
 			return;
 		}
@@ -703,6 +669,7 @@ impl Agent {
 		if now() >= self.next_poll {
 			self.next_poll = now() + POLL;
 			self.follow_folders();
+			self.hear();
 			self.keep_hidden();
 			self.reads.insert(0, 0.0);
 		}
@@ -850,33 +817,6 @@ mod tests {
 		assert_eq!(serde_json::from_str::<Event>(&line).unwrap(), event);
 		let command = Command::Move { keys: vec!["::{645FF040-5081-101B-9F08-00AA002F954E}".to_owned()], points: vec![Point { x: -3, y: 4 }] };
 		assert_eq!(serde_json::from_str::<Command>(&serde_json::to_string(&command).unwrap()).unwrap(), command);
-	}
-
-	/// 经过真的外壳转一圈。只说一个临时文件变了，别的程序收到也不会做什么。
-	#[test]
-	fn badge_changes_come_through_the_shell() {
-		let folder = std::env::temp_dir().join(format!("partita-rust-badge-{}", std::process::id()));
-		std::fs::create_dir_all(&folder).unwrap();
-		let file = folder.join("变了.txt");
-		std::fs::write(&file, "一").unwrap();
-		let window = listen_for_taskbar().unwrap();
-		listen_for_changes(window).unwrap();
-		let name = HSTRING::from(file.as_path());
-		unsafe { SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, Some(name.as_ptr().cast()), None) };
-		// 临时文件夹可能写成短名称，只比最后一段。同时也会有别的程序在发。
-		let heard = || STALE.with_borrow(|s| s.as_ref().is_some_and(|(_, s)| *s == Stale::All || matches!(s, Stale::Some { items, .. } if items.iter().any(|i| i.ends_with(&fold("变了.txt"))))));
-		let start = now();
-		while !heard() && now() - start < 5.0 {
-			let mut message = MSG::default();
-			while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
-				unsafe { DispatchMessageW(&message) };
-			}
-			std::thread::sleep(std::time::Duration::from_millis(10));
-		}
-		let heard = heard();
-		let _ = unsafe { DestroyWindow(window) };
-		std::fs::remove_dir_all(&folder).unwrap();
-		assert!(heard);
 	}
 
 	#[test]

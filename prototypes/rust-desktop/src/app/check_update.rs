@@ -229,7 +229,6 @@ pub(super) fn text_line(app: &App, words: &str) -> bool {
 	shows(app, &format!("文字：{words}"))
 }
 
-/// 这个文件夹里剩下什么。
 /// 删掉放安装包的文件夹。上一步的子进程刚结束时安装包可能还占着，没删掉的话下一步会直接用它，所以要等到真的删掉。
 pub(super) fn sweep(folder: &Path) -> Result<()> {
 	let until = now() + 2.0;
@@ -246,6 +245,7 @@ pub(super) fn sweep(folder: &Path) -> Result<()> {
 	}
 }
 
+/// 这个文件夹里剩下什么。
 pub(super) fn left(folder: &Path) -> Vec<String> {
 	std::fs::read_dir(folder).map(|all| all.flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default()
 }
