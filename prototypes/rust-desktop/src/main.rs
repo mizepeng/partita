@@ -144,7 +144,7 @@ fn main() -> ExitCode {
 	if arguments.first().is_some_and(|a| a == trial::CHECK) {
 		return if trial::check(arguments.get(1).map(String::as_str)).unwrap_or(false) { ExitCode::SUCCESS } else { ExitCode::FAILURE };
 	}
-	if let Some(mode @ ("--menu" | "--operate" | "--ask" | "--open" | "--panel" | "--search" | "--fake-search" | "--forward" | "--switch-autostart" | "--settle-autostart" | "--decode" | "--preview" | "--launch" | "--launch-peek" | "--update" | rescue::ARGUMENT)) = arguments.first().map(String::as_str) {
+	if let Some(mode @ ("--menu" | "--operate" | "--ask" | "--open" | "--panel" | "--search" | "--fake-search" | "--forward" | "--switch-autostart" | "--settle-autostart" | "--decode" | "--preview" | viewer::borrow::ARGUMENT | "--launch" | "--launch-peek" | "--update" | rescue::ARGUMENT)) = arguments.first().map(String::as_str) {
 		return serve_job(mode, &arguments[1..]);
 	}
 	if let Some(mode @ ("--desktop" | "--stand-in" | "--hold-desktop")) = arguments.first().map(String::as_str) {
@@ -450,6 +450,9 @@ fn serve_job(mode: &str, arguments: &[String]) -> ExitCode {
 	}
 	if mode == "--preview" {
 		return report(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.ok().and_then(|()| viewer::serve()));
+	}
+	if mode == viewer::borrow::ARGUMENT {
+		return report(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok().and_then(|()| viewer::borrow::graph::serve()));
 	}
 	if mode == "--decode" {
 		return report(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok().and_then(|()| preview::worker::serve()));

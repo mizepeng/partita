@@ -495,6 +495,8 @@ pub struct App {
 	/// 开着的文件预览，一共开过几次。
 	preview: Option<preview::Preview>,
 	previews: u64,
+	/// 自动检查：预览里的媒体要不要借用电脑上装的解码器。
+	pub lend: crate::viewer::Lend,
 	/// 第三方的预览工具：和它们打交道的一头、现在能不能用、正在等哪一次的回话，和一共问过几次。
 	tools: Option<Tools>,
 	readiness: tools::Readiness,
@@ -777,6 +779,7 @@ impl App {
 			opened_panels: 0,
 			preview: None,
 			previews: 0,
+			lend: crate::viewer::Lend::Never,
 			tools: None,
 			readiness: tools::Readiness::default(),
 			seeking: None,
