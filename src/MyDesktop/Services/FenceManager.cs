@@ -81,6 +81,8 @@ internal sealed partial class FenceManager
 	bool _shutdown;
 	// 启动时是否开着硬件加速：运行中关掉后，显卡驱动已经占用的内存要重启才还
 	readonly bool _startedWithHardware;
+	// 所有通知都经过它，启动动画播完以前先排着
+	NoticeQueue _notices;
 	// 启动后第一次接管桌面图标之前：分区里的图标先不显示，接管那一刻从资源管理器桌面上的原处飞进分区
 	bool _flyInAtStartup;
 	// 正在切换标签的标签组（见 ActivateTabAsync）
@@ -100,6 +102,7 @@ internal sealed partial class FenceManager
 		ShellIconLoader.ThumbnailExtensions = OrganizeRule.ParseExtensions(settings.ThumbnailExtensions);
 		ConfigureOverlays();
 		_dispatcher = Dispatcher.CurrentDispatcher;
+		_notices = new NoticeQueue(ShowBalloon);
 		_clickRaiseTimer.Tick += CheckClickRaise;
 		_hoverYieldTimer.Tick += CheckHoverYield;
 		_peekLeaveTimer.Tick += CheckPeekLeave;
@@ -315,13 +318,11 @@ internal sealed partial class FenceManager
 		DesktopDrag.CurrentChanged += OnDragChanged;
 		if (!ApplyPeekHotkey())
 		{
-			_dispatcher.InvokeAsync(() => _tray?.ShowBalloon(L.HotkeyTaken(Settings.PeekHotkey), L.PeekHotkeyNotActive),
-					DispatcherPriority.Background);
+			ShowNotice(L.HotkeyTaken(Settings.PeekHotkey), L.PeekHotkeyNotActive);
 		}
 		if (!ApplyPrivacyHotkey())
 		{
-			_dispatcher.InvokeAsync(() => _tray?.ShowBalloon(L.HotkeyTaken(Settings.PrivacyHotkey), L.PrivacyHotkeyNotActive),
-					DispatcherPriority.Background);
+			ShowNotice(L.HotkeyTaken(Settings.PrivacyHotkey), L.PrivacyHotkeyNotActive);
 		}
 		StartZOrderCheck();
 		Wallpaper.Changed += RefreshAllAppearance;
@@ -338,7 +339,7 @@ internal sealed partial class FenceManager
 			// 商店版第一次运行默认开启了开机自启：告诉用户怎么关（改系统设置要让用户知情）；第一次使用的在欢迎语里说（ShowWelcome 排在这之后），这里不重复
 			if (AutoStart.StoreEnabledByDefault && !firstRun)
 			{
-				_tray?.ShowBalloon(L.AutoStartOnTitle, L.AutoStartOnHint);
+				ShowNotice(L.AutoStartOnTitle, L.AutoStartOnHint);
 			}
 		}, DispatcherPriority.Background);
 
@@ -526,6 +527,7 @@ internal sealed partial class FenceManager
 			EndStartupFlight();
 			return;
 		}
+		_notices.Hold();
 		if (Settings.HardwareAcceleration && Settings.GlassAutoCapture && !GlassSuppressed
 				&& _windows.Any(w => w.IsVisible && w.UsesGlass && !w.IsLockedAway) && FlyingIcon.PrepareStartup(FlightInsertAfter()))
 		{
@@ -589,6 +591,8 @@ internal sealed partial class FenceManager
 			return;
 		}
 		_shutdown = true;
+		// 启动动画还没播完就退出时，排着的通知先发出去
+		_notices.Flush();
 		ItemOps.Opening -= OnItemOpening;
 		ReleaseClickRaise();
 		_hoverYieldTimer.Stop();
@@ -1554,6 +1558,7 @@ internal sealed partial class FenceManager
 		{
 			return;
 		}
+		_notices.Release();
 		if (_takeover != null)
 		{
 			_takeover.KeepExplorerPlaces = false;
@@ -3692,7 +3697,7 @@ internal sealed partial class FenceManager
 	/// <summary>
 	/// 在通知区显示一条提示，不打断正在做的事。
 	/// </summary>
-	public void ShowNotice(string title, string text) => _tray?.ShowBalloon(title, text);
+	public void ShowNotice(string title, string text) => _notices.Post(new Notice(title, text, null));
 
 	// 按是否设有密码锁判断，不随临时解锁、自动复锁改变搜索范围。
 	bool CanSearchZone(FenceWindow window) => !window.Model.IsPortal && (!window.Model.PasswordLocked || Settings.PeekSearchLockedZones);
@@ -3778,7 +3783,7 @@ internal sealed partial class FenceManager
 		}
 		else
 		{
-			_tray?.ShowBalloon(L.RunningInBackgroundTitle, L.RunningInBackgroundText);
+			ShowNotice(L.RunningInBackgroundTitle, L.RunningInBackgroundText);
 		}
 	}
 
@@ -3852,13 +3857,12 @@ internal sealed partial class FenceManager
 		}
 		if (upgraded)
 		{
-			_dispatcher.InvokeAsync(() => _tray?.ShowBalloon(L.UpdatedTitle(current.ToString(3)), L.UpdatedText), DispatcherPriority.Background);
+			ShowNotice(L.UpdatedTitle(current.ToString(3)), L.UpdatedText);
 		}
 		if (switched)
 		{
 			Log.Info("从 Rust 版换回了经典版");
-			_dispatcher.InvokeAsync(() => ShowNotification(L.SwitchedBackTitle(current.ToString(3)), L.SwitchedBackText, () => ShowSettingsPage(SettingsPage.Backup)),
-					DispatcherPriority.Background);
+			ShowNotification(L.SwitchedBackTitle(current.ToString(3)), L.SwitchedBackText, () => ShowSettingsPage(SettingsPage.Backup));
 		}
 	}
 
@@ -3876,13 +3880,12 @@ internal sealed partial class FenceManager
 	}
 
 	/// <summary>
-	/// 自动更新或换版本时，安装程序让本程序退出以后没有装成，刚被它重新打开。
+	/// 自动更新或换版本时，安装程序让本程序退出以后没有装成，刚被它重新打开。开机时桌面还没就绪、Start 还没运行也可以调用。
 	/// </summary>
 	public void ReportInstallFailed()
 	{
 		Log.Warn("安装程序没有装成，已重新打开原来的版本");
-		_dispatcher.InvokeAsync(() => ShowNotification(L.InstallFailedTitle, L.InstallFailedText(Updater.CurrentVersion.ToString(3)), () => ShowSettingsPage(SettingsPage.About)),
-				DispatcherPriority.Background);
+		ShowNotification(L.InstallFailedTitle, L.InstallFailedText(Updater.CurrentVersion.ToString(3)), () => ShowSettingsPage(SettingsPage.About));
 	}
 
 	/// <summary>
@@ -3897,8 +3900,7 @@ internal sealed partial class FenceManager
 		}
 		Settings.ElevatedNoticeShown = true;
 		SaveSoon();
-		_dispatcher.InvokeAsync(() => _tray?.ShowBalloon(L.ElevatedTitle, L.ElevatedText),
-				DispatcherPriority.Background);
+		ShowNotice(L.ElevatedTitle, L.ElevatedText);
 	}
 
 	/// <summary>
@@ -3920,8 +3922,7 @@ internal sealed partial class FenceManager
 		}
 		Settings.RuntimeNoticeDate = today;
 		SaveSoon();
-		_dispatcher.InvokeAsync(() => _tray?.ShowBalloon(L.RuntimeOutdatedTitle, L.RuntimeOutdatedText(current.ToString(3), MinimumRuntime.ToString(3)),
-				OpenRuntimeDownload), DispatcherPriority.Background);
+		ShowNotification(L.RuntimeOutdatedTitle, L.RuntimeOutdatedText(current.ToString(3), MinimumRuntime.ToString(3)), OpenRuntimeDownload);
 	}
 
 	static void OpenRuntimeDownload()
@@ -3939,9 +3940,11 @@ internal sealed partial class FenceManager
 	}
 
 	/// <summary>
-	/// 在通知区弹出通知（系统显示为 Windows 通知）；clicked 是用户点击这条通知时要做的事。
+	/// 在通知区弹出通知（系统显示为 Windows 通知）；clicked 是用户点击这条通知时要做的事。启动动画播放时先排着，见 NoticeQueue。
 	/// </summary>
-	public void ShowNotification(string title, string text, Action clicked) => _tray?.ShowBalloon(title, text, clicked);
+	public void ShowNotification(string title, string text, Action clicked) => _notices.Post(new Notice(title, text, clicked));
+
+	void ShowBalloon(Notice notice) => _tray?.ShowBalloon(notice.Title, notice.Text, notice.Clicked);
 
 	#endregion
 

@@ -211,6 +211,10 @@ internal static class NativeMethods
 	public const uint NIF_INFO = 0x10;
 	public const uint NIIF_INFO = 0x01;
 
+	// SHQueryUserNotificationState：有全屏窗口，系统不弹通知；可以弹通知
+	public const int QUNS_BUSY = 2;
+	public const int QUNS_ACCEPTS_NOTIFICATIONS = 5;
+
 	public const uint SHGFI_ICON = 0x0100;
 	public const uint SHGFI_SMALLICON = 0x0001;
 	public const uint SHGFI_USEFILEATTRIBUTES = 0x0010;
@@ -677,6 +681,12 @@ internal static class NativeMethods
 
 	[DllImport("shell32.dll", CharSet = CharSet.Unicode)]
 	public static extern bool Shell_NotifyIcon(uint message, ref NOTIFYICONDATA data);
+
+	/// <summary>
+	/// 系统现在能不能弹通知的横幅，取值是 QUNS_*。
+	/// </summary>
+	[DllImport("shell32.dll")]
+	public static extern int SHQueryUserNotificationState(out int state);
 
 	[DllImport("shell32.dll", CharSet = CharSet.Unicode)]
 	public static extern int SHFileOperation(ref SHFILEOPSTRUCT operation);

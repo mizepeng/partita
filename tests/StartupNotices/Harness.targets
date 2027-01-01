@@ -1,0 +1,8 @@
+<Project>
+	<!-- 单独编入隔离桌面里的测试入口，跳过右键扩展。隔离桌面的部分和角标测试共用。 -->
+	<Target Name="PackDesktopMenu" />
+	<ItemGroup>
+		<Compile Include="$(MSBuildThisFileDirectory)StartupNoticeChecks.cs" />
+		<Compile Include="$(MSBuildThisFileDirectory)..\ShellChanges\StandIn.cs" />
+	</ItemGroup>
+</Project>
