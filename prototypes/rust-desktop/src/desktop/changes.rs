@@ -12,8 +12,9 @@ use windows::Win32::Foundation::{E_FAIL, HANDLE, HWND};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-	FOLDERID_Desktop, GPFIDL_DEFAULT, SHCNE_ASSOCCHANGED, SHCNE_ID, SHCNE_UPDATEDIR, SHCNE_UPDATEIMAGE, SHCNE_UPDATEITEM, SHCNRF_NewDelivery, SHCNRF_ShellLevel, SHChangeNotification_Lock,
-	SHChangeNotification_Unlock, SHChangeNotifyDeregister, SHChangeNotifyEntry, SHChangeNotifyRegister, SHGetKnownFolderIDList, SHGetPathFromIDListEx, SHSimpleIDListFromPath,
+	FOLDERID_Desktop, GPFIDL_DEFAULT, ILRemoveLastID, SHCNE_ASSOCCHANGED, SHCNE_ID, SHCNE_UPDATEDIR, SHCNE_UPDATEIMAGE, SHCNE_UPDATEITEM, SHCNRF_NewDelivery, SHCNRF_ShellLevel,
+	SHChangeNotification_Lock, SHChangeNotification_Unlock, SHChangeNotifyDeregister, SHChangeNotifyEntry, SHChangeNotifyRegister, SHGetKnownFolderIDList, SHGetPathFromIDListEx,
+	SHSimpleIDListFromPath,
 };
 use windows::Win32::UI::WindowsAndMessaging::{ChangeWindowMessageFilterEx, MSGFLT_ALLOW, WM_APP};
 use windows::core::{Error, HSTRING, Result};
@@ -132,12 +133,18 @@ impl Listener {
 }
 
 /// 只收一个文件夹自己和直接放在里面的。不访问磁盘，网络盘断开时也不会卡住，还没有的文件夹也能登记。
+///
+/// 系统拼地址时把最后一级当成文件。拿这样的地址登记过一个文件夹，在资源管理器重启以前，它下面的子文件夹再登记也收不到，
+/// 取消了登记也一样。所以先拼里面的一个文件，再去掉最后一级。
 fn inside(window: HWND, folder: &Path) -> Result<u32> {
-	let folder = unsafe { SHSimpleIDListFromPath(&HSTRING::from(folder)) };
-	if folder.is_null() {
+	let folder = folder.to_string_lossy();
+	let within = HSTRING::from(format!("{}\\_", folder.trim_end_matches('\\')));
+	let place = unsafe { SHSimpleIDListFromPath(&within) };
+	if folder.is_empty() || place.is_null() || !unsafe { ILRemoveLastID(Some(place)) }.as_bool() {
+		unsafe { CoTaskMemFree(Some(place.cast_const().cast())) };
 		return Err(Error::new(E_FAIL, "路径不对"));
 	}
-	register(window, folder, false, SHCNE_UPDATEITEM.0 | SHCNE_UPDATEDIR.0)
+	register(window, place, false, SHCNE_UPDATEITEM.0 | SHCNE_UPDATEDIR.0)
 }
 
 /// 登记一处，用完释放 `place`。系统要求一次只登记一处。
@@ -248,14 +255,22 @@ mod tests {
 			unsafe { SetThreadDesktop(desktop) }.unwrap();
 			let root = std::env::temp_dir().join("partita-rust-没有的文件夹");
 			let (mapped, elsewhere) = (root.join("映射"), root.join("别处"));
-			let (one, other) = (mapped.join("一.txt"), mapped.join("二.txt"));
+			let within = mapped.join("里面");
+			let (one, other, inner) = (mapped.join("一.txt"), mapped.join("二.txt"), within.join("三.txt"));
 			let crowd = |folder: &Path| (0..60).for_each(|i| say(&folder.join(format!("{i}.txt")), SHCNF_FLAGS(0)));
-			let busy = || {
+			let busy_around = |file: &Path| {
 				crowd(&elsewhere);
-				say(&one, SHCNF_FLAGS(0));
+				say(file, SHCNF_FLAGS(0));
 				crowd(&elsewhere);
 			};
+			let busy = || busy_around(&one);
 			let window = ear();
+			// 盘符后面没有反斜杠、网络盘连不上时也登记得上。
+			for place in ["Q:", "Q:\\", "\\\\partita-none.invalid\\共享", "\\\\partita-none.invalid\\共享\\文件夹\\"] {
+				let number = inside(window, Path::new(place)).expect(place);
+				assert!(unsafe { SHChangeNotifyDeregister(number) }.as_bool(), "{place}");
+			}
+			assert!(inside(window, Path::new("")).is_err());
 			let mut listener = Listener::new(window);
 
 			// 只有整个桌面的那一份时会丢，说明这里确实挤得起来。
@@ -275,6 +290,14 @@ mod tests {
 			assert!(heard.holds(&key(&one)) && !heard.holds(&key(&other)), "{heard:?}");
 			// 同一批里其余的还没取完。
 			listen(0.7, |_| false);
+
+			// 上一级登记过，子文件夹照样收得到：两个都显示着，只显示子文件夹，和回到上一级。
+			for (shown, file) in [(vec![mapped.clone(), within.clone()], &inner), (vec![within.clone()], &inner), (vec![mapped.clone()], &one)] {
+				listener.follow(1, shown.clone());
+				busy_around(file);
+				assert!(listen(LONG, |s| s.holds(&key(file))).is_some_and(|s| s.holds(&key(file)) && !s.holds(&key(&other))), "{shown:?}");
+				listen(0.7, |_| false);
+			}
 
 			// 自己这个文件夹太多，就整个重新取。
 			let whole = |s: &Stale| (0..60).all(|i| s.holds(&key(&mapped.join(format!("{i}.txt")))));
