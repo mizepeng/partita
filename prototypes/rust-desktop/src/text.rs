@@ -80,6 +80,7 @@ pub mod arrange;
 pub mod find;
 pub mod icons;
 pub mod lock;
+pub mod switch;
 
 texts! {
 	product: "格律", "Partita";

@@ -1,10 +1,11 @@
-//! 「关于」页的更新：检查的按钮和结果、新版本的内容、下载的进度。状态都由主程序告诉。
+//! 「关于」页的更新和「换回经典版」：检查的按钮和结果、新版本的内容、下载的进度。状态都由主程序告诉。
 
 use super::super::parts::*;
 use super::general::mark;
 use super::*;
 use crate::moment::Moment;
-use crate::update::{RELEASES, Release, Status, Version};
+use crate::text::switch as swap;
+use crate::update::{RELEASES, Release, Status};
 
 impl Window {
 	/// 检查更新的卡片，有新版本时底下再多一张。
@@ -13,7 +14,7 @@ impl Window {
 			return vec![card(hint(t::update_in_trial()))];
 		}
 		let view = &self.update;
-		let busy = matches!(view.status, Status::Checking | Status::Downloading | Status::Verifying | Status::Installing);
+		let busy = view.busy() || self.back.busy();
 		let auto = mark(t::auto_update_label(), t::auto_update_hint(), self.settings.auto_check_updates, |s, on| s.auto_check_updates = on);
 		let check = button(t::check_update(), |w: &mut Self| w.deed(Deed::CheckUpdate)).enabled(!busy);
 		let mut words = vec![(self.update_status(), None)];
@@ -23,7 +24,8 @@ impl Window {
 		}
 		let waiting = progress(None).fixed(64.0).margin(0.0, 0.0, 10.0, 0.0).at(Align::Center).when(view.status == Status::Checking);
 		let status = row(vec![waiting, linked(words).fill().at(Align::Center)]).margin(0.0, 10.0, 0.0, 0.0);
-		let mut cards = vec![card(column(vec![beside(auto, check), status]))];
+		let warning = self.recall.map_or_else(nothing, |recall| caution(recall.words()).margin(0.0, 10.0, 0.0, 0.0));
+		let mut cards = vec![card(column(vec![beside(auto, check), warning, status]))];
 		cards.extend(view.release.as_ref().map(|release| self.new_version(release)));
 		cards
 	}
@@ -41,7 +43,7 @@ impl Window {
 			Status::Downloading => t::update_downloading(&version),
 			Status::Verifying => t::update_verifying().to_owned(),
 			Status::Installing => said().unwrap_or_else(|| t::update_starting_installer().to_owned()),
-			Status::Failed => said().unwrap_or_default(),
+			Status::BackingUp | Status::Failed => said().unwrap_or_default(),
 		}
 	}
 
@@ -69,11 +71,11 @@ impl Window {
 		};
 		let act = |deed: Deed| move |w: &mut Self| w.deed(deed.clone());
 		let below = if matches!(view.status, Status::Available | Status::Failed) {
-			let go = accent_button(t::install_update(), act(Deed::InstallUpdate)).at_least(96.0, 0.0);
+			let go = accent_button(t::install_update(), act(Deed::InstallUpdate)).at_least(96.0, 0.0).enabled(!self.back.busy());
 			let skip = button(t::skip_update(), act(Deed::SkipUpdate)).at_least(96.0, 0.0).margin(8.0, 0.0, 0.0, 0.0);
 			column(vec![hint(t::update_install_hint()), row(vec![go, skip]).margin(0.0, 8.0, 0.0, 0.0)])
 		} else {
-			let total = release.size as f64 / 1_048_576.0;
+			let total = release.seal.as_ref().map_or(0, |seal| seal.size) as f64 / 1_048_576.0;
 			// 核对和启动安装只要一会儿，进度条停在满格。
 			let (words, done) = match view.status {
 				Status::Downloading => (format!("{:.1} / {total:.1} MB", total * view.progress), view.progress),
@@ -88,8 +90,55 @@ impl Window {
 		card(column(vec![title, notes, below.margin(0.0, 12.0, 0.0, 0.0)]))
 	}
 
+	/// 「换回经典版」的卡片，找、下载和换的过程都在这里显示。试用时没有安装，不给。
+	pub(super) fn switch(&self) -> Option<N> {
+		if crate::trial::active() {
+			return None;
+		}
+		let view = &self.back;
+		let go = button(swap::button(), |w: &mut Self| w.deed(Deed::FindClassic)).at_least(96.0, 0.0).enabled(!view.busy() && !self.update.busy());
+		let status = self.switch_status();
+		let bar = match view.status {
+			Status::Downloading => Some(progress(Some(view.progress as f32))),
+			Status::Checking | Status::Verifying | Status::BackingUp | Status::Installing => Some(progress(None)),
+			Status::Idle | Status::UpToDate | Status::Available | Status::Failed => None,
+		};
+		let cancel = button(text::cancel(), |w: &mut Self| w.deed(Deed::CancelUpdate)).named(format!("{} · {}", text::cancel(), swap::label()));
+		let cancel = cancel.at_least(96.0, 0.0).margin(12.0, 0.0, 0.0, 0.0).at(Align::Center).when(matches!(view.status, Status::Checking | Status::Downloading));
+		let below = status.map_or_else(nothing, |status| {
+			let words = column(vec![text(status).size(12.0), bar.map_or_else(nothing, |bar| bar.margin(0.0, 6.0, 0.0, 0.0))]).fill().at(Align::Center);
+			row(vec![words, cancel]).margin(0.0, 10.0, 0.0, 0.0)
+		});
+		Some(card(column(vec![beside(words(swap::label(), swap::hint()), go), below])))
+	}
+
+	fn switch_status(&self) -> Option<String> {
+		let view = &self.back;
+		let version = view.release.as_ref().map(|r| r.version).unwrap_or_default();
+		match view.status {
+			Status::Idle | Status::UpToDate | Status::Available | Status::Failed => view.message.clone(),
+			Status::Checking => Some(swap::checking().to_owned()),
+			Status::Downloading => Some(swap::downloading(version)),
+			Status::Verifying => Some(swap::verifying().to_owned()),
+			Status::BackingUp => Some(swap::backing_up().to_owned()),
+			Status::Installing => view.message.clone().or_else(|| Some(t::update_starting_installer().to_owned())),
+		}
+	}
+
+	/// 找到了可以换的经典版，说明会发生什么，用户同意才继续。
+	pub(super) fn explain_switch(&mut self) {
+		let Some(release) = self.back.release.clone() else {
+			return;
+		};
+		// 备好的没有清单，也不是从镜像来的。下载过的同样不用再下。
+		let ready = self.store.as_ref().is_some_and(|store| crate::single::switch_folder(store.folder()).join(release.version.installer()).exists());
+		let words = swap::consent(release.megabytes().as_deref(), ready, Version::own());
+		self.ask(swap::consent_title(release.version), words, &[if ready { swap::start_ready() } else { swap::start() }, text::cancel()], |w, button| w.deed(Deed::GoBack(button == 0)));
+	}
+
 	/// 进度条正来回走。
 	pub(super) fn checking_updates(&self) -> bool {
-		self.page == Page::About && self.update.status == Status::Checking
+		let moving = matches!(self.back.status, Status::Checking | Status::Verifying | Status::BackingUp | Status::Installing);
+		self.page == Page::About && (self.update.status == Status::Checking || moving)
 	}
 }

@@ -16,10 +16,12 @@ use crate::settings::icons::IconOptions;
 use crate::settings::rules::SmartFilter;
 use crate::settings::{AppSettings, BackgroundEffect, FenceSettings};
 use crate::settings::store::{BackupReason, read_exported};
+use crate::settings::switch;
 use crate::skin::suppressed;
 use crate::text::Language;
 use crate::text::settings::{self as words, Page};
-use crate::update::View;
+use crate::text::switch as swap;
+use crate::update::Bulletin;
 
 /// 窗口是给谁开的。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -50,8 +52,8 @@ pub(super) struct Panel {
 	/// 它手里的配置和情况，和现在的不一样时再发一份。
 	settings: AppSettings,
 	state: Situation,
-	/// 告诉过它的更新状态。
-	told: View,
+	/// 告诉过它的更新和换版本的状态。
+	told: Bulletin,
 	/// 收到了它的第几次改动。
 	heard: u64,
 	/// 收到了改动，还没有告诉它。
@@ -127,7 +129,7 @@ impl App {
 		let (settings, state) = (desk.settings.clone(), self.situation(aim));
 		let (to, process) = jobs::converse("--panel", true, watcher.reporter.clone(), move |said| Update::Panel(number, said));
 		let _ = to.send(Sent::Start { which, settings: Box::new(settings.clone()), state: state.clone() });
-		self.panels.push(Panel { number, aim, to, process, settings, state, told: View::default(), heard: 0, owing: false, drafting: false });
+		self.panels.push(Panel { number, aim, to, process, settings, state, told: Bulletin::default(), heard: 0, owing: false, drafting: false });
 	}
 
 	/// 自动检查时对最后打开的窗口说一句话。
@@ -146,9 +148,10 @@ impl App {
 		let Some(desk) = &self.desk else {
 			return;
 		};
+		let bulletin = self.updates.bulletin();
 		for (panel, state) in self.panels.iter_mut().zip(states) {
-			if panel.aim == Aim::Settings && panel.told != self.updates.view {
-				panel.told = self.updates.view.clone();
+			if panel.aim == Aim::Settings && panel.told != bulletin {
+				panel.told = bulletin.clone();
 				panel.say(Sent::Update(Box::new(panel.told.clone())));
 			}
 			if std::mem::take(&mut panel.owing) || panel.state != state || panel.settings != desk.settings {
@@ -352,7 +355,16 @@ impl App {
 				self.cancel_update();
 				Ok(())
 			}
+			Deed::FindClassic => {
+				self.find_classic();
+				Ok(())
+			}
+			Deed::GoBack(agreed) => {
+				self.go_back(agreed);
+				Ok(())
+			}
 			Deed::Restore(file) => self.restore(&file),
+			Deed::RestoreSwitch(folder) => self.restore_switch(&folder),
 			Deed::Restart => {
 				self.restart();
 				Ok(())
@@ -374,10 +386,14 @@ impl App {
 	/// 窗口关了，没有用上的改动恢复原样。
 	fn give_back(&mut self, aim: Aim) {
 		match aim {
-			// 录到一半关掉了窗口。
-			Aim::Settings if std::mem::take(&mut self.recording) => {
-				self.apply_peek_hotkey(false);
-				self.apply_privacy_hotkey(false);
+			Aim::Settings => {
+				// 说明还开着就关了窗口，当作不换。
+				self.go_back(false);
+				// 录到一半关掉了窗口。
+				if std::mem::take(&mut self.recording) {
+					self.apply_peek_hotkey(false);
+					self.apply_privacy_hotkey(false);
+				}
 			}
 			Aim::Opacity(number, before) if self.preview_opacity(number, before) => {
 				self.restyle();
@@ -521,7 +537,7 @@ impl App {
 	}
 
 	/// 换成这份配置再重启。先备份现在的，备份不了就不换。
-	fn restore(&mut self, file: &Path) -> Result<()> {
+	pub(super) fn restore(&mut self, file: &Path) -> Result<()> {
 		let settings = match read_exported(file) {
 			Ok(settings) => settings,
 			Err(error) => return self.tell(words::restore_settings_title(), words::restore_unreadable(&error)),
@@ -537,6 +553,27 @@ impl App {
 			return self.tell(words::restore_settings_title(), text::reason(&error));
 		}
 		log(format_args!("恢复配置：{}", file.file_name().unwrap_or_default().display()));
+		self.restart();
+		Ok(())
+	}
+
+	/// 换成换版本前的设置再重启，版本不变。先核对，再备份现在的，有一样不成就不换。
+	fn restore_switch(&mut self, folder: &Path) -> Result<()> {
+		let content = match switch::Backup::open(folder).ok_or_else(|| swap::backup_damaged("switch.json")).and_then(|backup| backup.load()) {
+			Ok(content) => content,
+			Err(error) => return self.tell(swap::restore_title(), swap::backup_unreadable(&error)),
+		};
+		let Some(desk) = &mut self.desk else {
+			return Ok(());
+		};
+		if let Err(error) = desk.back_up(BackupReason::Restore) {
+			let folder = desk.store_folder().display().to_string();
+			return self.tell(swap::restore_title(), text::backup_failed_stopped(&text::reason(&error), &folder));
+		}
+		if let Err(error) = desk.restore_switch(&content) {
+			return self.tell(swap::restore_title(), swap::backup_unreadable(&text::reason(&error)));
+		}
+		log(format_args!("恢复换版本前的设置：{}", folder.file_name().unwrap_or_default().display()));
 		self.restart();
 		Ok(())
 	}

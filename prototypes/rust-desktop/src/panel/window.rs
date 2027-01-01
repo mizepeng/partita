@@ -30,15 +30,17 @@ use super::coat;
 use super::parts::covering;
 use super::sync::Sync;
 use super::{Deed, Gone, Reply, Said, Sent, State, say};
+use crate::edition::Version;
 use crate::hello::{self, Hello};
 use crate::metrics::log;
 use crate::settings::store::{Backup, Store};
+use crate::settings::switch;
 use crate::settings::{AppSettings, LanguagePreference};
 use crate::text::settings::{self as t, Page};
 use crate::text::{self, Language, find};
 use crate::ui::window::{self, App, Fresh, Options, Poster, Stroke};
 use crate::ui::*;
-use crate::update::View;
+use crate::update::{Bulletin, Recall, Status, View};
 use crate::{ask, autostart};
 
 type N = Node<Window>;
@@ -81,6 +83,8 @@ pub struct Window {
 	/// Windows Hello 能不能用，或者没查成的原因，还没查到时为空。
 	hello: Option<std::result::Result<Hello, String>>,
 	backups: Vec<Backup>,
+	/// 换版本前的整套备份。
+	switches: Vec<switch::Backup>,
 	rules: rules::Table,
 	badges: badges::Survey,
 	search: search::Search,
@@ -89,6 +93,10 @@ pub struct Window {
 	credits: OnceCell<std::result::Result<Vec<about::Person>, String>>,
 	support: support::Support,
 	update: View,
+	/// 换回经典版到了哪一步。
+	back: View,
+	/// 正在运行的这一版被召回了。
+	recall: Option<Recall>,
 	/// 已经问过要不要重启的几条原因。
 	reasons: Vec<&'static str>,
 }
@@ -122,6 +130,7 @@ pub fn open(page: Page, settings: AppSettings, state: State, listen: impl FnOnce
 		startup: None,
 		hello: None,
 		backups: Vec::new(),
+		switches: Vec::new(),
 		rules: rules::Table::default(),
 		badges: badges::Survey::default(),
 		search: search::Search::default(),
@@ -130,6 +139,8 @@ pub fn open(page: Page, settings: AppSettings, state: State, listen: impl FnOnce
 		credits: OnceCell::new(),
 		support,
 		update: View::default(),
+		back: View::default(),
+		recall: None,
 		reasons: Vec::new(),
 	};
 	app.reasons = app.restart_reasons();
@@ -396,7 +407,14 @@ impl Window {
 				}
 				window::come_forward();
 			}
-			Sent::Update(view) => self.update = *view,
+			Sent::Update(bulletin) => {
+				let Bulletin { update, back, recall } = *bulletin;
+				let found = back.status == Status::Available && self.back.status != Status::Available;
+				(self.update, self.back, self.recall) = (update, back, recall);
+				if found {
+					self.explain_switch();
+				}
+			}
 			Sent::Reply(reply) => self.replies.push(reply),
 			Sent::Close => {
 				self.settle();
@@ -422,7 +440,7 @@ impl Window {
 
 	/// 「关于」页里写着版本的那一行。
 	fn version_place(&self) -> String {
-		t::version_label(env!("CARGO_PKG_VERSION"))
+		t::version_label(&Version::own().to_string())
 	}
 
 	fn contents(&self) -> Vec<N> {

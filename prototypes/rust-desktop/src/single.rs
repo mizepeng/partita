@@ -75,6 +75,12 @@ pub fn is_home(data: &Path) -> bool {
 	home().is_some_and(|home| text::same(&home.to_string_lossy(), &data.to_string_lossy()))
 }
 
+/// 换版本用的安装包放在哪里，两版共用，卸载时删掉。数据不在默认位置的放在自己的数据文件夹里，互不影响。
+pub fn switch_folder(data: &Path) -> PathBuf {
+	let local = std::env::var_os("LOCALAPPDATA").filter(|_| is_home(data)).map(|local| Path::new(&local).join("MyDesktop"));
+	local.unwrap_or_else(|| data.to_owned()).join("Switch")
+}
+
 fn default_home() -> Option<PathBuf> {
 	std::env::var_os("APPDATA").map(|folder| Path::new(&folder).join("MyDesktop"))
 }
@@ -431,7 +437,12 @@ mod tests {
 		assert!(other.try_wait().unwrap().is_none());
 		assert_eq!(close_under(copy.parent().unwrap(), &format!("PARTITA-leftover-{}", std::process::id()), 0.0), 1);
 		assert_eq!(other.wait().unwrap().code(), Some(1));
-		std::fs::remove_file(copy).unwrap();
+		// 进程刚结束时，系统可能还占着它的文件。
+		let removed = (0..50).any(|_| std::fs::remove_file(&copy).is_ok() || {
+			std::thread::sleep(Duration::from_millis(100));
+			false
+		});
+		assert!(removed);
 	}
 
 	#[test]

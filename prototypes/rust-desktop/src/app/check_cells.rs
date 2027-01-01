@@ -180,7 +180,7 @@ pub fn free_cells() -> VecDeque<Step> {
 		act("再删一个，另外塞一条以前的版本留下的记录", |a| {
 			let path = choose_item(a, "工作", 1);
 			let key = path.with_file_name("早就删了.txt").to_string_lossy().into_owned();
-			change(a, "工作", |f| f.free_cells.push(FreeCell { key, column: 0, row: 7 }));
+			change(a, "工作", |f| f.free_cells.push(FreeCell { key, column: 0, row: 7, ..Default::default() }));
 			std::fs::remove_file(path).map_err(failed)
 		}),
 		check("以前留下的马上清掉，刚删的先留着", |a| gone(a, "工作") && recorded(a, "工作") && !settings(a, "工作").free_cells.iter().any(|c| c.key.ends_with("早就删了.txt")), 5.0),

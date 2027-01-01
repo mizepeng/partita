@@ -11,7 +11,11 @@ use super::AppSettings;
 use crate::metrics::log;
 use crate::{replace, single, text, trial};
 
-const FILE_NAME: &str = "settings.json";
+pub const FILE_NAME: &str = "settings.json";
+
+/// 快捷方式分类表。
+pub const CATEGORIES: &str = "shortcut-categories.json";
+
 const MAX_BACKUPS: usize = 30;
 
 /// 备份的起因，写在备份的文件名里。
@@ -85,6 +89,10 @@ impl Store {
 		self.folder.join(FILE_NAME)
 	}
 
+	pub fn backup_folder(&self) -> PathBuf {
+		self.folder.join("backups")
+	}
+
 	fn previous(&self) -> PathBuf {
 		self.folder.join(format!("{FILE_NAME}.bak"))
 	}
@@ -128,7 +136,7 @@ impl Store {
 
 	/// 写一份备份，并清掉超出份数的旧备份。清理失败不算备份失败。
 	pub fn back_up(&self, settings: &AppSettings, reason: BackupReason) -> io::Result<()> {
-		let folder = self.folder.join("backups");
+		let folder = self.backup_folder();
 		fs::create_dir_all(&folder)?;
 		fs::write(folder.join(format!("{}-{}.json", stamp(), reason.name())), settings.to_json()?)?;
 		for old in self.backups().iter().skip(MAX_BACKUPS) {
@@ -141,7 +149,7 @@ impl Store {
 
 	/// 全部备份，新的在前。名称不对的文件不算。
 	pub fn backups(&self) -> Vec<Backup> {
-		let Ok(files) = fs::read_dir(self.folder.join("backups")) else {
+		let Ok(files) = fs::read_dir(self.backup_folder()) else {
 			return Vec::new();
 		};
 		let mut backups: Vec<Backup> = files.flatten().filter_map(|f| parse_backup(f.path())).collect();
@@ -180,14 +188,14 @@ pub fn stamp() -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
 	use super::*;
 
 	/// 每个测试用自己的临时文件夹，结束时删掉。
-	struct Folder(Store);
+	pub struct Folder(pub Store);
 
 	impl Folder {
-		fn new(name: &str) -> Self {
+		pub fn new(name: &str) -> Self {
 			let folder = std::env::temp_dir().join(format!("partita-store-{}-{name}", std::process::id()));
 			let _ = fs::remove_dir_all(&folder);
 			fs::create_dir_all(&folder).unwrap();

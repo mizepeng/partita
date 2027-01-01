@@ -11,6 +11,9 @@ const ICON: &str = "../../src/MyDesktop/Assets/app.ico";
 /// 打安装包时给出产品名称，任务管理器里显示正式的名称。平时编译出来的写明是原型。
 const PRODUCT: &str = "PARTITA_PRODUCT";
 
+/// 打正式安装包时给出安装版的版本号，从 2.0.0 起。平时和试用版用 `Cargo.toml` 里的，两边的编号互不影响。
+const VERSION: &str = "PARTITA_VERSION";
+
 /// 给 Pulse 用的预览插件，由 `src/PulsePreview/Build-PulsePreview.ps1` 生成。指明在哪里才带上，不带也能编译。
 const EXTENSION: &str = "PARTITA_PULSE_EXT";
 
@@ -27,12 +30,19 @@ fn main() -> io::Result<()> {
 	);
 	let mut all = entry(0, 0, &[]);
 	icons(&fs::read(ICON)?, &mut all);
-	all.extend(entry(RT_VERSION, 1, &version(&env::var("CARGO_PKG_VERSION").expect("cargo 会给"))));
+	let number = env::var(VERSION).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| env::var("CARGO_PKG_VERSION").expect("cargo 会给"));
+	if number.split('.').filter(|part| part.parse::<u16>().is_ok()).count() != 3 {
+		return Err(io::Error::other(format!("版本号要写成三段数字：{number}")));
+	}
+	// 程序里一律用这个，不用 `CARGO_PKG_VERSION`。
+	println!("cargo:rustc-env=APP_VERSION={number}");
+	all.extend(entry(RT_VERSION, 1, &version(&number)));
 	let out = env::var("OUT_DIR").expect("cargo 会给");
 	let to = Path::new(&out).join("partita.res");
 	fs::write(&to, all)?;
 	println!("cargo:rerun-if-env-changed={EXTENSION}");
 	println!("cargo:rerun-if-env-changed={PRODUCT}");
+	println!("cargo:rerun-if-env-changed={VERSION}");
 	let extension = env::var_os(EXTENSION).map(fs::read).transpose()?.unwrap_or_default();
 	fs::write(Path::new(&out).join("pulse-ext"), extension)?;
 	println!("cargo:rustc-link-arg-bins={}", to.display());
@@ -110,7 +120,8 @@ fn version(number: &str) -> Vec<u8> {
 	let fixed: Vec<u8> = [0xFEEF_04BD, 0x1_0000, high, low, high, low, 0x3F, 0, 0x4_0004, 1, 0, 0, 0].into_iter().flat_map(u32::to_le_bytes).collect();
 	let string = |key: &str, value: &str| block(key, true, value.encode_utf16().count() + 1, &wide(value), &[]);
 	let product = env::var(PRODUCT).ok().filter(|p| !p.is_empty());
-	let shown = product.as_ref().map_or_else(|| "格律 Rust 原型".to_owned(), |p| format!("格律 {p}"));
+	// 任务管理器里显示的名称不写哪一版，和经典版一样。
+	let shown = product.as_ref().map_or_else(|| "格律 Rust 原型".to_owned(), |p| format!("格律 {}", p.strip_suffix(" Rust").unwrap_or(p)));
 	let product = product.as_deref().unwrap_or("格律");
 	let strings = [string("FileDescription", &shown), string("CompanyName", "Partita"), string("ProductName", product), string("FileVersion", number), string("ProductVersion", number)];
 	let table = block("080404B0", true, 0, &[], &strings);

@@ -131,9 +131,14 @@ pub fn check(agreement: Option<&str>) -> Result<bool> {
 	if agreement != Some(AGREEMENT) {
 		return Ok(false);
 	}
+	renders().map(|()| true)
+}
+
+/// 显卡设备和合成器都建得起来。
+pub fn renders() -> Result<()> {
 	let options = gpu::DeviceOptions::default();
 	let (device, context) = gpu::create_device(&options)?;
-	gpu::Gpu::new(device, context, &options).map(|_| true)
+	gpu::Gpu::new(device, context, &options).map(|_| ())
 }
 
 /// 等正式版退出。返回它退出了没有。
@@ -151,6 +156,11 @@ pub fn entrust(there: bool) {
 	ENTRUSTED.store(there, Ordering::SeqCst);
 }
 
+/// 桌面助手开着。
+pub fn entrusted() -> bool {
+	ENTRUSTED.load(Ordering::SeqCst)
+}
+
 /// 主程序马上要重启自己。主程序和助手里都要记。
 pub fn stay() {
 	STAYING.store(true, Ordering::SeqCst);
@@ -158,7 +168,7 @@ pub fn stay() {
 
 /// 主程序要退出了，助手却没有开着，由主程序自己把正式版开回来。`clean` 是正常退出。
 pub fn give_up(clean: bool) {
-	if let Some(official) = official().filter(|_| !ENTRUSTED.load(Ordering::SeqCst) && !STAYING.load(Ordering::SeqCst)) {
+	if let Some(official) = official().filter(|_| !entrusted() && !STAYING.load(Ordering::SeqCst)) {
 		go_back(official, if clean { ENDED } else { CRASHED });
 	}
 }

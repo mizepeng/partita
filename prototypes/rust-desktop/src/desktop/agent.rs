@@ -40,7 +40,7 @@ use crate::metrics::{self, log, now};
 use crate::model::Point;
 use crate::registry::KeyWatch;
 use crate::text::fold;
-use crate::trial;
+use crate::{rescue, trial};
 
 /// 主程序让助手做的事，一行一条。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -340,7 +340,7 @@ fn tell(event: &Event) {
 }
 
 /// 收尾：恢复系统图标，然后退出。主线程这时可能正卡在资源管理器的调用里，所以不经过它。
-fn finish(main: Option<&trial::Main>) -> ! {
+fn finish(main: Option<&trial::Main>, start: Option<&rescue::Main>) -> ! {
 	// 先改标记，主线程就算正要隐藏，也会看到它再恢复回来。
 	if HIDDEN.swap(false, Ordering::SeqCst) {
 		let restored = host::restore();
@@ -351,6 +351,9 @@ fn finish(main: Option<&trial::Main>) -> ! {
 	if let Some(main) = main {
 		main.see_off();
 	}
+	if let Some(start) = start {
+		start.look_after();
+	}
 	unsafe { ExitProcess(0) }
 }
 
@@ -360,7 +363,7 @@ pub fn serve(source: Source) -> Result<()> {
 	let commands: Arc<Mutex<VecDeque<Command>>> = Arc::default();
 	let arrived = unsafe { CreateEventW(None, false, false, None)? };
 	let (queue, signal) = (commands.clone(), arrived.0 as isize);
-	let main = trial::Main::open();
+	let (main, start) = (trial::Main::open(), rescue::Main::open());
 	std::thread::spawn(move || {
 		for line in BufReader::new(std::io::stdin().lock()).lines().map_while(std::result::Result::ok) {
 			match serde_json::from_str(&line) {
@@ -378,7 +381,7 @@ pub fn serve(source: Source) -> Result<()> {
 				Err(error) => log(format_args!("桌面助手：看不懂的命令：{error}")),
 			}
 		}
-		finish(main.as_ref());
+		finish(main.as_ref(), start.as_ref());
 	});
 	let window = listen_for_taskbar()?;
 	if let Err(error) = listen_for_changes(window) {
@@ -803,6 +806,7 @@ impl Link {
 		if let Source::StandIn(bridge) = source {
 			program.arg(bridge);
 		}
+		program.envs(rescue::charge());
 		let mut child = program.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).spawn()?;
 		let (commands, events) = (child.stdin.take().expect("已要求建管道"), child.stdout.take().expect("已要求建管道"));
 		std::thread::Builder::new().name("desktop".to_owned()).spawn(move || {

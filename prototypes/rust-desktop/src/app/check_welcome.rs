@@ -6,6 +6,7 @@ use super::check::*;
 use super::check_commands::count;
 use super::check_settings::now;
 use super::*;
+use crate::edition::Version;
 use crate::ask::{Answer, Question};
 use crate::settings::rules::{CATEGORIES, OrganizeRule};
 use crate::text::Language;
@@ -52,7 +53,7 @@ pub fn welcome() -> VecDeque<Step> {
 		}, 0.0),
 		check("都记下来了", |a| {
 			let kept = saved(a);
-			kept.category_rules_migrated && kept.last_run_version.as_deref() == Some(super::welcome::VERSION) && kept.elevated_notice_shown == super::welcome::elevated()
+			kept.category_rules_migrated && kept.last_run_version.as_deref() == Some(Version::own().to_string().as_str()) && kept.elevated_notice_shown == super::welcome::elevated()
 		}, 2.0),
 		act("改名框按 Esc", |a| super::check_commands::write(a, "第一个", 0x1B)),
 		check("改名框没了", |a| a.field.is_none(), 1.0),
@@ -74,7 +75,7 @@ pub fn welcome() -> VecDeque<Step> {
 			a.give_notices();
 			Ok(())
 		}),
-		check("说了一次已更新，没有别的", |a| a.notices.len() == 1 && a.notices[0].0 == text::updated_title(super::welcome::VERSION), 0.0),
+		check("说了一次已更新，没有别的", |a| a.notices.len() == 1 && a.notices[0].0 == text::updated_title(&Version::own().to_string()), 0.0),
 		act("真的打开那个窗口，自己按 Esc", |a| {
 			a.probe = "ask";
 			let Some(Question::Welcome { title, text, buttons, .. }) = a.questions.iter().find(|q| matches!(q, Question::Welcome { .. })).cloned() else {

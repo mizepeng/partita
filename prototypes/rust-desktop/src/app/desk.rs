@@ -14,12 +14,14 @@ use crate::desktop::agent::{Command, Event as Told, Link};
 use crate::desktop::layout::{self, Entry, Moves, Snapshot, nearest};
 use crate::desktop::members::{self, Missing};
 use crate::desktop::view::{self, desktop_folders};
+use crate::edition::Version;
 use crate::files::{Listing, Request};
 use crate::content::LooseLook;
 use crate::settings::categories::{self, Categories};
 use crate::settings::store::{BackupReason, Store};
+use crate::settings::switch::{Backup, Content};
 use crate::skin::Theme;
-use crate::settings::{AppSettings, FenceGroup, FenceSettings, FenceView, LanguagePreference, SortField};
+use crate::settings::{AppSettings, FenceGroup, FenceSettings, FenceView, Kept, LanguagePreference, SortField};
 use crate::sorting::{self, Order};
 use crate::usage::Usage;
 use crate::sponsor::{self, Supporter};
@@ -136,6 +138,10 @@ impl Desk {
 		let failed = |error: std::io::Error| Error::new(HRESULT(0x8000_4005_u32 as i32), error.to_string());
 		let store = Store::new(&takeover.data).map_err(failed)?;
 		let (mut settings, first) = store.load();
+		if !first {
+			// 自己装安装包从经典版换过来的，要赶在第一次保存之前。
+			store.keep_on_arrival(settings.last_run_version.as_deref());
+		}
 		text::set_language(takeover.language.unwrap_or_else(|| match settings.language {
 			LanguagePreference::FollowSystem => text::system_language(),
 			LanguagePreference::Chinese => Language::Chinese,
@@ -225,6 +231,22 @@ impl Desk {
 		self.store.back_up(&self.settings, reason)
 	}
 
+	/// 换版本之前的整套备份。写的是手里现在的设置，先存一次，磁盘上的也不落后。
+	pub(super) fn back_up_switch(&mut self, to: Version) -> std::io::Result<Backup> {
+		self.settings.forget_changed();
+		self.save_at = Some(0.0);
+		self.finish_saving();
+		self.store.back_up_switch(self.settings.to_json()?.as_bytes(), Version::own(), to)
+	}
+
+	/// 换成一份换版本前的备份，别的文件也放回去，手里的不动，等重启以后读新的。
+	pub(super) fn restore_switch(&mut self, content: &Content) -> std::io::Result<()> {
+		self.replace(&content.settings)?;
+		// 打开次数在记下的时候才写，接着马上重启，不会再写了。
+		content.restore_others(&self.store);
+		Ok(())
+	}
+
 	/// 快捷方式分类表，和配置放在一起。
 	pub(super) fn categories(&self) -> Categories {
 		Categories::new(&self.store)
@@ -249,6 +271,7 @@ impl Desk {
 			return;
 		}
 		self.save_at = None;
+		self.settings.forget_changed();
 		let (store, settings) = (self.store.clone(), self.settings.clone());
 		let started = std::thread::Builder::new().name("保存配置".to_owned()).spawn(move || write(&store, &settings));
 		match started {
@@ -277,10 +300,14 @@ impl Desk {
 	}
 
 	/// 直接换掉存着的配置，手里的不动，等重启以后读新的。
+	///
+	/// 上次运行的版本保持现在的：备份里记的是那时的，照搬会误报「已更新」或者「已换成 Rust 版」。
 	pub(super) fn replace(&mut self, settings: &AppSettings) -> std::io::Result<()> {
 		// 先等旧的写完，免得它后写完，把新的盖掉。
 		self.wait_saving();
-		self.store.save(settings)?;
+		let mut settings = settings.clone();
+		settings.last_run_version.clone_from(&self.settings.last_run_version);
+		self.store.save(&settings)?;
 		self.save_at = None;
 		Ok(())
 	}
@@ -900,7 +927,9 @@ impl App {
 					}
 				}
 				if f.tabs.len() > 1 {
-					desk.settings.groups.push(FenceGroup { members: f.tabs.iter().map(|t| t.group.id.clone()).collect(), active: f.tab().group.id.clone() });
+					let members: Vec<String> = f.tabs.iter().map(|t| t.group.id.clone()).collect();
+					let extra = groups.iter().find(|g| g.members.iter().any(|m| members.contains(m))).map_or(Kept::NONE, |g| g.extra);
+					desk.settings.groups.push(FenceGroup { members, active: f.tab().group.id.clone(), extra });
 				}
 			}
 		}

@@ -235,6 +235,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
 		// 商店更新、卸载或者注销时系统要关掉本程序。返回以后随时可能被结束，要在这里收拾好。
 		WM_ENDSESSION if wparam.0 != 0 => {
 			log(format_args!("系统要结束本程序，标志 0x{:X}", lparam.0));
+			crate::rescue::settle();
 			if !transfer::leave() {
 				push(Event::Quit);
 			}

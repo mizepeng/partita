@@ -52,12 +52,12 @@ pub(super) fn prepare_with(root: &Path, free: bool, edit: impl FnOnce(&mut AppSe
 		FenceSettings { members: vec![key("没有这个.txt")], ..base("后一个", 60, 60) },
 	];
 	fences[0].sort_descending = true;
-	let groups = vec![FenceGroup { members: vec![fences[2].id.clone(), fences[3].id.clone()], active: fences[2].id.clone() }];
+	let groups = vec![FenceGroup { members: vec![fences[2].id.clone(), fences[3].id.clone()], active: fences[2].id.clone(), ..Default::default() }];
 	let mut settings = AppSettings::default();
 	(settings.fences, settings.groups) = (fences, groups);
 	settings.language = crate::settings::LanguagePreference::Chinese;
 	// 启动时的几样提示和补规则另外检查。
-	(settings.category_rules_migrated, settings.elevated_notice_shown, settings.last_run_version) = (true, true, Some(welcome::VERSION.to_owned()));
+	(settings.category_rules_migrated, settings.elevated_notice_shown, settings.last_run_version) = (true, true, Some(crate::edition::Version::own().to_string()));
 	edit(&mut settings);
 	let data = root.join("数据");
 	Store::new(&data).and_then(|store| store.save(&settings)).map_err(failed)?;

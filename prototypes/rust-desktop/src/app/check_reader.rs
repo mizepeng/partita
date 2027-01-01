@@ -365,7 +365,7 @@ pub fn read_aloud() -> VecDeque<Step> {
 			a.guard(number, false);
 			change(a, |s| {
 				(s.privacy_mode, s.privacy_reveal) = (true, PrivacyReveal::Never);
-				let all = crate::settings::PrivacyContent { icons: true, names: true, titles: true };
+				let all = crate::settings::PrivacyContent { icons: true, names: true, titles: true, ..Default::default() };
 				let areas = &mut s.privacy_areas;
 				(areas.desktop_icons, areas.desktop_fences, areas.portal_fences, areas.smart_fences) = (all, all, all, all);
 			})?;

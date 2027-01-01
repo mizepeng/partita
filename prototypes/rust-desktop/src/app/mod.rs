@@ -42,7 +42,9 @@ mod check_reader;
 mod check_tools;
 mod check_peek;
 mod check_privacy;
+mod check_rescue;
 mod check_studio;
+mod check_switch;
 mod check_together;
 mod check_trial;
 mod check_update;
@@ -173,7 +175,9 @@ pub use check_preview::{file_preview, prepare_preview};
 pub use check_tools::{prepare_tools, third_party};
 pub use check_peek::{peek_and_search, prepare_peek};
 pub use check_privacy::{prepare_privacy, privacy};
-pub use check_update::{prepare_update, updating};
+pub use check_rescue::run as check_rescue;
+pub use check_switch::{prepare_switch, switching};
+pub use check_update::{CURRENT, prepare_update, updating};
 pub use check_welcome::{prepare_welcome, welcome};
 pub use script::passed;
 pub use welcome::elevated;
@@ -251,6 +255,8 @@ pub struct Options {
 	pub takeover: Option<Takeover>,
 	/// 试用版意外退出以后由它打开的，要告诉用户。
 	pub crashed: bool,
+	/// 安装程序没有装成，由它重新打开的，要告诉用户。
+	pub install_failed: bool,
 }
 
 /// 图标在哪里：第几个分区，或者散放在桌面上。
@@ -807,6 +813,9 @@ impl App {
 		if options.crashed {
 			app.notify(text::trial_label(), text::trial_crashed().to_owned(), None);
 		}
+		if options.install_failed {
+			app.report_failed_install();
+		}
 		app.apply_explorer_menu();
 		app.start_updates();
 		app.apply_peek_hotkey(true);
@@ -891,7 +900,7 @@ impl App {
 		}
 		self.tend_panels();
 		self.tend_welcome()?;
-		let tended = [self.tend_fallback(), self.tend_displays()?, self.tend_ambience()?, self.screens.iter_mut().filter_map(Screen::tend_acrylic).reduce(f64::min), self.tend_desk()?, self.tend_flights()?, self.tend_fences(), self.tend_locks(), self.tend_tips(), self.tend_smart(), self.tend_catching(), self.tend_rename()?, self.tend_layers(), self.tend_peek(), self.tend_aloft(), self.tend_preview(), self.tend_tools(), self.tend_marks(), self.tend_updates(), self.tend_drawing()?, self.tend_rest()?, self.tend_memory(), self.tray.as_mut().and_then(Tray::tend), transfer::tend()].into_iter().flatten().reduce(f64::min);
+		let tended = [self.tend_fallback(), self.tend_displays()?, self.tend_ambience()?, self.screens.iter_mut().filter_map(Screen::tend_acrylic).reduce(f64::min), self.tend_desk()?, self.tend_flights()?, self.tend_fences(), self.tend_locks(), self.tend_tips(), self.tend_smart(), self.tend_catching(), self.tend_rename()?, self.tend_layers(), self.tend_peek(), self.tend_aloft(), self.tend_preview(), self.tend_tools(), self.tend_marks(), self.tend_updates(), crate::rescue::tend(), self.tend_drawing()?, self.tend_rest()?, self.tend_memory(), self.tray.as_mut().and_then(Tray::tend), transfer::tend()].into_iter().flatten().reduce(f64::min);
 		if !self.animating() {
 			self.commit()?;
 		}

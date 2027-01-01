@@ -92,6 +92,7 @@ impl Window {
 			section(t::section_updates()),
 		];
 		page.extend(self.updates());
+		page.extend(self.switch());
 		page.extend([
 			section(t::section_data()),
 			card(beside(words(t::data_dir_label(), &folder), {

@@ -66,7 +66,7 @@ impl Window {
 		let Some(supporter) = support.supporter else {
 			return plain;
 		};
-		let card = support.card.view(self.icon.clone(), env!("CARGO_PKG_VERSION"), links, supporter, PLAIN, |w: &mut Self| w.support.card.shine(animations()));
+		let card = support.card.view(self.icon.clone(), &Version::own().to_string(), links, supporter, PLAIN, |w: &mut Self| w.support.card.shine(animations()));
 		// 刚激活时原来那张盖在上面淡出。
 		let (.., before) = support.card.grown();
 		stack(vec![card.at(Align::Stretch), column(vec![plain]).faint(before).when(before > 0.0)])

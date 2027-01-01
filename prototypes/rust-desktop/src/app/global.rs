@@ -79,7 +79,11 @@ impl App {
 		// 开机启动和更新都是正式版的事，试用时不给。
 		let trying = crate::trial::active();
 		if !trying {
-			entries.extend([Entry { startup: true, ..o.item(text::menu_autostart(), Command::Autostart) }, o.item(text::check_for_updates(), Command::CheckUpdate)]);
+			entries.extend([
+				Entry { startup: true, ..o.item(text::menu_autostart(), Command::Autostart) },
+				o.item(text::check_for_updates(), Command::CheckUpdate),
+				o.item(text::switch::button(), Command::FindClassic),
+			]);
 		}
 		if self.desk.as_ref().is_some_and(|d| d.supporter.is_none()) {
 			entries.push(o.item(text::settings::support_author_menu(), Command::Support));

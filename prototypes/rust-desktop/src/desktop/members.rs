@@ -190,7 +190,7 @@ mod tests {
 	/// 删掉的文件让出自由摆放的格子，以前的版本留下的也清掉。暂时读不到的都留着。
 	#[test]
 	fn cells_go_with_their_members() {
-		let cell = |key: &str| FreeCell { key: key.to_owned(), column: 0, row: 0 };
+		let cell = |key: &str| FreeCell { key: key.to_owned(), ..Default::default() };
 		let mut fences = [fence(false, &["C:\\D\\删了.txt", "C:\\D\\在.txt", "C:\\D\\藏着.txt", "E:\\拔掉的\\b.txt"]), fence(true, &[])];
 		fences[0].free_cells = ["C:\\D\\残留.txt", "c:\\d\\删了.TXT", "C:\\D\\在.txt", "C:\\D\\藏着.txt", "E:\\拔掉的\\b.txt"].map(cell).into();
 		// 映射分区记的是文件名，由列文件夹的那边清。

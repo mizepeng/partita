@@ -45,9 +45,9 @@ fn arranged(list: &[OverlayHandler], installed: &[Installed]) -> Vec<OverlayHand
 	// 同一优先级的保持注册表里的先后。
 	fresh.sort_by_key(|h| h.priority);
 	let at = result.iter().position(|h| h.id == SYSTEM).unwrap_or(result.len());
-	result.splice(at..at, fresh.into_iter().map(|h| OverlayHandler { id: h.id.clone(), enabled: h.provides() }));
+	result.splice(at..at, fresh.into_iter().map(|h| OverlayHandler { id: h.id.clone(), enabled: h.provides(), ..Default::default() }));
 	if !result.iter().any(|h| h.id == SYSTEM) {
-		result.push(OverlayHandler { id: SYSTEM.to_owned(), enabled: true });
+		result.push(OverlayHandler { id: SYSTEM.to_owned(), enabled: true, ..Default::default() });
 	}
 	result
 }
@@ -242,7 +242,7 @@ mod tests {
 	use crate::badges::State as Loading;
 
 	fn handler(id: &str, enabled: bool) -> OverlayHandler {
-		OverlayHandler { id: id.into(), enabled }
+		OverlayHandler { id: id.into(), enabled, ..Default::default() }
 	}
 
 	fn installed(id: &str, priority: i32, state: Loading) -> Installed {

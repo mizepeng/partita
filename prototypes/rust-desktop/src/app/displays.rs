@@ -4,7 +4,7 @@ use super::*;
 use crate::desktop::agent::Command as Ask;
 use crate::desktop::layout::Monitor;
 use crate::placement::{self, display_key, free_spot, least_size, match_displays, monitor_of, parse_display_key, pull_inside, remap, rescale};
-use crate::settings::{AppSettings, FenceBounds, FenceLayout};
+use crate::settings::{AppSettings, FenceBounds, FenceLayout, Kept};
 
 /// 系统改完显示器设置会连着通知好几次，安静这么久再动手。
 const QUIET: f64 = 0.3;
@@ -38,7 +38,8 @@ fn switch(settings: &mut AppSettings, monitors: &[Monitor]) -> HashSet<String> {
 	let targets = match_displays(&sources, &areas, 0);
 	for fence in &mut settings.fences {
 		let (rect, edge) = (fence.bounds(), fence.roll_edge);
-		fence.layout_by_display.set(&old, FenceLayout { x: rect.left, y: rect.top, width: rect.width(), height: rect.height(), dpi: fence.layout_dpi, roll_edge: edge });
+		let extra = fence.layout_by_display.get(&old).map_or(Kept::NONE, |l| l.extra);
+		fence.layout_by_display.set(&old, FenceLayout { x: rect.left, y: rect.top, width: rect.width(), height: rect.height(), dpi: fence.layout_dpi, roll_edge: edge, extra });
 		if let Some(&saved) = fence.layout_by_display.get(&key) {
 			fence.set_bounds(Rect::new(saved.x, saved.y, saved.width, saved.height));
 			(fence.layout_dpi, fence.roll_edge) = (saved.dpi, saved.roll_edge);
@@ -77,7 +78,8 @@ fn fit_scale(settings: &mut AppSettings, monitors: &[Monitor]) -> bool {
 		if old == 0 {
 			continue;
 		}
-		fence.bounds_by_dpi.insert(old, FenceBounds { x: rect.left, y: rect.top, width: rect.width(), height: rect.height() });
+		let extra = fence.bounds_by_dpi.get(&old).map_or(Kept::NONE, |b| b.extra);
+		fence.bounds_by_dpi.insert(old, FenceBounds { x: rect.left, y: rect.top, width: rect.width(), height: rect.height(), extra });
 		if let Some(&saved) = fence.bounds_by_dpi.get(&new) {
 			fence.set_bounds(Rect::new(saved.x, saved.y, saved.width, saved.height));
 		} else {

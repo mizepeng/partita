@@ -83,6 +83,8 @@ pub mod alias {
 	pub const RULES: &str = "扩展名|文件夹|通配符|名称条件|快捷方式目标|extension|wildcard|folder|shortcut target";
 	pub const IMPORT: &str = "导入配置|导入设置|import settings";
 	pub const BACKUP: &str = "恢复备份|还原|删除备份|restore backup|delete backup";
+	pub const SWITCH: &str = "更换版本|换版本|Rust 版|切换版本|switch version|rust";
+	pub const SWITCH_BACKUP: &str = "换版本|换成 Rust 版|switch version";
 	pub const RESET: &str = "重置|还原默认|restore defaults";
 	pub const SPONSOR: &str = "激活码|支持作者|购买赞助版|爱发电|activation code|support the author|buy supporter edition";
 	pub const DATA: &str = "配置文件|日志文件|数据目录|app.log|settings.json|data folder";

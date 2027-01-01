@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::files::compare_names;
 use crate::scene::Item;
-use crate::settings::{FenceSettings, FreeCell, SortField};
+use crate::settings::{FenceSettings, FreeCell, Kept, SortField};
 use crate::text::{fold, same};
 
 /// 一个分区的排法。
@@ -88,6 +88,7 @@ pub fn move_to_cell(recorded: &[FreeCell], shown: &[(String, (i32, i32))], movin
 		records.entry(fold(&cell.key)).or_insert(cell);
 	}
 	let now: HashMap<String, i32> = shown.iter().map(|(key, (column, row))| (fold(key), row * columns + column)).collect();
+	let extra = |key: &str, records: &HashMap<String, &FreeCell>| records.get(&fold(key)).map_or(Kept::NONE, |c| c.extra);
 	let rank = |key: &String| now.get(&fold(key)).copied().unwrap_or(i32::MAX);
 	let mut queue: Vec<&String> = Vec::new();
 	for key in moving {
@@ -104,14 +105,14 @@ pub fn move_to_cell(recorded: &[FreeCell], shown: &[(String, (i32, i32))], movin
 		// 暂时排在别处的，占着现在的格子，记着原来的。
 		used.insert((*column, *row));
 		let squeezed = records.get(&fold(key)).filter(|c| c.column >= columns);
-		placed.push(squeezed.map_or_else(|| FreeCell { key: key.clone(), column: *column, row: *row }, |c| (*c).clone()));
+		placed.push(squeezed.map_or_else(|| FreeCell { key: key.clone(), column: *column, row: *row, extra: extra(key, &records) }, |c| (*c).clone()));
 	}
 	let mut next = target.1 * columns + target.0.clamp(0, columns - 1);
 	for key in queue {
 		while !used.insert((next % columns, next / columns)) {
 			next += 1;
 		}
-		placed.push(FreeCell { key: key.clone(), column: next % columns, row: next / columns });
+		placed.push(FreeCell { key: key.clone(), column: next % columns, row: next / columns, extra: extra(key, &records) });
 	}
 	let hidden = |cell: &&FreeCell| records.remove(&fold(&cell.key)).is_some_and(|first| std::ptr::eq(first, *cell)) && !now.contains_key(&fold(&cell.key)) && !moved.contains(&fold(&cell.key));
 	placed.extend(recorded.iter().filter(hidden).cloned());
@@ -153,7 +154,7 @@ mod tests {
 
 	#[test]
 	fn moves_into_free_cells_only() {
-		let cell = |key: &str, column, row| FreeCell { key: key.to_owned(), column, row };
+		let cell = |key: &str, column, row| FreeCell { key: key.to_owned(), column, row, ..Default::default() };
 		let shown: Vec<_> = [("a", (0, 0)), ("b", (1, 0)), ("c", (2, 0)), ("d", (0, 1))].map(|(k, c)| (k.to_owned(), c)).into();
 		let go = |recorded: &[FreeCell], moving: &[&str], target| {
 			let moving: Vec<String> = moving.iter().map(|k| (*k).to_owned()).collect();
@@ -178,7 +179,7 @@ mod tests {
 	/// 看不到的图标回来时，格子还空着就回到原处，已经给了别的图标就接在最后面。
 	#[test]
 	fn hidden_icons_give_way() {
-		let cell = |key: &str, column, row| FreeCell { key: key.to_owned(), column, row };
+		let cell = |key: &str, column, row| FreeCell { key: key.to_owned(), column, row, ..Default::default() };
 		let shown = [("a".to_owned(), (0, 0)), ("b".to_owned(), (1, 0))];
 		// 同一个键记了两次的只认前一条。
 		let recorded = [cell("走了", 1, 1), cell("A", 0, 0), cell("走了", 2, 2), cell("b", 1, 0), cell("别处", 2, 1)];

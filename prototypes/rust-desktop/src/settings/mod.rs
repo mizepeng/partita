@@ -4,8 +4,10 @@
 pub mod categories;
 pub mod glass;
 pub mod icons;
+mod kept;
 pub mod rules;
 pub mod store;
+pub mod switch;
 
 use std::collections::BTreeMap;
 
@@ -18,6 +20,7 @@ use windows::Win32::System::Com::CoCreateGuid;
 use crate::model::Rect;
 use crate::text::{self, same};
 use glass::{GlassQuality, GlassStyle};
+pub use kept::Kept;
 use rules::{OrganizeRule, SmartFilter};
 
 macro_rules! choices {
@@ -28,6 +31,12 @@ macro_rules! choices {
 			#[default]
 			$first,
 			$($other,)*
+		}
+
+		impl $name {
+			/// 存在配置里的名称，按编号排。
+			#[allow(dead_code)]
+			const NAMES: &[&str] = &[stringify!($first), $(stringify!($other),)*];
 		})*
 	};
 }
@@ -155,11 +164,13 @@ pub struct PrivacyContent {
 	pub names: bool,
 	/// 散放的桌面图标没有标题，始终为否。
 	pub titles: bool,
+	#[serde(flatten)]
+	pub extra: Kept,
 }
 
 impl PrivacyContent {
-	const NONE: Self = Self { icons: false, names: false, titles: false };
-	const ALL: Self = Self { icons: true, names: true, titles: true };
+	const NONE: Self = Self { icons: false, names: false, titles: false, extra: Kept::NONE };
+	const ALL: Self = Self { icons: true, names: true, titles: true, extra: Kept::NONE };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,18 +187,21 @@ pub struct PrivacyAreas {
 	/// 旧配置没有这一项，读完要按旧的开关补。
 	#[serde(skip)]
 	missing: bool,
+	#[serde(flatten)]
+	pub extra: Kept,
 }
 
 impl PrivacyAreas {
 	/// 四个区域都用旧版的全局开关。
 	fn from_legacy(icons: bool, names: bool, titles: bool) -> Self {
-		let fence = PrivacyContent { icons, names, titles };
+		let fence = PrivacyContent { icons, names, titles, extra: Kept::NONE };
 		Self {
 			desktop_icons: PrivacyContent { titles: false, ..fence },
 			desktop_fences: fence,
 			portal_fences: fence,
 			smart_fences: fence,
 			missing: false,
+			extra: Kept::NONE,
 		}
 	}
 
@@ -204,6 +218,7 @@ impl Default for PrivacyAreas {
 			portal_fences: PrivacyContent::ALL,
 			smart_fences: PrivacyContent::ALL,
 			missing: false,
+			extra: Kept::NONE,
 		}
 	}
 }
@@ -214,6 +229,8 @@ impl Default for PrivacyAreas {
 pub struct OverlayHandler {
 	pub id: String,
 	pub enabled: bool,
+	#[serde(flatten)]
+	pub extra: Kept,
 }
 
 /// 分区在某个缩放比例下的位置，屏幕物理像素。
@@ -224,6 +241,8 @@ pub struct FenceBounds {
 	pub y: i32,
 	pub width: i32,
 	pub height: i32,
+	#[serde(flatten)]
+	pub extra: Kept,
 }
 
 /// 分区在某种显示器组合下的位置，以及当时的缩放和标题栏在哪边。
@@ -236,6 +255,8 @@ pub struct FenceLayout {
 	pub height: i32,
 	pub dpi: i32,
 	pub roll_edge: RollEdge,
+	#[serde(flatten)]
+	pub extra: Kept,
 }
 
 /// 自由摆放时一个图标所在的格子。
@@ -245,6 +266,8 @@ pub struct FreeCell {
 	pub key: String,
 	pub column: i32,
 	pub row: i32,
+	#[serde(flatten)]
+	pub extra: Kept,
 }
 
 /// 合并成标签页的一组分区，位置和大小全组一致。
@@ -253,6 +276,8 @@ pub struct FreeCell {
 pub struct FenceGroup {
 	pub members: Vec<String>,
 	pub active: String,
+	#[serde(flatten)]
+	pub extra: Kept,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -388,6 +413,7 @@ impl FenceSettings {
 	}
 
 	pub fn set_effect(&mut self, effect: Option<BackgroundEffect>) {
+		kept::chose(&mut self.extra, kept::BACKGROUND);
 		self.glass = effect == Some(BackgroundEffect::LiquidGlass);
 		if self.glass {
 			self.background = Some(BackgroundEffect::Blur);
@@ -467,7 +493,11 @@ pub struct AppSettings {
 	pub desktop_context_menu: bool,
 	pub auto_check_updates: bool,
 	pub last_update_check: Option<String>,
-	pub skipped_version: Option<String>,
+	/// 只归经典版用，这里原样留着。
+	skipped_version: Option<String>,
+	/// 用户跳过的版本，写成 `2.0.1`。
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub skipped_rust_version: Option<String>,
 	pub show_hidden_files: bool,
 	pub open_portal_folders_in_explorer: bool,
 	pub auto_organize: bool,
@@ -602,6 +632,7 @@ impl Default for AppSettings {
 			auto_check_updates: true,
 			last_update_check: None,
 			skipped_version: None,
+			skipped_rust_version: None,
 			show_hidden_files: false,
 			open_portal_folders_in_explorer: false,
 			auto_organize: false,
@@ -681,13 +712,31 @@ impl Default for AppSettings {
 impl AppSettings {
 	pub fn parse(text: &str) -> serde_json::Result<Self> {
 		// 用记事本改过的文件可能带 BOM。
-		let mut settings: Self = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
+		let mut content: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
+		let odd = kept::set_aside(&mut content);
+		let mut settings: Self = serde_json::from_value(content)?;
 		settings.migrate();
-		Ok(settings)
+		if odd { kept::note(&settings) } else { Ok(settings) }
 	}
 
+	/// 写进文件的样子。
 	pub fn to_json(&self) -> serde_json::Result<String> {
-		serde_json::to_string_pretty(self)
+		if !kept::any(self) {
+			return serde_json::to_string_pretty(self);
+		}
+		let mut content = serde_json::to_value(self)?;
+		kept::put_back(&mut content);
+		serde_json::to_string_pretty(&content)
+	}
+
+	/// 保存之前调用：用户改过的选项不再留着原来不认识的值，免得以后改回默认值时又变成它。
+	pub fn forget_changed(&mut self) {
+		if kept::any(self) {
+			match kept::forget_changed(self) {
+				Ok(tidy) => *self = Self { icon_trial: self.icon_trial.take(), ..tidy },
+				Err(error) => crate::metrics::log(format_args!("整理不认识的选项值失败：{error}")),
+			}
+		}
 	}
 
 	/// 把旧版的字段换成现在的。旧字段都落在 `extra` 里，取走以后就不再写回去。
@@ -728,7 +777,10 @@ impl AppSettings {
 		self.glass_quality = self.glass_quality.validated();
 		self.glass_library.0.retain(|(name, _)| (1..=48).contains(&name.encode_utf16().count()));
 		self.glass_library.0.truncate(100);
-		self.set_preview(self.preview());
+		// 不认识的工具连同旁边两个标记都原样留着。
+		if !kept::is_odd(&self.extra, kept::PREVIEW_TOOL) {
+			self.set_preview(self.preview());
+		}
 	}
 
 	pub fn effect(&self) -> BackgroundEffect {
@@ -736,6 +788,7 @@ impl AppSettings {
 	}
 
 	pub fn set_effect(&mut self, effect: BackgroundEffect) {
+		kept::chose(&mut self.extra, kept::DEFAULT_BACKGROUND);
 		self.default_glass = effect == BackgroundEffect::LiquidGlass;
 		self.default_background = if self.default_glass { BackgroundEffect::Blur } else { effect };
 	}
@@ -749,6 +802,7 @@ impl AppSettings {
 	}
 
 	pub fn set_preview(&mut self, tool: PreviewProvider) {
+		kept::chose(&mut self.extra, kept::PREVIEW_TOOL);
 		self.use_built_in_preview = tool == PreviewProvider::BuiltIn;
 		self.use_pulse_preview = tool == PreviewProvider::Pulse;
 		self.stored_preview_tool = if self.use_built_in_preview || self.use_pulse_preview { PreviewProvider::None } else { tool };
@@ -873,7 +927,7 @@ mod tests {
 	#[test]
 	fn groups_are_tidied() {
 		let fence = |id: &str, x: i32| FenceSettings { id: id.to_owned(), x, ..Default::default() };
-		let group = |members: &[&str], active: &str| FenceGroup { members: members.iter().map(|m| (*m).to_owned()).collect(), active: active.to_owned() };
+		let group = |members: &[&str], active: &str| FenceGroup { members: members.iter().map(|m| (*m).to_owned()).collect(), active: active.to_owned(), ..Default::default() };
 		let mut settings = AppSettings {
 			fences: vec![fence("a", 1), fence("b", 2), fence("c", 3), fence("d", 4), fence("e", 5)],
 			groups: vec![group(&["a", "没有", "b"], "b"), group(&["b", "c"], "c"), group(&["c", "d", "e"], "没有")],
@@ -935,7 +989,7 @@ mod tests {
 		assert_eq!(settings.language, LanguagePreference::Chinese);
 		assert_eq!(settings.default_background, BackgroundEffect::Blur);
 		assert_eq!(settings.preview(), PreviewProvider::BuiltIn);
-		assert_eq!(settings.privacy_areas.desktop_icons, PrivacyContent { icons: true, names: true, titles: false });
+		assert_eq!(settings.privacy_areas.desktop_icons, PrivacyContent { icons: true, names: true, ..Default::default() });
 		assert_eq!(settings.glass_preset_revision, 1);
 	}
 
@@ -1020,15 +1074,15 @@ mod tests {
 	#[test]
 	fn renaming_keeps_the_place() {
 		let mut fence = FenceSettings { custom_order: vec!["a.txt".into(), "B.txt".into()], pinned: vec!["b.TXT".into()], ..Default::default() };
-		fence.free_cells.push(FreeCell { key: "b.txt".into(), column: 2, row: 1 });
+		fence.free_cells.push(FreeCell { key: "b.txt".into(), column: 2, row: 1, ..Default::default() });
 		fence.rename_key("b.txt", "c.txt");
 		assert_eq!((fence.custom_order[1].as_str(), fence.pinned[0].as_str(), fence.free_cells[0].key.as_str()), ("c.txt", "c.txt", "c.txt"));
 		// 以前有过同名的文件，它的位置不能拿来用。只改大小写不算。
-		fence.free_cells.insert(0, FreeCell { key: "D.txt".into(), column: 5, row: 5 });
+		fence.free_cells.insert(0, FreeCell { key: "D.txt".into(), column: 5, row: 5, ..Default::default() });
 		fence.rename_key("c.txt", "d.txt");
 		fence.rename_key("d.txt", "D.TXT");
 		assert_eq!((fence.custom_order.len(), fence.pinned[0].as_str()), (2, "D.TXT"));
-		assert_eq!(fence.free_cells, [FreeCell { key: "D.TXT".into(), column: 2, row: 1 }]);
+		assert_eq!(fence.free_cells, [FreeCell { key: "D.TXT".into(), column: 2, row: 1, ..Default::default() }]);
 	}
 
 	#[test]

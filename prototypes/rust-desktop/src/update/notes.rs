@@ -1,6 +1,6 @@
 //! 把更新日志和发行说明里的 Markdown 排成对话框的正文，规则和 WPF 版 `Updater.FormatNotes` 一致。
 
-use super::Version;
+use crate::edition::Version;
 
 /// 分隔线，[`crate::panel`] 里的正文认它。
 const RULE: &str = "---";

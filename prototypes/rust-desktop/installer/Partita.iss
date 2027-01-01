@@ -1,8 +1,11 @@
-﻿; 安装脚本，由同目录的 Build-Installer.ps1 编译。规则照 installer\MyDesktop.iss，改动时两份一起看，区别有四处：
+﻿; 格律 Rust 版的安装脚本，由同目录的 Build-Installer.ps1 编译。和经典版装在同一个位置、共用 AppId，约定见
+; docs\dev\requirements\20270101-rust-release\contract.md。规则照 installer\MyDesktop.iss，改动时两份一起看，区别有这几处：
 ; 1. 程序不用 .NET 运行时，没有下载和安装它的步骤，也不分在线包、离线包
 ; 2. 从带离线许可文件的旧版升级时，把 .NET 的许可文件删掉
 ; 3. 附上程序用到的 Rust 库的许可
 ; 4. 图标、证书取仓库里原来的那份，中文界面文字用原来的 ChineseSimplified.isl
+; 5. 让正在运行的退出以前，先用解压出来的新版自查能不能在这台电脑上运行，不能就不装
+; 6. 安装界面、安装包的文件名和产品名称写明是 Rust 版
 #define Repository AddBackslash(SourcePath) + "..\..\..\"
 #ifndef PublishFrom
 	#error 请用 Build-Installer.ps1 打包
@@ -15,14 +18,15 @@
 [Setup]
 AppId={{26C2B19F-E49A-4CA1-B523-E8932B5A74F6}
 ; 产品显示名 2026-12-06 由「MyDesktop 桌面分区」改为英文 Partita、中文「格律」（见 [CustomMessages] 的 ProductName）；
-; 程序文件名、AppId、数据目录都不变；安装包叫 Partita-Setup-。原先另发的旧名副本 MyDesktop-Setup- 已于 2026-12-18 停发（见 InstallerFiles.ps1）
-AppName={cm:ProductName}
+; 程序文件名、AppId、数据目录都不变；安装包叫 Partita-Rust-Setup-
+; 安装界面和「已安装的应用」里写明是 Rust 版，同一个位置也可能装的是经典版
+AppName={cm:EditionName}
 AppVersion={#AppVersion}
 VersionInfoVersion={#AppVersion}
 VersionInfoProductTextVersion={#AppVersion}
 ; AppName 按语言切换，编译时推不出文件属性里的说明和产品名称，要直接写
-VersionInfoDescription=格律 Partita Setup
-VersionInfoProductName=Partita
+VersionInfoDescription=格律 Partita Rust Setup
+VersionInfoProductName=Partita Rust
 AppPublisher=Partita
 AppCopyright=Copyright © {#GetDateTimeString('yyyy', '', '')} Partita
 ; 新装放 Partita 目录；已装的升级时沿用原来的目录（UsePreviousAppDir 默认开着），不搬家
@@ -33,10 +37,10 @@ ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
 MinVersion=10.0
 OutputDir=.
-OutputBaseFilename=Partita-Setup-{#AppVersion}
+OutputBaseFilename=Partita-Rust-Setup-{#AppVersion}
 SetupIconFile={#Repository}src\MyDesktop\Assets\app.ico
 UninstallDisplayIcon={app}\MyDesktop.exe
-UninstallDisplayName={cm:ProductName}
+UninstallDisplayName={cm:EditionName}
 WizardStyle=modern
 Compression=lzma2
 SolidCompression=yes
@@ -58,6 +62,10 @@ Name: "chs"; MessagesFile: "{#Repository}installer\ChineseSimplified.isl"
 ; 安装界面自己的文字，en、chs 两份的键要成对（tools\Check-I18n.ps1 会检查）；ProductName 与程序里的 L.ProductName 一致
 en.ProductName=Partita
 chs.ProductName=格律
+en.EditionName=Partita Rust
+chs.EditionName=格律 Rust 版
+en.CheckFailed=This version of Partita can't run on this PC. It may need a newer graphics driver. Nothing was changed, and the version you have keeps working.
+chs.CheckFailed=这台电脑运行不了格律 Rust 版，可能是显卡驱动太旧。什么都没有改动，原来的版本可以接着用。
 en.IndexServiceRemoveFailed=Partita could not remove its dedicated indexing service. Please check the service before reinstalling.
 chs.IndexServiceRemoveFailed=格律专属索引服务移除失败，请在重新安装前检查服务状态。
 en.IndexServiceStopFailed=Setup couldn't stop Partita's dedicated indexing service "Everything (PartitaSearch)", so its files can't be updated. Stop the service in Services (services.msc), then run Setup again.
@@ -103,7 +111,7 @@ Source: "{#Repository}installer\MyDesktop.cer"; DestDir: "{tmp}"; Flags: deletea
 Type: files; Name: "{autoprograms}\MyDesktop 桌面分区.lnk"
 Type: files; Name: "{usersendto}\MyDesktop 映射分区.lnk"
 Type: files; Name: "{usersendto}\MyDesktop 智能分区.lnk"
-; 旧版离线包附带的 .NET 许可，新版不再带 .NET
+; 从经典版换过来时，删掉只有它的离线包才有的 .NET 许可
 Type: filesandordirs; Name: "{app}\licenses\dotnet"
 
 [Icons]
@@ -146,6 +154,8 @@ Type: filesandordirs; Name: "{localappdata}\MyDesktop\Everything"
 Type: files; Name: "{localappdata}\MyDesktop\desktop-menu-package.txt"
 ; 试用的 Rust 版和它复制的配置
 Type: filesandordirs; Name: "{localappdata}\MyDesktop\RustTrial"
+; 经典版和 Rust 版之间更换时下载的安装包
+Type: filesandordirs; Name: "{localappdata}\MyDesktop\Switch"
 Type: dirifempty; Name: "{localappdata}\MyDesktop"
 ; 自动更新时下载到临时目录的安装包
 Type: filesandordirs; Name: "{%TEMP}\MyDesktop-Update"
@@ -203,6 +213,8 @@ function CloseHandle(Handle: THandle): Integer;
 var
 	// 安装前快速索引服务在运行、由本安装程序停下：装完（或安装中途退出时）要重新启动它
 	SearchServiceWasRunning: Boolean;
+	// 已经让正在运行的程序退出，还没有装完
+	ProgramClosed: Boolean;
 
 function SearchProgram: String;
 begin
@@ -385,7 +397,8 @@ begin
 	Result := ExpandConstant('{param:autoupdate|0}') = '1';
 end;
 
-// 覆盖安装或升级前，用新版程序让正在运行的 MyDesktop 正常退出并恢复桌面图标，不论它是从哪里启动的；
+// 覆盖安装或升级前，先用新版程序自查：建得出显卡设备才返回 0，20 秒内自己结束。不行就到此为止，这时正在运行的还没有退出。
+// 再用它让正在运行的 MyDesktop 正常退出并恢复桌面图标，不论它是从哪里启动的，是经典版还是 Rust 版；
 // 它退出时会关掉自己启动的 Everything 客户端。随后停掉格律自己的快速索引服务。
 // 本函数在 Restart Manager 检查文件占用之前调用，两者都停掉后不会再出现「关闭应用程序」页
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -393,27 +406,42 @@ var
 	ResultCode: Integer;
 begin
 	ExtractTemporaryFile('MyDesktop.exe');
+	if not Exec(ExpandConstant('{tmp}\MyDesktop.exe'), '--install-check 1', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+	begin
+		Log(Format('新版自查没有通过，结果 %d', [ResultCode]));
+		Result := CustomMessage('CheckFailed');
+		exit;
+	end;
+	ProgramClosed := True;
 	Exec(ExpandConstant('{tmp}\MyDesktop.exe'), '--command exit', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 	Result := '';
 	if not StopSearchService then
-	begin
 		Result := CustomMessage('IndexServiceStopFailed');
-		// 中止的自动更新不会走到 [Run]，把刚退出的程序以原用户身份重新打开，旧版文件都还在
-		if IsAutoUpdate then
-			ExecAsOriginalUser(ExpandConstant('{app}\MyDesktop.exe'), '', '', SW_SHOWNORMAL, ewNoWait, ResultCode);
-	end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
 	if CurStep = ssPostInstall then
+	begin
+		ProgramClosed := False;
 		RestartSearchService;
+	end;
 end;
 
-// 停了服务但没装完（取消、出错、停服务超时）也要恢复安装前的状态
+// 停了服务但没装完（取消、出错、停服务超时）也要恢复安装前的状态。
+// 自动更新和换版本是静默安装，中止了用户看不到，也不会走到 [Run]：不论停在哪一步，都把刚退出的程序以原用户身份重新打开，
+// 装到一半的文件 Inno 已经还原。--install-failed 让它说明没有装成，以前的版本不认识这个参数，照常启动
 procedure DeinitializeSetup;
+var
+	ResultCode: Integer;
 begin
 	RestartSearchService;
+	if ProgramClosed and IsAutoUpdate then
+	begin
+		Log('没有装完，重新打开原来的程序');
+		if not ExecAsOriginalUser(ExpandConstant('{app}\MyDesktop.exe'), '--install-failed', '', SW_SHOWNORMAL, ewNoWait, ResultCode) then
+			Log(Format('重新打开失败，错误 %d', [ResultCode]));
+	end;
 end;
 
 // 卸载完成后询问是否一并删除分区设置、日志和备份，默认保留（重新安装后可以接着用）；静默卸载时一律保留。

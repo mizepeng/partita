@@ -69,7 +69,7 @@ pub fn mask(settings: &AppSettings, area: Area, desktop: bool) -> Mask {
 		Area::SmartFences => areas.smart_fences,
 	};
 	let hides = settings.privacy_mode && !(settings.privacy_reveal == PrivacyReveal::DesktopActive && desktop);
-	let PrivacyContent { icons, names, titles } = content;
+	let PrivacyContent { icons, names, titles, .. } = content;
 	Mask {
 		on: settings.privacy_mode,
 		icons: hides && icons,

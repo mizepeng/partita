@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, S_OK, WPARAM};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Ole::{OleFlushClipboard, OleInitialize};
-use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessIoCounters, IO_COUNTERS};
+use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessIoCounters, IO_COUNTERS, TerminateProcess};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows::Win32::UI::Shell::{
 	BHID_SFUIObject, CMF_CANRENAME, CMF_EXTENDEDVERBS, CMF_ITEMMENU, CMF_NORMAL, CMINVOKECOMMANDINFOEX, IContextMenu, IContextMenu2, IContextMenu3, SHCreateThreadRef, SHSetInstanceExplorer,
@@ -523,7 +523,8 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
 		}
 		WM_TIMER => {
 			if wparam.0 == CRASH_TIMER {
-				std::process::abort();
+				// 和扩展崩溃一样，什么都不收拾就没了。直接结束自己，不惊动 Windows 的错误报告。
+				let _ = unsafe { TerminateProcess(GetCurrentProcess(), 0xC000_0005) };
 			}
 			let _ = unsafe { KillTimer(Some(window), wparam.0) };
 			let _ = unsafe { EndMenu() };

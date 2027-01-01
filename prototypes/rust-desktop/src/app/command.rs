@@ -81,6 +81,8 @@ pub(super) enum Command {
 	Support,
 	/// 打开「关于」页，检查新版本。
 	CheckUpdate,
+	/// 换回经典版。
+	FindClassic,
 	Exit,
 }
 
@@ -561,6 +563,7 @@ impl App {
 			Command::Settings => self.open_settings(None),
 			Command::Support => self.support(),
 			Command::CheckUpdate => self.show_updates(),
+			Command::FindClassic => self.show_switch(),
 			Command::Exit => self.quit = true,
 			Command::Pin(number, keys, on) => {
 				self.change_settings(number, false, |own| {
