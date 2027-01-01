@@ -10,7 +10,7 @@ use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
 use windows::Win32::System::Threading::Sleep;
-use windows::core::{BOOL, HRESULT, PCSTR, s, w};
+use windows::core::{BOOL, HRESULT, PCSTR, PCWSTR, s, w};
 
 use crate::metrics::log;
 use crate::registry;
@@ -37,6 +37,14 @@ pub fn is_windows_10() -> bool {
 		let build = registry::text(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber").and_then(|b| b.parse::<u32>().ok());
 		pretend_old() || build.is_some_and(|b| b < 22000)
 	})
+}
+
+/// 写进日志的 Windows 版本，带最后一段修订号，如 10.0.19045.6093。读不到的那一段照实写明。
+pub fn windows_version() -> String {
+	let number = |name: PCWSTR| registry::number(HKEY_LOCAL_MACHINE, w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"), name);
+	let part = |value: Option<u32>| value.map_or_else(|| "？".to_owned(), |v| v.to_string());
+	let build = registry::text(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber").unwrap_or_else(|| "？".into());
+	format!("{}.{}.{build}.{}", part(number(w!("CurrentMajorVersionNumber"))), part(number(w!("CurrentMinorVersionNumber"))), part(number(w!("UBR"))))
 }
 
 fn clock() -> Option<&'static Clock> {

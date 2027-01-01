@@ -79,17 +79,13 @@ pub fn sort(items: &mut [Item], order: &Order) {
 ///
 /// `recorded` 是记下的格子，`shown` 是显示着的图标现在在哪一格。返回的把所有图标的格子都记下来，没记过的不会因为别的图标挪动而跳位置。
 /// 图标或间距调大以后原来那一列暂时放不下的，记录留着，等放得下了再回去。
+///
+/// 只有看得见的图标占着格子。看不见的可能是删掉了（#46），也可能只是藏起来了或者暂时读不到，格子看上去都是空的，别的图标可以放进去。
+/// 它们的记录留在最后面，回来时格子还空着就回到原处，见 [`cells_of`]。
 pub fn move_to_cell(recorded: &[FreeCell], shown: &[(String, (i32, i32))], moving: &[String], target: (i32, i32), columns: i32) -> Vec<FreeCell> {
-	let mut placed: Vec<FreeCell> = Vec::new();
-	let mut known: HashMap<String, usize> = HashMap::new();
-	let shown_cells = shown.iter().map(|(key, (column, row))| FreeCell { key: key.clone(), column: *column, row: *row });
-	let squeezed = recorded.iter().filter(|c| c.column >= columns).cloned();
-	// 现在看不到的图标留着原来的记录，显示着的以现在的位置为准。
-	for cell in squeezed.chain(shown_cells).chain(recorded.iter().cloned()) {
-		known.entry(fold(&cell.key)).or_insert_with(|| {
-			placed.push(cell);
-			placed.len() - 1
-		});
+	let mut records: HashMap<String, &FreeCell> = HashMap::new();
+	for cell in recorded {
+		records.entry(fold(&cell.key)).or_insert(cell);
 	}
 	let now: HashMap<String, i32> = shown.iter().map(|(key, (column, row))| (fold(key), row * columns + column)).collect();
 	let rank = |key: &String| now.get(&fold(key)).copied().unwrap_or(i32::MAX);
@@ -101,10 +97,15 @@ pub fn move_to_cell(recorded: &[FreeCell], shown: &[(String, (i32, i32))], movin
 	}
 	// 新放进来的还没有显示，排在后面。
 	queue.sort_by_key(|key| rank(key));
-	placed.retain(|c| !queue.iter().any(|k| same(k, &c.key)));
-	let mut used: HashSet<(i32, i32)> = placed.iter().filter(|c| c.column < columns).map(|c| (c.column, c.row)).collect();
-	// 暂时排在别处的也占着现在的格子。
-	used.extend(shown.iter().filter(|(key, _)| !queue.iter().any(|k| same(k, key))).map(|s| s.1));
+	let moved: HashSet<String> = queue.iter().map(|key| fold(key)).collect();
+	let mut used: HashSet<(i32, i32)> = HashSet::new();
+	let mut placed: Vec<FreeCell> = Vec::new();
+	for (key, (column, row)) in shown.iter().filter(|(key, _)| !moved.contains(&fold(key))) {
+		// 暂时排在别处的，占着现在的格子，记着原来的。
+		used.insert((*column, *row));
+		let squeezed = records.get(&fold(key)).filter(|c| c.column >= columns);
+		placed.push(squeezed.map_or_else(|| FreeCell { key: key.clone(), column: *column, row: *row }, |c| (*c).clone()));
+	}
 	let mut next = target.1 * columns + target.0.clamp(0, columns - 1);
 	for key in queue {
 		while !used.insert((next % columns, next / columns)) {
@@ -112,7 +113,27 @@ pub fn move_to_cell(recorded: &[FreeCell], shown: &[(String, (i32, i32))], movin
 		}
 		placed.push(FreeCell { key: key.clone(), column: next % columns, row: next / columns });
 	}
+	let hidden = |cell: &&FreeCell| records.remove(&fold(&cell.key)).is_some_and(|first| std::ptr::eq(first, *cell)) && !now.contains_key(&fold(&cell.key)) && !moved.contains(&fold(&cell.key));
+	placed.extend(recorded.iter().filter(hidden).cloned());
 	placed
+}
+
+/// 显示着的各个图标记在哪一格，键都 [`fold`] 过。两个记了同一格时，记录排在前面的优先，另一个当作没有记过，接在最后面。
+pub fn cells_of(recorded: &[FreeCell], shown: impl IntoIterator<Item = String>) -> HashMap<String, (i32, i32)> {
+	let shown: HashSet<String> = if recorded.is_empty() { HashSet::new() } else { shown.into_iter().map(|key| fold(&key)).collect() };
+	let (mut cells, mut used) = (HashMap::new(), HashSet::new());
+	for (key, cell) in recorded.iter().map(|c| (fold(&c.key), (c.column, c.row))) {
+		if shown.contains(&key) && !cells.contains_key(&key) && used.insert(cell) {
+			cells.insert(key, cell);
+		}
+	}
+	cells
+}
+
+/// 格子已经给了排在前面的别的图标的记录，返回它们的键。
+pub fn displaced(recorded: &[FreeCell]) -> Vec<String> {
+	let mut used = HashSet::new();
+	recorded.iter().filter(|c| !used.insert((c.column, c.row))).map(|c| c.key.clone()).collect()
 }
 
 /// 把 `moving` 插到显示着的 `shown` 的第 `index` 个前面。被拖走的在插入点之前时，插入点跟着前移。
@@ -145,11 +166,30 @@ mod tests {
 		assert_eq!(go(&[], &["a"], (2, 2)), [at("a", 2, 2), at("b", 1, 0), at("c", 2, 0), at("d", 0, 1)]);
 		// 目标被占着就往后找，几个一起挪时保持现在的先后，自己让出来的格子可以用。
 		assert_eq!(go(&[], &["C", "a"], (0, 0)), [at("C", 2, 0), at("a", 0, 0), at("b", 1, 0), at("d", 0, 1)]);
-		// 新来的排在后面，看不到的图标留着记录，格子不让给别人。暂时放不下的 a 也留着原来的记录，现在占着的格子别人不能用。
+		// 暂时放不下的 a 留着原来的记录，现在占着的格子别人不能用。
 		assert_eq!(go(&[cell("a", 9, 9)], &["d"], (0, 0)), [at("a", 9, 9), at("b", 1, 0), at("c", 2, 0), at("d", 0, 1)]);
-		assert_eq!(go(&[cell("gone", 1, 1), cell("a", 9, 9)], &["new", "d"], (0, 1)), [at("a", 9, 9), at("b", 1, 0), at("c", 2, 0), at("d", 0, 1), at("gone", 1, 1), at("new", 2, 1)]);
+		// 新来的排在后面。看不到的图标留着记录，格子让给别人。
+		assert_eq!(go(&[cell("gone", 2, 2), cell("a", 9, 9)], &["new", "d"], (0, 1)), [at("a", 9, 9), at("b", 1, 0), at("c", 2, 0), at("d", 0, 1), at("gone", 2, 2), at("new", 1, 1)]);
+		assert_eq!(go(&[cell("gone", 1, 1)], &["new"], (1, 1)), [at("a", 0, 0), at("b", 1, 0), at("c", 2, 0), at("d", 0, 1), at("gone", 1, 1), at("new", 1, 1)]);
 		// 比现在的列数还靠右的记录放不下，不占格子。
 		assert_eq!(go(&[cell("far", 5, 0)], &["a"], (5, 1)).last(), Some(&at("far", 5, 0)));
+	}
+
+	/// 看不到的图标回来时，格子还空着就回到原处，已经给了别的图标就接在最后面。
+	#[test]
+	fn hidden_icons_give_way() {
+		let cell = |key: &str, column, row| FreeCell { key: key.to_owned(), column, row };
+		let shown = [("a".to_owned(), (0, 0)), ("b".to_owned(), (1, 0))];
+		// 同一个键记了两次的只认前一条。
+		let recorded = [cell("走了", 1, 1), cell("A", 0, 0), cell("走了", 2, 2), cell("b", 1, 0), cell("别处", 2, 1)];
+		let cells = move_to_cell(&recorded, &shown, &["b".to_owned()], (1, 1), 3);
+		assert_eq!(cells, [cell("a", 0, 0), cell("b", 1, 1), cell("走了", 1, 1), cell("别处", 2, 1)]);
+		assert_eq!(displaced(&cells), ["走了"]);
+		let all = |keys: &[&str]| cells_of(&cells, keys.iter().map(|k| (*k).to_owned()));
+		assert_eq!(all(&["a", "B", "走了", "别处"]), HashMap::from([("a", (0, 0)), ("b", (1, 1)), ("别处", (2, 1))].map(|(k, c)| (fold(k), c))));
+		// 占着格子的那个不在了，就回到原处。
+		assert_eq!(all(&["a", "走了"]).get("走了"), Some(&(1, 1)));
+		assert!(cells_of(&[], ["a".to_owned()]).is_empty());
 	}
 
 	fn item(name: &str, folder: bool, size: u64) -> Item {

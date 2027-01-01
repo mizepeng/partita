@@ -80,6 +80,14 @@ fn previews(app: &mut App, at: At, count: usize, name: &str) -> Result<bool> {
 	Ok(pixels.len() == width * height && pixels[(height - 1) * width][3] == 0 && drawn > 500 && (blue > 100) == (count > 1) && (0..=preview.width).contains(&preview.grip.x) && (0..=preview.height).contains(&preview.grip.y))
 }
 
+/// 分区只亮着边，没有别的标记。为真时放得进去，见 [`Highlight::Edge`]。
+pub fn edge(app: &App) -> Option<bool> {
+	match app.target {
+		Some(drop::Target { highlight: Some(Highlight::Edge(accepted)), marker: None, .. }) => Some(accepted),
+		_ => None,
+	}
+}
+
 pub fn drops() -> VecDeque<Step> {
 	let check = Step::Check;
 	let act = Step::Do;
@@ -144,14 +152,14 @@ pub fn drops() -> VecDeque<Step> {
 			lift(a, from, to, false);
 			Ok(())
 		}),
-		check("交给它，不画插入标记", |a| SHOWN.get().0 == 2 && aimed(a) == ["资料"] && a.target.is_none(), 0.0),
+		check("交给它，不画插入标记，分区的边亮着", |a| SHOWN.get().0 == 2 && aimed(a) == ["资料"] && edge(a) == Some(true), 0.0),
 		act("存成图片", |a| sketch(a, "映射", "drops-aimed")),
 		act("停在它的名称上", |a| {
 			let (from, to) = (inside(a, "映射", "映射甲.txt"), a.name_text(inside(a, "映射", "资料")));
 			lift(a, from, middle(to), false);
 			Ok(())
 		}),
-		check("是在分区里换位置", |a| aimed(a).is_empty() && a.target.is_some_and(|t| t.marker.is_some()) && described() == NO_IMAGE, 0.0),
+		check("是在分区里换位置，边也亮着", |a| aimed(a).is_empty() && a.target.is_some_and(|t| t.marker.is_some() && t.highlight == Some(Highlight::Edge(true))) && described() == NO_IMAGE, 0.0),
 		act("换成列表，停在这一行图标的左边", |a| {
 			let number = number(a, "映射");
 			a.run(Command::Set(number, super::command::Change::View(crate::settings::FenceView::List, None)))?;
@@ -198,6 +206,19 @@ pub fn drops() -> VecDeque<Step> {
 		}),
 		check("松手返回时已经移完", |a| SHOWN.get() == (2, 0) && a.operating.is_empty() && mapped(a, "压缩包里的.txt").exists() && !path(a, "压缩包里的.txt").exists(), 0.0),
 		check("排在松手的位置", |a| names(a, "映射").get(1).is_some_and(|n| n == "压缩包里的.txt"), 4.0),
+		// 拖到边缘时滚动。
+		act("映射的文件夹里多放一些文件", |a| (0..60).try_for_each(|i| std::fs::write(mapped(a, &format!("多{i:02}.txt")), "")).map_err(failed)),
+		check("一屏放不下", |a| names(a, "映射").len() > 60 && fence(a, "映射").tab().scroll == 0, 5.0),
+		act("自定义排序时拖到下边缘", |a| brink(a, 1.0)),
+		check("往下滚", |a| fence(a, "映射").tab().scroll > 0 && a.target.is_some_and(|t| t.marker.is_some()), 0.0),
+		act("改成按名称排，拖到下边缘", |a| {
+			let number = number(a, "映射");
+			a.run(Command::Set(number, super::command::Change::Sort(SortField::Name, false)))?;
+			let (screen, fence, _) = a.locate(number);
+			a.screens[screen].fences[fence].tab_mut().scroll = 0;
+			brink(a, 1.0)
+		}),
+		check("插到哪里都一样，不滚", |a| fence(a, "映射").tab().scroll == 0 && a.target.is_some_and(|t| t.marker.is_none() && t.highlight.is_some()), 0.0),
 		// 标签。
 		act("停在另一个标签上", |a| {
 			let (paths, to) = (vec![mapped(a, "映射甲.txt")], a.tab_center(number(a, "后一个")));
@@ -225,6 +246,16 @@ pub fn drops() -> VecDeque<Step> {
 		Step::Quit,
 	]);
 	steps
+}
+
+/// 从别的程序拖一个文件停在映射分区内容的下边缘。
+fn brink(app: &mut App, hold: f64) -> Result<()> {
+	let (f, frame) = (index(app, "映射"), fence(app, "映射").whole());
+	let list = app.screens[0].frame(f).list();
+	let (paths, at) = (vec![path(app, "压缩包里的.txt")], Point { x: frame.left + (list.left + list.right) / 2, y: frame.top + list.bottom - 20 });
+	std::fs::write(&paths[0], "").map_err(failed)?;
+	app.next = Some(Next::Simulate(Rehearsal { paths, at, hold, ..Default::default() }));
+	Ok(())
 }
 
 /// 分区里第几个图标。

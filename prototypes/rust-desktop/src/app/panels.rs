@@ -72,9 +72,10 @@ impl Panel {
 }
 
 impl App {
-	/// 开机启动时带上的参数。
+	/// 开机启动时带上的参数。用默认位置的数据时没有，和 WPF 版一样。
 	pub(super) fn startup_arguments(&self) -> String {
-		self.desk.as_ref().map_or_else(String::new, |d| format!("--data {}", crate::autostart::quote(&d.store_folder().to_string_lossy())))
+		let folder = self.desk.as_ref().map(Desk::store_folder).filter(|folder| !single::is_home(folder));
+		folder.map_or_else(String::new, |folder| format!("--data {}", crate::autostart::quote(&folder.to_string_lossy())))
 	}
 
 	/// 窗口要知道的情况。`aim` 是给谁开的。

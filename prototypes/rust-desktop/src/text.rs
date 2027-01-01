@@ -173,6 +173,8 @@ texts! {
 	check_for_updates: "检查更新…", "Check for updates…";
 	menu_exit: "退出", "Exit";
 	end_trial: "结束试用，回到正式版", "End preview and return to Partita";
+	trial_label: "试用 Rust 版（预览）", "Try the Rust version (preview)";
+	trial_crashed: "试用的 Rust 版意外退出，已回到正式版", "The Rust preview closed unexpectedly. You're back on the regular version.";
 	tray_new_fence: "新建分区", "New zone";
 	tray_new_portal_fence: "新建文件夹映射分区…", "New folder zone…";
 	tray_new_smart_fence: "新建智能分区", "New smart zone";

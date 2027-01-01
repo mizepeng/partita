@@ -158,9 +158,11 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, event: u32, window: HWND, o
 	if object == OBJID_WINDOW.0 && matches!(event, EVENT_OBJECT_DESTROY | EVENT_OBJECT_HIDE) {
 		if let Some((_, shown)) = COVER.get().filter(|c| c.0 == window) {
 			COVER.set(None);
-			if now() - shown < PASSING {
+			let lasted = now() - shown;
+			if lasted < PASSING {
 				BARE.set(now() + SETTLED);
 			}
+			log(format_args!("桌面助手：盖住桌面的壁纸窗口 {window:?} 撤走了，存在 {:.0} 毫秒{}", lasted * 1000.0, if lasted < PASSING { "" } else { "，不当作临时的" }));
 		}
 		return;
 	}
@@ -504,15 +506,22 @@ impl Agent {
 			return;
 		}
 		BARE.set(f64::MAX);
-		// 动态壁纸画在图标视图上面，重画会闪一下。
-		if HIDDEN.load(Ordering::SeqCst)
-			&& now() - self.repainted > REPAINT_EVERY
-			&& !crate::live::is_animated()
-			&& self.hooked.is_some_and(|desktop| desktop.repaint())
-		{
+		// 有用户说桌面变成全黑时，要从日志里看出重画了没有，没有的话为什么。
+		let skipped = if !HIDDEN.load(Ordering::SeqCst) {
+			"系统图标没有藏起来"
+		} else if now() - self.repainted <= REPAINT_EVERY {
+			"刚重画过"
+		} else if crate::live::is_animated() {
+			// 动态壁纸画在图标视图上面，重画会闪一下。
+			"正在用动态壁纸"
+		} else if !self.hooked.is_some_and(|desktop| desktop.repaint()) {
+			"图标视图不在单独的 WorkerW 里"
+		} else {
 			self.repainted = now();
 			log("桌面助手：临时的壁纸窗口撤走了，让桌面重画背景");
-		}
+			return;
+		};
+		log(format_args!("桌面助手：临时的壁纸窗口撤走了，没有让桌面重画背景：{skipped}"));
 	}
 
 	/// 该藏的时候系统又把列表显示出来了，藏回去。

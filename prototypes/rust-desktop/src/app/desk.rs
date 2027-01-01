@@ -141,7 +141,7 @@ impl Desk {
 			LanguagePreference::Chinese => Language::Chinese,
 			LanguagePreference::English => Language::English,
 		}));
-		let changed = settings.normalize_groups() | super::locks::drop_dead_locks(&mut settings) | super::marks::prune(&mut settings.highlights, Path::exists) | categories::catch_up(&mut settings, &store, first);
+		let changed = settings.normalize_groups() | super::locks::drop_dead_locks(&mut settings) | super::marks::prune(&mut settings.highlights, files::exists) | categories::catch_up(&mut settings, &store, first);
 		log(format_args!("配置在 {}{}，{} 个分区，{} 组标签", store.folder().display(), if first { "，第一次运行" } else { "" }, settings.fences.len(), settings.groups.len()));
 		let folders = match &takeover.source {
 			view::Source::Explorer => desktop_folders(),
@@ -496,7 +496,7 @@ impl App {
 		// 回收站空了或者满了，图标要换。
 		let changed: Vec<String> = current.items.iter().filter(|e| e.icon.is_some() && before.and_then(|b| b.find(&e.key)).is_some_and(|b| b.icon != e.icon)).map(|e| fold(&e.key)).collect();
 		let again: Vec<(String, i32)> = desk.icons.keys().filter(|(key, _)| changed.contains(key)).cloned().collect();
-		if desk.missing.tidy(&mut desk.settings.fences, current, &desk.folders, at, Path::exists) {
+		if desk.missing.tidy(&mut desk.settings.fences, current, &desk.folders, at, files::exists) {
 			desk.save_at.get_or_insert(at + SAVE_AFTER);
 		}
 		desk.settle(monitors);
@@ -670,7 +670,7 @@ impl App {
 	/// 自由摆放时各个图标记在第几列第几行。
 	fn fill_places(&self, tab: &Tab, items: &mut [Item]) {
 		let cells = self.settings_of(tab.number).map_or(&[][..], |own| &own.free_cells);
-		let known: HashMap<String, (i32, i32)> = cells.iter().rev().map(|c| (fold(&c.key), (c.column, c.row))).collect();
+		let known = sorting::cells_of(cells, items.iter().map(|i| sorting::order_key(i, tab.group.desktop)));
 		for item in items {
 			item.place = if known.is_empty() { None } else { known.get(&fold(&sorting::order_key(item, tab.group.desktop))).copied() };
 		}
@@ -692,6 +692,19 @@ impl App {
 		}
 	}
 
+	/// 映射文件夹里的这些文件已经没了，格子也给了别的图标，不再记着。
+	pub(super) fn release_cells(&mut self, number: usize, folder: &Path, gone: &[String]) {
+		let current = self.find_tab(number).is_some_and(|(screen, fence, tab)| self.screens[screen].fences[fence].tabs[tab].group.folder.as_deref() == Some(folder));
+		if current {
+			log(format_args!("自由摆放：清掉 {} 条文件已经没了、格子也给了别的图标的记录", gone.len()));
+			self.change_settings(number, false, |own| {
+				let displaced = sorting::displaced(&own.free_cells);
+				let lost = |key: &str| [gone, &displaced].into_iter().all(|keys| keys.iter().any(|k| text::same(k, key)));
+				own.free_cells.retain(|c| !lost(&c.key));
+			});
+		}
+	}
+
 	/// 自由摆放时把这些图标挪到 `cell`。桌面分区的键是完整路径，映射分区的是文件名。
 	pub(super) fn move_to_cell(&mut self, number: usize, keys: &[String], cell: (i32, i32)) {
 		let Some((screen, fence, tab)) = self.find_tab(number) else {
@@ -705,12 +718,19 @@ impl App {
 		let group = &f.tabs[tab].group;
 		let (width, height) = frame.free_cell(group.items.iter().map(|i| i.lines));
 		let shown: Vec<(String, (i32, i32))> = group.items.iter().zip(&f.flow.cells).map(|(i, c)| (sorting::order_key(i, group.desktop), (c.left / width, c.top / height))).collect();
-		let (id, columns) = (group.id.clone(), frame.icon_columns() as i32);
+		let (id, folder, columns) = (group.id.clone(), group.folder.clone(), frame.icon_columns() as i32);
 		if let Some(desk) = &mut self.desk
 			&& let Some(own) = desk.settings.fences.iter_mut().find(|f| f.id == id)
 		{
 			own.free_cells = sorting::move_to_cell(&own.free_cells, &shown, keys, cell, columns);
+			// 文件可能在网络位置上，让后台去看还在不在。桌面分区的跟着成员走，见 `Missing::tidy`。
+			let names = sorting::displaced(&own.free_cells);
 			desk.save_soon();
+			if let (Some(folder), Some(watcher)) = (folder, &mut self.watcher)
+				&& !names.is_empty()
+			{
+				watcher.ask(Request::Lost { group: number, folder, names });
+			}
 		}
 	}
 
@@ -998,7 +1018,7 @@ impl App {
 		let due = desk.missing.due();
 		if due.is_some_and(|t| at >= t)
 			&& let Some(snapshot) = &desk.snapshot
-			&& desk.missing.tidy(&mut desk.settings.fences, snapshot, &desk.folders, at, Path::exists)
+			&& desk.missing.tidy(&mut desk.settings.fences, snapshot, &desk.folders, at, files::exists)
 		{
 			desk.save_soon();
 			self.lay_out();

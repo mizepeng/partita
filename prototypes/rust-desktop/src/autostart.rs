@@ -15,10 +15,11 @@ use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, REG_VALUE_TYPE
 use windows::Win32::System::TaskScheduler::{ITaskFolder, ITaskService, TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN, TASK_VALIDATE_ONLY, TaskScheduler};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::System::WindowsProgramming::GetUserNameW;
 use windows::core::{BSTR, Error, HSTRING, PCWSTR, PWSTR, Result, w};
 
 use crate::metrics::{log, now};
-use crate::text;
+use crate::{single, text};
 
 /// 经跳板启动时主程序带的参数。
 pub const STARTED: &str = "--autostart";
@@ -29,9 +30,12 @@ pub const LAUNCHER: &str = "--autostart-launch";
 const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 /// 任务管理器里启用还是禁用记在这里。
 const APPROVED: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run");
-/// 正式版还装着，名称不能和它相同。
-const VALUE: PCWSTR = w!("PartitaRust");
-const TASK: &str = "PartitaRust 开机启动";
+
+/// Run 项的名称和计划任务名称的开头。安装好的程序和 WPF 版用同一份，换了版本还是那一个，卸载时也删得掉。
+/// 没有安装的用另一份，不碰它。
+fn names() -> (PCWSTR, &'static str) {
+	if single::installed() { (w!("MyDesktop"), "MyDesktop 开机启动") } else { (w!("PartitaRust"), "PartitaRust 开机启动") }
+}
 
 /// Run 项的命令行最多这么长，再长系统会悄悄忽略。
 const LONGEST: usize = 260;
@@ -90,7 +94,7 @@ fn escape(text: &str) -> String {
 }
 
 /// 登录时启动，普通权限、普通优先级。任务默认的优先级低于正常，还会限制时长、在用电池时不启动，都要改掉。
-fn describe(user: &str, program: &str, arguments: &str) -> String {
+fn describe(user: &str, program: &str, arguments: &str, enabled: bool) -> String {
 	let (user, program, arguments, about) = (escape(user), escape(program), escape(arguments), escape(text::autostart_description()));
 	format!(
 		r#"<?xml version="1.0" encoding="UTF-16"?>
@@ -106,7 +110,7 @@ fn describe(user: &str, program: &str, arguments: &str) -> String {
 <StartWhenAvailable>false</StartWhenAvailable>
 <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>
 <AllowStartOnDemand>true</AllowStartOnDemand>
-<Enabled>true</Enabled>
+<Enabled>{enabled}</Enabled>
 <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
 <Priority>4</Priority>
 </Settings>
@@ -114,6 +118,13 @@ fn describe(user: &str, program: &str, arguments: &str) -> String {
 </Task>
 "#
 	)
+}
+
+/// 任务说明里一个元素的文字。系统交回来的内容有没有给引号转义说不准，所以都还原成原来的文字。
+fn element(task: &str, name: &str) -> Option<String> {
+	let after = task.split_once(&format!("<{name}>"))?.1;
+	let text = after.split_once(&format!("</{name}>"))?.0;
+	Some([("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&apos;", "'"), ("&amp;", "&")].iter().fold(text.trim().to_owned(), |text, (from, to)| text.replace(from, to)))
 }
 
 /// 按 `CommandLineToArgvW` 的规则给一个参数加引号：有空白或引号时整个括起来，引号前和末尾的反斜杠成对写。
@@ -146,9 +157,14 @@ fn program() -> Result<String> {
 	Ok(std::env::current_exe()?.to_string_lossy().into_owned())
 }
 
-/// 任务写明是哪个用户的，几个用户各有一个。
+/// 任务写明是哪个用户的，几个用户各有一个。用户名要和 WPF 版、安装程序取到的一样，环境变量不一定。
 fn task_name() -> BSTR {
-	BSTR::from(format!("{TASK}（{}）", std::env::var("USERNAME").unwrap_or_default()))
+	let (mut name, mut length) = ([0; 257], 257);
+	let name = match unsafe { GetUserNameW(Some(PWSTR(name.as_mut_ptr())), &mut length) } {
+		Ok(()) => String::from_utf16_lossy(&name[..(length as usize).saturating_sub(1)]),
+		Err(_) => std::env::var("USERNAME").unwrap_or_default(),
+	};
+	BSTR::from(format!("{}（{name}）", names().1))
 }
 
 fn tasks() -> Result<ITaskFolder> {
@@ -165,9 +181,9 @@ fn missing(error: &Error) -> bool {
 }
 
 /// `only_check` 时只请系统检查写得对不对，不真的建。
-fn register(folder: &ITaskFolder, arguments: &str, only_check: bool) -> Result<()> {
+fn register(folder: &ITaskFolder, arguments: &str, enabled: bool, only_check: bool) -> Result<()> {
 	let none = VARIANT::default();
-	let content = BSTR::from(describe(&user()?, &program()?, arguments));
+	let content = BSTR::from(describe(&user()?, &program()?, arguments, enabled));
 	let flags = if only_check { TASK_VALIDATE_ONLY } else { TASK_CREATE_OR_UPDATE };
 	unsafe { folder.RegisterTask(&task_name(), &content, flags.0, &none, &none, TASK_LOGON_INTERACTIVE_TOKEN, &none) }.map(|_| ()).or_else(|error| {
 		// 只检查时没有任务可以交回来，库把空指针当成出错。
@@ -177,9 +193,9 @@ fn register(folder: &ITaskFolder, arguments: &str, only_check: bool) -> Result<(
 
 fn value(key: PCWSTR, kind: windows::Win32::System::Registry::REG_ROUTINE_FLAGS) -> Option<Vec<u8>> {
 	let mut size = 0;
-	unsafe { RegGetValueW(HKEY_CURRENT_USER, key, VALUE, kind, None, None, Some(&mut size)) }.ok().ok()?;
+	unsafe { RegGetValueW(HKEY_CURRENT_USER, key, names().0, kind, None, None, Some(&mut size)) }.ok().ok()?;
 	let mut content = vec![0u8; size as usize];
-	unsafe { RegGetValueW(HKEY_CURRENT_USER, key, VALUE, kind, None, Some(content.as_mut_ptr().cast()), Some(&mut size)) }.ok().ok()?;
+	unsafe { RegGetValueW(HKEY_CURRENT_USER, key, names().0, kind, None, Some(content.as_mut_ptr().cast()), Some(&mut size)) }.ok().ok()?;
 	content.truncate(size as usize);
 	Some(content)
 }
@@ -189,34 +205,53 @@ fn is_approved(state: Option<&[u8]>) -> bool {
 	state.and_then(|s| s.first()).is_none_or(|first| first & 1 == 0)
 }
 
-fn runs_from_registry() -> bool {
-	value(RUN, RRF_RT_REG_SZ).is_some_and(|content| {
-		let wide: Vec<u16> = content.as_chunks::<2>().0.iter().map(|&pair| u16::from_ne_bytes(pair)).collect();
-		program().is_ok_and(|own| text::fold(&String::from_utf16_lossy(&wide)).contains(&text::fold(&own)))
-	}) && is_approved(value(APPROVED, RRF_RT_REG_BINARY).as_deref())
+/// Run 项启动的是当前这个程序时，它的参数。
+fn registry_arguments() -> Option<String> {
+	let content = value(RUN, RRF_RT_REG_SZ)?;
+	let wide: Vec<u16> = content.as_chunks::<2>().0.iter().map(|&pair| u16::from_ne_bytes(pair)).take_while(|&c| c != 0).collect();
+	let command = String::from_utf16_lossy(&wide);
+	program().is_ok_and(|own| text::fold(&command).contains(&text::fold(&own))).then(|| after_program(&command).to_owned())
+}
+
+/// 命令行里程序后面的部分。
+fn after_program(command: &str) -> &str {
+	let command = command.trim_start();
+	let end = match command.strip_prefix('"') {
+		Some(rest) => rest.find('"').map(|i| i + 2),
+		None => command.find(' '),
+	};
+	end.map_or("", |end| command[end..].trim())
+}
+
+/// 有启动当前这个程序的 Run 项，也没有在任务管理器里被禁用。
+pub fn runs_from_registry() -> bool {
+	registry_arguments().is_some() && is_approved(value(APPROVED, RRF_RT_REG_BINARY).as_deref())
 }
 
 fn forget(key: PCWSTR) -> Result<()> {
-	let done = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key, VALUE) };
+	let done = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key, names().0) };
 	if done == ERROR_FILE_NOT_FOUND { Ok(()) } else { done.ok() }
 }
 
-/// 任务启动的不是当前这个程序时不算，那是换过安装位置留下的。
-fn runs_from_task() -> Result<bool> {
+/// 当前用户的任务开着没有、参数是什么。启动的不是当前这个程序时不算，那是换过安装位置留下的。
+fn read_task(folder: &ITaskFolder) -> Result<Option<(bool, String)>> {
 	unsafe {
-		let task = match tasks()?.GetTask(&task_name()) {
+		let task = match folder.GetTask(&task_name()) {
 			Ok(task) => task,
-			Err(error) if missing(&error) => return Ok(false),
+			Err(error) if missing(&error) => return Ok(None),
 			Err(error) => return Err(error),
 		};
-		let own = format!("<Command>{}</Command>", escape(&program()?));
-		Ok(task.Enabled()? != VARIANT_FALSE && text::fold(&String::from_utf16_lossy(&task.Xml()?)).contains(&text::fold(&own)))
+		let (content, own) = (String::from_utf16_lossy(&task.Xml()?), program()?);
+		if !element(&content, "Command").is_some_and(|command| text::same(&command, &own)) {
+			return Ok(None);
+		}
+		Ok(Some((task.Enabled()? != VARIANT_FALSE, element(&content, "Arguments").unwrap_or_default())))
 	}
 }
 
 /// 现在开着没有。
 pub fn is_on() -> bool {
-	runs_from_task().unwrap_or_else(|error| {
+	tasks().and_then(|folder| read_task(&folder)).map(|task| task.is_some_and(|t| t.0)).unwrap_or_else(|error| {
 		log(format_args!("开机启动：读不了计划任务，只看 Run 项：{error}"));
 		false
 	}) || runs_from_registry()
@@ -233,7 +268,7 @@ pub fn set(on: bool, arguments: &str) -> Result<()> {
 			_ => Ok(()),
 		};
 	}
-	if let Err(error) = tasks().and_then(|folder| register(&folder, format!("{LAUNCHER} {arguments}").trim_end(), false)) {
+	if let Err(error) = tasks().and_then(|folder| register(&folder, format!("{LAUNCHER} {arguments}").trim_end(), true, false)) {
 		// 被策略禁止、被安全软件拦截等，原因各不相同，都退回 Run 项。
 		log(format_args!("开机启动：建计划任务失败，改用 Run 项：{error}"));
 		let command = format!("{} {STARTED} {arguments}", quote(&program()?));
@@ -243,11 +278,47 @@ pub fn set(on: bool, arguments: &str) -> Result<()> {
 		}
 		let mut content = command.to_vec();
 		content.push(0);
-		unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, RUN, VALUE, REG_VALUE_TYPE(REG_SZ.0).0, Some(content.as_ptr().cast()), (content.len() * 2) as u32) }.ok()?;
+		unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, RUN, names().0, REG_VALUE_TYPE(REG_SZ.0).0, Some(content.as_ptr().cast()), (content.len() * 2) as u32) }.ok()?;
 		return forget(APPROVED);
 	}
 	forget(RUN)?;
 	forget(APPROVED)
+}
+
+/// 直接启动主程序的参数换成启动跳板的，其余的原样留着。
+fn by_launcher(arguments: &str) -> String {
+	let is_started = |word: &str| word.eq_ignore_ascii_case(STARTED);
+	if arguments.split(' ').any(is_started) {
+		arguments.split(' ').map(|word| if is_started(word) { LAUNCHER } else { word }).collect::<Vec<_>>().join(" ")
+	} else {
+		format!("{LAUNCHER} {arguments}").trim_end().to_owned()
+	}
+}
+
+/// 旧的开机启动方式换成跳板，规则与 WPF 版的 `AutoStart.Migrate` 一致。由子进程来做，没做成就保留原来的，下次再试。
+///
+/// 安装程序勾选开机启动时写的是 Run 项，1.0.9 的计划任务直接启动主程序。在任务管理器里禁用了的 Run 项是用户自己关的，不动它。
+pub fn settle() -> Result<()> {
+	let folder = tasks()?;
+	if let Some((enabled, arguments)) = read_task(&folder)?
+		&& !arguments.split(' ').any(|word| word.eq_ignore_ascii_case(LAUNCHER))
+	{
+		register(&folder, &by_launcher(&arguments), enabled, false)?;
+		log("开机启动：直接启动主程序的计划任务已换成跳板");
+	}
+	let Some(arguments) = registry_arguments() else {
+		return Ok(());
+	};
+	if !runs_from_registry() {
+		log("开机启动：Run 项在任务管理器里被禁用，保持原样");
+		return Ok(());
+	}
+	// 建好以后才删 Run 项，免得开机启动两次，也免得都没了。
+	register(&folder, &by_launcher(&arguments), true, false)?;
+	forget(RUN)?;
+	forget(APPROVED)?;
+	log("开机启动：Run 项已换成计划任务跳板");
+	Ok(())
 }
 
 /// 子进程这一侧：把开关反过来，启动时要带上的参数从标准输入来，出错的原因写到标准输出。
@@ -325,10 +396,37 @@ mod tests {
 
 	#[test]
 	fn the_task_keeps_special_characters() {
-		let task = describe("S-1-5-21", "C:\\A & B\\p.exe", "--autostart-launch --data \"C:\\<x>\"");
+		let arguments = "--autostart-launch --data \"C:\\<x> & '&lt;\"";
+		let task = describe("S-1-5-21", "C:\\A & B\\p.exe", arguments, false);
 		assert!(task.contains("<Command>C:\\A &amp; B\\p.exe</Command>"));
-		assert!(task.contains("<Arguments>--autostart-launch --data &quot;C:\\&lt;x&gt;&quot;</Arguments>"));
+		assert!(task.contains("<Arguments>--autostart-launch --data &quot;C:\\&lt;x&gt; &amp; &apos;&amp;lt;&quot;</Arguments>"));
+		assert_eq!((element(&task, "Command").as_deref(), element(&task, "Arguments").as_deref()), (Some("C:\\A & B\\p.exe"), Some(arguments)));
+		assert!(element(&task, "Nothing").is_none() && task.contains("<Enabled>false</Enabled>\n<ExecutionTimeLimit>"));
 		assert_eq!(task.matches("<UserId>S-1-5-21</UserId>").count(), 2);
+	}
+
+	#[test]
+	fn old_ways_are_handed_to_the_launcher() {
+		for (command, rest) in [
+			("\"C:\\Program Files\\Partita\\MyDesktop.exe\" --autostart", "--autostart"),
+			(" \"C:\\a b.exe\"  --autostart --data \"D:\\x y\" ", "--autostart --data \"D:\\x y\""),
+			("C:\\a.exe --autostart", "--autostart"),
+			("C:\\a.exe", ""),
+			("\"C:\\a.exe\"", ""),
+		] {
+			assert_eq!(after_program(command), rest);
+		}
+		for (from, to) in [("--autostart", "--autostart-launch"), ("--AutoStart --data \"D:\\x  y\"", "--autostart-launch --data \"D:\\x  y\""), ("", "--autostart-launch"), ("--data D:\\x", "--autostart-launch --data D:\\x")] {
+			assert_eq!(by_launcher(from), to);
+		}
+	}
+
+	/// 测试程序不是安装好的那个，只动自己的名称。
+	#[test]
+	fn others_keep_their_own_names() {
+		let task = String::from_utf16_lossy(&task_name());
+		assert_eq!(unsafe { names().0.to_string() }.unwrap(), "PartitaRust");
+		assert!(task.starts_with("PartitaRust 开机启动（") && task.len() > "PartitaRust 开机启动（）".len(), "{task}");
 	}
 
 	/// 只请系统检查写得对不对，什么也不建。
@@ -336,6 +434,6 @@ mod tests {
 	fn the_system_accepts_the_task() {
 		use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 		unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok().unwrap();
-		register(&tasks().unwrap(), "--autostart-launch --data \"C:\\a & b\"", true).unwrap();
+		register(&tasks().unwrap(), "--autostart-launch --data \"C:\\a & b\"", true, true).unwrap();
 	}
 }

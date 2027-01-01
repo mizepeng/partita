@@ -5,6 +5,7 @@ use std::os::windows::ffi::OsStrExt;
 use windows::Win32::Foundation::GlobalFree;
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows::core::HSTRING;
 
 use super::edit::Typed;
 use super::*;
@@ -163,7 +164,7 @@ pub(super) fn create_windows(area: Rect, topmost: bool) -> Result<(HWND, HWND)> 
 	let base = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | if topmost { WS_EX_TOPMOST } else { WINDOW_EX_STYLE(0) };
 	unsafe {
 		let instance = GetModuleHandleW(None)?.into();
-		let create = |style, class| CreateWindowExW(style, class, w!("格律 Rust 原型"), WS_POPUP, area.left, area.top, area.width(), area.height(), None, None, Some(instance), None);
+		let create = |style, class| CreateWindowExW(style, class, &HSTRING::from(text::product()), WS_POPUP, area.left, area.top, area.width(), area.height(), None, None, Some(instance), None);
 		let canvas = create(base | WS_EX_LAYERED | WS_EX_TRANSPARENT, w!("PartitaRustCanvas"))?;
 		SetLayeredWindowAttributes(canvas, COLORREF(0), 255, LWA_ALPHA)?;
 		let input = create(base, w!("PartitaRustInput"))?;

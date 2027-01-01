@@ -299,12 +299,15 @@ pub enum Refusal {
 	NotSaved(String),
 }
 
-/// 验证粘贴的码，对的就存下来。不对的不动已有的文件。
+/// 验证粘贴的码，对的就刷进磁盘存下来，刚激活就断电也不会坏。不对的不动已有的文件。
 pub fn activate(folder: &Path, input: &str, test: bool) -> Result<Supporter, Refusal> {
 	let (symbols, supporter) = Verifier::of(folder, test).check(input).map_err(Refusal::Fault)?;
 	let content = serde_json::json!({ "format": 1, "code": symbols, "activatedAt": time() });
-	let saved = std::fs::create_dir_all(folder).and_then(|()| crate::usage::replace(&folder.join(FILE_NAME), &content.to_string()));
-	saved.map_err(|error| Refusal::NotSaved(crate::text::reason(&error)))?;
+	let saved = std::fs::create_dir_all(folder).and_then(|()| crate::replace::write(&folder.join(FILE_NAME), content.to_string().as_bytes(), None));
+	saved.map_err(|error| {
+		log(format_args!("激活码有效，但没能存下来：{error}"));
+		Refusal::NotSaved(crate::text::reason(&error))
+	})?;
 	log(format_args!("赞助版已激活：密钥 {}，批次 {}，第 {} 号", supporter.key, supporter.batch, supporter.serial));
 	Ok(supporter)
 }

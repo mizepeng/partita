@@ -397,8 +397,22 @@ impl FenceSettings {
 		}
 	}
 
+	/// 去掉自定义顺序、置顶和自由摆放的格子里符合条件的记录，返回去掉了几条。
+	pub fn forget_keys(&mut self, stale: impl Fn(&str) -> bool) -> usize {
+		let count = |f: &Self| f.custom_order.len() + f.pinned.len() + f.free_cells.len();
+		let before = count(self);
+		self.custom_order.retain(|k| !stale(k));
+		self.pinned.retain(|k| !stale(k));
+		self.free_cells.retain(|c| !stale(&c.key));
+		before - count(self)
+	}
+
 	/// 项目改名后保持原来的位置。
 	pub fn rename_key(&mut self, old: &str, new: &str) {
+		// 新名称下的记录是以前的同名文件留下的，不去掉的话会跳到那个旧位置。
+		if !same(old, new) {
+			self.forget_keys(|key| same(key, new));
+		}
 		for list in [&mut self.custom_order, &mut self.pinned] {
 			if let Some(key) = list.iter_mut().find(|k| same(k, old)) {
 				*key = new.to_owned();
@@ -1009,6 +1023,12 @@ mod tests {
 		fence.free_cells.push(FreeCell { key: "b.txt".into(), column: 2, row: 1 });
 		fence.rename_key("b.txt", "c.txt");
 		assert_eq!((fence.custom_order[1].as_str(), fence.pinned[0].as_str(), fence.free_cells[0].key.as_str()), ("c.txt", "c.txt", "c.txt"));
+		// 以前有过同名的文件，它的位置不能拿来用。只改大小写不算。
+		fence.free_cells.insert(0, FreeCell { key: "D.txt".into(), column: 5, row: 5 });
+		fence.rename_key("c.txt", "d.txt");
+		fence.rename_key("d.txt", "D.TXT");
+		assert_eq!((fence.custom_order.len(), fence.pinned[0].as_str()), (2, "D.TXT"));
+		assert_eq!(fence.free_cells, [FreeCell { key: "D.TXT".into(), column: 2, row: 1 }]);
 	}
 
 	#[test]

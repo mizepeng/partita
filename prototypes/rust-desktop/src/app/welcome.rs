@@ -37,13 +37,14 @@ impl App {
 			return;
 		};
 		let last = desk.settings.last_run_version.replace(VERSION.to_owned());
-		let upgraded = upgraded(last.as_deref(), VERSION, desk.first);
+		let (upgraded, changed) = (upgraded(last.as_deref(), VERSION, desk.first), last.as_deref() != Some(VERSION));
 		// 以打包方式注册的右键扩展，系统不给管理员身份的进程加载。
 		let elevated = !desk.settings.elevated_notice_shown && elevated();
 		desk.settings.elevated_notice_shown |= elevated;
-		if elevated || last.as_deref() != Some(VERSION) {
+		if elevated || changed {
 			desk.save_soon();
 		}
+		self.settle_autostart(changed);
 		if upgraded {
 			self.notify(&text::updated_title(VERSION), text::updated_text().to_owned(), None);
 		}

@@ -599,9 +599,11 @@ impl App {
 						let mut track = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: window, dwHoverTime: 0 };
 						let _ = unsafe { TrackMouseEvent(&mut track) };
 					}
-					// 拖放的时候收不到移动，收到了说明早就结束了，只是离开的那一声来时正忙着，没有处理。
-					if !self.dragging_out {
+					// 拖放的时候收不到移动，收到了说明早就结束了，只是离开的那一声来时正忙着，没有处理。标着的也要去掉。
+					if !self.dragging_out && self.entered.is_some() {
 						self.carry_over(None);
+						self.aim_at(None)?;
+						self.highlight(None)?;
 					}
 					self.pointer = Some((window, point));
 					self.cursor = Some(point);

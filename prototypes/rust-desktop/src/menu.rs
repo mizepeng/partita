@@ -496,7 +496,7 @@ pub fn host() -> Result<HWND> {
 		let instance = GetModuleHandleW(None)?.into();
 		let class = WNDCLASSW { lpfnWndProc: Some(procedure), hInstance: instance, lpszClassName: CLASS, ..Default::default() };
 		RegisterClassW(&class);
-		CreateWindowExW(WS_EX_TOOLWINDOW, CLASS, w!("格律 Rust 原型菜单"), WS_POPUP, 0, 0, 0, 0, None, None, Some(instance), None)
+		CreateWindowExW(WS_EX_TOOLWINDOW, CLASS, &HSTRING::from(crate::text::product()), WS_POPUP, 0, 0, 0, 0, None, None, Some(instance), None)
 	}
 }
 

@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::layout::Snapshot;
+use crate::metrics::log;
 use crate::text::{fold, same};
 use crate::settings::FenceSettings;
 
@@ -18,12 +19,10 @@ pub fn fenced(fences: &[FenceSettings]) -> HashSet<String> {
 /// 把图标归入第 `target` 个分区，空的是放回桌面。同一个图标只属于一个分区。
 pub fn assign(fences: &mut [FenceSettings], target: Option<usize>, keys: &[String]) {
 	let moving: HashSet<String> = keys.iter().map(|k| fold(k)).collect();
-	let stays = |key: &str| !moving.contains(&fold(key));
+	let moves = |key: &str| moving.contains(&fold(key));
 	for (_, fence) in fences.iter_mut().enumerate().filter(|(i, f)| !f.is_portal && Some(*i) != target) {
-		fence.members.retain(|k| stays(k));
-		fence.custom_order.retain(|k| stays(k));
-		fence.pinned.retain(|k| stays(k));
-		fence.free_cells.retain(|c| stays(&c.key));
+		fence.members.retain(|k| !moves(k));
+		fence.forget_keys(moves);
 	}
 	if let Some(fence) = target.map(|i| &mut fences[i]) {
 		for key in keys {
@@ -54,22 +53,38 @@ pub struct Missing(HashMap<String, f64>);
 impl Missing {
 	/// 桌面文件夹搬走后（如 OneDrive 的「备份桌面」），成员换成新位置上的同名项目；文件真的没了的，过一阵子移出分区。
 	///
-	/// 不移出的话，以后桌面上出现同名文件时会被自动拉进分区。系统图标只是可能被设置成不显示，一律保留。返回有没有变。
+	/// 不移出的话，以后桌面上出现同名文件时会被自动拉进分区。系统图标只是可能被设置成不显示，一律保留。
+	/// 所在的文件夹也不在的可能只是暂时接不上，比如桌面在断开的网络位置上，也留着。
+	///
+	/// 已经不是成员的顺序、置顶和格子记录一起去掉，以前的版本留下的也在这里清掉（#46）。返回有没有变。
 	pub fn tidy(&mut self, fences: &mut [FenceSettings], snapshot: &Snapshot, desktops: &[PathBuf], at: f64, exists: impl Fn(&Path) -> bool) -> bool {
 		let mut changed = remap(fences, snapshot, desktops, &exists);
 		let shown: HashSet<String> = snapshot.items.iter().map(|e| fold(&e.key)).collect();
+		let mut waiting = HashMap::new();
 		for fence in fences.iter_mut().filter(|f| !f.is_portal) {
 			let before = fence.members.len();
 			fence.members.retain(|member| {
-				let key = fold(member);
-				if shown.contains(&key) || !Path::new(member).is_absolute() || exists(Path::new(member)) {
-					self.0.remove(&key);
+				let (key, path) = (fold(member), Path::new(member));
+				if shown.contains(&key) || !path.is_absolute() || exists(path) || !path.parent().is_some_and(&exists) {
 					return true;
 				}
-				at - *self.0.entry(key).or_insert(at) <= GRACE
+				let since = self.0.get(&key).copied().unwrap_or(at);
+				let stays = at - since <= GRACE;
+				if stays {
+					waiting.insert(key, since);
+				}
+				stays
 			});
 			changed |= fence.members.len() != before;
+			let members: HashSet<String> = fence.members.iter().map(|m| fold(m)).collect();
+			let stale = fence.forget_keys(|key| !members.contains(&fold(key)));
+			if stale > 0 {
+				log(format_args!("分区「{}」清掉 {stale} 条已不在分区里的图标的顺序、置顶和格子记录", fence.title));
+				changed = true;
+			}
 		}
+		// 已经移出的不再等。
+		self.0 = waiting;
 		changed
 	}
 
@@ -117,6 +132,7 @@ mod tests {
 	use super::super::layout::Entry;
 	use super::*;
 	use crate::model::Point;
+	use crate::settings::FreeCell;
 
 	fn fence(portal: bool, members: &[&str]) -> FenceSettings {
 		FenceSettings { is_portal: portal, members: members.iter().map(|m| (*m).to_owned()).collect(), ..Default::default() }
@@ -160,7 +176,7 @@ mod tests {
 		let mut fences = [fence(false, &["C:\\D\\a.txt", "C:\\D\\b.txt", "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", "C:\\D\\在.txt"])];
 		let desktops = [PathBuf::from("C:\\D")];
 		let mut missing = Missing::default();
-		let exists = |path: &Path| path.ends_with("在.txt");
+		let exists = |path: &Path| path.ends_with("在.txt") || path == Path::new("C:\\D");
 		let shown = snapshot(&["C:\\D\\a.txt"]);
 		assert!(!missing.tidy(&mut fences, &shown, &desktops, 0.0, exists));
 		assert!(missing.due().is_some());
@@ -169,6 +185,30 @@ mod tests {
 		assert!(!missing.tidy(&mut fences, &shown, &desktops, 12.0, exists));
 		assert!(missing.tidy(&mut fences, &shown, &desktops, 23.0, exists));
 		assert_eq!(fences[0].members.len(), 3);
+	}
+
+	/// 删掉的文件让出自由摆放的格子，以前的版本留下的也清掉。暂时读不到的都留着。
+	#[test]
+	fn cells_go_with_their_members() {
+		let cell = |key: &str| FreeCell { key: key.to_owned(), column: 0, row: 0 };
+		let mut fences = [fence(false, &["C:\\D\\删了.txt", "C:\\D\\在.txt", "C:\\D\\藏着.txt", "E:\\拔掉的\\b.txt"]), fence(true, &[])];
+		fences[0].free_cells = ["C:\\D\\残留.txt", "c:\\d\\删了.TXT", "C:\\D\\在.txt", "C:\\D\\藏着.txt", "E:\\拔掉的\\b.txt"].map(cell).into();
+		// 映射分区记的是文件名，由列文件夹的那边清。
+		fences[1].free_cells = vec![cell("x.txt")];
+		// 顺序和置顶也一样。
+		(fences[0].custom_order, fences[0].pinned) = (keys(&["C:\\D\\残留.txt", "C:\\D\\在.txt"]), keys(&["C:\\D\\残留.txt"]));
+		let left = |fences: &[FenceSettings]| fences[0].free_cells.iter().map(|c| c.key.clone()).collect::<Vec<_>>();
+		let (desktops, shown) = ([PathBuf::from("C:\\D")], snapshot(&["C:\\D\\在.txt"]));
+		let exists = |path: &Path| path == Path::new("C:\\D") || path.ends_with("藏着.txt");
+		let mut missing = Missing::default();
+		// 记录里没有这个成员的马上清，刚消失的先等一阵。
+		assert!(missing.tidy(&mut fences, &shown, &desktops, 0.0, exists));
+		assert_eq!(left(&fences), keys(&["c:\\d\\删了.TXT", "C:\\D\\在.txt", "C:\\D\\藏着.txt", "E:\\拔掉的\\b.txt"]));
+		assert!(!missing.tidy(&mut fences, &shown, &desktops, 5.0, exists));
+		assert!(missing.tidy(&mut fences, &shown, &desktops, 11.0, exists));
+		assert_eq!(left(&fences), keys(&["C:\\D\\在.txt", "C:\\D\\藏着.txt", "E:\\拔掉的\\b.txt"]));
+		assert_eq!((fences[0].members.len(), fences[1].free_cells.len(), missing.due()), (3, 1, None));
+		assert_eq!((fences[0].custom_order.len(), fences[0].pinned.len()), (1, 0));
 	}
 
 	#[test]

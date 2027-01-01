@@ -317,15 +317,18 @@ impl Target {
 			Plan::Own(drop) => describe(if drop.quiet() { DROPIMAGE_NOIMAGE } else { DROPIMAGE_INVALID }),
 			Plan::Nothing => {}
 		}
-		if stage == Stage::Over && matches!(plan, Plan::Own(_)) {
+		if stage == Stage::Over && matches!(&plan, Plan::Own(drop) if drop.inserts()) {
 			with_app(|app| app.scroll_at_edge(window, point));
 		}
-		let (target, icon) = match &plan {
-			Plan::Icon(_) => (None, icon),
-			Plan::Own(drop) => (drop.target, None),
-			Plan::Nothing => (None, None),
-		};
-		if let Some(Err(error)) = with_app(|app| app.aim_at(icon).and_then(|()| app.highlight(target))) {
+		let updated = with_app(|app| {
+			let (target, icon) = match &plan {
+				Plan::Icon(_) => (app.edge(window, point, true), icon),
+				Plan::Own(drop) => (drop.target, None),
+				Plan::Nothing => (app.edge(window, point, false), None),
+			};
+			app.aim_at(icon).and_then(|()| app.highlight(target))
+		});
+		if let Some(Err(error)) = updated {
 			log(format_args!("更新放置高亮失败：{error}"));
 		}
 		plan

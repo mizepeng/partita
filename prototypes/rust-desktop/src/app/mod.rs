@@ -249,6 +249,8 @@ pub struct Options {
 	pub tasks: Vec<single::Task>,
 	/// 接管桌面。不给时显示演示内容或者测试文件夹。
 	pub takeover: Option<Takeover>,
+	/// 试用版意外退出以后由它打开的，要告诉用户。
+	pub crashed: bool,
 }
 
 /// 图标在哪里：第几个分区，或者散放在桌面上。
@@ -630,8 +632,8 @@ impl App {
 		}
 		unsafe { gpu.composition.Commit()? };
 		let tray = desk.as_ref().map(|d| Tray::new(d.store_folder(), options.isolated)).transpose()?;
-		// 从正式版里试用的有托盘可以退出，不占用户的快捷键。
-		if !options.isolated && !crate::trial::active() {
+		// 安装好的和从正式版里试用的有托盘可以退出，不占用户的快捷键。
+		if !options.isolated && !single::installed() && !crate::trial::active() {
 			let modifiers = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
 			// 系统占着消息循环的时候，只有交给窗口的才收得到。
 			if let Err(error) = unsafe { RegisterHotKey(tray.as_ref().map(|t| t.window), global::QUIT_KEY, modifiers, u32::from(VK_Q.0)) } {
@@ -802,6 +804,9 @@ impl App {
 			layers::watch(app.watcher.as_ref().expect("刚放进去").reporter.clone());
 		}
 		app.give_notices();
+		if options.crashed {
+			app.notify(text::trial_label(), text::trial_crashed().to_owned(), None);
+		}
 		app.apply_explorer_menu();
 		app.start_updates();
 		app.apply_peek_hotkey(true);
@@ -1096,6 +1101,7 @@ impl App {
 				Update::Preview(number, said) => self.preview_said(number, said)?,
 				Update::Tools(heard) => self.tools_heard(heard),
 				Update::Listing { group, folder, entries, missing } => self.listed(group, &folder, entries, missing),
+				Update::Lost { group, folder, names } => self.release_cells(group, &folder, &names),
 				Update::Icon { owner, path, size, key, pixels, tint } => {
 					let place = self.painter.add_icon(size, key, &pixels, tint)?;
 					let group = match owner {

@@ -928,7 +928,7 @@ impl Screen {
 			over,
 			pointer: cursor.map(|p| self.local(index, p)),
 			approach: cursor.filter(|_| !over).map_or(0.0, |p| motion::approach(areas[index], p, scale)),
-			target: f.highlight.is_some(),
+			target: f.highlight.is_some_and(|h| h != Highlight::Edge(false)),
 			title: if f.collapsed || !frame.style.bare { area(frame.bar_inner()) } else { Vec4::default() },
 			scroll: if most > 0 && style.scroll > 0 { [list[1], list[3], edge(scroll > 0), edge(scroll < most)] } else { Vec4::default() },
 			icon,

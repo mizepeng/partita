@@ -246,6 +246,15 @@ pub fn switch_autostart(arguments: String, reporter: Reporter) {
 	});
 }
 
+/// 把旧的开机启动方式换成跳板，见 [`crate::autostart::settle`]。不着急，也不等它。
+pub fn settle_autostart() {
+	std::thread::spawn(|| {
+		if let Err(error) = spawn(&["--settle-autostart"], false, false).and_then(|mut child| child.wait()) {
+			log(format_args!("没能检查开机启动，下次启动再试：{error}"));
+		}
+	});
+}
+
 /// `urgent` 是用户正等着它，不是提前准备。不急的优先级低，处理器被占满时几乎轮不到，等到要用了必须提回来。
 /// `answers` 是要不要读它的标准输出。
 pub fn spawn(arguments: &[&str], urgent: bool, answers: bool) -> Result<Child> {

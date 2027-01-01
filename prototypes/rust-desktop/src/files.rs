@@ -59,6 +59,8 @@ pub struct Entry {
 pub enum Request {
 	/// 列出并盯着一个文件夹，图标的边长是 `size`。
 	Watch { group: usize, folder: PathBuf, size: i32, listing: Listing },
+	/// 问 `folder` 里叫这些名称的文件哪些已经没了，文件夹也读不到时不算。
+	Lost { group: usize, folder: PathBuf, names: Vec<String> },
 	/// 不再盯着。
 	Forget(usize),
 	/// 问这些类型叫什么，每项见 [`kind_key`]。
@@ -148,6 +150,8 @@ pub enum Update {
 	Tools(crate::tools::Heard),
 	/// `folder` 里的内容，`missing` 是文件夹不在了。
 	Listing { group: usize, folder: PathBuf, entries: Vec<Entry>, missing: bool },
+	/// [`Request::Lost`] 问的里面，这些确实没了。
+	Lost { group: usize, folder: PathBuf, names: Vec<String> },
 	/// 一种类型的名称。
 	Kind { key: String, name: String },
 	/// 一个图标，边长是 `size`、预乘透明度的像素和它的主色。`key` 相同就是同一张图。
@@ -323,6 +327,12 @@ impl Worker {
 						self.folders.insert(group, Folder { path: folder, size, listing, watch, icons });
 						if !changed.contains(&group) {
 							changed.push(group);
+						}
+					}
+					Request::Lost { group, folder, mut names } => {
+						names.retain(|name| !exists(&folder.join(name)));
+						if !names.is_empty() && std::fs::read_dir(&folder).is_ok() {
+							self.reporter.send(Update::Lost { group, folder, names })?;
 						}
 					}
 					Request::Forget(group) => {
@@ -568,6 +578,11 @@ fn list(folder: &Path, listing: &Listing) -> Option<Vec<File>> {
 		fits.then_some(file)
 	};
 	Some(found.flatten().filter_map(file).collect())
+}
+
+/// 还在，或者说不准在不在：没有权限、读的时候出错都算在。只看它自己，链接指向的地方不管。
+pub fn exists(path: &Path) -> bool {
+	std::fs::symlink_metadata(path).map_or_else(|error| error.kind() != std::io::ErrorKind::NotFound, |_| true)
 }
 
 /// `.url` 是 INI 格式，`[InternetShortcut]` 下面的 `URL=` 就是网址。

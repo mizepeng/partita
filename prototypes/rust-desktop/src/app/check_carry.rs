@@ -2,7 +2,7 @@
 
 use super::check::*;
 use super::check_commands::{empty, number};
-use super::check_drops::mapped;
+use super::check_drops::{edge, mapped};
 use super::check_fences::*;
 use super::*;
 use crate::settings::{AppSettings, FenceSettings, SortField};
@@ -137,7 +137,7 @@ fn round() -> Vec<Step> {
 			let (from, at) = (loose_file(a), center(a, inside(a, "映射", "资料")));
 			lift(a, from, at, false)
 		}),
-		check("交给文件夹", |a| a.aimed.as_ref().is_some_and(|p| p.ends_with("资料")) && a.target.is_none(), 0.0),
+		check("交给文件夹", |a| a.aimed.as_ref().is_some_and(|p| p.ends_with("资料")) && edge(a) == Some(true), 0.0),
 		Step::Wait(LONG),
 		check("停在文件夹上也一直开着", |a| only(a, "映射"), 0.0),
 		act("不放，拖走", away),
@@ -169,7 +169,7 @@ fn round() -> Vec<Step> {
 			let at = strip(a, "锁着");
 			bring(a, at, LONG)
 		}),
-		check("展开了，但是不让放", |a| only(a, "锁着") && SHOWN.get().0 == 0 && a.target.is_none() && a.sealed(number(a, "锁着")), 0.0),
+		check("展开了，边亮着，但是不让放", |a| only(a, "锁着") && SHOWN.get().0 == 0 && edge(a) == Some(false) && a.sealed(number(a, "锁着")), 0.0),
 		act("不放，拖走", away),
 		check("照常收起", closed, 2.0),
 	]

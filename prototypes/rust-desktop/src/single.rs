@@ -14,9 +14,11 @@ use std::time::Duration;
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, WAIT_ABANDONED, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
-use windows::Win32::System::Threading::{CreateMutexW, OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, ReleaseMutex, TerminateProcess, WaitForSingleObject};
+use windows::Win32::System::Threading::{
+	CreateMutexW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW, ReleaseMutex, TerminateProcess, WaitForSingleObject,
+};
 use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, FindWindowW, GetWindowTextW, HWND_BROADCAST, PostMessageW, RegisterWindowMessageW, SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW, WM_COPYDATA};
-use windows::core::{HSTRING, Owned, PCWSTR, Result, w};
+use windows::core::{HSTRING, Owned, PCWSTR, PWSTR, Result, w};
 
 use crate::metrics::now;
 use crate::tools::processes;
@@ -66,6 +68,11 @@ pub fn installed() -> bool {
 /// 默认的数据文件夹，不是安装好的程序就没有。
 pub fn home() -> Option<PathBuf> {
 	default_home().filter(|_| installed())
+}
+
+/// `data` 就是安装好的程序默认用的那个文件夹。
+pub fn is_home(data: &Path) -> bool {
+	home().is_some_and(|home| text::same(&home.to_string_lossy(), &data.to_string_lossy()))
 }
 
 fn default_home() -> Option<PathBuf> {
@@ -128,10 +135,13 @@ pub fn title(data: &Path) -> HSTRING {
 	HSTRING::from(mark(data))
 }
 
+/// 没有安装的程序听的命令消息，试用版也是。
+const PREVIEW: PCWSTR = w!("PartitaRust.Command");
+
 /// 命令消息，`wParam` 是编号。原型用自己的名字，不会听到正式版的命令，也不会让正式版做事。
 pub fn message() -> u32 {
 	static MESSAGE: OnceLock<u32> = OnceLock::new();
-	*MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(if installed() { w!("MyDesktop.Command") } else { w!("PartitaRust.Command") }) })
+	*MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(if installed() { w!("MyDesktop.Command") } else { PREVIEW }) })
 }
 
 /// 问情况的消息，回答见 `explorer_menu::Standing`。
@@ -259,6 +269,13 @@ pub fn hand_over(data: &Path, task: &Task) -> bool {
 	}
 }
 
+/// 请用这份数据的试用版退出，不等它。它刚启动时还没有窗口，送不到。
+pub fn dismiss_preview(data: &Path) {
+	if let Some(window) = host(data) {
+		let _ = unsafe { PostMessageW(Some(window), RegisterWindowMessageW(PREVIEW), WPARAM(Order::Exit.number()), LPARAM(0)) };
+	}
+}
+
 /// 要求正在运行的都做这件事，不管用的是哪份数据，也不等它们。
 pub fn broadcast(order: Order) {
 	unsafe {
@@ -267,14 +284,14 @@ pub fn broadcast(order: Order) {
 	}
 }
 
-/// 本次登录里其余叫这个名字的进程。
-fn others(name: &str) -> Vec<u32> {
+/// 本次登录里其余文件名符合条件的进程。
+fn others(wanted: impl Fn(&str) -> bool) -> Vec<u32> {
 	let session = |process| {
 		let mut session = 0;
 		unsafe { ProcessIdToSessionId(process, &mut session) }.ok().map(|()| session)
 	};
 	let own = std::process::id();
-	processes(name).into_iter().filter(|&p| p != own && session(p) == session(own)).collect()
+	processes(wanted).into_iter().filter(|&p| p != own && session(p) == session(own)).collect()
 }
 
 /// 自己是原型，正式版却还开着。两边用两份数据，互斥体拦不住，会一起藏起系统图标、各画一份。
@@ -288,7 +305,7 @@ pub fn crowded() -> bool {
 		return true;
 	}
 	let until = now() + LINGER;
-	while !others(INSTALLED).is_empty() {
+	while !others(|name| text::same(name, INSTALLED)).is_empty() {
 		if now() >= until {
 			return true;
 		}
@@ -301,9 +318,29 @@ pub fn crowded() -> bool {
 ///
 /// 主程序让出数据以后还要收尾，右键菜单的服务进程过几秒才发现它不在了。它们占着文件，安装程序就换不了。
 pub fn close_others(name: &str, seconds: f64) -> usize {
+	close(others(|other| text::same(other, name)), |_| true, seconds)
+}
+
+/// 和 [`close_others`] 一样，等的是这个文件夹里、名字以 `start` 开头的程序。
+pub fn close_under(folder: &Path, start: &str, seconds: f64) -> usize {
+	let (folder, start) = (text::fold(&folder.to_string_lossy()), text::fold(start));
+	let inside = |process: HANDLE| program_of(process).is_some_and(|program| program.parent().is_some_and(|p| text::fold(&p.to_string_lossy()) == folder));
+	close(others(|name| text::fold(name).starts_with(&start)), inside, seconds)
+}
+
+/// 一个进程运行的是哪个文件。
+fn program_of(process: HANDLE) -> Option<PathBuf> {
+	let mut path = [0; 1024];
+	let mut length = path.len() as u32;
+	unsafe { QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut length) }.ok()?;
+	Some(OsString::from_wide(&path[..length as usize]).into())
+}
+
+fn close(processes: Vec<u32>, wanted: impl Fn(HANDLE) -> bool, seconds: f64) -> usize {
 	let until = now() + seconds;
+	let rights = PROCESS_SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION;
 	// 打不开的要么已经退出，要么没有权限。先全打开，编号就不会换给别的进程。
-	let opened: Vec<_> = others(name).into_iter().filter_map(|p| unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, p).ok().map(|h| Owned::new(h)) }).collect();
+	let opened: Vec<_> = processes.into_iter().filter_map(|p| unsafe { OpenProcess(rights, false, p).ok().map(|h| Owned::new(h)) }).filter(|h| wanted(**h)).collect();
 	let stuck = |process: &&Owned<HANDLE>| unsafe {
 		let left = ((until - now()).max(0.0) * 1000.0) as u32;
 		WaitForSingleObject(***process, left) != WAIT_OBJECT_0 && TerminateProcess(***process, 1).is_ok() && {
@@ -388,6 +425,12 @@ mod tests {
 		assert_eq!(stuck.wait().unwrap().code(), Some(1));
 		assert_eq!(good.wait().unwrap().code(), Some(0));
 		assert_eq!(close_others(&name, 1.0), 0);
+		// 只管指定的那个文件夹里的。
+		let mut other = start();
+		assert_eq!(close_under(&copy.with_file_name("别处"), "partita-leftover", 0.0), 0);
+		assert!(other.try_wait().unwrap().is_none());
+		assert_eq!(close_under(copy.parent().unwrap(), &format!("PARTITA-leftover-{}", std::process::id()), 0.0), 1);
+		assert_eq!(other.wait().unwrap().code(), Some(1));
 		std::fs::remove_file(copy).unwrap();
 	}
 

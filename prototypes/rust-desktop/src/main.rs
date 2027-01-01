@@ -1,4 +1,4 @@
-//! 格律的 Rust 最小原型。用来量内存和拖动，不读写正式配置。
+//! 格律的 Rust 版。编译出来的程序不碰正式版的数据和系统设置，叫 `MyDesktop.exe` 的才当作安装好的，见 [`single::installed`]。
 #![windows_subsystem = "windows"]
 
 mod acrylic;
@@ -58,6 +58,7 @@ mod privacy;
 mod registry;
 mod scene;
 mod reader;
+mod replace;
 mod score;
 mod screen;
 mod search;
@@ -101,6 +102,9 @@ fn main() -> ExitCode {
 	if tools::stand_in::serve() {
 		return ExitCode::SUCCESS;
 	}
+	if single::installed() {
+		trial::forget();
+	}
 	// 文件名可能不是合法的 Unicode，那时用 `args_os` 另取。
 	let mut arguments: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
 	if arguments.first().is_some_and(|a| a == "--floor") {
@@ -134,7 +138,7 @@ fn main() -> ExitCode {
 	if arguments.first().is_some_and(|a| a == trial::CHECK) {
 		return if trial::check(arguments.get(1).map(String::as_str)).unwrap_or(false) { ExitCode::SUCCESS } else { ExitCode::FAILURE };
 	}
-	if let Some(mode @ ("--menu" | "--operate" | "--ask" | "--open" | "--panel" | "--search" | "--fake-search" | "--forward" | "--switch-autostart" | "--decode" | "--preview" | "--launch" | "--launch-peek" | "--update")) = arguments.first().map(String::as_str) {
+	if let Some(mode @ ("--menu" | "--operate" | "--ask" | "--open" | "--panel" | "--search" | "--fake-search" | "--forward" | "--switch-autostart" | "--settle-autostart" | "--decode" | "--preview" | "--launch" | "--launch-peek" | "--update")) = arguments.first().map(String::as_str) {
 		return serve_job(mode, &arguments[1..]);
 	}
 	if let Some(mode @ ("--desktop" | "--stand-in" | "--hold-desktop")) = arguments.first().map(String::as_str) {
@@ -167,6 +171,7 @@ fn main() -> ExitCode {
 		}
 	}));
 	metrics::log(format_args!("---- 启动，参数：{}", arguments.join(" ")));
+	metrics::log(format_args!("版本 {}，Windows {}，{}管理员身份", env!("CARGO_PKG_VERSION"), clock::windows_version(), if app::elevated() { "" } else { "不是" }));
 	unsafe {
 		let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 		if CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_err() {
@@ -374,8 +379,9 @@ fn serve_job(mode: &str, arguments: &[String]) -> ExitCode {
 	if mode == "--menu" {
 		return report(menu::serve());
 	}
-	if mode == "--switch-autostart" {
-		return report(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.ok().and_then(|()| autostart::serve()));
+	if mode == "--switch-autostart" || mode == "--settle-autostart" {
+		let act = if mode == "--switch-autostart" { autostart::serve } else { autostart::settle };
+		return report(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.ok().and_then(|()| act()));
 	}
 	if mode == "--forward" {
 		return report(forward::serve());
@@ -455,6 +461,8 @@ enum Start {
 	Launcher,
 	/// 等上一个实例退出以后接着开。
 	Again,
+	/// 试用版结束以后由它打开的，已经有实例在运行同样什么也不做。
+	Returned,
 }
 
 /// 等上一个实例退出最多这么多秒。
@@ -477,6 +485,9 @@ fn start_alone(data: &std::path::Path, start: Start, arguments: &[String], tasks
 			metrics::log("没有实例在运行，不用退出");
 			return Err(ExitCode::SUCCESS);
 		}
+		if single::installed() {
+			trial::end_preview(data);
+		}
 		// 替身桌面只有检查用得到，隔离桌面上不能去接管。
 		if !desktop::host::on_real_desktop() {
 			metrics::log("接管桌面只能在真实桌面上做，隔离桌面上请用各项检查");
@@ -490,8 +501,8 @@ fn start_alone(data: &std::path::Path, start: Start, arguments: &[String], tasks
 		}
 		return Ok(claim);
 	}
-	if start == Start::Automatic {
-		metrics::log("已经在运行，开机启动不用再做什么");
+	if matches!(start, Start::Automatic | Start::Returned) {
+		metrics::log("已经在运行，不用再做什么");
 		return Err(ExitCode::SUCCESS);
 	}
 	if tasks.is_empty() {
@@ -517,10 +528,14 @@ fn start_alone(data: &std::path::Path, start: Start, arguments: &[String], tasks
 /// 安装程序升级、卸载以前调用：让正在运行的都退出，等它们恢复桌面图标、放开文件。WPF 版也听得懂。
 fn make_way(data: &std::path::Path) -> ExitCode {
 	single::broadcast(single::Order::Exit);
-	let left = matches!(single::claim(data, HANDOVER), Ok(Some(_)));
-	let name = std::env::current_exe().unwrap_or_default().file_name().unwrap_or_default().to_string_lossy().into_owned();
-	let closed = single::close_others(&name, 3.0);
-	metrics::log(format_args!("安装程序要换文件：{}，直接结束了 {closed} 个进程", if left { "正在运行的都已退出" } else { "等了很久还有没退出的" }));
+	let claim = single::claim(data, HANDOVER).ok().flatten();
+	let own = std::env::current_exe().unwrap_or_default();
+	let name = own.file_name().unwrap_or_default().to_string_lossy().into_owned();
+	// 隔离桌面上是在检查，真的那一份可能正在用，不能动它。
+	let closed = if desktop::host::on_real_desktop() { single::close_others(&name, 3.0) } else { single::close_under(own.parent().unwrap_or(&own), &name, 3.0) };
+	metrics::log(format_args!("安装程序要换文件：{}，直接结束了 {closed} 个进程", if claim.is_some() { "正在运行的都已退出" } else { "等了很久还有没退出的" }));
+	// 试用版用着安装文件夹里的搜索组件，也要退出。这时还占着数据，它不会又打开正式版。
+	trial::end_preview(data);
 	ExitCode::SUCCESS
 }
 
@@ -703,7 +718,12 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 					_ => return Err(argument.clone()),
 				});
 			}
-			"--command" => options.tasks.push(single::Task::Order(single::Order::parse(value()?).ok_or_else(|| argument.clone())?)),
+			"--command" => match single::Order::parse(value()?) {
+				Some(order) => options.tasks.push(single::Task::Order(order)),
+				// 右键菜单扩展包可能比程序新，带来的命令这里没有，照常启动，和 WPF 版一样。
+				None if single::installed() => {}
+				None => return Err(argument.clone()),
+			},
 			// 后面的都是文件夹。
 			"--map-folder" | "--smart-folder" => {
 				let folders = rest.by_ref().map(|f| std::path::absolute(f).map_err(|_| argument.clone())).collect::<Result<Vec<_>, _>>()?;
@@ -712,6 +732,12 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 			autostart::STARTED => start = Start::Automatic,
 			autostart::LAUNCHER => start = Start::Launcher,
 			"--restart" => start = Start::Again,
+			trial::RETURNED => {
+				options.crashed = value()? == trial::CRASHED;
+				if start == Start::Plain {
+					start = Start::Returned;
+				}
+			}
 			"--check-trial" => check_trial = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
 			"--trial" => trial = Some((value()?.into(), value()?.into())),
 			"--check-desktop" => check_desktop = Some(std::path::absolute(value()?).map_err(|_| argument.clone())?),
@@ -815,6 +841,8 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
 				// 第一个分区卷起来以后再拖上去。
 				options.steps.extend([Step::Roll(1), Step::Wait(0.5), hold(0), Step::Wait(0.3), Step::Snapshot(rolled), Step::Quit]);
 			}
+			// 别的版本可能带着这里不认识的参数打开它，照常启动，和 WPF 版一样。测量和检查时写错了要说出来。
+			_ if single::installed() => {}
 			_ => return Err(argument.clone()),
 		}
 	}
@@ -850,5 +878,16 @@ mod tests {
 		assert_eq!(language("--lang ZH"), Some(Some(text::Language::Chinese)));
 		assert_eq!(language("--lang fr"), None);
 		assert_eq!(language("--lang"), None);
+	}
+
+	/// 试用版开回来时带的参数，见 [`trial::RETURNED`]。
+	#[test]
+	fn coming_back_from_a_preview_is_understood() {
+		let started = |text: &str| parse(&text.split(' ').map(str::to_owned).collect::<Vec<_>>()).ok().map(|p| (p.start == Start::Returned, p.start == Start::Again, p.options.crashed));
+		assert_eq!(started("--trial-ended ok --data D:\\数据"), Some((true, false, false)));
+		assert_eq!(started("--trial-ended crashed --data D:\\数据"), Some((true, false, true)));
+		// 正式版没能打开试用版时重启自己，还是要等上一个退出。
+		assert_eq!(started("--restart --trial-ended crashed"), Some((false, true, true)));
+		assert_eq!(started("--没见过的"), None);
 	}
 }
