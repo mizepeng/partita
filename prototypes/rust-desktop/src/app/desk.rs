@@ -17,15 +17,16 @@ use crate::desktop::view::{self, desktop_folders};
 use crate::edition::Version;
 use crate::files::{Listing, Request};
 use crate::content::LooseLook;
+use crate::replace::held;
 use crate::settings::categories::{self, Categories};
-use crate::settings::store::{BackupReason, Store};
+use crate::settings::store::{BackupReason, FILE_NAME, Store};
 use crate::settings::switch::{Backup, Content};
 use crate::skin::Theme;
 use crate::settings::{AppSettings, FenceGroup, FenceSettings, FenceView, Kept, LanguagePreference, SortField};
 use crate::sorting::{self, Order};
 use crate::usage::Usage;
 use crate::sponsor::{self, Supporter};
-use crate::text::{self, Language, fold};
+use crate::text::{self, Language, fold, switch as swap};
 
 /// 连着改几次设置只写一次文件。
 const SAVE_AFTER: f64 = 1.0;
@@ -234,12 +235,19 @@ impl Desk {
 		self.store.back_up(&self.settings, reason)
 	}
 
-	/// 换版本之前的整套备份。写的是手里现在的设置，先存一次，磁盘上的也不落后。
-	pub(super) fn back_up_switch(&mut self, to: Version) -> std::io::Result<Backup> {
+	/// 换版本之前存好手里现在的设置，再整套备份。存不进去就不备份也不换：换过去的那一版读的是磁盘上的，会少了最近的改动。
+	/// 返回的错误是给用户看的。
+	pub(super) fn back_up_switch(&mut self, to: Version) -> std::result::Result<Backup, String> {
 		self.settings.forget_changed();
-		self.save_at = Some(0.0);
-		self.finish_saving();
-		self.store.back_up_switch(self.settings.to_json()?.as_bytes(), Version::own(), to)
+		self.wait_saving();
+		if let Err(error) = self.store.save_for_switch(&self.settings) {
+			log(format_args!("换版本之前存不了设置，不换：{error}"));
+			let file = self.store.folder().join(FILE_NAME).display().to_string();
+			return Err(swap::settings_unsaved(&file, (!held(&error)).then(|| text::reason(&error)).as_deref()));
+		}
+		self.save_at = None;
+		let settings = self.settings.to_json().map_err(std::io::Error::from);
+		settings.and_then(|settings| self.store.back_up_switch(settings.as_bytes(), Version::own(), to)).map_err(|error| swap::backup_failed(&text::reason(&error)))
 	}
 
 	/// 换成一份换版本前的备份，别的文件也放回去，手里的不动，等重启以后读新的。

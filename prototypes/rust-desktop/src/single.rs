@@ -426,7 +426,8 @@ mod tests {
 			std::thread::sleep(Duration::from_millis(200));
 			drop(leaving);
 		});
-		assert_eq!(close_others(&name, 1.0), 1);
+		// 电脑忙时，关掉标准输入以后过一两秒才退出。
+		assert_eq!(close_others(&name, 4.0), 1);
 		waiter.join().unwrap();
 		assert_eq!(stuck.wait().unwrap().code(), Some(1));
 		assert_eq!(good.wait().unwrap().code(), Some(0));

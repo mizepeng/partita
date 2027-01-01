@@ -475,7 +475,7 @@ impl App {
 		self.start_update(Kind::GoBack, Errand::Install(release));
 	}
 
-	/// 安装包核对好了：整套备份，好了才让子进程启动安装程序。备份不了就不换，子进程在通道断开以后自己结束。
+	/// 安装包核对好了：存好设置、整套备份，好了才让子进程启动安装程序。有一样不成就不换，子进程在通道断开以后自己结束。
 	fn back_up_and_switch(&mut self) {
 		let Some(version) = self.updates.back.release.as_ref().map(|r| r.version) else {
 			return;
@@ -493,7 +493,7 @@ impl App {
 			}
 			Err(error) => {
 				self.updates.job = None;
-				self.fail_switch(swap::failed(&swap::backup_failed(&text::reason(&error))));
+				self.fail_switch(swap::failed(&error));
 			}
 		}
 	}

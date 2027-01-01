@@ -1,5 +1,7 @@
-//! 用写好的临时文件换掉正式文件，换的过程中正式文件一直都在，读到的不是旧的就是新的。
+//! 用写好的临时文件换掉正式文件，一次系统调用就换好，读到的不是旧的就是新的。
 //! 规则与正式版 `Core/FileReplace.cs` 一致。
+//!
+//! 处理器占满时，同时在读的线程偶尔会有十几毫秒找不到它，2027-01-02 量到 7.5 万次里有 3 次。那是系统在那一次调用里面换名字，这里避不开，所以别一边换一边读。
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -9,8 +11,9 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, HANDLE};
 use windows::Win32::Storage::FileSystem::{
 	DELETE, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileRenameInfoEx, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
 	MoveFileExW, SYNCHRONIZE, SetFileAttributesW, SetFileInformationByHandle,
@@ -23,6 +26,31 @@ use crate::metrics::log;
 ///
 /// 不带「不管只读」那一个：用户把文件设成只读时不去改它，由调用处报错。标准库的 `fs::rename` 会带上，所以不用它。
 const REPLACE: u32 = 0x1 | 0x2;
+
+/// 文件被占着时最多等这么久。
+const PATIENCE: Duration = Duration::from_secs(2);
+
+/// 像是被别的程序占着。只读的、没有权限的也是这几种，分不出来。
+pub fn held(error: &io::Error) -> bool {
+	[ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION].iter().any(|e| error.raw_os_error() == Some(e.0 as i32))
+}
+
+/// 杀毒、索引、git 这类程序刚好开着文件时，过一会儿再试。等不到，或者是别的原因，照样返回错误。
+pub fn patiently<T>(mut work: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+	let until = Instant::now() + PATIENCE;
+	loop {
+		match work() {
+			Err(error) if held(&error) && Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+			result => return result,
+		}
+	}
+}
+
+/// 别的程序正占着 `file`、不让换掉时，等它放开，最多等到 [`patiently`] 的时限。只读的不用等，等也没有用。
+pub fn settle(file: &Path) {
+	// 不让别人删除的，要删除的权限就打不开，换掉它也要这个权限。这里打不开不算错，写的时候会说。
+	let _ = patiently(|| OpenOptions::new().access_mode(DELETE.0).share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0).open(file));
+}
 
 /// 先写到旁边并刷进磁盘再换上，写到一半断电不会留下坏文件。`previous` 不为空时，换下来的那一份留在那里。
 ///
@@ -114,12 +142,21 @@ fn supplant(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
 	use std::os::windows::fs::MetadataExt;
 
 	use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY};
 
 	use super::*;
+
+	/// 等到 `done`，10 秒还不行就算失败。
+	pub fn until(done: impl Fn() -> bool) {
+		let start = Instant::now();
+		while !done() {
+			assert!(start.elapsed() < Duration::from_secs(10), "一直等不到");
+			std::thread::sleep(Duration::from_millis(1));
+		}
+	}
 
 	/// 每个测试用自己的临时文件夹，结束时删掉。
 	struct Folder(PathBuf);

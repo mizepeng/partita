@@ -245,6 +245,15 @@ pub fn run(root: &Path) -> bool {
 	check.expect("没有网就用备好的，安装程序中途取消也说明原因", shown && check.shows(&[&swap::installer_exited(5)]) && check.backups().is_empty());
 
 	check.rehearse(Ending::Running);
+	// 这里没有比磁盘上更新的设置，不用存，设置文件只读也照样能换。
+	let lock = |on| {
+		let file = check.data.join("settings.json");
+		if let Ok(mut rights) = std::fs::metadata(&file).map(|about| about.permissions()) {
+			rights.set_readonly(on);
+			let _ = std::fs::set_permissions(&file, rights);
+		}
+	};
+	lock(true);
 	check.click(BACK);
 	let shown = check.shows(&[&swap::consent_title(classic)]);
 	check.click(0);
@@ -252,7 +261,8 @@ pub fn run(root: &Path) -> bool {
 	check.sketch("安装程序启动了");
 	let backup = check.backups().into_iter().next();
 	let kept = backup.as_ref().and_then(|b| b.load().ok()).is_some_and(|c| c.settings.snap_gap == 7.0);
-	check.expect("安装程序启动了，换之前整套备份了磁盘上的设置", shown && started && kept && backup.is_some_and(|b| (b.from, b.to) == (current, classic)));
+	lock(false);
+	check.expect("安装程序启动了，换之前整套备份了磁盘上的设置，设置文件只读也不影响", shown && started && kept && backup.is_some_and(|b| (b.from, b.to) == (current, classic)));
 	check.click(0);
 	std::thread::sleep(Duration::from_millis(500));
 	check.expect("这时不能取消", dialog_window().is_some());

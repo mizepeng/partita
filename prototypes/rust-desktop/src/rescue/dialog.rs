@@ -25,6 +25,7 @@ use windows::core::{HRESULT, HSTRING, PCWSTR, Result, w};
 use super::write;
 use crate::edition::Version;
 use crate::metrics::{self, log};
+use crate::replace::patiently;
 use crate::settings::AppSettings;
 use crate::settings::store::{FILE_NAME, Store};
 use crate::settings::switch::Backup;
@@ -271,7 +272,7 @@ impl Work {
 			return;
 		};
 		let written = Store::new(&self.data).and_then(|store| {
-			let settings = match std::fs::read(store.folder().join(FILE_NAME)) {
+			let settings = match patiently(|| std::fs::read(store.folder().join(FILE_NAME))) {
 				Err(error) if error.kind() == std::io::ErrorKind::NotFound => AppSettings::default().to_json()?.into_bytes(),
 				read => read?,
 			};

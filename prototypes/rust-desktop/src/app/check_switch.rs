@@ -2,6 +2,10 @@
 //!
 //! 来源是 [`super::check_update`] 的替身服务器，安装包是假的，也不启动安装程序，配置和备份都在测试文件夹里。
 
+use std::cell::RefCell;
+use std::fs::File;
+use std::os::windows::fs::OpenOptionsExt;
+
 use super::check::*;
 use super::check_preview::change;
 use super::check_settings::{finds, look, now, shows, tap};
@@ -20,6 +24,14 @@ const LAST: &str = "1.28.0";
 
 /// 换过来之前的间距，和之后改成的。
 const GAPS: (f64, f64) = (7.0, 3.0);
+
+/// 设置文件写不进去时改成的。
+const UNSAVED: f64 = 5.0;
+
+thread_local! {
+	/// 扮演占着设置文件的别的程序。
+	static HELD: RefCell<Option<File>> = const { RefCell::new(None) };
+}
 
 pub fn prepare_switch(root: &Path) -> Result<Takeover> {
 	serve()?;
@@ -50,6 +62,29 @@ fn asks(app: &App, yes: &str) -> bool {
 /// 还是 Rust 版，什么都没有变：刚写的备份不留，能再点一次。
 fn stayed(app: &App, status: Status, words: &str) -> bool {
 	back(app) == (status, Some(words)) && from_to(app) == [(LAST.to_owned(), CURRENT.to_owned())]
+}
+
+fn settings_file(app: &App) -> PathBuf {
+	desk(app).store_folder().join("settings.json")
+}
+
+fn lock(app: &App, on: bool) -> Result<()> {
+	let file = settings_file(app);
+	let mut rights = std::fs::metadata(&file).map_err(failed)?.permissions();
+	rights.set_readonly(on);
+	std::fs::set_permissions(file, rights).map_err(failed)
+}
+
+/// 和在设置窗口里改一样，改完过一会儿自己存。
+fn set_gap(app: &mut App, gap: f64) -> Result<()> {
+	change(app, |s| s.snap_gap = gap)?;
+	app.desk.as_mut().expect("接管着桌面").save_soon();
+	Ok(())
+}
+
+/// 设置存不进去时说的话。
+fn unsaved(app: &App) -> String {
+	swap::failed(&swap::settings_unsaved(&settings_file(app).display().to_string(), None))
 }
 
 pub fn switching() -> VecDeque<Step> {
@@ -219,6 +254,64 @@ pub fn switching() -> VecDeque<Step> {
 		check("找到了", |a| asks(a, swap::start_ready()), 5.0),
 		act("答应", |a| tap(a, swap::start_ready())),
 		check("再核对一次就发现了，留在 Rust 版，刚写的备份删掉", |a| stayed(a, Status::Failed, swap::refused()), 5.0),
+
+		// 换过去的那一版读的是磁盘上的设置，存不进去就不换。
+		act("设置文件设成只读，再改一项设置", |a| {
+			a.updates.rehearsal.as_mut().expect("用着替身").spoiled = false;
+			ending(a, Ending::Exit(7));
+			sweep(&a.switch_folder())?;
+			lock(a, true)?;
+			set_gap(a, UNSAVED)?;
+			a.find_classic();
+			look(a)
+		}),
+		check("找到了", |a| asks(a, swap::start()), 5.0),
+		act("答应", |a| tap(a, swap::start())),
+		check("存不进去就不换，没有写备份，也没有启动安装程序", |a| stayed(a, Status::Failed, &unsaved(a)) && saved(a).snap_gap != UNSAVED, 5.0),
+		act("看一眼", |a| {
+			sketch(a, "设置存不进去");
+			look(a)
+		}),
+		check("关于页上写着原因和是哪个文件，可以再点", |a| text_line(a, &unsaved(a)) && shows(a, &format!("{}：按钮", swap::button())), 3.0),
+		act("去掉只读，再点一次", |a| {
+			lock(a, false)?;
+			ending(a, Ending::Exit(2));
+			tap(a, swap::button())?;
+			look(a)
+		}),
+		check("不用重新下载", |a| asks(a, swap::start_ready()), 5.0),
+		act("答应", |a| tap(a, swap::start_ready())),
+		check("先存好了最近的改动，走到了安装程序那一步", |a| stayed(a, Status::Idle, swap::declined()) && saved(a).snap_gap == UNSAVED, 5.0),
+		act("改回去，关掉设置窗口", |a| {
+			set_gap(a, GAPS.1)?;
+			a.notices.clear();
+			a.tell_panel(Sent::Close);
+			Ok(())
+		}),
+		check("关掉了，改的也存好了", |a| a.panels.is_empty() && saved(a).snap_gap == GAPS.1, 5.0),
+		act("别的程序占着设置文件，不让换掉", |a| {
+			let held = std::fs::OpenOptions::new().read(true).share_mode(3).open(settings_file(a)).map_err(failed)?;
+			HELD.set(Some(held));
+			set_gap(a, UNSAVED)?;
+			a.find_classic();
+			Ok(())
+		}),
+		check("找到了", |a| back(a).0 == Status::Available, 5.0),
+		act("答应", |a| {
+			a.go_back(true);
+			Ok(())
+		}),
+		check("一样不换，窗口关着就弹通知说原因", |a| {
+			let said = a.notices.last().is_some_and(|n| *n == (swap::label().to_owned(), t::update_failed_body(&unsaved(a))));
+			said && stayed(a, Status::Failed, &unsaved(a)) && saved(a).snap_gap == GAPS.1
+		}, 8.0),
+		act("放开，点通知", |a| {
+			HELD.set(None);
+			set_gap(a, GAPS.1)?;
+			a.notice_clicked()?;
+			look(a)
+		}),
+		check("关于页上也写着", |a| text_line(a, &unsaved(a)), 5.0),
 
 		// 没有网。
 		act("都好了，先备好安装包", |a| {

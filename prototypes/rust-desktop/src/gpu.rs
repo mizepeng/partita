@@ -698,10 +698,8 @@ impl Gpu {
 		Ok((beside * 4 < there * 3).then_some(true))
 	}
 
-	/// 两张一样大的纹理在 `areas` 里有没有不一样的像素。显卡忙得一直没有结果时也算有。
-	pub fn differs(&self, before: &ID3D11ShaderResourceView, after: &ID3D11ShaderResourceView, areas: &[Rect]) -> Result<bool> {
-		/// 结果通常不到一毫秒就有，最多等这么久，秒。
-		const PATIENCE: f64 = 0.003;
+	/// 两张一样大的纹理在 `areas` 里有没有不一样的像素。结果通常不到一毫秒就有，显卡忙得 `patience` 秒还没有时也算有。
+	pub fn differs(&self, before: &ID3D11ShaderResourceView, after: &ID3D11ShaderResourceView, areas: &[Rect], patience: f64) -> Result<bool> {
 		let shader = shader(&self.device, &self.changed, CHANGED)?;
 		let desc = D3D11_QUERY_DESC { Query: D3D11_QUERY_OCCLUSION_PREDICATE, MiscFlags: 0 };
 		let mut query = None;
@@ -725,7 +723,7 @@ impl Gpu {
 				if answer.0 != -1 {
 					return Ok(answer.as_bool());
 				}
-				if now() - start > PATIENCE {
+				if now() - start > patience {
 					return Ok(true);
 				}
 				std::hint::spin_loop();

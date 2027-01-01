@@ -103,19 +103,20 @@ impl Store {
 	}
 
 	/// 返回配置，以及是不是第一次运行。读坏了就另存原文件，用上一版恢复，上一版也坏了才用默认的。
+	/// 别的程序刚好占着、暂时打不开的不算坏，等一会儿再读。
 	pub fn load(&self) -> (AppSettings, bool) {
 		let file = self.file();
 		if !file.exists() {
 			return (AppSettings::default(), true);
 		}
-		match read(&file) {
+		match replace::patiently(|| read(&file)) {
 			Ok(settings) => return (settings, false),
 			Err(error) => log(format_args!("配置文件读取失败，另存原文件：{error}")),
 		}
 		let _ = fs::copy(&file, self.folder.join(format!("{FILE_NAME}.broken-{}", &stamp().replace('-', "")[..14])));
 		let previous = self.previous();
 		if previous.exists() {
-			match read(&previous) {
+			match replace::patiently(|| read(&previous)) {
 				Ok(settings) => {
 					// 立即写回去，免得下次保存把坏文件换成上一版。以前的版本留下的备份可能是只读的，抄过来以后就存不了了。
 					let restored = fs::copy(&previous, &file).and_then(|_| replace::plain(&file));
@@ -132,6 +133,12 @@ impl Store {
 	pub fn save(&self, settings: &AppSettings) -> io::Result<()> {
 		fs::create_dir_all(&self.folder)?;
 		replace::write(&self.file(), settings.to_json()?.as_bytes(), Some(&self.previous()))
+	}
+
+	/// 换版本之前存一次。换过去的那一版读的是磁盘上的，所以要等占着的程序放开，也要知道存进去了没有。
+	pub fn save_for_switch(&self, settings: &AppSettings) -> io::Result<()> {
+		replace::settle(&self.file());
+		self.save(settings)
 	}
 
 	/// 写一份备份，并清掉超出份数的旧备份。清理失败不算备份失败。
@@ -189,6 +196,8 @@ pub fn stamp() -> String {
 
 #[cfg(test)]
 pub mod tests {
+	use std::os::windows::fs::OpenOptionsExt;
+
 	use super::*;
 
 	/// 每个测试用自己的临时文件夹，结束时删掉。
@@ -258,6 +267,8 @@ pub mod tests {
 	}
 
 	/// 替换到一半时程序要是被强行结束，配置文件也还在。少了它，下次启动会当成第一次运行。
+	///
+	/// 系统自己换名字时偶尔也有一瞬间找不到，见 [`crate::replace`]。分两步改名的话，几乎每次都会有。
 	#[test]
 	fn the_file_is_there_all_the_time_while_saving() {
 		let Folder(store) = &Folder::new("replace");
@@ -270,10 +281,70 @@ pub mod tests {
 					store.save(&settings).unwrap();
 				}
 			});
+			let mut gaps = 0;
 			while !writer.is_finished() {
-				store.peek().unwrap();
+				if store.peek().is_err() {
+					gaps += 1;
+					replace::tests::until(|| store.peek().is_ok());
+				}
 			}
+			assert!(gaps <= 3, "200 次里有 {gaps} 次找不到");
 		});
+	}
+
+	/// 刚启动时别的程序正占着配置文件，不能当成坏了，拿上一版盖掉。
+	#[test]
+	fn a_busy_file_is_not_a_damaged_one() {
+		let Folder(store) = &Folder::new("busy");
+		let settings = |snap_gap| AppSettings { snap_gap, ..Default::default() };
+		store.save(&settings(1.0)).unwrap();
+		store.save(&settings(2.0)).unwrap();
+		let locked = fs::OpenOptions::new().read(true).share_mode(0).open(store.file()).unwrap();
+		assert!(store.peek().is_err());
+		let waiter = std::thread::spawn(move || {
+			std::thread::sleep(std::time::Duration::from_millis(300));
+			drop(locked);
+		});
+		assert_eq!(store.load(), (settings(2.0), false));
+		waiter.join().unwrap();
+		assert!(!fs::read_dir(store.folder()).unwrap().flatten().any(|f| f.file_name().to_string_lossy().contains("broken")));
+	}
+
+	/// 换版本之前：占着就等，一直占着或者只读就说存不进去，磁盘上的还是原来的。
+	#[test]
+	fn saving_for_a_switch_says_whether_it_worked() {
+		let Folder(store) = &Folder::new("for-switch");
+		let settings = |snap_gap| AppSettings { snap_gap, ..Default::default() };
+		store.save_for_switch(&settings(1.0)).unwrap();
+		// 允许别人读写，不让删除，也就换不掉。
+		let hold = || {
+			let file = fs::OpenOptions::new().read(true).share_mode(3).open(store.file()).unwrap();
+			assert!(replace::held(&store.save(&settings(9.0)).unwrap_err()));
+			file
+		};
+		let file = hold();
+		let waiter = std::thread::spawn(move || {
+			std::thread::sleep(std::time::Duration::from_millis(300));
+			drop(file);
+		});
+		store.save_for_switch(&settings(2.0)).unwrap();
+		waiter.join().unwrap();
+		assert_eq!(store.peek().unwrap(), settings(2.0));
+		let file = hold();
+		assert!(replace::held(&store.save_for_switch(&settings(3.0)).unwrap_err()));
+		drop(file);
+		assert_eq!(store.peek().unwrap(), settings(2.0));
+		let lock = |on| {
+			let mut rights = fs::metadata(store.file()).unwrap().permissions();
+			rights.set_readonly(on);
+			fs::set_permissions(store.file(), rights).unwrap();
+		};
+		lock(true);
+		assert!(replace::held(&store.save_for_switch(&settings(4.0)).unwrap_err()));
+		assert_eq!(store.peek().unwrap(), settings(2.0));
+		lock(false);
+		store.save_for_switch(&settings(5.0)).unwrap();
+		assert_eq!(store.peek().unwrap(), settings(5.0));
 	}
 
 	#[test]

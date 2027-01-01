@@ -88,6 +88,17 @@ pub fn backup_failed(error: &str) -> String {
 	pick!("备份分区和设置失败。{error}", "Couldn't back up your zones and settings. {error}")
 }
 
+/// 换之前要先把现在的设置存进 `file`，存不进去就不换。`error` 是系统说的原因，空的是只读或者被占着，系统只会说「拒绝访问」，所以自己说明白。
+pub fn settings_unsaved(file: &str, error: Option<&str>) -> String {
+	match error {
+		None => pick!(
+			"设置文件写不进去，可能被设成了只读，或者正被别的程序占着。处理好以后可以再点一次「换回经典版」。文件：{file}",
+			"The settings file couldn't be saved. It may be read-only or in use by another app. Fix that and try again. File: {file}"
+		),
+		Some(error) => pick!("设置文件写不进去，处理好以后可以再点一次「换回经典版」。文件：{file}。原因：{error}", "The settings file couldn't be saved. Fix that and try again. File: {file}. Reason: {error}"),
+	}
+}
+
 /// 安装程序结束了而本程序还在运行，自动更新和换版本共用。
 pub fn installer_exited(code: u32) -> String {
 	pick!(
@@ -142,6 +153,27 @@ pub fn backup_damaged(name: &str) -> String {
 	pick!("备份里的 {name} 被改过或者损坏了", "{name} in this backup was changed or is damaged")
 }
 
+/// 刚写好的备份读回来对不上，`name` 是哪个文件。
+pub fn backup_mismatch(name: &str) -> String {
+	pick!("写进备份的 {name} 读回来不一样", "{name} didn't read back correctly from the backup")
+}
+
 pub fn backup_unreadable(error: &str) -> String {
 	pick!("没有恢复，现在的设置没有变：{error}", "Nothing was restored, and your current settings are unchanged: {error}")
+}
+
+#[cfg(test)]
+mod tests {
+	use super::super::{read, settings};
+	use super::*;
+
+	/// 系统的通知最多 255 个字符，文件在哪里写在最后，不能被截掉。
+	#[test]
+	fn the_notice_about_unsaved_settings_fits() {
+		let file = r"C:\Users\firstname.lastname\AppData\Roaming\MyDesktop\settings.json";
+		for language in [Language::Chinese, Language::English] {
+			let body = read(language, || settings::update_failed_body(&failed(&settings_unsaved(file, None))));
+			assert!(body.encode_utf16().count() <= 255, "{} 个字符：{body}", body.encode_utf16().count());
+		}
+	}
 }
