@@ -3011,6 +3011,17 @@ internal sealed partial class FenceManager
 		}
 	}
 
+	/// <summary>
+	/// 换版本之前存一次，存不进去就抛出异常：换过去的那一版读的是磁盘上的，会少了最近的改动。
+	/// </summary>
+	public void SaveForSwitch()
+	{
+		_searchWindow?.CheckSearchScope();
+		FileReplace.Settle(AppPaths.SettingsFile);
+		SettingsStore.Save(Settings);
+		_saveTimer.Stop();
+	}
+
 	#endregion
 
 	#region 界面入口

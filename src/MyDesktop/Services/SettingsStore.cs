@@ -33,7 +33,8 @@ internal static class SettingsStore
 		}
 		try
 		{
-			return Read(file);
+			// 别的程序刚好占着、暂时打不开的不算坏，等一会儿再读
+			return FileReplace.Patiently(() => Read(file));
 		}
 		catch (Exception ex)
 		{
@@ -50,17 +51,26 @@ internal static class SettingsStore
 		// 用上次保存时留下的上一版恢复，并写回配置文件，免得下次保存把坏文件换成上一版；上一版也读不出来才用默认设置
 		if (File.Exists(PreviousFile))
 		{
+			AppSettings settings;
 			try
 			{
-				var settings = Read(PreviousFile);
-				File.Copy(PreviousFile, file, true);
-				Log.Warn("已从上一版配置（settings.json.bak）恢复");
-				return settings;
+				settings = FileReplace.Patiently(() => Read(PreviousFile));
 			}
 			catch (Exception ex)
 			{
 				Log.Error("上一版配置也读取失败，使用默认设置", ex);
+				return new AppSettings();
 			}
+			try
+			{
+				File.Copy(PreviousFile, file, true);
+				Log.Warn("已从上一版配置（settings.json.bak）恢复");
+			}
+			catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+			{
+				Log.Warn("已用上一版配置恢复，但没能写回配置文件", ex);
+			}
+			return settings;
 		}
 		return new AppSettings();
 	}

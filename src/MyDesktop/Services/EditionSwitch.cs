@@ -221,15 +221,22 @@ internal sealed class EditionSwitch
 	}
 
 	/// <summary>
-	/// 备份好才启动安装程序。没有换成的话删掉这份备份，它和现在的设置一样。
+	/// 存好设置、整套备份好才启动安装程序，有一样不成就不换。没有换成的话删掉这份备份，它和现在的设置一样。
 	/// </summary>
 	async Task BackUpAndInstallAsync(Package package, string file)
 	{
 		SetState(EditionSwitchStatus.BackingUp);
+		try
+		{
+			_manager.SaveForSwitch();
+		}
+		catch (Exception ex)
+		{
+			throw new IOException(L.SwitchSettingsUnsaved(AppPaths.SettingsFile, FileReplace.IsHeld(ex) ? null : ex.Message), ex);
+		}
 		SwitchBackup.Entry backup;
 		try
 		{
-			_manager.SaveNow();
 			backup = SwitchBackup.Create(SettingsStore.ToBytes(_manager.Settings), Editions.Mine, Updater.CurrentVersion.ToString(3), Target, package.Version.ToString(3));
 		}
 		catch (Exception ex)

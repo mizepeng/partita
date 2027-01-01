@@ -68,6 +68,19 @@ internal static partial class L
 	public static string SwitchClassicMissing(string version, string error) => T($"没能备好经典版 {version} 的安装包，换过去以后可能回不来。{error}",
 			$"Couldn't get the Classic {version} installer ready, so you might not be able to switch back. {error}");
 
+	/// <summary>
+	/// 换之前要先把现在的设置存进 <paramref name="file"/>，存不进去就不换。<paramref name="error"/> 是系统说的原因，为空是只读或者被占着，
+	/// 系统只会说「拒绝访问」，所以自己说明白。
+	/// </summary>
+	public static string SwitchSettingsUnsaved(string file, string? error)
+	{
+		return error == null
+				? T($"设置文件写不进去，可能被设成了只读，或者正被别的程序占着。处理好以后可以再点一次「{SwitchLabel}」。文件：{file}",
+						$"The settings file couldn't be saved. It may be read-only or in use by another app. Fix that and try again. File: {file}")
+				: T($"设置文件写不进去，处理好以后可以再点一次「{SwitchLabel}」。文件：{file}。原因：{error}",
+						$"The settings file couldn't be saved. Fix that and try again. File: {file}. Reason: {error}");
+	}
+
 	public static string SwitchBackupFailed(string error) => T($"备份分区和设置失败。{error}", $"Couldn't back up your zones and settings. {error}");
 
 	/// <summary>
@@ -116,6 +129,11 @@ internal static partial class L
 	}
 
 	public static string SwitchBackupDamaged(string name) => T($"备份里的 {name} 被改过或者损坏了", $"{name} in this backup was changed or is damaged");
+
+	/// <summary>
+	/// 刚写好的备份读回来对不上。
+	/// </summary>
+	public static string SwitchBackupMismatch(string name) => T($"写进备份的 {name} 读回来不一样", $"{name} didn't read back correctly from the backup");
 
 	public static string SwitchBackupUnreadable(string error) => T($"没有恢复，现在的设置没有变：{error}", $"Nothing was restored, and your current settings are unchanged: {error}");
 

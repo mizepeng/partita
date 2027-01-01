@@ -15,6 +15,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using MyDesktop.Core;
 using MyDesktop.Models;
 using MyDesktop.Services;
@@ -125,7 +126,10 @@ internal static class EditionSwitchChecks
 				("取消", Cancels),
 				("启动安装程序和它的退出码", Installers),
 				("自动更新点「否」、只认经典版", Updates),
+				("设置存不进去就不换", Unsaved),
 				("换版本前的备份", BackupFiles),
+				("备份写坏、被占着、时间不对", BackupTroubles),
+				("启动时配置文件被占着", BusySettings),
 				("换回来以后的第一次启动", Arrivals),
 				("恢复换版本前的设置", Restores),
 				("关于页的卡片", Cards),
@@ -736,6 +740,229 @@ internal static class EditionSwitchChecks
 		}
 	}
 
+	/// <summary>
+	/// 换过去的那一版读的是磁盘上的设置，存不进去就要停下，说明原因。
+	/// </summary>
+	static async Task Unsaved()
+	{
+		var file = AppPaths.SettingsFile;
+		var old = NewSettings();
+		old.Fences.Add(new FenceSettings { Title = "磁盘上的" });
+		SettingsStore.Save(old);
+		var server = new Server().Release();
+		async Task<Attempt> Try()
+		{
+			var attempt = new Attempt(server);
+			attempt.Manager.Settings.Fences.Add(new FenceSettings { Title = "刚改的" });
+			attempt.Manager.SaveSoon();
+			return await attempt.Run();
+		}
+		DispatcherTimer Saving(Attempt attempt)
+		{
+			return (DispatcherTimer)typeof(FenceManager).GetField("_saveTimer", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(attempt.Manager)!;
+		}
+		string Title() => SettingsStore.ReadFrom(file).Fences.Single().Title;
+		var blocked = L.SwitchFailed(L.SwitchSettingsUnsaved(file, null));
+		// 设置窗口关着时用通知说明，系统最多显示 255 个字符，文件在哪里写在最后，不能被截掉
+		var notice = L.SwitchFailed(L.SwitchSettingsUnsaved(@"C:\Users\firstname.lastname\AppData\Roaming\MyDesktop\settings.json", null));
+		Check(notice.Length <= 255, $"通知放得下：{notice.Length} 个字符");
+
+		File.SetAttributes(file, FileAttributes.ReadOnly);
+		var clock = Stopwatch.StartNew();
+		var fixedFile = await Try();
+		Check(fixedFile.Stayed(EditionSwitchStatus.Failed, blocked) && Title() == "磁盘上的" && !Directory.Exists(Backups), $"只读：{fixedFile.Switch.Message}");
+		Check(Saving(fixedFile).IsEnabled, "没存进去的改动还等着再存");
+		// 下面换别的情况，不让它半路存一次
+		Saving(fixedFile).Stop();
+		File.SetAttributes(file, FileAttributes.Normal);
+
+		using (File.Open(file, FileMode.Open, FileAccess.Read, FileShare.Read))
+		{
+			clock.Restart();
+			var held = await Try();
+			Saving(held).Stop();
+			Check(held.Stayed(EditionSwitchStatus.Failed, blocked) && Title() == "磁盘上的" && !Directory.Exists(Backups),
+					$"一直被占着，也是同样的说明，用了 {clock.Elapsed.TotalSeconds:0.0} 秒");
+			Check(clock.Elapsed.TotalSeconds is > 1.9 and < 15, "等了 2 秒才停下");
+		}
+
+		var busy = File.Open(file, FileMode.Open, FileAccess.Read, FileShare.Read);
+		Release(busy, 400);
+		var waited = await Try();
+		Check(waited.Installed.Count == 1 && Title() == "刚改的" && waited.BackupAtInstall != null, "被占着一会儿就放开的，等一下照样换，存的是刚改的");
+
+		File.Delete(file);
+		Directory.CreateDirectory(file);
+		var other = await Try();
+		Check(other.Switch.Status == EditionSwitchStatus.Failed && other.Installed.Count == 0 && other.Switch.Message!.Contains(file, StringComparison.Ordinal),
+				$"别的原因：{other.Switch.Message}");
+	}
+
+	/// <summary>
+	/// 过一会儿在别的线程里放开文件，模拟杀毒、索引、网盘。
+	/// </summary>
+	static void Release(FileStream held, int delay) => _ = Task.Run(async () =>
+	{
+		await Task.Delay(delay);
+		held.Dispose();
+	});
+
+	static Task BackupTroubles()
+	{
+		string[] others = ["shortcut-categories.json", "sponsor-license.json", "usage.json", "file-search.json"];
+		foreach (var name in others)
+		{
+			File.WriteAllText(Path.Combine(AppPaths.DataDir, name), $"{name} 的内容");
+		}
+		var content = SettingsStore.ToBytes(NewSettings());
+		SwitchBackup.Entry Make(Action<string>? written = null, Func<DateTimeOffset>? clock = null)
+		{
+			return SwitchBackup.Create(content, Edition.Classic, Current, Edition.Rust, "2.0.0", written, clock);
+		}
+		string? Fails(Action<string>? written = null, Func<DateTimeOffset>? clock = null)
+		{
+			try
+			{
+				Make(written, clock);
+				return null;
+			}
+			catch (Exception ex)
+			{
+				return ex.Message;
+			}
+		}
+		string[] Left() => Directory.GetFileSystemEntries(Backups).Select(Path.GetFileName).OfType<string>().ToArray();
+
+		var good = Make();
+		var only = new[] { Path.GetFileName(good.Folder) };
+		string[] all = ["settings.json", .. others, "switch.json"];
+		foreach (var name in all)
+		{
+			Action<string> On(Action<string> spoil) => path =>
+			{
+				if (Path.GetFileName(path) == name)
+				{
+					spoil(path);
+				}
+			};
+			var changed = Fails(On(path =>
+			{
+				var bytes = File.ReadAllBytes(path);
+				bytes[0] ^= 1;
+				File.WriteAllBytes(path, bytes);
+			}));
+			Check(changed == L.SwitchBackupMismatch(name) && Left().SequenceEqual(only), $"写完就变了：{changed}");
+			Check(Fails(On(path => File.WriteAllText(path, ""))) == L.SwitchBackupMismatch(name) && Fails(On(File.Delete)) != null && Left().SequenceEqual(only),
+					$"{name} 只剩空的、没了，都停下");
+			// 改好名以后传来的是整个文件夹
+			var late = Fails(path =>
+			{
+				if (Directory.Exists(path))
+				{
+					File.WriteAllText(Path.Combine(path, name), "{}");
+				}
+			});
+			Check(late == (name == "switch.json" ? L.SwitchBackupMismatch(name) : L.SwitchBackupDamaged(name)) && Left().SequenceEqual(only), $"改好名以后才变的：{late}");
+		}
+		Check(Fails(path =>
+		{
+			if (Path.GetFileName(path) == others[0])
+			{
+				Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(path)!, others[2]));
+			}
+		}) != null && Left().SequenceEqual(only), "中间有一个写不进去就停下，磁盘满了也是这样");
+		Check(SwitchBackup.Read(good).Files.Count == 5, "原来的那份一直好好的");
+
+		// 杀毒、索引那样开着一个文件：允许别人读、写、删除，整个文件夹仍然改不了名
+		FileStream? held = null;
+		Action<string> Hold(int delay) => path =>
+		{
+			if (Path.GetFileName(path) == "switch.json")
+			{
+				held = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+				var folder = Path.GetDirectoryName(path)!;
+				var refused = false;
+				try
+				{
+					Directory.Move(folder, folder + "别的");
+				}
+				catch (IOException)
+				{
+					refused = true;
+				}
+				Check(refused, "文件夹确实改不了名，不是白等");
+				Release(held, delay);
+			}
+		};
+		Thread.Sleep(5);
+		var second = Make(Hold(400));
+		Check(SwitchBackup.Read(second).Files.Count == 5 && Left().Length == 2, "被占着一会儿，等它放开就写好了");
+		Check(Fails(Hold(3500)) != null && SwitchBackup.List().Count == 2, "一直占着就停下");
+		held!.Dispose();
+
+		// 名字被文件夹占着：不是没有，是读不出来
+		File.Delete(Path.Combine(AppPaths.DataDir, "usage.json"));
+		Directory.CreateDirectory(Path.Combine(AppPaths.DataDir, "usage.json"));
+		Check(Fails() != null && SwitchBackup.List().Count == 2, "读不了的文件不当作没有，停下");
+		Directory.Delete(Path.Combine(AppPaths.DataDir, "usage.json"));
+		Check(Make().Files.Count == 4, "确实没有的才不放");
+
+		Directory.Delete(Backups, true);
+		for (int i = 1; i <= 6; i++)
+		{
+			var later = i;
+			Make(clock: () => new DateTimeOffset(2099, 1, later, 0, 0, 0, TimeSpan.FromHours(8)));
+		}
+		Check(SwitchBackup.List().Count == 5, "六份里留最近 5 份");
+		var newest = Make();
+		Check(SwitchBackup.Read(newest).Files.Count == 4 && SwitchBackup.List().Count == 5 && SwitchBackup.List()[^1].Folder == newest.Folder, "系统时间往回拨过，刚写的这一份也留下");
+
+		var moment = new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.FromHours(8));
+		var (done, doing) = (Path.Combine(Backups, "20270101-000000-000-Switch"), Path.Combine(Backups, "20270101-000000-001-Switch.partial"));
+		foreach (var folder in new[] { done, doing })
+		{
+			File.WriteAllText(Path.Combine(Directory.CreateDirectory(folder).FullName, "settings.json"), "先写的");
+		}
+		int ticks = 0;
+		string? seen = null;
+		var next = Make(path => seen ??= File.ReadAllText(Path.Combine(done, "settings.json")) + File.ReadAllText(Path.Combine(doing, "settings.json")),
+				() => moment.AddMilliseconds(ticks++ / 2));
+		Check(Path.GetFileName(next.Folder) == "20270101-000000-002-Switch" && seen == "先写的先写的", "同一毫秒已经有一份，写完没写完都不动，换下一毫秒");
+		var stuck = Fails(clock: () => moment);
+		Check(stuck != null && File.ReadAllText(Path.Combine(done, "settings.json")) == "先写的", $"时间一直不走就停下：{stuck}");
+		return Task.CompletedTask;
+	}
+
+	/// <summary>
+	/// 刚启动时别的程序正占着配置文件，不能当成坏了，拿上一版盖掉。
+	/// </summary>
+	static Task BusySettings()
+	{
+		var file = AppPaths.SettingsFile;
+		void Save(string title)
+		{
+			var settings = NewSettings();
+			settings.Fences.Add(new FenceSettings { Title = title });
+			SettingsStore.Save(settings);
+		}
+		bool Kept() => Directory.GetFiles(AppPaths.DataDir, "*.broken-*").Length == 0;
+		Save("上一版");
+		Save("最新的");
+		Release(File.Open(file, FileMode.Open, FileAccess.Read, FileShare.None), 400);
+		var loaded = SettingsStore.Load(out var first);
+		Check(loaded.Fences is [{ Title: "最新的" }] && !first && Kept() && SettingsStore.ReadFrom(file).Fences is [{ Title: "最新的" }], "配置文件被占着一会儿，等它放开再读，没有当成坏了");
+		using (File.Open(file, FileMode.Open, FileAccess.Read, FileShare.None))
+		{
+			Check(SettingsStore.Load(out _).Fences is [{ Title: "上一版" }], "一直占着就先用上一版，不变成空的默认设置");
+		}
+		Check(SettingsStore.ReadFrom(file).Fences is [{ Title: "最新的" }], "磁盘上最新的没有被盖掉");
+		Save("最新的");
+		File.WriteAllText(file, "坏了");
+		var clock = Stopwatch.StartNew();
+		Check(SettingsStore.Load(out _).Fences is [{ Title: "最新的" }] && !Kept() && clock.Elapsed.TotalSeconds < 1, "真的坏了还是马上用上一版恢复，不等");
+		return Task.CompletedTask;
+	}
+
 	static Task Arrivals()
 	{
 		var settings = NewSettings();
@@ -902,6 +1129,10 @@ internal static class EditionSwitchChecks
 			Check(button.IsEnabled && text.Text == message && !Shown(window, "CancelSwitchButton"), $"说明：{message}");
 		}
 		await Capture(window, "about-failed");
+		var unsaved = L.SwitchFailed(L.SwitchSettingsUnsaved(AppPaths.SettingsFile, null));
+		typeof(EditionSwitch).GetMethod("SetState", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(change, [EditionSwitchStatus.Failed, unsaved]);
+		Check(button.IsEnabled && text.Text == unsaved && !Shown(window, "CancelSwitchButton"), $"说明：{unsaved}");
+		await Capture(window, "about-unsaved");
 
 		var release = new Updater.Release(new(1, 99, 0), "v1.99.0", "", "Partita-Setup-1.99.0.exe", "", 1);
 		typeof(Updater).GetMethod("SetState", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(manager.Updater, [UpdateStatus.Downloading, release, null]);

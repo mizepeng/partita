@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -60,43 +61,109 @@ internal static class SwitchBackup
 	sealed record Manifest(int Format, string? From, string? FromVersion, string? To, string? ToVersion, DateTimeOffset Time, List<Item>? Files);
 
 	/// <summary>
-	/// 写一份备份，settings 是 settings.json 的内容。写不成时抛出异常，不留下写了一半的。
+	/// 写一份备份，settings 是 settings.json 的内容。返回的是改好名以后又整个核对过的；写不成时抛出异常，不留下写了一半的。
 	/// </summary>
-	public static Entry Create(byte[] settings, Edition from, string fromVersion, Edition to, string toVersion)
+	/// <param name="written">测试用：每写好一个文件、改好名以后都叫一次，用来弄坏它，看是不是都会停下。</param>
+	/// <param name="clock">测试用：现在的时间。</param>
+	public static Entry Create(byte[] settings, Edition from, string fromVersion, Edition to, string toVersion, Action<string>? written = null, Func<DateTimeOffset>? clock = null)
 	{
-		var now = DateTimeOffset.Now;
-		var folder = Path.Combine(Root, now.ToString(TimeFormat, CultureInfo.InvariantCulture) + Suffix);
+		var (now, folder) = Claim(clock ?? (() => DateTimeOffset.Now));
 		var partial = folder + PartialSuffix;
 		try
 		{
-			Directory.CreateDirectory(partial);
-			List<Item> files = [Write(partial, AppPaths.SettingsFileName, settings)];
+			List<Item> files = [Write(partial, AppPaths.SettingsFileName, settings, written)];
 			foreach (var name in KeptFiles.Prepend(CategoriesName))
 			{
-				var source = Path.Combine(AppPaths.DataDir, name);
-				if (File.Exists(source))
+				if (ReadKept(name) is { } content)
 				{
-					files.Add(Write(partial, name, File.ReadAllBytes(source)));
+					files.Add(Write(partial, name, content, written));
 				}
 			}
 			var manifest = new Manifest(Format, Editions.Code(from), fromVersion, Editions.Code(to), toVersion, now, files);
-			Write(partial, ManifestName, JsonSerializer.SerializeToUtf8Bytes(manifest, Options));
-			Directory.Move(partial, folder);
-			Log.Info($"换版本前的备份写好了：{folder}（{string.Join("、", files.Select(file => file.Name))}）");
+			Write(partial, ManifestName, JsonSerializer.SerializeToUtf8Bytes(manifest, Options), written);
+			// 里面有文件被别的程序开着时，整个文件夹都改不了名，不管它怎么开的
+			FileReplace.Patiently(() => Directory.Move(partial, folder));
 		}
-		catch
+		catch (Exception ex)
 		{
+			Log.Warn($"换版本备份没有写成，不留下：{partial}", ex);
 			TryDelete(partial);
 			throw;
 		}
-		Trim();
-		return Load(folder) ?? throw new IOException("刚写好的备份读不出来");
+		written?.Invoke(folder);
+		var backup = Check(folder, now.DateTime);
+		Log.Info($"换版本前的备份写好了：{folder}（{string.Join("、", backup.Files.Select(file => file.Name))}）");
+		Trim(folder);
+		return backup;
+	}
+
+	/// <summary>
+	/// 占下一个时间和它的 .partial 文件夹。同一毫秒里已经有一份，不管写没写完，都不去动它，等下一毫秒。
+	/// </summary>
+	static (DateTimeOffset Time, string Folder) Claim(Func<DateTimeOffset> clock)
+	{
+		const int ERROR_ALREADY_EXISTS = 183;
+		Directory.CreateDirectory(Root);
+		for (int i = 0; i < 100; i++)
+		{
+			var time = clock();
+			var folder = Path.Combine(Root, time.ToString(TimeFormat, CultureInfo.InvariantCulture) + Suffix);
+			if (!Path.Exists(folder) && !Path.Exists(folder + PartialSuffix))
+			{
+				Directory.CreateDirectory(folder + PartialSuffix);
+				return (time, folder);
+			}
+			Thread.Sleep(1);
+		}
+		throw new Win32Exception(ERROR_ALREADY_EXISTS);
+	}
+
+	/// <summary>
+	/// 数据目录里的一个文件，确实没有才返回 null。打不开、查不到属性的不能当作没有，那样会少放一份还不知道。
+	/// </summary>
+	static byte[]? ReadKept(string name)
+	{
+		try
+		{
+			return FileReplace.Patiently(() => File.ReadAllBytes(Path.Combine(AppPaths.DataDir, name)));
+		}
+		catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+		{
+			return null;
+		}
+	}
+
+	/// <summary>
+	/// 改好名以后再把整份核对一次，不对就删掉并抛出异常。
+	/// </summary>
+	static Entry Check(string folder, DateTime time)
+	{
+		try
+		{
+			Entry entry;
+			try
+			{
+				entry = FileReplace.Patiently(() => ReadManifest(folder, time));
+			}
+			catch (Exception ex) when (ex is FileNotFoundException or JsonException or InvalidDataException)
+			{
+				throw new IOException(L.SwitchBackupMismatch(ManifestName), ex);
+			}
+			ReadFiles(entry);
+			return entry;
+		}
+		catch (Exception ex)
+		{
+			Log.Warn($"刚写好的换版本备份不对，不留下：{folder}", ex);
+			TryDelete(folder);
+			throw;
+		}
 	}
 
 	/// <summary>
 	/// 写完再读回来核对。
 	/// </summary>
-	static Item Write(string folder, string name, byte[] content)
+	static Item Write(string folder, string name, byte[] content, Action<string>? written)
 	{
 		var file = Path.Combine(folder, name);
 		using (var stream = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -104,19 +171,21 @@ internal static class SwitchBackup
 			stream.Write(content);
 			stream.Flush(true);
 		}
-		if (!File.ReadAllBytes(file).AsSpan().SequenceEqual(content))
+		written?.Invoke(file);
+		if (!FileReplace.Patiently(() => File.ReadAllBytes(file)).AsSpan().SequenceEqual(content))
 		{
-			throw new IOException($"备份里的 {name} 和原来的不一样");
+			throw new IOException(L.SwitchBackupMismatch(name));
 		}
 		return new Item(name, content.Length, Convert.ToHexStringLower(SHA256.HashData(content)));
 	}
 
 	/// <summary>
 	/// 只留最近几份，清掉没写完的。清理失败只记日志：新备份已经写好了。
+	/// 系统时间往回拨过时，刚写的 <paramref name="newest"/> 会排在后面，不能把它当成最旧的清掉。
 	/// </summary>
-	static void Trim()
+	static void Trim(string newest)
 	{
-		foreach (var old in List().Skip(MaxCount))
+		foreach (var old in List().Where(entry => entry.Folder != newest).Skip(MaxCount - 1))
 		{
 			TryDelete(old.Folder);
 		}
@@ -143,7 +212,7 @@ internal static class SwitchBackup
 				return;
 			}
 			Log.Info($"上次运行的是 {lastRun}，没有对应的换版本备份，现在补一份");
-			Create(File.ReadAllBytes(AppPaths.SettingsFile), Editions.Of(last), lastRun!, Editions.Mine, Updater.CurrentVersion.ToString(3));
+			Create(FileReplace.Patiently(() => File.ReadAllBytes(AppPaths.SettingsFile)), Editions.Of(last), lastRun!, Editions.Mine, Updater.CurrentVersion.ToString(3));
 		}
 		catch (Exception ex)
 		{
@@ -174,26 +243,31 @@ internal static class SwitchBackup
 		}
 		try
 		{
-			var file = new FileInfo(Path.Combine(folder, ManifestName));
-			if (!file.Exists || file.Length > MaxManifestBytes)
-			{
-				throw new InvalidDataException("没有 switch.json，或者它大得不像话");
-			}
-			var manifest = JsonSerializer.Deserialize<Manifest>(File.ReadAllBytes(file.FullName), Options);
-			if (manifest is not { Format: Format, Files: { } files } || Editions.FromCode(manifest.From) is not { } from || Editions.FromCode(manifest.To) is not { } to
-					|| Editions.ParseNumber(manifest.FromVersion) == null || Editions.ParseNumber(manifest.ToVersion) == null
-					|| files.Any(item => item is not { Name.Length: > 0, Sha256.Length: 64 } || Path.GetFileName(item.Name) != item.Name)
-					|| !files.Any(item => item.Name == AppPaths.SettingsFileName))
-			{
-				throw new InvalidDataException("switch.json 的内容不对");
-			}
-			return new Entry(folder, time, from, manifest.FromVersion!, to, manifest.ToVersion!, files);
+			return ReadManifest(folder, time);
 		}
 		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
 		{
 			Log.Warn($"换版本备份读不出来，不列出：{folder}", ex);
 			return null;
 		}
+	}
+
+	static Entry ReadManifest(string folder, DateTime time)
+	{
+		var file = new FileInfo(Path.Combine(folder, ManifestName));
+		if (!file.Exists || file.Length > MaxManifestBytes)
+		{
+			throw new InvalidDataException("没有 switch.json，或者它大得不像话");
+		}
+		var manifest = JsonSerializer.Deserialize<Manifest>(File.ReadAllBytes(file.FullName), Options);
+		if (manifest is not { Format: Format, Files: { } files } || Editions.FromCode(manifest.From) is not { } from || Editions.FromCode(manifest.To) is not { } to
+				|| Editions.ParseNumber(manifest.FromVersion) == null || Editions.ParseNumber(manifest.ToVersion) == null
+				|| files.Any(item => item is not { Name.Length: > 0, Sha256.Length: 64 } || Path.GetFileName(item.Name) != item.Name)
+				|| !files.Any(item => item.Name == AppPaths.SettingsFileName))
+		{
+			throw new InvalidDataException("switch.json 的内容不对");
+		}
+		return new Entry(folder, time, from, manifest.FromVersion!, to, manifest.ToVersion!, files);
 	}
 
 	public static void Delete(Entry entry) => TryDelete(entry.Folder);
@@ -204,7 +278,7 @@ internal static class SwitchBackup
 		{
 			if (Directory.Exists(folder))
 			{
-				Directory.Delete(folder, true);
+				FileReplace.Patiently(() => Directory.Delete(folder, true));
 			}
 		}
 		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -218,17 +292,23 @@ internal static class SwitchBackup
 	/// </summary>
 	public static Content Read(Entry entry)
 	{
+		var files = ReadFiles(entry);
+		return new Content(SettingsStore.Parse(files[AppPaths.SettingsFileName]), files);
+	}
+
+	static Dictionary<string, byte[]> ReadFiles(Entry entry)
+	{
 		var files = new Dictionary<string, byte[]>();
 		foreach (var item in entry.Files)
 		{
-			var content = File.ReadAllBytes(Path.Combine(entry.Folder, item.Name));
+			var content = FileReplace.Patiently(() => File.ReadAllBytes(Path.Combine(entry.Folder, item.Name)));
 			if (content.Length != item.Size || !string.Equals(Convert.ToHexString(SHA256.HashData(content)), item.Sha256, StringComparison.OrdinalIgnoreCase))
 			{
 				throw new InvalidDataException(L.SwitchBackupDamaged(item.Name));
 			}
 			files[item.Name] = content;
 		}
-		return new Content(SettingsStore.Parse(files[AppPaths.SettingsFileName]), files);
+		return files;
 	}
 
 	/// <summary>
