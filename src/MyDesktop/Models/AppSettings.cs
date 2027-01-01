@@ -1179,6 +1179,7 @@ public sealed class FenceSettings
 
 	/// <summary>
 	/// 自由摆放时各图标所在的格子；键和 CustomOrder 一样（桌面分区记完整解析名，映射分区记文件名）。
+	/// 暂时看不到的图标也留着记录，但不算占着格子；两条记了同一格时，排在前面的优先（见 FenceWindow.ApplyFreeCells）。
 	/// </summary>
 	public List<FreeCell> FreeCells { get; set; } = [];
 
@@ -1187,6 +1188,11 @@ public sealed class FenceSettings
 	/// </summary>
 	public void RenameKey(string oldKey, string newKey)
 	{
+		// 新名字下的记录是以前的同名文件留下的，不去掉的话图标会跳到那个旧位置
+		if (!string.Equals(oldKey, newKey, StringComparison.OrdinalIgnoreCase))
+		{
+			RemoveRecords(k => string.Equals(k, newKey, StringComparison.OrdinalIgnoreCase));
+		}
 		int order = CustomOrder.FindIndex(k => string.Equals(k, oldKey, StringComparison.OrdinalIgnoreCase));
 		if (order >= 0)
 		{
@@ -1201,6 +1207,14 @@ public sealed class FenceSettings
 		{
 			cell.Key = newKey;
 		}
+	}
+
+	/// <summary>
+	/// 去掉自定义顺序、置顶和自由摆放的格子里符合条件的记录，返回去掉了几条。
+	/// </summary>
+	public int RemoveRecords(Predicate<string> match)
+	{
+		return CustomOrder.RemoveAll(match) + Pinned.RemoveAll(match) + FreeCells.RemoveAll(c => match(c.Key));
 	}
 }
 

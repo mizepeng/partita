@@ -3579,15 +3579,21 @@ internal partial class FenceWindow : Window
 
 	/// <summary>
 	/// 自由摆放：按记下的格子设好每个图标的位置，没记的为 -1（接在最后面排）；不是自由摆放时都清成 -1。
+	/// 暂时看不到的图标回来时，格子可能已经放了别的图标：记录排在前面的那个优先，回来的也接在最后面排。
 	/// </summary>
-	void ApplyFreeCells(IEnumerable<FenceItem> items)
+	void ApplyFreeCells(IReadOnlyCollection<FenceItem> items)
 	{
 		var cells = new Dictionary<string, FreeCell>(StringComparer.OrdinalIgnoreCase);
 		if (UsesFreeLayout)
 		{
+			var present = items.Select(OrderKey).ToHashSet(StringComparer.OrdinalIgnoreCase);
+			var taken = new HashSet<(int Column, int Row)>();
 			foreach (var cell in Model.FreeCells)
 			{
-				cells.TryAdd(cell.Key, cell);
+				if (present.Contains(cell.Key) && !cells.ContainsKey(cell.Key) && taken.Add((cell.Column, cell.Row)))
+				{
+					cells.Add(cell.Key, cell);
+				}
 			}
 		}
 		foreach (var item in items)
@@ -3602,6 +3608,7 @@ internal partial class FenceWindow : Window
 	/// <summary>
 	/// 自由摆放时把这些项目（OrderKey 形式的键）挪到 target 格子：按现在的先后依次放进从 target 开始、没被别的图标占着的格子；
 	/// target 为空时不挪。挪之前把所有图标现在所在的格子都记下来，没记过格子的图标不会因为别的图标挪动而跳位置。
+	/// 只有看得到的图标才算占着格子：已经删掉的、暂时读不到的留着的记录，在画面上就是空格子，要能放进去（#46）。
 	/// </summary>
 	void MoveToFreeCell(IReadOnlyList<string> keys, (int Column, int Row)? target)
 	{
@@ -3610,16 +3617,21 @@ internal partial class FenceWindow : Window
 			return;
 		}
 		int columns = panel.Columns;
-		var placed = new Dictionary<string, (int Column, int Row)>(StringComparer.OrdinalIgnoreCase);
-		// 现在看不到的图标（桌面分区暂时不在桌面上的成员）留着原来的记录
+		// 看得到的图标的记录逐个取到 placed 里，剩下的就是现在看不到的
+		var hidden = new Dictionary<string, (int Column, int Row)>(StringComparer.OrdinalIgnoreCase);
 		foreach (var cell in Model.FreeCells)
 		{
-			placed.TryAdd(cell.Key, (cell.Column, cell.Row));
+			hidden.TryAdd(cell.Key, (cell.Column, cell.Row));
 		}
+		var placed = new Dictionary<string, (int Column, int Row)>(StringComparer.OrdinalIgnoreCase);
 		var shown = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 		foreach (var item in _items)
 		{
 			var key = OrderKey(item);
+			if (hidden.Remove(key, out var record))
+			{
+				placed[key] = record;
+			}
 			if (ItemsList.ItemContainerGenerator.ContainerFromItem(item) is UIElement container && panel.CellOf(container) is { } cell)
 			{
 				// 大图标或大间距让原列暂时放不下时，移动其他图标不应把这个临时位置写回。
@@ -3637,6 +3649,7 @@ internal partial class FenceWindow : Window
 		foreach (var key in queue)
 		{
 			placed.Remove(key);
+			hidden.Remove(key);
 			shown.Remove(key);
 		}
 		var used = placed.Values.Where(c => c.Column < columns).ToHashSet();
@@ -3653,8 +3666,24 @@ internal partial class FenceWindow : Window
 			used.Add(cell);
 			placed[key] = cell;
 		}
-		Model.FreeCells = placed.Select(p => new FreeCell { Key = p.Key, Column = p.Value.Column, Row = p.Value.Row }).ToList();
+		// 看不到的图标的记录留在后面，回来时格子还空着就回到原处；格子已经给了别的图标、文件也确实没了的，不再留
+		var kept = hidden.Where(h => !used.Contains(h.Value) || !IsDeleted(h.Key));
+		Model.FreeCells = placed.Concat(kept).Select(p => new FreeCell { Key = p.Key, Column = p.Value.Column, Row = p.Value.Row }).ToList();
 		_manager.SaveSoon();
+	}
+
+	/// <summary>
+	/// 映射分区里这个名称的文件确实已经不在了；文件夹也读不到时（网络位置、移动硬盘没接上）不算。
+	/// 桌面分区的成员有宽限期，由 FenceManager.PruneMembers 统一清理，这里不判断。
+	/// </summary>
+	bool IsDeleted(string name)
+	{
+		if (!Model.IsPortal || !Directory.Exists(Model.FolderPath))
+		{
+			return false;
+		}
+		var path = Path.Combine(Model.FolderPath, name);
+		return !File.Exists(path) && !Directory.Exists(path);
 	}
 
 	/// <summary>
