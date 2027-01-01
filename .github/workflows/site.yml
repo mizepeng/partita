@@ -1,5 +1,6 @@
 # 官网：组装 site/ 并部署到 GitHub Pages（https://mizepeng.github.io/partita/）
 # 发布 Release、推送改了官网相关文件的提交到 main 时自动运行，也可以在 Actions 页手动运行；组装步骤和本机预览一样，见 site/Build-Site.ps1 开头
+# 经典版和 Rust 版发布时都会运行。Rust 版只换更新清单（比如召回）时没有发布事件，要在 Actions 页手动运行一次
 name: 官网
 
 on:
@@ -10,6 +11,7 @@ on:
     paths:
       - site/**
       - docs/CHANGELOG.md
+      - docs/CHANGELOG-Rust.md
       - docs/THANKS.md
       - src/MyDesktop/Assets/app.png
       - src/MyDesktop/Assets/app.ico

@@ -10,7 +10,7 @@
 	<meta property="og:description" content="A free desktop organizer for Windows 11. Tidy up a cluttered desktop in one click.">
 	<link rel="icon" href="../favicon.ico" sizes="any">
 	<link rel="icon" href="../assets/img/app.png" type="image/png">
-	<link rel="stylesheet" href="../assets/site.css?packages=3">
+	<link rel="stylesheet" href="../assets/site.css?v=4">
 	<script>document.documentElement.classList.add("js");</script>
 </head>
 <body data-root="../" data-page="home">
@@ -24,7 +24,11 @@
 						<a class="eyebrow" href="changelog/">
 							<span class="dot"></span>
 							<span>Desktop organizer for Windows 11</span>
+							<!-- if rust -->
+							<span data-rel-ready hidden>· <span data-rel="edition"></span> <span data-rel="version"></span></span>
+							<!-- else -->
 							<span data-rel-ready hidden>· Latest <span data-rel="version"></span></span>
+							<!-- end -->
 						</a>
 						<h1 class="hero-title">Partita</h1>
 						<p class="hero-tag">Your desktop, in perfect measure.</p>
@@ -41,7 +45,11 @@
 							</a>
 						</div>
 						<p class="hero-meta">
+							<!-- if rust -->
+							<span>Free</span><span>Auto-updates</span><span>English and Chinese</span><span>Windows 11 64-bit</span><span data-rel-ready hidden><span data-rel="edition"></span> <span data-rel="version"></span> · <span data-rel="size"></span></span><span><a href="#download">Which version should I get?</a></span>
+							<!-- else -->
 							<span>Free</span><span>Auto-updates</span><span>English and Chinese</span><span>Windows 11 64-bit</span><span data-rel-ready hidden><span data-rel="version"></span> · <span data-rel="size"></span></span>
+							<!-- end -->
 						</p>
 					</div>
 					<div class="hero-score" aria-hidden="true">
@@ -290,15 +298,31 @@
 			<div class="wrap">
 				<div class="section-head reveal">
 					<div class="kicker">Download</div>
+					<!-- if rust -->
+					<h2>Two versions, both free, every feature included</h2>
+					<!-- if rust-paused -->
+					<p>The Rust version is paused for now, so please install Classic. You can switch later from within the app, and your zones and settings are kept.</p>
+					<!-- else -->
+					<p>Classic and the Rust version keep the same features, so either one is fine. You can switch later from within the app, and your zones and settings are kept.</p>
+					<!-- end -->
+					<!-- else -->
 					<h2>Free to download, every feature included</h2>
 					<p>The free and supporter editions are the same app, with exactly the same features. If you like Partita, the supporter edition is a way to help the author keep it going.</p>
+					<!-- end -->
 				</div>
 
+				<!-- if rust -->
+				<div class="editions two-editions">
+					<div class="edition reveal" data-edition="classic">
+						<div class="edition-name"><span>Classic</span><span class="badge badge-free" data-recommended hidden>Recommended</span></div>
+						<p class="edition-desc">The original Partita, numbered 1.x. It needs the .NET 10 Desktop Runtime, and setup installs it if it's missing. Choose either installer.</p>
+				<!-- else -->
 				<div class="editions">
 					<div class="edition reveal">
 						<div class="edition-name"><span>Free edition</span><span class="badge badge-free">Available now</span></div>
 						<div class="edition-price">Free</div>
 						<p class="edition-desc">All features included, with automatic updates in the app.</p>
+				<!-- end -->
 						<div class="package" data-package="installer">
 							<strong>Online installer</strong> <span data-size></span>
 							<p>Small download. Gets the .NET 10 Desktop Runtime from Microsoft if needed.</p>
@@ -335,12 +359,82 @@
 						<p class="release-info" data-rel-error hidden></p>
 					</div>
 
+					<!-- if rust -->
+					<div class="edition reveal" data-edition="rust">
+						<!-- if rust-paused -->
+						<div class="edition-name"><span>Rust version</span><span class="badge badge-paused">Paused</span></div>
+						<p class="edition-desc">Partita rewritten in Rust, numbered 2.x.</p>
+						<p class="edition-paused">The latest release has a problem, so downloads are paused until it's fixed. If you already have the Rust version, you can switch back to Classic on the About page in Partita settings. Your zones and settings are kept.</p>
+						<!-- else -->
+						<div class="edition-name"><span>Rust version</span><span class="badge badge-free" data-recommended hidden>Recommended</span></div>
+						<p class="edition-desc">Partita rewritten in Rust, numbered 2.x. It also updates itself from within the app.</p>
+						<ul class="checks">
+							<li>Uses less memory than Classic</li>
+							<li>Doesn't need .NET</li>
+							<li>One installer with everything included, so it installs offline too</li>
+						</ul>
+						<div class="package" data-package="installer">
+							<strong>Installer</strong> <span data-size></span>
+							<p>Setup first checks that it can run on your PC. If it can't, nothing is installed.</p>
+							<div class="edition-actions">
+								<a class="btn btn-primary" data-primary href="https://github.com/mizepeng/partita/releases">
+									<span data-source>GitHub</span>
+								</a>
+								<a data-backup hidden>GitHub backup</a>
+							</div>
+							<details class="release-info" data-rel-ready hidden>
+								<summary><span data-filename></span> · SHA-256</summary>
+								<span class="sha" data-sha></span>
+							</details>
+						</div>
+						<p class="release-info">
+							<span data-rel-ready hidden><span data-rel="version"></span> · <span data-rel="date"></span> ·
+								<a href="https://github.com/mizepeng/partita/releases" data-rel="notes">Release notes (Chinese)</a></span>
+						</p>
+						<p class="release-info" data-rel-error hidden></p>
+						<!-- end -->
+					</div>
+
+					<div class="wide compare-wrap reveal">
+						<table class="compare">
+							<thead>
+								<tr><th scope="col">Classic and Rust compared</th><th scope="col">Classic</th><th scope="col">Rust version</th></tr>
+							</thead>
+							<tbody>
+								<tr><th scope="row">Features</th><td colspan="2">Kept the same in both</td></tr>
+								<tr><th scope="row">Memory use</th><td>More than the Rust version</td><td>Less</td></tr>
+								<tr><th scope="row">.NET</th><td>Needs the .NET 10 Desktop Runtime. Setup installs it if it's missing</td><td>Not needed</td></tr>
+								<tr><th scope="row">Installers</th><td>Online and offline</td><td>One, with everything included. Installs offline too</td></tr>
+								<tr><th scope="row">Automatic updates</th><td>To newer Classic releases only (1.x)</td><td>To newer Rust releases only (2.x)</td></tr>
+								<tr><th scope="row">Name in Windows</th><td>Partita Classic</td><td>Partita Rust</td></tr>
+							</tbody>
+						</table>
+					</div>
+
+					<div class="wide switch reveal">
+						<h3>Already have Partita and want the other version?</h3>
+						<div class="switch-ways">
+							<!-- if rust-paused -->
+							<p><strong>From Classic to Rust</strong>The Rust version is paused. Please wait for the fix before switching.</p>
+							<!-- else -->
+							<p><strong>From Classic to Rust</strong>On the About page in Partita settings, click "Switch…" next to "Switch to the Rust version". You need Classic 1.28.0 or later, so update first if yours is older.</p>
+							<!-- end -->
+							<p><strong>From Rust to Classic</strong>On the About page in Partita settings, click "Switch back…". It's also in the tray icon's right-click menu.</p>
+						</div>
+						<p class="switch-note">Both install to the same place, so only one is installed at a time. A backup is made before you switch, and your zones, settings and activation code carry over. <a href="faq/#editions">More about switching</a></p>
+					</div>
+
+					<!-- end -->
 					<div class="edition edition-sponsor reveal" id="sponsor">
 						<span class="glow" aria-hidden="true"></span>
 						<span class="sparkles" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span>
 						<div class="edition-name"><span>Supporter edition</span><span class="badge badge-free">Available now</span></div>
 						<div class="edition-price">¥18<small>CNY, on Afdian</small></div>
+						<!-- if rust -->
+						<p class="edition-desc">Not a separate app: you can activate either Classic or the Rust version. After you pay, Afdian automatically sends you an activation code in a private message.</p>
+						<!-- else -->
 						<p class="edition-desc">The same app as the free edition, so there's nothing else to download. After you pay, Afdian automatically sends you an activation code in a private message.</p>
+						<!-- end -->
 						<ul class="checks">
 							<li>Exactly the same features as the free edition</li>
 							<li>Paste the code on the About page to activate. No internet connection needed</li>
@@ -356,16 +450,25 @@
 								Buy on Afdian
 							</a>
 						</div>
+						<!-- if rust -->
+						<p class="release-info">Works in Classic (1.25.0 or later) and the Rust version. You don't need to activate again after switching.</p>
+						<!-- else -->
 						<p class="release-info">Requires Partita 1.25.0 or later.</p>
+						<!-- end -->
 					</div>
 				</div>
 
 				<div class="compare-wrap reveal">
 					<table class="compare">
 						<thead>
+							<!-- if rust -->
+							<tr><th scope="col">Free and supporter editions</th><th scope="col">Free edition</th><th scope="col">Supporter edition</th></tr>
+							<!-- else -->
 							<tr><th scope="col">What's different</th><th scope="col">Free edition</th><th scope="col">Supporter edition</th></tr>
+							<!-- end -->
 						</thead>
 						<tbody>
+							<tr class="compare-same"><th scope="row">Features</th><td colspan="2"><strong>Exactly the same.</strong> <span>The free edition has no feature limits</span></td></tr>
 							<tr><th scope="row">Activation</th><td>Not needed</td><td>Paste your activation code on the About page</td></tr>
 							<tr><th scope="row">Special thanks</th><td>—</td><td>Thank-you card and supporter number on the About page</td></tr>
 							<tr><th scope="row">Price</th><td>Free</td><td>¥18 (CNY)</td></tr>
@@ -374,8 +477,16 @@
 				</div>
 
 				<div class="steps">
+					<!-- if rust -->
+					<div class="step reveal"><strong>Download the installer</strong>Choose a version and an installer above. If you're installing Classic on an unreliable connection, use the offline installer.</div>
+					<!-- else -->
 					<div class="step reveal"><strong>Download the installer</strong>Choose an installer above. For unreliable connections, use the offline installer when available.</div>
+					<!-- end -->
+					<!-- if rust -->
+					<div class="step reveal"><strong>Run it</strong>If you see “Windows protected your PC”, click More info, then Run anyway. Setup for Classic installs .NET 10 if needed.</div>
+					<!-- else -->
 					<div class="step reveal"><strong>Run it</strong>If you see “Windows protected your PC”, click More info, then Run anyway. Setup installs .NET 10 if needed.</div>
+					<!-- end -->
 					<div class="step reveal"><strong>Start organizing</strong>Partita starts when setup finishes and asks whether to tidy up your desktop the first time. After that, find its icon in the notification area at the lower right of the taskbar (it may be hidden under "^").</div>
 				</div>
 				<p class="req">Supports Windows 11 (64-bit). You can try it on Windows 10, but it isn't tested. Trouble installing? Check the <a href="faq/">FAQ</a> first.</p>
@@ -401,6 +512,6 @@
 	</main>
 
 	<footer class="site-footer"></footer>
-	<script src="../assets/site.js?packages=3" defer></script>
+	<script src="../assets/site.js?v=4" defer></script>
 </body>
 </html>

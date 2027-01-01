@@ -10,7 +10,7 @@
 	<meta property="og:description" content="免费的 Windows 11 桌面整理工具，一键把杂乱的桌面理清楚。">
 	<link rel="icon" href="favicon.ico" sizes="any">
 	<link rel="icon" href="assets/img/app.png" type="image/png">
-	<link rel="stylesheet" href="assets/site.css?packages=3">
+	<link rel="stylesheet" href="assets/site.css?v=4">
 	<script>document.documentElement.classList.add("js");</script>
 </head>
 <body data-root="./" data-page="home">
@@ -24,7 +24,11 @@
 						<a class="eyebrow" href="changelog/">
 							<span class="dot"></span>
 							<span>Windows 11 桌面整理工具</span>
+							<!-- if rust -->
+							<span data-rel-ready hidden>· <span data-rel="edition"></span> <span data-rel="version"></span></span>
+							<!-- else -->
 							<span data-rel-ready hidden>· 最新 <span data-rel="version"></span></span>
+							<!-- end -->
 						</a>
 						<h1 class="hero-title">格律</h1>
 						<p class="hero-tag">给桌面定个格律</p>
@@ -41,7 +45,11 @@
 							</a>
 						</div>
 						<p class="hero-meta">
+							<!-- if rust -->
+							<span>免费</span><span>自动更新</span><span>中英双语</span><span>Windows 11 64 位</span><span data-rel-ready hidden><span data-rel="edition"></span> <span data-rel="version"></span> · <span data-rel="size"></span></span><span><a href="#download">两个版本怎么选</a></span>
+							<!-- else -->
 							<span>免费</span><span>自动更新</span><span>中英双语</span><span>Windows 11 64 位</span><span data-rel-ready hidden><span data-rel="version"></span> · <span data-rel="size"></span></span>
+							<!-- end -->
 						</p>
 					</div>
 					<div class="hero-score" aria-hidden="true">
@@ -290,15 +298,31 @@
 			<div class="wrap">
 				<div class="section-head reveal">
 					<div class="kicker">下载</div>
+					<!-- if rust -->
+					<h2>两个版本，都免费，功能全都有</h2>
+					<!-- if rust-paused -->
+					<p>Rust 版现在暂停提供，请先装经典版。以后想换，在程序里就能换，分区和设置都会留着。</p>
+					<!-- else -->
+					<p>经典版和 Rust 版的功能保持同步，装哪一版都可以。以后想换，在程序里就能换，分区和设置都会留着。</p>
+					<!-- end -->
+					<!-- else -->
 					<h2>免费下载，功能全都有</h2>
 					<p>免费版和赞助版是同一个程序，功能完全一样。喜欢格律的话，赞助版是支持作者继续做下去的方式。</p>
+					<!-- end -->
 				</div>
 
+				<!-- if rust -->
+				<div class="editions two-editions">
+					<div class="edition reveal" data-edition="classic">
+						<div class="edition-name"><span>经典版</span><span class="badge badge-free" data-recommended hidden>推荐</span></div>
+						<p class="edition-desc">一直以来的格律，版本号是 1.x。需要 .NET 10 桌面运行时，缺少时安装程序会装好。安装包任选其一。</p>
+				<!-- else -->
 				<div class="editions">
 					<div class="edition reveal">
 						<div class="edition-name"><span>免费版</span><span class="badge badge-free">现在就能下载</span></div>
 						<div class="edition-price">免费</div>
 						<p class="edition-desc">全部功能都能用，支持程序内自动更新。安装包任选其一。</p>
+				<!-- end -->
 						<div class="package" data-package="installer">
 							<strong>在线安装包</strong> <span data-size></span>
 							<p>文件小，缺少 .NET 10 桌面运行时时会从微软下载。</p>
@@ -335,12 +359,82 @@
 						<p class="release-info" data-rel-error hidden></p>
 					</div>
 
+					<!-- if rust -->
+					<div class="edition reveal" data-edition="rust">
+						<!-- if rust-paused -->
+						<div class="edition-name"><span>Rust 版</span><span class="badge badge-paused">暂停提供</span></div>
+						<p class="edition-desc">用 Rust 重写的格律，版本号是 2.x。</p>
+						<p class="edition-paused">最新的一版有问题，先不提供下载，修好以后再放出来。已经装了 Rust 版的，可以在格律设置的「关于」页换回经典版，分区和设置都会留着。</p>
+						<!-- else -->
+						<div class="edition-name"><span>Rust 版</span><span class="badge badge-free" data-recommended hidden>推荐</span></div>
+						<p class="edition-desc">用 Rust 重写的格律，版本号是 2.x。同样支持程序内自动更新。</p>
+						<ul class="checks">
+							<li>占用内存比经典版少</li>
+							<li>不需要 .NET</li>
+							<li>只有一种安装包，需要的文件都在里面，离线也能装</li>
+						</ul>
+						<div class="package" data-package="installer">
+							<strong>安装包</strong> <span data-size></span>
+							<p>安装前会先检查这台电脑能不能运行，不能就不装。</p>
+							<div class="edition-actions">
+								<a class="btn btn-primary" data-primary href="https://github.com/mizepeng/partita/releases">
+									<span data-source>GitHub</span>
+								</a>
+								<a data-backup hidden>GitHub 备用</a>
+							</div>
+							<details class="release-info" data-rel-ready hidden>
+								<summary><span data-filename></span> · SHA-256</summary>
+								<span class="sha" data-sha></span>
+							</details>
+						</div>
+						<p class="release-info">
+							<span data-rel-ready hidden><span data-rel="version"></span> · <span data-rel="date"></span> ·
+								<a href="https://github.com/mizepeng/partita/releases" data-rel="notes">发行说明</a></span>
+						</p>
+						<p class="release-info" data-rel-error hidden></p>
+						<!-- end -->
+					</div>
+
+					<div class="wide compare-wrap reveal">
+						<table class="compare">
+							<thead>
+								<tr><th scope="col">经典版和 Rust 版有什么不同</th><th scope="col">经典版</th><th scope="col">Rust 版</th></tr>
+							</thead>
+							<tbody>
+								<tr><th scope="row">功能</th><td colspan="2">两版保持同步</td></tr>
+								<tr><th scope="row">占用内存</th><td>比 Rust 版多</td><td>更少</td></tr>
+								<tr><th scope="row">.NET</th><td>需要 .NET 10 桌面运行时，缺少时安装程序会装好</td><td>不需要</td></tr>
+								<tr><th scope="row">安装包</th><td>在线、离线两种</td><td>一种，需要的文件都在里面，离线也能装</td></tr>
+								<tr><th scope="row">自动更新</th><td>只更新到新的经典版（1.x）</td><td>只更新到新的 Rust 版（2.x）</td></tr>
+								<tr><th scope="row">系统里的名称</th><td>格律 经典版</td><td>格律 Rust 版</td></tr>
+							</tbody>
+						</table>
+					</div>
+
+					<div class="wide switch reveal">
+						<h3>已经装了格律，想换另一版</h3>
+						<div class="switch-ways">
+							<!-- if rust-paused -->
+							<p><strong>经典版换成 Rust 版</strong>Rust 版暂停提供，修好以后再换。</p>
+							<!-- else -->
+							<p><strong>经典版换成 Rust 版</strong>在格律设置的「关于」页点「换成 Rust 版…」。需要经典版 1.28.0 或更高版本，旧版本先更新。</p>
+							<!-- end -->
+							<p><strong>Rust 版换回经典版</strong>在格律设置的「关于」页，或者右键托盘图标，点「换回经典版…」。</p>
+						</div>
+						<p class="switch-note">两版装在同一个位置，同一时间只有一个。换之前会自动备份，分区、设置和赞助版激活码都接着用。<a href="faq/#editions">换版本的常见问题</a></p>
+					</div>
+
+					<!-- end -->
 					<div class="edition edition-sponsor reveal" id="sponsor">
 						<span class="glow" aria-hidden="true"></span>
 						<span class="sparkles" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span>
 						<div class="edition-name"><span>赞助版</span><span class="badge badge-free">已上架</span></div>
 						<div class="edition-price">¥18<small>在爱发电购买</small></div>
+						<!-- if rust -->
+						<p class="edition-desc">不是另一个程序，经典版和 Rust 版都能激活。付款后，爱发电会自动私信你一个激活码。</p>
+						<!-- else -->
 						<p class="edition-desc">和免费版是同一个程序，不用另外下载。付款后，爱发电会自动私信你一个激活码。</p>
+						<!-- end -->
 						<ul class="checks">
 							<li>和免费版完全相同的全部功能</li>
 							<li>在程序「关于」页粘贴激活码就能激活，不联网</li>
@@ -356,16 +450,25 @@
 								去爱发电购买
 							</a>
 						</div>
+						<!-- if rust -->
+						<p class="release-info">经典版（1.25.0 或更高版本）和 Rust 版都能用，换版本以后不用重新激活。</p>
+						<!-- else -->
 						<p class="release-info">需要格律 1.25.0 或更高版本。</p>
+						<!-- end -->
 					</div>
 				</div>
 
 				<div class="compare-wrap reveal">
 					<table class="compare">
 						<thead>
+							<!-- if rust -->
+							<tr><th scope="col">免费版和赞助版有什么不同</th><th scope="col">免费版</th><th scope="col">赞助版</th></tr>
+							<!-- else -->
 							<tr><th scope="col">两个版本有什么不同</th><th scope="col">免费版</th><th scope="col">赞助版</th></tr>
+							<!-- end -->
 						</thead>
 						<tbody>
+							<tr class="compare-same"><th scope="row">功能</th><td colspan="2"><strong>完全相同，</strong><span>免费版没有任何功能限制</span></td></tr>
 							<tr><th scope="row">激活</th><td>不需要</td><td>在「关于」页粘贴激活码</td></tr>
 							<tr><th scope="row">专属感谢</th><td>—</td><td>「关于」页的专属感谢卡和赞助编号</td></tr>
 							<tr><th scope="row">价格</th><td>免费</td><td>¥18</td></tr>
@@ -374,8 +477,16 @@
 				</div>
 
 				<div class="steps">
+					<!-- if rust -->
+					<div class="step reveal"><strong>下载安装包</strong>在上方选择版本和安装包。装经典版而网络不稳定时，优先选离线包。</div>
+					<!-- else -->
 					<div class="step reveal"><strong>下载安装包</strong>在上方选择安装包。网络不稳定时，优先选离线包。</div>
+					<!-- end -->
+					<!-- if rust -->
+					<div class="step reveal"><strong>运行安装</strong>出现「Windows 已保护你的电脑」时，点「更多信息」→「仍要运行」。经典版缺少 .NET 10 桌面运行时时，安装程序会自动装好。</div>
+					<!-- else -->
 					<div class="step reveal"><strong>运行安装</strong>出现「Windows 已保护你的电脑」时，点「更多信息」→「仍要运行」。缺少 .NET 10 桌面运行时时，安装程序会自动装好。</div>
+					<!-- end -->
 					<div class="step reveal"><strong>开始整理</strong>装完自动启动，首次启动会问要不要一键整理桌面。之后在任务栏右下角的通知区（可能收在「^」里）找到它的图标。</div>
 				</div>
 				<p class="req">支持 Windows 11（64 位）；在 Windows 10 上可以自行试用，但没有经过测试。安装遇到问题，先看看<a href="faq/">常见问题</a>。</p>
@@ -401,6 +512,6 @@
 	</main>
 
 	<footer class="site-footer"></footer>
-	<script src="assets/site.js?packages=3" defer></script>
+	<script src="assets/site.js?v=4" defer></script>
 </body>
 </html>

@@ -74,7 +74,7 @@ Press Ctrl+Alt+P and icons turn into same-colored blobs while names and zone tit
 ## 2. Install and uninstall
 ### 2.1 Install
 Supports Windows 11 (64-bit). You can install it on Windows 10 at your own risk; it is not tested there and compatibility is not guaranteed.
-1. Choose an installer on the [website](https://mizepeng.github.io/partita/en/#download) or [GitHub](https://github.com/mizepeng/partita/releases/latest).
+1. Download an installer from the [website](https://mizepeng.github.io/partita/en/#download), which always lists the versions you can get and how they differ. You can also use the [latest release on GitHub](https://github.com/mizepeng/partita/releases/latest), which has two installers.
    Use `Partita-Setup-<version>.exe` for online setup or `Partita-Offline-<version>.exe` to install without internet access.
 2. Run the installer and follow the steps. If you see "Windows protected your PC", click "More info" → "Run anyway". If it says "Setup was unable to create the directory", right-click the installer and choose "Run as administrator"; if that still fails, temporarily allow the installer in your security software and try again
 3. After you click "Finish", Partita starts automatically and asks on first launch whether to tidy up the desktop. From then on its icon is in the notification area at the bottom right of the taskbar (it may be hidden under "^"); right-click the icon to create zones, open Settings or exit

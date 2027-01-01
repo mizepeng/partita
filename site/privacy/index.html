@@ -8,7 +8,7 @@
 	<meta name="theme-color" content="#070b18">
 	<link rel="icon" href="../favicon.ico" sizes="any">
 	<link rel="icon" href="../assets/img/app.png" type="image/png">
-	<link rel="stylesheet" href="../assets/site.css">
+	<link rel="stylesheet" href="../assets/site.css?v=4">
 	<script>document.documentElement.classList.add("js");</script>
 </head>
 <body data-root="../" data-page="privacy">
@@ -17,14 +17,22 @@
 	<main class="wrap">
 		<div class="page-head">
 			<h1>隐私策略</h1>
-			<p>一句话：格律不收集、不上传任何个人信息。原策略于 2026 年 12 月 7 日生效。下述阿里云更新服务的说明自支持该服务的免费版发布之日起生效，激活码和爱发电购买的说明自格律 1.25.0 发布之日起生效。2026 年 12 月补充了搜索索引、打开记录和移动文件的说明。</p>
+			<!-- if rust -->
+			<p>一句话：格律不收集、不上传任何个人信息。原策略于 2026 年 12 月 7 日生效。下述阿里云更新服务的说明自支持该服务的免费版发布之日起生效，激活码和爱发电购买的说明自格律 1.25.0 发布之日起生效。2026 年 12 月补充了搜索索引、打开记录和移动文件的说明。2027 年 1 月补充了试用 Rust 版的说明，并更正了「删除数据」一节。Rust 版和更换版本的说明自格律 Rust 版 2.0.0 发布之日起生效。</p>
+			<!-- else -->
+			<p>一句话：格律不收集、不上传任何个人信息。原策略于 2026 年 12 月 7 日生效。下述阿里云更新服务的说明自支持该服务的免费版发布之日起生效，激活码和爱发电购买的说明自格律 1.25.0 发布之日起生效。2026 年 12 月补充了搜索索引、打开记录和移动文件的说明。2027 年 1 月补充了试用 Rust 版的说明，并更正了「删除数据」一节。</p>
+			<!-- end -->
 		</div>
 
 		<div class="page-body prose">
 			<h2>适用范围</h2>
 			<p>本隐私策略适用于格律的以下版本，以及本网站：</p>
 			<ul>
+				<!-- if rust -->
+				<li><strong>免费版</strong>：在本网站和 GitHub 发布，有经典版（1.x）和 Rust 版（2.x）两个版本。两版读写同一份数据，下文没有特别说明的，两版都一样。</li>
+				<!-- else -->
 				<li><strong>免费版</strong>：在本网站和 GitHub 发布。</li>
+				<!-- end -->
 				<li><strong>赞助版</strong>：在爱发电购买激活码，在程序的「关于」页激活。它和免费版是同一个程序，下文关于免费版的说明同样适用。</li>
 				<li><strong>商店版</strong>：以前在 Microsoft Store 发布的赞助版，现已下架。已经安装的，适用下文关于商店版的说明。</li>
 			</ul>
@@ -41,6 +49,16 @@
 				<li><code>file-search.json</code>：你从搜索结果里打开过的文件，只保存由路径算出的编号（单向哈希，不是路径本身）、分数和时间，不保存搜索词，最多 500 条。可以在设置里点「清除文件使用记录」清除。</li>
 			</ul>
 			<p><strong>文件搜索索引</strong>只在你开启「在速览中搜索本机文件」后才有：格律内置的 Everything 会为电脑上固定的 NTFS 磁盘建立索引；在旧版本里选过文件夹的，仍只索引那些文件夹，直到你改为搜索整台电脑。索引里是文件和文件夹的名称、路径、大小、日期这类信息，不含文件内容，和搜索设置一起保存在 <code>%LOCALAPPDATA%\MyDesktop\Everything</code> 文件夹，不会上传。关闭这项搜索后索引不会自动删除，删除办法见下文「删除数据」。</p>
+			<p><strong>试用 Rust 版</strong>时（格律 1.27.0 起，可以在设置的「关于」页试用），下载的试用版程序和一份复制的数据放在 <code>%LOCALAPPDATA%\MyDesktop\RustTrial</code> 文件夹。复制的有分区和设置、快捷方式分类表、<code>usage.json</code>，激活过赞助版的还有激活码，试用版自己的日志也在里面。每次试用都会重新复制。结束试用以后，这个文件夹不会自动删除，删除办法见下文「删除数据」。</p>
+			<!-- if rust -->
+			<p><strong>在经典版和 Rust 版之间更换</strong>时，你的电脑上会多出这些文件：</p>
+			<ul>
+				<li><strong>更换之前的备份</strong>：在 <code>%APPDATA%\MyDesktop\backups</code> 里，文件夹的名称以 <code>-Switch</code> 结尾。里面有分区和设置、快捷方式分类表、赞助版激活码、上面两份打开记录，还有记着从哪一版换到哪一版的 <code>switch.json</code>。只保留最近 5 份，可以在设置的「备份」页恢复或者删除。想清除打开记录或激活码时，这里的备份也要删除。自己下载另一版的安装包来换的，第一次打开时也会备份一份。</li>
+				<li><strong>安装包</strong>：在 <code>%LOCALAPPDATA%\MyDesktop\Switch</code> 文件夹，有更换时下载的 Rust 版安装包，还有一份经典版安装包，留着以后换回来用。里面没有你的数据。</li>
+				<li><strong>安装日志</strong>：在系统的临时文件夹 <code>%TEMP%</code>，名称以 <code>Setup Log</code> 开头，换版本没有成功时用来查原因。里面有安装路径，路径里可能带 Windows 用户名。</li>
+			</ul>
+			<p>Rust 版还会在数据文件夹里放一个 <code>rust-starts.json</code>，只记版本号和连着几次没能正常启动，正常运行一分钟后就会删掉。</p>
+			<!-- end -->
 
 			<h2>格律会不会移动你的文件</h2>
 			<p>把桌面图标放进桌面分区、一键整理和自动整理，只改变分区记录的归属，文件仍在桌面文件夹里，不会移动。</p>
@@ -50,7 +68,13 @@
 			<ul>
 				<li><strong>免费版</strong>（包括用激活码激活的赞助版）优先通过阿里云对象存储（OSS）检查版本、获取更新日志和下载在线安装包。镜像不可用或校验失败时改用 GitHub。旧版本仍直接访问 GitHub。
 					请求会携带软件版本号，不会上传桌面文件、设置或日志。提供下载的服务会收到 IP 地址等常规网络信息。可以在设置里关闭自动检查更新。</li>
+				<li><strong>试用 Rust 版</strong>：只有你点了试用，才会下载试用版程序，同样先访问阿里云 OSS，不可用或校验失败时改用 GitHub。</li>
+				<!-- if rust -->
+				<li><strong>经典版和 Rust 版</strong>平时各自只检查自己这一版的更新。只有你点了更换版本，才会查找并下载另一版的安装包。从经典版换成 Rust 版时，还会下载一份经典版安装包备用。两版的更新信息和安装包都来自阿里云 OSS（<code>partita-releases.oss-cn-beijing.aliyuncs.com</code>）和 GitHub（<code>github.com/mizepeng/partita</code>），Rust 版的放在其中的 <code>releases/rust</code> 和名称以 <code>rust</code> 开头的发行版里。</li>
+				<li><strong>经典版安装包</strong>需要安装 .NET 10 桌面运行时时，在线包会从微软（<code>builds.dotnet.microsoft.com</code>）下载，离线包使用内置的运行时。Rust 版用不到 .NET，它的安装包安装时不联网。</li>
+				<!-- else -->
 				<li><strong>免费版安装包</strong>需要安装 .NET 10 桌面运行时时，在线包会从微软（<code>builds.dotnet.microsoft.com</code>）下载，离线包使用内置的运行时。</li>
+				<!-- end -->
 				<li><strong>激活赞助版</strong>不联网：激活码在你的电脑上验证，不会上传激活码或其他任何信息，激活状态也只保存在你的电脑上。</li>
 				<li><strong>商店版</strong>：程序自己不联网，更新由 Microsoft Store 负责。</li>
 			</ul>
@@ -66,8 +90,20 @@
 			<p>只有你自己在 GitHub Issues 提交问题、自己附上 <code>app.log</code> 时，这些内容才会公开在 GitHub 上。在 B 站评论或私信反馈时，内容按 B 站的规则保存或公开。日志里可能有文件名和路径，发之前可以先看一眼，删掉不想公开的部分。</p>
 
 			<h2>删除数据</h2>
-			<p>退出格律后，删除上面说的数据文件夹；用过文件搜索的，再删除 <code>%LOCALAPPDATA%\MyDesktop\Everything</code>。这样格律保存的数据就全部删除了。</p>
-			<p>卸载免费版时，搜索索引会自动删除，并询问是否删除 <code>%APPDATA%\MyDesktop</code>，选择删除的话，赞助版的激活状态也会一起删除，以后可以用同一个激活码重新激活；卸载商店版时，系统会一并删除商店版自己的应用数据文件夹，和免费版共用的 <code>%APPDATA%\MyDesktop</code> 不会删除，需要的话请手动删除。</p>
+			<p><strong>卸载免费版</strong>时，会自动删除搜索索引、试用 Rust 版留下的文件夹和下载更新用的临时文件，并询问是否删除 <code>%APPDATA%\MyDesktop</code>。选择删除的话，分区、设置、日志、备份、打开记录和赞助版的激活状态会一起删除，以后可以用同一个激活码重新激活。选择保留的话，重新安装后可以接着用。</p>
+			<!-- if rust -->
+			<p>经典版和 Rust 版卸载时删除的内容相同，换版本留下的安装包也会自动删除。换版本时的安装日志不会自动删除，需要的话请在 <code>%TEMP%</code> 里删除名称以 <code>Setup Log</code> 开头的文件。别的软件也可能有同样名称的日志，删掉不影响使用。</p>
+			<!-- end -->
+			<p><strong>不卸载，只删除数据</strong>的话，先退出格律，再删除下面这些文件夹，没有的不用管：</p>
+			<ul>
+				<li><code>%APPDATA%\MyDesktop</code>：分区、设置、日志、备份、打开记录和激活码。</li>
+				<li><code>%LOCALAPPDATA%\MyDesktop\Everything</code>：文件搜索索引。</li>
+				<li><code>%LOCALAPPDATA%\MyDesktop\RustTrial</code>：试用 Rust 版留下的程序和复制的数据，激活过赞助版的，里面也有激活码。</li>
+				<!-- if rust -->
+				<li><code>%LOCALAPPDATA%\MyDesktop\Switch</code>：换版本用的安装包。</li>
+				<!-- end -->
+			</ul>
+			<p><strong>卸载商店版</strong>时，系统会一并删除商店版自己的应用数据文件夹，和免费版共用的 <code>%APPDATA%\MyDesktop</code> 不会删除，需要的话请手动删除。</p>
 
 			<h2>本网站</h2>
 			<p>点击国内下载链接时会访问阿里云 OSS，点击 GitHub 下载链接时会访问 GitHub，点击赞助版的购买按钮时会访问爱发电。</p>
@@ -83,6 +119,6 @@
 	</main>
 
 	<footer class="site-footer"></footer>
-	<script src="../assets/site.js" defer></script>
+	<script src="../assets/site.js?v=4" defer></script>
 </body>
 </html>
