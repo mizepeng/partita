@@ -183,10 +183,11 @@ function New-FakeInstaller([string]$Name, [string]$Product, [string]$FileVersion
 	$path = Join-Path $fakes $Name
 	$code = "[assembly: System.Reflection.AssemblyProduct(`"$Product`")] " +
 			"[assembly: System.Reflection.AssemblyInformationalVersion(`"$FileVersion`")] class P { static void Main() { } }"
-	$command = "`$ProgressPreference = 'SilentlyContinue'; Add-Type -TypeDefinition '$code' -OutputAssembly '$path' -OutputType ConsoleApplication"
-	$encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+	# 命令写进脚本文件再运行：直接编码在命令行里，安全软件会当成可疑程序弹窗。Windows PowerShell 要有 BOM 才读得对中文。
+	$script = Join-Path $fakes 'make.ps1'
+	[IO.File]::WriteAllText($script, "Add-Type -TypeDefinition '$code' -OutputAssembly '$path' -OutputType ConsoleApplication`n", [Text.UTF8Encoding]::new($true))
 	# 只有 Windows PowerShell 的编译器会写进产品名称和版本。
-	& (Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe') -NoProfile -NonInteractive -EncodedCommand $encoded | Out-Null
+	& (Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe') -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script | Out-Null
 	Assert-Condition (Test-Path -LiteralPath $path) "没有生成冒充的安装包：$Name"
 	if (-not $Unsigned) { Set-AuthenticodeSignature -LiteralPath $path -Certificate (Get-Item -LiteralPath "Cert:\CurrentUser\My\$publisherThumbprint") -HashAlgorithm SHA256 | Out-Null }
 	return $path
