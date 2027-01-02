@@ -192,6 +192,8 @@
 ## 六、Win10「显示桌面后背景变黑」能否换一种藏图标的方式根治
 
 ### 1. 现状和推测的原因
+> 2027-01-02 已在虚拟机里重现并修好，没有换藏图标的方式，见 [constraints.md](constraints.md) 里 #42 那一条。本节保留当时的推测。
+
 见兄弟会话笔记 `win10-show-desktop-black-wallpaper.md` 第二轮：在 0x052C 布局下（解锁、登录时的壁纸淡入动画建出画壁纸的 WorkerW），DefView 所在的 WorkerW 推测靠图标列表画出可见内容；MyDesktop 用 `SW_HIDE` 从外面藏起列表后，这块没人画，就是纯黑（推测，未实测）。用户已确认不开 MyDesktop 时不黑。
 
 ### 2. 同类产品藏系统图标的方式

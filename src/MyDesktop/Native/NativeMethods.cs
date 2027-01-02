@@ -604,6 +604,8 @@ internal static class NativeMethods
 	public static extern int ReleaseDC(IntPtr hwnd, IntPtr hdc);
 
 	public const int WM_WTSSESSION_CHANGE = 0x02B1;
+	public const int WTS_CONSOLE_CONNECT = 1;
+	public const int WTS_REMOTE_CONNECT = 3;
 	public const int WTS_SESSION_LOGON = 5;
 	public const int WTS_SESSION_UNLOCK = 8;
 	public const int NOTIFY_FOR_THIS_SESSION = 0;

@@ -9,8 +9,8 @@ namespace MyDesktop.Core;
 
 /// <summary>
 /// 查 Win10 上桌面背景变成纯黑（用户反馈：多在点「显示桌面」时看到，分区和任务栏正常，再点两下显示桌面恢复；不开本程序不黑）。
-/// 推测和资源管理器临时建出的两层 WorkerW 布局（图标视图所在的 WorkerW 下面另有一个鼠标穿透、画壁纸的 WorkerW）以及本程序藏起图标列表有关，原因还没查清。
-/// 采样只用于诊断。另把临时壁纸窗口退出、只剩一层 WorkerW 的变化通知 DesktopHost，补画隐藏图标列表后露出的视图背景。
+/// 2027-01 在虚拟机里重现：资源管理器铺过壁纸层又撤走，只剩图标视图的 WorkerW 盖着 Progman，图标列表藏着时它自己不重画（见 WallpaperHandoff）。
+/// 盯着壁纸层撤走，撤完只剩那一层 WorkerW 时，通知 DesktopHost 补画隐藏图标列表后露出的视图背景。采样用于诊断，看到全黑时也走同一条路兜底。
 /// - 换宿主、布局变化、鼠标穿透的 WorkerW 出现和消失时记桌面窗口结构的快照（限频）；
 /// - 在换宿主、显示桌面、解锁、唤醒、显示器和壁纸变化、鼠标穿透的 WorkerW 消失后，以及两层布局下定时，从屏幕取露出桌面的点检测是否纯黑，
 ///   没下结论也记原因和次数（限频）。
@@ -80,10 +80,14 @@ internal static class DesktopDiagnostics
 	static IntPtr _workerHook;
 	static uint _hookedExplorer;
 	static readonly WinEventProc WorkerEventCallback = OnWorkerEvent;
-	// 字典只在界面线程上读写。后台重画前按引用核对，区分同一句柄的不同轮显示。
-	sealed record WorkerAppearance(uint ShownAt, IntPtr HiddenList);
+	// 字典只在界面线程上读写。Seen 为假的是装钩子时就已经铺着的，不知道从什么时候开始。
+	readonly record struct WorkerAppearance(uint ShownAt, bool Seen);
 	static readonly Dictionary<IntPtr, WorkerAppearance> _specialWorkers = [];
-	static volatile WorkerAppearance? _pendingBackground;
+	// 壁纸层撤走以后要不要重画，在 Gate 里读写。到时间才响一次，不定时轮询
+	static readonly WallpaperHandoff _handoff = new();
+	// 最短的壁纸层铺了 38 毫秒，系统时钟一格约 16 毫秒。窗口事件没有晚这么久才处理的，不会漏认壁纸层
+	const int LateMilliseconds = 30;
+	static Timer? _handoffTimer;
 	static int _watchGeneration;
 	static DateTime _lastSpecialSnapshot;
 
@@ -181,15 +185,19 @@ internal static class DesktopDiagnostics
 
 	/// <summary>
 	/// 托盘隐藏窗口收到的系统消息（界面线程，只在 Win10 上调用）：显示器、工作区、设置、会话、电源、显示器开关、DWM 和主题变化都记一条，
-	/// 壁纸、显示器或会话切换后，之前那次窗口交接不再适用。
+	/// 锁屏时撤走了壁纸层的，解锁或重新连上以后再看桌面。
 	/// </summary>
 	public static void OnTrayMessage(int msg, IntPtr wParam, IntPtr lParam)
 	{
 		try
 		{
-			if (msg is WM_DISPLAYCHANGE or WM_WTSSESSION_CHANGE || (msg == WM_SETTINGCHANGE && TrayIcon.IsWallpaperChange(wParam)))
+			if (msg == WM_WTSSESSION_CHANGE && (int)wParam is WTS_CONSOLE_CONNECT or WTS_REMOTE_CONNECT or WTS_SESSION_LOGON or WTS_SESSION_UNLOCK)
 			{
-				CancelBackgroundRequest();
+				lock (Gate)
+				{
+					_handoff.Unlocked(Environment.TickCount64);
+					ArmHandoff();
+				}
 			}
 			string? kind;
 			string detail;
@@ -348,7 +356,11 @@ internal static class DesktopDiagnostics
 		{
 			UnhookWinEvent(_workerHook);
 		}
-		CancelBackgroundRequest();
+		lock (Gate)
+		{
+			_handoff.Cancel();
+			ArmHandoff();
+		}
 		Interlocked.Increment(ref _watchGeneration);
 		_specialWorkers.Clear();
 		_hookedExplorer = explorer;
@@ -365,7 +377,17 @@ internal static class DesktopDiagnostics
 		}
 		else
 		{
-			Log.Info($"Win10 桌面背景重绘监视已启用（Explorer pid={explorer}）");
+			// 幻灯片放映的壁纸层可能早就铺着，它撤走时也要认得。先装钩子再找，中间出现的不会漏
+			uint now = unchecked((uint)Environment.TickCount);
+			EnumWindows((hwnd, _) =>
+			{
+				if (IsWindowVisible(hwnd) && DesktopHost.IsWorkerOf(hwnd, explorer) && ReadLayer(hwnd, IntPtr.Zero).ClickThrough)
+				{
+					_specialWorkers.TryAdd(hwnd, new WorkerAppearance(now, false));
+				}
+				return true;
+			}, IntPtr.Zero);
+			Log.Info($"Win10 桌面背景重绘监视已启用（Explorer pid={explorer}，已有 {_specialWorkers.Count} 个鼠标穿透的 WorkerW）");
 		}
 	}
 
@@ -386,36 +408,33 @@ internal static class DesktopDiagnostics
 				if (_specialWorkers.Remove(hwnd, out var worker))
 				{
 					string how = eventType == EVENT_OBJECT_DESTROY ? "销毁" : "隐藏";
-					uint duration = unchecked(time - worker.ShownAt);
-					// #42 中全黑之前消失的窗口只存在约 38～102 毫秒，常驻层退出时只记日志。
-					if (duration < 1000 && ReferenceEquals(worker, _pendingBackground))
-					{
-						_ = RequestBackgroundAsync(worker);
-					}
+					string duration = $"{(worker.Seen ? "" : "至少 ")}{unchecked(time - worker.ShownAt)}";
+					// 存在了多久不管，撤走以后看最后剩下什么
+					OnWallpaperGone();
 					_ = Task.Run(() => OnSpecialWorkerGone(hwnd, how, duration));
 				}
 				return;
 			}
-			if (GetClassName(hwnd) != "WorkerW" || GetAncestor(hwnd, GA_PARENT) != GetDesktopWindow())
+			string className = GetClassName(hwnd);
+			if (className.Length == 0 && !IsWindow(hwnd))
 			{
-				return;
-			}
-			long style = GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64();
-			if ((style & WS_EX_TRANSPARENT) == 0)
-			{
-				return;
-			}
-			// #42 中临时壁纸窗口铺满虚拟屏幕、不激活，撤走后只剩图标视图的宿主。换壁纸时淡入的分层窗口只做诊断。
-			var rect = GetWindowRect(hwnd);
-			bool full = rect.Width >= GetSystemMetrics(SM_CXVIRTUALSCREEN) && rect.Height >= GetSystemMetrics(SM_CYVIRTUALSCREEN);
-			bool wallpaper = full && (style & (WS_EX_NOACTIVATE | WS_EX_LAYERED)) == WS_EX_NOACTIVATE;
-			var shown = new WorkerAppearance(time, wallpaper ? DesktopHost.HiddenIconList : IntPtr.Zero);
-			if (_specialWorkers.TryAdd(hwnd, shown))
-			{
-				if (full)
+				// 壁纸层可能只铺几十毫秒。界面线程忙的时候，轮到处理它已经销毁了，认不出是什么，也去看一次桌面
+				if (unchecked((uint)Environment.TickCount - time) >= LateMilliseconds)
 				{
-					_pendingBackground = shown.HiddenList == IntPtr.Zero ? null : shown;
+					OnWallpaperGone();
 				}
+				return;
+			}
+			if (className != "WorkerW" || GetAncestor(hwnd, GA_PARENT) != GetDesktopWindow())
+			{
+				return;
+			}
+			if ((GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64() & WS_EX_TRANSPARENT) == 0)
+			{
+				return;
+			}
+			if (_specialWorkers.TryAdd(hwnd, new WorkerAppearance(time, true)))
+			{
 				var foreground = GetForegroundWindow();
 				// 一次监视已经会枚举所有桌面窗口，连续出现时只保留最新一轮。
 				int generation = Interlocked.Increment(ref _watchGeneration);
@@ -458,7 +477,7 @@ internal static class DesktopDiagnostics
 		}
 	}
 
-	static void OnSpecialWorkerGone(IntPtr hwnd, string how, uint duration)
+	static void OnSpecialWorkerGone(IntPtr hwnd, string how, string duration)
 	{
 		try
 		{
@@ -471,37 +490,114 @@ internal static class DesktopDiagnostics
 		Schedule("鼠标穿透的 WorkerW 消失", false);
 	}
 
-	// 同一列表在缩放、恢复、重新接管后句柄可能没变。只允许最新一次交接使用当时的列表。
-	internal static void CancelBackgroundRequest() => _pendingBackground = null;
+	static void OnWallpaperGone()
+	{
+		lock (Gate)
+		{
+			_handoff.LayerGone(Environment.TickCount64);
+			ArmHandoff();
+		}
+	}
 
 	/// <summary>
-	/// 重绘只等壁纸窗口交接，不跟着前台和诊断事件不断推迟。窗口销毁后同一数值的句柄也可能被重用，按本次显示记录核对。
+	/// 按 _handoff.Due 定一次闹钟，在 Gate 里调用。
 	/// </summary>
-	static async Task RequestBackgroundAsync(WorkerAppearance worker)
+	static void ArmHandoff()
+	{
+		if (_stopped || (_handoffTimer == null && _handoff.Due == WallpaperHandoff.Never))
+		{
+			return;
+		}
+		_handoffTimer ??= new Timer(_ => CheckHandoff());
+		_handoffTimer.Change(_handoff.Due == WallpaperHandoff.Never ? Timeout.Infinite : Math.Max(0, _handoff.Due - Environment.TickCount64), Timeout.Infinite);
+	}
+
+	/// <summary>
+	/// 壁纸层撤走，或者从屏幕上看到全黑以后，看一次桌面，只剩图标视图的 WorkerW 盖着 Progman 时让它重画背景。条件都按现在的样子判断，不用记得撤走那时怎样。
+	/// </summary>
+	static void CheckHandoff()
 	{
 		try
 		{
-			await Task.Delay(DebounceMilliseconds).ConfigureAwait(false);
-			if (_stopped || !ReferenceEquals(worker, _pendingBackground) || !SessionState.Query().IsActiveAndUnlocked
-					|| ReadLayout() is not { Kind: LayoutKind.SimpleWorker } layout || WallpaperBlur.HasLiveWallpaper() || IsBlackSolidBackground())
+			bool locked = !SessionState.Query().IsActiveAndUnlocked;
+			var desktop = ReadLayers(out var host);
+			HandoffAction action;
+			lock (Gate)
+			{
+				if (_stopped)
+				{
+					return;
+				}
+				action = _handoff.Check(Environment.TickCount64, locked, desktop);
+				ArmHandoff();
+			}
+			string? skipped = action switch
+			{
+				HandoffAction.None => null,
+				HandoffAction.Locked => "锁着屏，解锁以后再看",
+				HandoffAction.Covered => "图标视图没有盖住 Progman，或者还有壁纸层",
+				HandoffAction.Later => "刚重画过，晚一点再看",
+				HandoffAction.Repaint when WallpaperBlur.HasLiveWallpaper() => "正在用动态壁纸",
+				HandoffAction.Repaint when IsBlackSolidBackground() => "背景本来就是纯黑",
+				HandoffAction.Repaint when !DesktopHost.InvalidateWorkerBackground(host) => "图标列表不是格律藏起来的，或者窗口又变了",
+				HandoffAction.Repaint => "",
+			};
+			if (skipped == null)
 			{
 				return;
 			}
-			// 枚举窗口期间可能又开始了下一轮交接。
-			if (!ReferenceEquals(worker, _pendingBackground) || !DesktopHost.InvalidateWorkerBackground(layout.Host, worker.HiddenList))
+			if (skipped.Length > 0)
 			{
+				Log.Info($"Win10 看过桌面布局，没有请求重画背景：{skipped}");
 				return;
 			}
 			// 全屏应用可能还挡着桌面，留下一次正常采样供核对。
 			lock (Gate)
 			{
+				_handoff.Repainted(Environment.TickCount64);
 				_lastResultLog = default;
 			}
 		}
 		catch (Exception ex)
 		{
-			Log.Warn("检查临时壁纸窗口退出后的桌面背景失败", ex);
+			Log.Warn("检查壁纸层撤走后的桌面背景失败", ex);
 		}
+	}
+
+	static DesktopLayer ReadLayer(IntPtr hwnd, IntPtr progman)
+	{
+		var rect = GetWindowRect(hwnd);
+		return new DesktopLayer(hwnd == progman, FindWindowEx(hwnd, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero,
+				(GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64() & WS_EX_TRANSPARENT) != 0,
+				rect.Width >= GetSystemMetrics(SM_CXVIRTUALSCREEN) && rect.Height >= GetSystemMetrics(SM_CYVIRTUALSCREEN));
+	}
+
+	/// <summary>
+	/// 看得见的 Progman 和资源管理器的 WorkerW，从上到下。host 是最上面装着图标视图的那个。
+	/// </summary>
+	static List<DesktopLayer> ReadLayers(out IntPtr host)
+	{
+		var layers = new List<DesktopLayer>();
+		var found = IntPtr.Zero;
+		var progman = DesktopHost.FindProgman(out uint explorer);
+		if (progman != IntPtr.Zero)
+		{
+			EnumWindows((hwnd, _) =>
+			{
+				if (IsWindowVisible(hwnd) && (hwnd == progman || DesktopHost.IsWorkerOf(hwnd, explorer)))
+				{
+					var layer = ReadLayer(hwnd, progman);
+					layers.Add(layer);
+					if (layer.Icons && found == IntPtr.Zero)
+					{
+						found = hwnd;
+					}
+				}
+				return true;
+			}, IntPtr.Zero);
+		}
+		host = found;
+		return layers;
 	}
 
 	/// <summary>
@@ -598,7 +694,9 @@ internal static class DesktopDiagnostics
 		lock (Gate)
 		{
 			_stopped = true;
-			CancelBackgroundRequest();
+			_handoff.Cancel();
+			_handoffTimer?.Dispose();
+			_handoffTimer = null;
 			_layoutTimer?.Dispose();
 			_residentTimer?.Dispose();
 			_residentTimer = null;
@@ -775,13 +873,14 @@ internal static class DesktopDiagnostics
 	}
 
 	/// <summary>
-	/// 根据一次下了结论的采样更新黑屏状态，只记日志、不做任何处理：刚变黑时记警告（连同布局、快照和最近的触发），
-	/// 恢复了记一条，最后一次采样仍黑再记一条。
+	/// 根据一次下了结论的采样更新黑屏状态：刚变黑时记警告（连同布局、快照和最近的触发），恢复了记一条，最后一次采样仍黑再记一条。
+	/// 黑着而且只剩图标视图的 WorkerW 盖着 Progman 时，也请求重画一次，给壁纸层撤走时没重画成的兜底。
 	/// </summary>
 	static void Handle(string when, Sample sample, bool last)
 	{
 		DateTime? since;
 		var layout = sample.Black == true ? ReadLayout() : null;
+		var desktop = ReadLayers(out _);
 		// 前后两轮检测可能短暂重叠，黑屏状态在锁里读写
 		lock (Gate)
 		{
@@ -799,6 +898,18 @@ internal static class DesktopDiagnostics
 		else if (sample.Black == true && last)
 		{
 			Log.Warn($"桌面背景仍是纯黑（{when}）；布局：{layout}；{Snapshot(true)}");
+		}
+		lock (Gate)
+		{
+			if (sample.Black == true)
+			{
+				_handoff.Black(Environment.TickCount64, desktop);
+				ArmHandoff();
+			}
+			else if (!sample.Mixed)
+			{
+				_handoff.NotBlack();
+			}
 		}
 	}
 

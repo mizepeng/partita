@@ -1431,9 +1431,6 @@ internal static class DesktopHost
 	static IntPtr _hiddenIconList;
 	internal static IntPtr HiddenIconList => Volatile.Read(ref _hiddenIconList);
 
-	const int BackgroundRequestInterval = 3000;
-	static long _lastBackgroundRequest = -BackgroundRequestInterval;
-
 	/// <summary>
 	/// 只隐藏图标控件本身，不改动系统「显示桌面图标」设置，Explorer 重启后自动恢复。
 	/// 用异步版本，避免 Explorer 无响应时拖住本程序。
@@ -1445,7 +1442,6 @@ internal static class DesktopHost
 		bool posted = IsCurrent(desktop, view) && ShowWindowAsync(view, visible ? SW_SHOWNA : SW_HIDE);
 		if (IsWindows10)
 		{
-			DesktopDiagnostics.CancelBackgroundRequest();
 			Volatile.Write(ref _hiddenIconList, !visible && posted ? view : IntPtr.Zero);
 		}
 		if (view == IntPtr.Zero)
@@ -1455,12 +1451,13 @@ internal static class DesktopHost
 	}
 
 	/// <summary>
-	/// Win10 临时壁纸窗口撤走后，图标列表仍藏着，铺满 WorkerW 的是可见的 SHELLDLL_DefView。
+	/// Win10 壁纸层撤走后，图标列表仍藏着，铺满 WorkerW 的是可见的 SHELLDLL_DefView。什么时候该调用由 WallpaperHandoff 判断，这里只核对窗口。
 	/// 宿主带 WS_CLIPCHILDREN，单独让宿主重画会跳过这块区域。只把视图背景标脏，交给资源管理器在自己的消息循环里画。
 	/// </summary>
-	internal static bool InvalidateWorkerBackground(IntPtr worker, IntPtr list)
+	internal static bool InvalidateWorkerBackground(IntPtr worker)
 	{
-		if (!IsWindows10 || list == IntPtr.Zero || list != HiddenIconList || IconsHiddenBySystem() || !IsExplorerDesktopWorker(worker))
+		var list = HiddenIconList;
+		if (!IsWindows10 || list == IntPtr.Zero || IconsHiddenBySystem() || !IsExplorerDesktopWorker(worker))
 		{
 			return false;
 		}
@@ -1471,15 +1468,8 @@ internal static class DesktopHost
 		{
 			return false;
 		}
-		// 只对符合条件的请求限频，防止连续几批窗口变化让背景反复重画。防抖定时器的回调可能重叠。
-		long last = Volatile.Read(ref _lastBackgroundRequest);
-		long now = Environment.TickCount64;
-		if (now - last < BackgroundRequestInterval || Interlocked.CompareExchange(ref _lastBackgroundRequest, now, last) != last)
-		{
-			return false;
-		}
 		bool queued = InvalidateRect(view, IntPtr.Zero, true);
-		Log.Info($"Win10 临时壁纸窗口撤走，单层 WorkerW 0x{worker:X} 上的桌面视图 0x{view:X} 请求重画背景{(queued ? "成功" : "失败")}");
+		Log.Info($"Win10 单层 WorkerW 0x{worker:X} 上的桌面视图 0x{view:X} 请求重画背景{(queued ? "成功" : "失败")}");
 		return queued;
 	}
 
