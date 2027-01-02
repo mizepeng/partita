@@ -36,8 +36,17 @@
 | 命令消息 | 窗口消息名 `MyDesktop.Command`，`wParam` 是 `AppCommand` 的编号，7 是退出 |
 | 开机启动 | 登录计划任务 `MyDesktop 开机启动（用户名）`，运行 `MyDesktop.exe --autostart-launch`，有 `--data` 时跟在后面。建不了任务才写 Run 项 `MyDesktop`，参数 `--autostart` |
 | 右键菜单扩展包 | 包名 `MyDesktop.DesktopMenu`，版本跟随程序，注册时带 `-ForceUpdateFromAnyVersion`，登记在 `%LOCALAPPDATA%\MyDesktop\desktop-menu-package.txt` |
+| 注册表右键菜单 | `HKCU\Software\Classes\DesktopBackground\Shell\MyDesktop`，只管桌面空白处，六项的次序、文字、图标和命令都一样。Windows 10 上一直写，Windows 11 上扩展包登记不上才写，别的情况删掉。每次启动都按系统版本重新判断，[原因](../../architecture.md#桌面右键菜单) |
+| 搜索组件的索引 | `%LOCALAPPDATA%\MyDesktop\Everything\Everything-PartitaSearch.db`，两版接着用同一份。怎样算坏了、怎样重建也一样，见下面 |
 | 开始菜单和「发送到」快捷方式 | 名称不带版本字样，换版本时直接盖掉。中文「格律」「格律 映射分区」「格律 智能分区」，英文「Partita」「Partita - Folder zone」「Partita - Smart zone」 |
 | 命令行 | `--data`、`--lang`、`--command`、`--autostart`、`--autostart-launch`、`--restart`、`--map-folder`、`--smart-folder` 含义相同 |
+
+搜索组件的索引断电会坏，组件自己认不出来，两版都这样处理：
+
+- 启动组件以前查一遍。最后一张排序表里零多于一个，或者没有排序表而末尾连着 256 个以上的零，就是坏的。认不出格式、读不了、正在被写的都当作好的。
+- 坏的删掉重建，删不掉时用 `-reindex`。程序打开一次最多重建一次，再坏就不启动组件，只搜桌面图标。
+- 组件弹出 `database is corrupt` 时，核对是自己启动的那一个，结束它再重建。用户自己安装的 Everything 不动。
+- 组件退出以后，把索引和配置写进磁盘。
 
 哪一版只在这几处写明：「关于」页、安装界面的标题、系统「已安装的应用」里的名称。
 
@@ -286,6 +295,8 @@ Inno 6.7.3 的做法，照源码核对过：
 
 属于另一版时，还要看有没有备份：最近一份换版本备份的 `to` 是自己、`fromVersion` 等于 `LastRunVersion`，说明是点按钮换的。否则是用户自己下载安装包装的，要在第一次保存之前补一份，`settings.json` 直接抄磁盘上的。补不上只记日志，照常启动。
 
+启动动画的窗口盖满整个屏幕时，系统不弹通知横幅，只收进通知中心（经典版在 Windows 10 虚拟机上实测）。经典版的通知都先排着，等动画播完、系统不忙了再发，播完后最多等 5 秒。Rust 版现在启动时直接发，没有等动画，会不会遇到同样的问题还没有核实。
+
 ## 7. 共用的 settings.json
 
 两版读写同一个文件，用户随时会换来换去。**任何一版写出来的文件，另一版都要读得懂，再写回去时不丢东西。**
@@ -395,3 +406,4 @@ Inno 6.7.3 的做法，照源码核对过：
 | --- | --- |
 | 2027-01-01 | 第一版 |
 | 2027-01-02 | 装到一半失败时怎样换回来 |
+| 2027-01-02 | Windows 10 的注册表右键菜单，搜索索引坏了怎样重建，启动通知等动画播完再发（只有经典版） |

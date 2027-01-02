@@ -18,6 +18,7 @@
 	- 批量打开、未识别的特殊对象、带修饰键的菜单命令和动态子菜单保留原上下文。转交前失败可以回退，原菜单解析不全时取消操作，避免只操作部分文件。取消或发出后失败不再重试。打开时分区让位，属性和提权不按目标应用提窗。
 	- `IContextMenu2/3` 的子菜单和自绘消息只由当前宿主窗口转发，内层菜单结束后恢复外层。映射目录的背景菜单保留 `FolderViewSite` 和当前工作目录。命令名缺失或不完整时仍用原命令编号，不按显示文字猜测。
 - `Core/TrayIcon`：托盘图标，附带接收托盘回调和系统广播的隐藏窗口。`NIM_ADD` 失败（登录后任务栏还没就绪）时每 3 秒重试、最多 20 次，失败、重试成功、最终放弃都写日志；资源管理器重建任务栏（`TaskbarCreated`）时重新添加。
+- `Core/NoticeQueue`：通知区的通知都经过它，不要直接调 `TrayIcon.ShowBalloon`。启动动画播放时通知弹不出横幅（见[约束](constraints.md)），所以先排着，动画结束后隔 0.25 秒看一次 `SHQueryUserNotificationState`，连着两次不忙就发。最多等 5 秒，还忙就是用户在全屏用别的程序，照常发，由系统收进通知中心。不播动画的启动后马上发。开机时桌面还没就绪、托盘图标还没建，通知也先排着。退出时在去掉托盘图标之前发完。检查：`pwsh -NoProfile -File tests/StartupNotices/Test-StartupNotices.ps1`，任务栏是替身，不会弹到桌面上。
 - 启动日志：`App.OnStartup` 的第一行记下版本、数据目录、管理员权限、.NET 运行时版本（`Environment.Version`）和带内部版本号的 Windows 版本（UBR 从注册表 `CurrentVersion` 读），排查时不用再让用户自己查。
 	- `GlassStartupTrace` 在启动的第一分钟内只记录首次成功建立的分区取景会话和第一张通过来源、遮挡核验的可用画面。若首帧前发生会话重建，日志标出对应会话序号。文件预览的取景不参与。
 	- `DesktopOrganizer` 记录首个图标起飞时的取景状态、图标与动画窗口数量、实际渲染路径和落地清理。飞行期间只有带新取景画面的分区成功提交到交换链，才记为并行。重绘旧图、仅选源或者授权不计入，不逐帧写日志。
@@ -65,6 +66,14 @@
 - 分区密码锁（`FenceSettings.PasswordLocked`，分区右键菜单「锁定 → 密码锁」；解锁方式、密码在设置「隐私模式」页设置）：和隐私模式的开关无关，上了锁的分区一直锁着。解锁方式 `AppSettings.FenceLockMethod`：密码（默认）或 Windows Hello。密码所有分区共用，配置里只存 PBKDF2-SHA256 的校验串（`AppSettings.FenceLockPassword`，格式见 `Core/FenceLockPassword`，20 万次迭代、随机盐），不存明文；不随「恢复默认」清掉。Windows Hello（`Core/WindowsHello`）调系统的 `UserConsentVerifier`，验证框由系统进程 CredentialUIBroker 显示、样式跟随系统；不引用 Windows SDK 的 WinRT 投影（csproj 设了 `IncludeWindowsSDKRefFrameworkReferences=false`；引用会多带 25 MB，调用后工作集多约 9 MB，2026-11 实测），而是手写 WinRT 激活：`RoGetActivationFactory` 取工厂，按虚函数表序号调方法，`IAsyncOperation<UserConsentVerificationResult>` 的 IID 按 WinRT 规则由签名算出（算法用 `IAsyncOperation<UserConsentVerifierAvailability>` 的 QueryInterface 验证过），异步结果按 `IAsyncInfo` 的状态每 50 ms 轮询；取消异步操作并不会关掉系统的验证框（实测），所以不做超时取消。验证框不挂在分区上：分区在普通窗口最下面，挂在它名下的验证框跟着落到下面、和分区叠在一起（Max 实测），也会让系统进程的窗口和分区建立跨进程的所属关系；改挂在一个临时的 1×1 透明置顶窗口上（`FenceManager.CreateVerifyOwner`）。关掉所属窗口也关不掉系统的验证框（实测），所以验证框开着时再点别的分区或再次点已经在等验证框的分区（第三次及以后的点击，走 `FenceManager.RetargetVerification`），都不会弹第二个，共用这一个，通过后只解开最后点的分区（`_helloVerify`、`_verifyTarget`），并把验证框（所属窗口是 `_helloOwner` 的那个系统窗口）切回前台，焦点回到 PIN 输入框（`FocusHelloDialog`）。很多用户没开 Windows Hello：设置里检查可用性，用不了时选项灰掉并写出原因；换成 Hello 时当场验证一次；选了 Hello 后变得用不了（删了 PIN 等）时，有备用密码就说明原因并改用密码，没有就提示去设置（`FenceManager.VerifyFenceLockAsync`）；用户自己取消或失败次数太多不换成密码。用 Hello 时没有备用密码又用不了的话不让上锁（`PrepareFenceLockAsync`）。锁着（`FenceWindow.IsLockedAway`）时图标列表收起，换成 `LockCover`（只有一个锁图标，不写文字；点一下验证，等验证框期间不重复弹（再点会把验证框切回前台并改解当前分区）；右键弹分区菜单而不是映射文件夹的系统背景菜单，菜单里的粘贴、新建文件夹和按键都不响应），标题旁多一个锁按钮（单分区在标题左侧、合并成标签页时在对应标签的标题左侧，平时可见；锁着时点了验证，解锁后点了立即锁上，点非当前标签的锁按钮会先切过去），不接收拖放、不交给里面的图标，筛选按钮和「在资源管理器中打开」不可用；速览的搜索不收上锁分区的图标（解锁着也不收，速览不经过分区，没法跟着重新锁上）。解锁后卷起或收起（`UpdateRollVisuals`）立即重新锁上，鼠标离开分区后按设置的时长重新锁上（`AppSettings.FenceRelockSeconds`，默认 3 秒，可选离开就锁到 5 分钟；菜单、拖放、改名期间不锁；刚解锁时鼠标还在验证框那边，有 5 秒宽限，鼠标回到分区就结束）。密码框在大写锁定打开时提示。用密码解锁时清除密码会取消所有分区的锁，用 Hello 时只去掉备用密码；启动时发现用密码解锁、有上锁的分区却没有密码（配置被手动改过），取消这些锁并记警告。这是防旁人瞟一眼的遮挡，不加密文件，映射分区的文件夹在资源管理器里照样能打开。
 - 映射分区内筛选（参考 Fences 7）：映射分区（含智能分区）标题栏按钮里多一个放大镜，点它或按 Ctrl+F 时标题换成输入框（`FenceWindow.OpenFilter`），边输入边按名称筛选当前显示的文件夹，匹配和速览一样用 `PinyinMatcher`（全拼、首字母混输），顺序仍按分区的排序；回车打开第一个（或选中的）项目，下方向键转到图标上，Esc 清空并收起，没输入就离开输入框时收起。筛选期间自由摆放暂时按普通方式排列，进入子文件夹时清掉筛选。
 - 搜索框的候选是各桌面分区和散放图标层里的图标，不含映射分区；没输入时分「常用」和「全部」两类列出：常用按 `Services/UsageStats` 记录的打开次数（数据目录的 `usage.json`，随时间衰减）排序、没有记录时不列，全部只列前面一部分。`Core/PinyinMatcher` 支持全拼、首字母混输，拼音表 `Assets/pinyin.txt` 由 Unicode 的 Unihan 数据生成（文件开头写明取哪些字段）。
+- 本机文件搜索用内置的 Everything 组件（`Core/BundledEverything`、`Core/EverythingStartup`）。断电会让它的索引后面一段变成零，组件自己认不出来，会一直搜不到文件，或者弹出错误框后卡住。所以由格律来查、来重建，规则和 Rust 版相同：
+	- 启动组件以前先查（`Core/SearchIndex.Damage`）：最后一张排序表里零多于一个，或者没有排序表而末尾连着 256 个以上的零，就是坏的。认不出格式、读不了、正在被写的都当作好的，交给组件自己认，免得重建好好的索引。
+	- 坏的删掉，组件会从头建。删不掉时改用官方的 `-reindex`（`BundledEverything.Discard`）。格律打开一次最多重建一次，再坏就不再启动组件，只搜桌面图标，下次打开再试。
+	- 用的时候才坏、组件弹出 `database is corrupt` 的，结束它再重建（`BundledEverything.Unjam`），退出和更新时也先看一眼。认框只看文字，不看显不显示：隐藏启动时，它的第一个框也会跟着隐藏。
+	- 组件退出以后把索引和配置写进磁盘（`SearchIndex.Flush`）。
+	- 建索引时速览里写「正在建立文件索引，完成后会自动显示文件」，建好以后自动列出来，不用再打字（`EverythingStartup.WaitAsync`）。
+	- 用户自己安装的 Everything 不查、不结束，也不动它的索引。
+	- 检查：`pwsh -NoProfile -File tests/SearchIndex/Test-SearchIndex.ps1`，用不会响的小程序代替组件，不启动真的 Everything。
 - `Core/AutoStart`：开机自启用当前用户的登录计划任务（`MyDesktop 开机启动（用户名）`，普通权限），只启动跳板 `MyDesktop.exe --autostart-launch`：跳板不占单实例互斥体，主程序已在运行就退出；等资源管理器的桌面窗口和 `IShellWindows` 里的桌面就绪（最多 3 分钟），经 `Core/ExplorerShell.Open` 让资源管理器拉起真正的主程序 `--autostart`（其余参数照传），然后退出。主程序的父进程是资源管理器，不在计划任务的作业对象里（1.0.9 计划任务直接启动主程序时，它打开的程序继承了作业对象的限制，GitHub #9）；所以跳板等不到时绝不在本进程里运行主程序，只弹窗提示、可以重试。Run 项要等资源管理器逐个拉起，ARSO 开机解锁后还要排队 8～34 秒（2026-12 实测），计划任务跳板就是为了绕开它（Max 2026-12-05 拍板，推翻 2026-11-15「维持 Run 项」）。创建计划任务失败时退回 Run 项（`--autostart`）并记日志，两者只留一个。启动时迁移（`AutoStart.Migrate`，失败保留原方式、下次再试）：启用着的 Run 项换成计划任务，建好才删 Run 项；任务管理器里禁用了的 Run 项（`StartupApproved`）保持原样；1.0.9 直接启动主程序的旧任务换成跳板，保留启用状态和参数。安装时勾选开机自启会先删掉本用户已有的任务、只写 Run 项，由程序启动时换成任务；卸载时清理 Run、StartupApproved 和各用户的任务。主程序启动时记启动分段日志（`Core/StartupTimeline`：是否开机自启、距开机秒数、会话与锁定状态、`IsProcessInJob` 的结果（在作业里时另记作业的限制标志和进程数：作者电脑上资源管理器启动的未签名程序也会单独进一个只有它自己、限制标志 0x800 的作业，只看真假分不出是不是计划任务的作业）、等桌面视图和接管用时；启动时确认锁屏的另记随后第一次解锁到接管完成的时差），跳板也写进同一个 app.log，开机慢时和 `Winlogon/Operational` 812、`TaskScheduler/Operational` 事件对齐着看。外部项目由 `Core/ExplorerShell` 经资源管理器打开，避免继承 MyDesktop 的 Job 限制。
 - 空格预览文件（#32、#40，[实现和验证](requirements/20261214-builtin-file-preview/README.md)）。设置「常规 → 文件预览」默认使用格律内置预览。旧的自动选择迁移到内置，保留关闭及手动指定的工具。
 	- `FenceWindow`、`DesktopLayerWindow` 和 `DesktopMouseWatcher` 通过 `FenceManager` 进入 `PreviewController`。钩子查选区快照。内置预览不受外部工具两秒缓存过期影响，不注册全局空格。桌面速览、重命名、菜单和输入框优先。
@@ -89,6 +98,11 @@
 	- `AppSettings.PreviewTool` 的内置和 Pulse 选项分别以 `None` 加 `UseBuiltInPreview` 或 `UsePulsePreview` 保存，兼容旧设置。
 ## 桌面右键菜单
 签名的外部位置稀疏包 `MyDesktop.DesktopMenu`（`ShellExtension/AppxManifest.xml`）加进程外 COM：系统以包身份按需启动 `MyDesktop.exe --shell-extension`（`Core/DesktopMenuServer`，实现 IExplorerCommand）。程序启动时注册扩展包（`Core/DesktopMenuPackage`，注册记录在 `%LOCALAPPDATA%\MyDesktop\desktop-menu-package.txt`），注册失败时退回写当前用户注册表的静态菜单（`Core/DesktopMenu`）。设置里关掉菜单时后台注销扩展包要好几秒，菜单服务弹出菜单前都向主程序查询状态（`AppCommands.EncodeState`），关掉了就立即隐藏。
+- Windows 10 上扩展包和注册表菜单两样都要。扩展包登记的是文件夹空白处（`Directory\Background`），Windows 11 连桌面空白处一起算，Windows 10 不算（19045.2965 虚拟机实测）。
+	- 扩展包在 Windows 10 上也登记得成功，所以按系统版本判断，不看登记结果：扩展包照常登记，桌面空白处另写 `HKCU\Software\Classes\DesktopBackground\Shell\MyDesktop`。文件夹的菜单扩展包已经有，不另写，免得出现两个。
+	- `DesktopMenu.Update` 每次启动都重新判断。老用户更新后菜单自己出来，升级到 Windows 11 后注册表那份自己删掉。设置里关掉时两样都撤掉。
+	- 注册表菜单是固定的，不随状态变：没有「双击桌面隐藏」那几项，隐私模式不打勾、写成「开关隐私模式」，格律没在运行时也显示。
+	- 检查：`pwsh -NoProfile -File tests/DesktopMenu/Test-DesktopMenu.ps1`，用临时的注册表和扩展包替身。
 - 映射文件夹（`--map-folder <文件夹>…`）和用文件夹新建智能分区（`--smart-folder <文件夹>…`）：同一个扩展包在文件夹上注册一个「MyDesktop」子菜单，下面是「映射到桌面分区」「用这个文件夹新建智能分区」（`DesktopMenuServer.FolderMenuCommand`，第二个 CLSID；只登记一个命令，因为同一个包提供多个命令时 Files 等文件管理器会收进没有图标的分组），安装包在「发送到」里建快捷方式「MyDesktop 映射分区」「MyDesktop 智能分区」（参数只有 `--map-folder`、`--smart-folder`，资源管理器把选中项追加在后面）；商店版没有「发送到」：MSIX 清单放不了这类快捷方式，程序自己建的话卸载时清不掉，文件夹右键菜单已有同样的两个命令（Max 2026-12-07 定不补）。已有实例时用 `WM_COPYDATA` 把「数据目录 + 文件夹」发给托盘窗口（`AppCommands.SendFolders`，`MapFolderData`、`SmartFolderData` 区分两种，各实例只收数据目录相同的）；没有实例时菜单服务经资源管理器带参数启动主程序，不继承包身份。新分区放在空位、名字用文件夹名，已映射过的定位到那个分区并提示（`FenceManager.MapFoldersAsync`）。智能分区逐个弹出条件对话框，来源文件夹填好、名称用文件夹名（`FenceManager.CreateSmartFencesFor`）。桌面右键菜单的 MyDesktop 子菜单里「新建智能分区…」是运行时生成的子命令（`AppCommand.NewSmartFence`），不用改清单。扩展包版本跟程序版本走，同一版本的清单变了时系统拒绝原地更新（见 `DesktopMenuPackage.Register`），测试包要先注销旧包才看得到新菜单项。
 ## 安装包与自动更新
 
@@ -200,7 +214,7 @@ Partita/updates/v1
 - `FenceManager` 为普通免费版启动定时检查，`--data` 测试实例不自动检查。启用自动检查时启动约一分钟后检查一次，此后每小时判断距上次检查是否已满一天。
 - `Updater` 持有状态和下载任务，在界面线程发 `StateChanged`。`SettingsWindow.RenderUpdate` 在「关于」页显示空闲、检查中、已是最新、发现新版本、下载中、校验中、安装中或失败状态。
 - 空闲时显示上次检查时间，离开检查状态时关闭不定进度条。更新内容沿用 `MessageDialog.FillMessage` 排版并限高滚动。关闭设置窗口只退订，下载继续，后续失败时通过通知区提示。
-- 后台检查尊重跳过版本的选择。发现新版由 `TrayIcon.ShowBalloon` 提示。点击通知（`NIN_BALLOONUSERCLICK`）或托盘「检查更新…」都会通过 `FenceManager.ShowUpdateInSettings` 打开「关于」页并手动复查。
+- 后台检查尊重跳过版本的选择。发现新版由 `FenceManager.ShowNotification` 提示。点击通知（`NIN_BALLOONUSERCLICK`）或托盘「检查更新…」都会通过 `FenceManager.ShowUpdateInSettings` 打开「关于」页并手动复查。
 - 手动检查忽略跳过标记。连点合并为一次，遇后台检查时等它完成后再查。对后台结果点击「立即更新」也会先复查，版本变化时先显示新说明，等用户再次确认。
 
 ## 商店版（赞助版）
