@@ -11,7 +11,7 @@ const ICON: &str = "../../src/MyDesktop/Assets/app.ico";
 /// 打安装包时给出产品名称，任务管理器里显示正式的名称。平时编译出来的写明是原型。
 const PRODUCT: &str = "PARTITA_PRODUCT";
 
-/// 打正式安装包时给出安装版的版本号，从 2.0.0 起。平时和试用版用 `Cargo.toml` 里的，两边的编号互不影响。
+/// 打安装包和试用包时给出各自的版本号，写在 `Cargo.toml` 的 `[package.metadata]` 里，互不影响。平时编译出来的原型用 `[package]` 的。
 const VERSION: &str = "PARTITA_VERSION";
 
 /// 给 Pulse 用的预览插件，由 `src/PulsePreview/Build-PulsePreview.ps1` 生成。指明在哪里才带上，不带也能编译。

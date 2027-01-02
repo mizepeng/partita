@@ -1,14 +1,21 @@
 ﻿# 安装包、发布和预览版共用的部分。要先定好 $here（prototypes\rust-desktop），并在那里运行。
 
-function Get-RustVersion {
-	$version = [regex]::Match([IO.File]::ReadAllText((Join-Path $here 'Cargo.toml')), '(?m)^version = "(\d+\.\d+\.\d+)"').Groups[1].Value
-	if (-not $version) { throw 'Cargo.toml 的版本号必须是 X.Y.Z' }
+# Cargo.toml 里 [package.metadata.<名称>] 那一节的内容。
+function Get-MetadataSection([string]$Name) {
+	$text = [IO.File]::ReadAllText((Join-Path $here 'Cargo.toml')).Replace("`r", '')
+	return [regex]::Match($text, "(?m)^\[package\.metadata\.$Name\]\n(?<body>(?:(?!\[)[^\n]*\n)*)").Groups['body'].Value
+}
+
+# 试用版的版本号。1 和以上的主版本号是经典版和 Rust 安装版的，试用版只能是 0。
+function Get-PreviewVersion {
+	$version = [regex]::Match((Get-MetadataSection preview), '(?m)^version = "(0\.\d+\.\d+)"$').Groups[1].Value
+	if (-not $version) { throw 'Cargo.toml 里试用版的版本号必须是 0.Y.Z' }
 	return $version
 }
 
 # 安装版的版本号和召回过的版本，和试用版的各编各的号。
 function Get-InstallerSettings {
-	$section = [regex]::Match([IO.File]::ReadAllText((Join-Path $here 'Cargo.toml')).Replace("`r", ''), '(?m)^\[package\.metadata\.installer\]\n(?<body>(?:(?!\[)[^\n]*\n)*)').Groups['body'].Value
+	$section = Get-MetadataSection installer
 	$version = [regex]::Match($section, '(?m)^version = "([^"]*)"$').Groups[1].Value
 	$recalled = [regex]::Match($section, '(?m)^recalled = \[([^\]]*)\]$')
 	if (-not $recalled.Success) { throw 'Cargo.toml 里没有写召回过哪些版本' }

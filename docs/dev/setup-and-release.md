@@ -204,7 +204,9 @@ pwsh -NoProfile -File prototypes/rust-desktop/installer/Build-Preview.ps1
 
 发布前先跑 `--check-trial`，它把试用数据放在和真的安装一样的 `MyDesktop\RustTrial` 下面。实机试用也要用这个位置：用 `--data` 启动的测试包把数据放在别处，查不出和位置有关的问题，0.1.0 就是这样漏掉的。
 
-用户明确要求发布后，先加载正式发布用的 OSS 环境，再在和远端一致的干净 `main` 上加 `-Publish` 运行。它原样上传验收过的那一份，不重新编译，先放进 GitHub 固定的预发布 `rust-preview`，再放到 OSS 的 `releases/rust-preview/`，两边都匿名下载回来核对。已经放出去的版本不覆盖，内容变了先改版本号。中断了用原命令重跑。
+用户明确要求发布后，先加载正式发布用的 OSS 环境，再在和远端一致的干净 `main` 上加 `-Publish` 运行。它原样上传验收过的那一份，不重新编译，先放进 GitHub 固定的预发布 `rust-preview`，再放到 OSS 的 `releases/rust-preview/`，两边都匿名下载回来核对。已经放出去的版本不覆盖，内容变了先改 `[package.metadata.preview]` 的版本号。中断了用原命令重跑。
+
+它核对打包时记下的源码，`prototypes/rust-desktop` 有任何改动都要重新打包、重新验收。在别的工作树打的包，把 `artifacts\rust-preview\X.Y.Z` 整个文件夹复制到发布用的工作树就行，不要在那边重新打一份。
 
 正式版先从 OSS 下载，不行再换 GitHub。桶策略要另外匿名只读开放 `releases/rust-preview/*`。没放行时脚本在上传任何东西之前就停下。
 
@@ -214,7 +216,7 @@ pwsh -NoProfile -File prototypes/rust-desktop/installer/Build-Preview.ps1
 
 和经典版装在同一个位置的安装包，单独发布，从 2.0.0 起。清单、文件名、latest 的规则见[两版约定](requirements/20270101-rust-release/contract.md)，改之前先改约定。
 
-- 安装版的版本号和召回过的版本写在 `prototypes/rust-desktop/Cargo.toml` 的 `[package.metadata.installer]`。上面 `[package]` 的是试用版的编号，两个互不影响。
+- 安装版的版本号和召回过的版本写在 `prototypes/rust-desktop/Cargo.toml` 的 `[package.metadata.installer]`，试用版的在 `[package.metadata.preview]`，两个互不影响。`[package]` 的 `version` 固定不改：它参与编译，从 0.1.1 改成 0.1.2，安装版约一半的程序字节会跟着变。
 - 更新日志是 `docs/CHANGELOG-Rust.md`，标题写法和经典版一样。整份进更新清单，第一节进发行说明。
 - Rust 版不需要 .NET，只有一个安装包，没有离线包。
 

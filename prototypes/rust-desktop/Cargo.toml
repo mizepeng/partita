@@ -1,9 +1,14 @@
 [package]
 name = "rust-desktop"
+# 固定不改。它会参与编译，改了的话安装版的程序内容也跟着变。试用版和安装版的版本号都写在下面。
 version = "0.1.1"
 edition = "2024"
 publish = false
-description = "格律的 Rust 版。上面的版本号是试用版的，安装版的写在下面"
+description = "格律的 Rust 版"
+
+# 试用版的版本号，0.x，由 installer/Build-Preview.ps1 读取。
+[package.metadata.preview]
+version = "0.1.2"
 
 # 安装版的版本号，2.0.0 起（1.x 是经典版），由 installer/Build-Installer.ps1 读取。和试用版的各管各的。
 [package.metadata.installer]

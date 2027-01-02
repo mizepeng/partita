@@ -5,7 +5,7 @@
 	在 prototypes\rust-desktop 里运行，要用 PowerShell 7（预览扩展的构建脚本需要它），并先让 cargo 在 PATH 里：
 	pwsh -NoProfile -File installer\Build-Installer.ps1
 	结果是仓库的 artifacts\rust-installer\Partita-Rust-Setup-X.Y.Z-测试.exe，用 installer\MyDesktop.cer 对应的证书签名，自动更新只认这张。
-	版本号在 Cargo.toml 的 [package.metadata.installer]，从 2.0.0 起。[package] 的是试用版的编号，两个互不影响。
+	版本号在 Cargo.toml 的 [package.metadata.installer]，从 2.0.0 起。试用版的在 [package.metadata.preview]，两个互不影响。[package] 的固定不改。
 	电脑上不用另外装什么，所以只有这一种安装包，不分在线和离线。
 
 	-Release 只给 Publish-Installer.ps1 用，文件名不带「-测试」。
