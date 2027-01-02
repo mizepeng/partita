@@ -11,6 +11,7 @@
 	先传安装包，两处都能匿名下载、核对通过，再换清单，GitHub 的先换，镜像的后换。中断了用原命令重试，已经公开的不改。
 
 	GitHub 的 latest 永远是经典版。开始前记下是哪一个，每动一次 GitHub 都核对它没有变，变了立即停下。
+	最后把它的发行页最上面指向 Rust 版的那一行换成这一版，只换这一行。
 
 	-ManifestOnly 只重新签发清单，安装包不变：已经发布的版本出了严重问题、修好的还没有时，把它写进 recalled 再用。
 #>
@@ -135,7 +136,8 @@ function Get-RustChanges {
 function Get-RustNotes($File) {
 	$size = ($File.Size / 1MB).ToString('0.0', [Globalization.CultureInfo]::InvariantCulture)
 	$links = "[国内下载]($($mirror.Base)/releases/rust/$version/$($File.Name)) · [GitHub](https://github.com/$repo/releases/download/$tag/$($File.Name))"
-	return (@('## 本版更新', $changes, '', '## 下载安装', '',
+	return (@("> 这是 **Rust 版**。大家一直在用的**经典版**在这里：[查看经典版最新版本](https://github.com/$repo/releases/latest)", '',
+		'## 本版更新', $changes, '', '## 下载安装', '',
 		"**格律 Rust 版安装包**（$size MB）：$links", '',
 		'这是用 Rust 重写的格律，功能和经典版保持同步，占用内存更少。电脑上不用另外装运行时，一个安装包就够。', '',
 		'- 和经典版装在同一个位置，同一时间只有一个版本。分区、设置和赞助版激活码都接着用。',
@@ -259,9 +261,7 @@ function Get-RustManifests {
 }
 
 function Get-RustChannel {
-	$json = & gh api --hostname github.com "repos/$repo/releases?per_page=100" --paginate --slurp
-	if ($LASTEXITCODE) { throw '读取 GitHub 发行版和草稿失败' }
-	$all = @(($json -join "`n" | ConvertFrom-Json -NoEnumerate) | ForEach-Object { $_ } | Where-Object tag_name -CEQ $channel)
+	$all = @(Get-AllReleases | Where-Object tag_name -CEQ $channel)
 	if ($all.Count -gt 1) { throw "存在多个 $channel 发行版，停止发布" }
 	if ($all.Count -and -not $all[0].prerelease) { throw "固定标签 $channel 必须是预发布，请先在 GitHub 上改回来" }
 	if ($all.Count) { return $all[0] }
@@ -306,6 +306,34 @@ function Publish-RustManifest($Current) {
 		Invoke-RustObject 'latest.json' (Join-Path $directory 'latest.json') -Replace:([bool]$Current.mirror) | Out-Null
 	}
 	Wait-PublicCheck '镜像上公开的清单' 6 { Assert-SameManifest (Get-PublicJson "$($mirror.Base)/releases/rust/latest.json") }
+}
+
+# 发行页上除了正文以外的东西，用来核对改正文时没有动到别的。
+function Get-PageFacts($Release) {
+	$assets = @($Release.assets | Sort-Object id | ForEach-Object { "$($_.id) $($_.name) $($_.size) $($_.state) $($_.digest)" })
+	return (@($Release.id, $Release.tag_name, $Release.name, $Release.target_commitish, $Release.draft, $Release.prerelease, $Release.published_at) + $assets) -join "`n"
+}
+
+# 经典版的发行页指着的是它发布时最新的 Rust 版，以后只发 Rust 版时由这里换成新的。
+function Update-ClassicPage {
+	$route = "releases/$($kept.id)"
+	$before = Invoke-ReleaseApi $route
+	# 读到的正文不对就不能写回去。
+	if ("$($before.body)" -cnotmatch '(?m)^## 本版更新' -or $before.body.Contains([char]0xfffd)) { throw "读到的 $($kept.tag_name) 发行说明不完整，没有改。Rust 版已经发布好，查明原因后重跑原命令" }
+	$body = Set-RustLink $before.body $version
+	if ($before.body -ceq $body) {
+		Write-Host "$($kept.tag_name) 的发行页已经指向这一版"
+		return
+	}
+	# 留一份改之前的，万一写坏了能改回去。
+	[IO.File]::WriteAllText((Join-Path $directory "$($kept.tag_name)-before.md"), $before.body)
+	Invoke-ReleaseApi $route PATCH @{ body = $body } | Out-Null
+	Assert-LatestKept '更新经典版发行页'
+	$after = Invoke-ReleaseApi $route
+	if ($after.body.Replace("`r", '').Trim() -cne $body.Replace("`r", '').Trim() -or (Get-PageFacts $after) -cne (Get-PageFacts $before)) {
+		throw "$($kept.tag_name) 的发行页改完和预期的不一样，请人工核对。改之前的正文在 $directory"
+	}
+	Write-Host "$($kept.tag_name) 的发行页已改为指向 $tag，别的没有变"
 }
 
 function Assert-PublicLatest {
@@ -383,6 +411,7 @@ function Invoke-RustRelease {
 		Wait-PublicCheck 'GitHub 公开下载' 6 { Assert-Download $file "https://github.com/$repo/releases/download/$tag/$($file.Name)" }
 		Assert-Download $file "$($mirror.Base)/releases/rust/$version/$($file.Name)"
 		Publish-RustManifest $current
+		if (-not $ManifestOnly) { Update-ClassicPage }
 		Assert-LatestKept '全部做完'
 		Assert-PublicLatest
 		Write-Host "Rust 版发布复核通过 https://github.com/$repo/releases/tag/$tag"

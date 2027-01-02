@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_BEZIER_SEGMENT, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN};
 use windows::Win32::Graphics::Direct2D::{D2D1_ROUNDED_RECT, ID2D1PathGeometry};
+use windows::Win32::UI::WindowsAndMessaging::IDC_HAND;
 use windows::core::Result;
 use windows_numerics::{Matrix3x2, Vector2};
 
@@ -496,7 +497,7 @@ impl Card {
 		};
 		let name = text(t::product_full_name()).size(18.0).bold().trimmed().line_height(24.0).tone(white(1.0)).fill().at(Align::Start);
 		let head = row(vec![
-			icon.map_or_else(nothing, |icon| press(picture(icon, ICON, ICON), shine).aside()).margin(0.0, 0.0, 16.0, 0.0).at(Align::Center),
+			icon.map_or_else(nothing, |icon| press(picture(icon, ICON, ICON), shine).aside().pointer(IDC_HAND)).margin(0.0, 0.0, 16.0, 0.0).at(Align::Center),
 			column(vec![row(vec![name, badge]), small(&t::version_label(version)), links]).fill().at(Align::Center),
 		]);
 		let title = Node { kind: Kind::Text(title_words(), Vec::new()), ..text("") };

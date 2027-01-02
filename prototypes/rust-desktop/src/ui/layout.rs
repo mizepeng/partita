@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
+use windows::core::PCWSTR;
+
 use super::{Align, Area, Back, Face, Field, Item, Kind, Mark, Node, Picture, Role, Sketch, Sort, Voice, Width, Words};
 
 /// 量文字。
@@ -56,6 +58,8 @@ pub struct Placed<T> {
 	pub live: bool,
 	/// 见 [`Node::aside`]。
 	pub aside: bool,
+	/// 见 [`Node::pointer`]。
+	pub pointer: Option<PCWSTR>,
 	/// 见 [`Node::voice`]。
 	pub voice: Option<Voice<T>>,
 }
@@ -301,7 +305,7 @@ impl<T> Flow<'_, T> {
 			self.push(id, area, around, Shape::List, 0.0, (Role::None, name.clone(), None));
 		}
 		let first = self.out.items.len();
-		let (live, aside, voice) = (node.live, node.aside, node.voice);
+		let (live, aside, pointer, voice) = (node.live, node.aside, node.pointer, node.voice);
 		let sort = if matches!(role, Role::Press(_)) { sort(&node) } else { Sort::Plain };
 		if node.back != Back::None || active && matches!(node.kind, Kind::Column(_) | Kind::Row(_) | Kind::Wrap(..) | Kind::Stack(_) | Kind::Space | Kind::Scroll(_) | Kind::Cover(_) | Kind::Text(..) | Kind::Mark(_) | Kind::Picture(_) | Kind::Sketch(_)) {
 			let shape = if node.back == Back::None { Shape::None } else { Shape::Back(node.back) };
@@ -310,7 +314,7 @@ impl<T> Flow<'_, T> {
 			self.push(id, area, around, Shape::None, node.corner, (Role::None, name.clone(), node.tip.take()));
 		}
 		if let Some(item) = self.out.items.get_mut(first) {
-			(item.sort, item.aside) = (sort, aside);
+			(item.sort, item.aside, item.pointer) = (sort, aside, pointer);
 		}
 		let inside = area.shrink(node.padding);
 		let labels = (role, name, node.tip.take());
@@ -397,7 +401,7 @@ impl<T> Flow<'_, T> {
 
 	fn push(&mut self, id: u64, area: Area, around: Around, shape: Shape, corner: f32, (role, name, tip): (Role<T>, String, Option<String>)) {
 		let Around { clip, opacity, enabled, owner } = around;
-		self.out.items.push(Placed { id, owner, area, clip, opacity, enabled, shape, corner, role, sort: Sort::Plain, name, tip, covered: false, live: false, aside: false, voice: None });
+		self.out.items.push(Placed { id, owner, area, clip, opacity, enabled, shape, corner, role, sort: Sort::Plain, name, tip, covered: false, live: false, aside: false, pointer: None, voice: None });
 	}
 
 	fn column(&mut self, children: Vec<Node<T>>, area: Area, id: u64, around: Around) {

@@ -301,6 +301,10 @@ pub enum Probe {
 	Haul((f32, f32), (f32, f32)),
 	/// 鼠标移到一个位置。
 	Move((f32, f32)),
+	/// 鼠标移到一个控件上。
+	Over(String),
+	/// 在一个位置按住不放，空的是松开。
+	Hold(Option<(f32, f32)>),
 	/// 把画面存成图片。
 	Sketch(PathBuf),
 	/// 当作显卡设备丢了，真是没有在画的时候丢的，假是画到一半丢的。
@@ -763,6 +767,8 @@ struct Host<T: App> {
 	at: Attention,
 	/// 鼠标在客户区的位置，不在窗口里时为空。
 	mouse: Option<(f32, f32)>,
+	/// 现在换上的指针。
+	pointer: PCWSTR,
 	/// 鼠标停在哪个自己处理鼠标的控件上，没有是 0。
 	over: u64,
 	/// 焦点是键盘走过来的，要画出框。
@@ -927,6 +933,7 @@ pub fn open<T: App>(app: T, options: Options, shared: Option<Shared>) -> Result<
 			offsets: HashMap::new(),
 			at: Attention::default(),
 			mouse: None,
+			pointer: IDC_ARROW,
 			over: 0,
 			ring: false,
 			grab: Grab::None,
@@ -1273,14 +1280,7 @@ impl<T: App> Host<T> {
 				self.redraw();
 			}
 			WM_SETCURSOR if lparam.0 & 0xFFFF == HTCLIENT as isize => {
-				let over = self.mouse.and_then(|m| self.under(m));
-				let wanted = self.mouse.and_then(|m| self.app.cursor(m, over.map(|i| &self.layout.items[i]).filter(|i| i.enabled).map(|i| i.sort)));
-				let shape = wanted.unwrap_or_else(|| match over.map(|i| (&self.layout.items[i].shape, self.layout.items[i].sort)) {
-					Some((Shape::Edit(_), _)) => IDC_IBEAM,
-					Some((_, Sort::Link)) => IDC_HAND,
-					_ => IDC_ARROW,
-				});
-				let _ = unsafe { SetCursor(LoadCursorW(None, shape).ok()) };
+				self.point();
 				return Some(1);
 			}
 			WM_TIMER => match wparam.0 {
@@ -1874,7 +1874,34 @@ impl<T: App> Host<T> {
 		}
 	}
 
+	/// 鼠标在现在的位置该用哪种指针。
+	fn wanted_pointer(&self) -> PCWSTR {
+		// 展开的下拉列表盖在上面，点别处也只是收起它。
+		let Some(mouse) = self.mouse.filter(|_| self.open.is_none()) else {
+			return IDC_ARROW;
+		};
+		let over = self.under(mouse).map(|i| &self.layout.items[i]).filter(|i| i.enabled);
+		self.app.cursor(mouse, over.map(|i| i.sort)).or_else(|| over?.pointer).unwrap_or_else(|| match over.map(|i| (&i.shape, i.sort)) {
+			Some((Shape::Edit(_), _)) => IDC_IBEAM,
+			Some((_, Sort::Link)) => IDC_HAND,
+			_ => IDC_ARROW,
+		})
+	}
+
+	fn point(&mut self) {
+		self.pointer = self.wanted_pointer();
+		let _ = unsafe { SetCursor(LoadCursorW(None, self.pointer).ok()) };
+	}
+
 	fn moved(&mut self, to: (f32, f32)) {
+		self.passed(to);
+		// 按着的时候不换，选字、拖滑块时鼠标会离开原来那一块。
+		if self.grab == Grab::None {
+			self.point();
+		}
+	}
+
+	fn passed(&mut self, to: (f32, f32)) {
 		self.mouse = Some(to);
 		self.settle();
 		match self.grab {
@@ -1936,6 +1963,12 @@ impl<T: App> Host<T> {
 	}
 
 	fn pressed(&mut self, at: (f32, f32), extend: bool) {
+		self.seized(at, extend);
+		// 按住以后鼠标归这个窗口，系统不再来问用哪种指针，要自己换。
+		self.point();
+	}
+
+	fn seized(&mut self, at: (f32, f32), extend: bool) {
 		self.settle();
 		self.hide_tip();
 		self.mouse = Some(at);
@@ -2910,6 +2943,19 @@ impl<T: App> Host<T> {
 				self.moved(*to);
 				Ok(())
 			}
+			Probe::Over(name) => aim(self, name).map(|(_, at)| self.moved(at)),
+			Probe::Hold(Some(at)) => {
+				self.moved(*at);
+				self.clicks = Default::default();
+				self.pressed(*at, false);
+				Ok(())
+			}
+			Probe::Hold(None) => {
+				if let Some(at) = self.mouse {
+					self.released(at);
+				}
+				Ok(())
+			}
 			Probe::Sketch(path) => self.sketch(path).map_err(|e| e.to_string()),
 			Probe::Lose(idle) => {
 				self.fail = true;
@@ -2968,6 +3014,8 @@ impl<T: App> Host<T> {
 			let _ = unsafe { DwmGetWindowAttribute(self.window, DWMWA_NCRENDERING_ENABLED, (&raw mut shadow).cast(), 4) };
 			lines.push(format!("系统的边框：{}×{} {}", area.width() - inside.0 as i32, area.height() - inside.1 as i32, if shadow != 0 { "有影子" } else { "没有影子" }));
 		}
+		let pointers = [(IDC_HAND, "小手"), (IDC_IBEAM, "竖线"), (IDC_SIZENS, "上下")];
+		lines.push(format!("指针：{}", pointers.iter().find(|p| p.0 == self.pointer).map_or("箭头", |p| p.1)));
 		let more = self.app.describe();
 		if !more.is_empty() {
 			lines.push(more);

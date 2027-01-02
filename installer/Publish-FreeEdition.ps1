@@ -155,28 +155,68 @@ function Publish-UpdateManifest($Release) {
 	}
 }
 
+# gh 输出 UTF-8，中文系统上默认按 GBK 读，正文会变成乱码。Rust 版的脚本要把读到的经典版正文改一行写回去，读错就会把线上的页面写坏。
+function Invoke-GitHub([string[]]$Options, [string]$Json) {
+	$encoding = [Console]::OutputEncoding
+	[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+	try {
+		if ($Json) { $Json | & gh @Options } else { & gh @Options }
+	}
+	finally { [Console]::OutputEncoding = $encoding }
+}
+
 function Invoke-ReleaseApi([string]$Route, [string]$Method = 'GET', $Payload = $null) {
 	$resource = "repos/$repo/$Route".TrimEnd('/')
 	$options = @('api', '--hostname', 'github.com', $resource, '--method', $Method)
 	if ($Payload) {
 		$options += @('--input', '-')
-		$json = $Payload | ConvertTo-Json -Depth 6 -Compress | & gh @options
+		$json = Invoke-GitHub $options ($Payload | ConvertTo-Json -Depth 6 -Compress)
 	}
 	else {
-		$json = & gh @options
+		$json = Invoke-GitHub $options
 	}
 	if ($LASTEXITCODE -ne 0) { throw "GitHub 请求失败：$Method $Route" }
 	if ($json) { return ($json -join [Environment]::NewLine) | ConvertFrom-Json }
 }
 
-function Get-ExistingRelease {
+function Get-AllReleases {
 	# 按标签查询的 REST 接口看不到未发布草稿。带写权限分页查列表，网络故障不能当成版本不存在。
-	$json = & gh api --hostname github.com "repos/$repo/releases?per_page=100" --paginate --slurp
+	$json = Invoke-GitHub @('api', '--hostname', 'github.com', "repos/$repo/releases?per_page=100", '--paginate', '--slurp')
 	if ($LASTEXITCODE -ne 0) { throw '读取 GitHub 发行版和草稿失败' }
 	$pages = ($json -join [Environment]::NewLine) | ConvertFrom-Json -NoEnumerate
-	$found = @(foreach ($page in $pages) { $page | Where-Object tag_name -eq $tag })
+	foreach ($page in $pages) { $page }
+}
+
+function Get-ExistingRelease {
+	$found = @(Get-AllReleases | Where-Object tag_name -eq $tag)
 	if ($found.Count -gt 1) { throw "存在多个 $tag 草稿或发行版，停止发布" }
 	if ($found.Count) { return $found[0] }
+}
+
+# 最新的正式 Rust 版的版本号，还没有时是空的。固定标签 rust 是预发布，不算。
+function Get-LatestRust {
+	$rust = Get-EditionRule rust
+	$numbers = foreach ($one in Get-AllReleases) {
+		if ($one.draft -or $one.prerelease -or "$($one.tag_name)" -cnotlike "$($rust.Tag)*") { continue }
+		$number = $one.tag_name.Substring($rust.Tag.Length)
+		if ($number -match $rust.Version) { [version]$number }
+	}
+	return "$($numbers | Sort-Object | Select-Object -Last 1)"
+}
+
+# 经典版发行页最上面指向 Rust 版的那一行，有就换掉，没有就补上，别的一个字都不动。
+function Set-RustLink([string]$Body, [string]$Number) {
+	$line = "> 这是**经典版**。另有占用内存更少、不用另外装 .NET 的 **Rust 版**：[查看 Rust 版 $Number](https://github.com/$repo/releases/tag/rust-v$Number)"
+	$old = [regex]::Match($Body, '\A> 这是\*\*经典版\*\*。[^\r\n]*')
+	if ($old.Success) { return $line + $Body.Substring($old.Length) }
+	$newline = if ($Body.Contains("`r`n")) { "`r`n" } else { "`n" }
+	return $line + $newline + $newline + $Body
+}
+
+# 只比正文有没有别的不同。那一行会随 Rust 版发新版变，版本不一样不算。
+function Test-SameNotes([string]$Left, [string]$Right) {
+	$texts = foreach ($one in $Left, $Right) { (Set-RustLink $one '').Replace("`r", '').Trim() }
+	return $texts[0] -ceq $texts[1]
 }
 
 function Get-MainCommit {
@@ -250,7 +290,10 @@ function Get-ReleaseNotes($Files) {
 		'- 支持 Windows 11（64 位）。Windows 10 22H2（64 位）在虚拟机里测过安装和常用功能，不保证每台电脑都兼容。',
 		'- 卸载时在「设置 → 应用 → 已安装的应用」里找到「格律 经典版」（英文版 Windows 上叫「Partita Classic」）。',
 		'', "[官网]($site/) · [安装常见问题]($site/faq/)", '', '## 主要功能', $features)
-	return $lines -join [Environment]::NewLine
+	$text = $lines -join [Environment]::NewLine
+	$rust = Get-LatestRust
+	if ($rust) { return Set-RustLink $text $rust }
+	return $text
 }
 
 function Get-SignedBuild($Release) {
@@ -282,8 +325,7 @@ function Test-EmptyUpload($Asset) {
 }
 
 function Assert-ReleaseAssets($Release, [switch]$Complete) {
-	if ($Release.tag_name -cne $tag -or $Release.target_commitish -ne $commit -or $Release.prerelease -or
-			$Release.body.Replace("`r", '').Trim() -cne $notes.Replace("`r", '').Trim()) {
+	if ($Release.tag_name -cne $tag -or $Release.target_commitish -ne $commit -or $Release.prerelease -or -not (Test-SameNotes $Release.body $notes)) {
 		throw 'GitHub 草稿或发行说明与本次构建不符'
 	}
 	foreach ($asset in $Release.assets) {
@@ -338,6 +380,11 @@ function Invoke-DraftPublish($Release) {
 		Set-Content -LiteralPath (Join-Path $directory 'draft.id') -Value $Release.id
 	}
 	$route = "releases/$($Release.id)"
+	if ($Release.draft -and $Release.body.Replace("`r", '').Trim() -cne $notes.Replace("`r", '').Trim()) {
+		# 草稿建好以后 Rust 版又发了新版。别的都核对过一样，只换指向它的那一行。
+		Assert-ReleaseAssets $Release
+		$Release = Invoke-ReleaseApi $route PATCH @{ body = $notes }
+	}
 	foreach ($file in $files) {
 		if (-not $Release.draft) { throw '草稿已被外部发布，停止上传' }
 		Assert-ReleaseAssets $Release
@@ -478,7 +525,7 @@ function Invoke-FreeEditionRelease {
 		$notes = Get-ReleaseNotes $files
 		$notesPath = Join-Path $directory 'notes.md'
 		[IO.File]::WriteAllText($notesPath, $notes)
-		if ([IO.File]::ReadAllText($notesPath) -cne $notes -or -not $notes.StartsWith('## 本版更新') -or
+		if ([IO.File]::ReadAllText($notesPath) -cne $notes -or $notes -cnotmatch '\A(> 这是\*\*经典版\*\*。[^\r\n]*\r?\n\r?\n)?## 本版更新\r?\n' -or
 				($files | Where-Object { -not $notes.Contains("$($mirror.Base)/releases/$version/$($_.Name)") })) {
 			throw '发行说明校验失败'
 		}

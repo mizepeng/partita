@@ -4,7 +4,7 @@ use std::cell::RefCell;
 
 use super::check::*;
 use super::check_commands::count;
-use super::check_settings::{finds, look, pick, probe, shows, tap};
+use super::check_settings::{finds, look, over, pick, probe, shows, tap};
 use super::*;
 use crate::entries::Entry;
 use crate::panel::Sent;
@@ -135,6 +135,13 @@ pub fn about_page() -> VecDeque<Step> {
 			sketch(a, "播完");
 			look(a)
 		}),
+		// 卡片上只有图标没有名字。
+		act("鼠标移到格律图标上", |a| over(a, "")),
+		check("是小手", |a| shows(a, "指针：小手"), 2.0),
+		act("移到普通按钮上", |a| over(a, t::feedback_button())),
+		check("是箭头", |a| shows(a, "指针：箭头"), 2.0),
+		act("移到链接上", |a| over(a, t::website_link())),
+		check("又是小手", |a| shows(a, "指针：小手"), 2.0),
 		check("感谢的链接在", |a| finds(a, |l| l.ends_with("→：按钮")), 2.0),
 		act("点它", |a| {
 			let link = a.replies.iter().flat_map(|r| r.lines()).find_map(|l| l.strip_suffix("：按钮").filter(|l| l.ends_with('→')).map(str::to_owned)).unwrap_or_default();

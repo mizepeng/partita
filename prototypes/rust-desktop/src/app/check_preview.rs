@@ -306,9 +306,13 @@ pub fn file_preview() -> VecDeque<Step> {
 			tell(a, Probe::Move((width - 26.0, 30.0)))?;
 			draw(a, "关闭")
 		}),
+		check("按钮上是小手", |a| line(a, "指针：小手"), 1.0),
 		act("移开", |a| tell(a, Probe::Move((300.0, 300.0)))),
+		check("正文上是竖线", |a| line(a, "指针：竖线"), 1.0),
 		act("按「源码」", |a| tap(a, "源码")),
 		check("看源码时没有目录", |a| shows(a, &["内容：文字"]) && !lines(a).iter().any(|l| l.starts_with("目录")), 1.0),
+		act("鼠标移到行号上", |a| tell(a, Probe::Move((44.0, 300.0)))),
+		check("是箭头", |a| line(a, "指针：箭头"), 1.0),
 		act("按「阅读」", |a| tap(a, "阅读")),
 		check("目录回来了", |a| shows(a, &["目录：目录 第 1 项"]), 1.0),
 		act("按 End", |a| press(a, VK_END)),
@@ -440,6 +444,10 @@ pub fn file_preview() -> VecDeque<Step> {
 			press(a, VK_OEM_PLUS)
 		}),
 		check("放大了", |a| shows(a, &["内容：图片 1.562"]), 1.0),
+		act("按住", |a| tell(a, Probe::Hold(Some((400.0, 300.0))))),
+		check("变成小手", |a| line(a, "指针：小手"), 1.0),
+		act("松开", |a| tell(a, Probe::Hold(None))),
+		check("变回箭头", |a| line(a, "指针：箭头"), 1.0),
 		act("按住拖动", |a| tell(a, Probe::Haul((400.0, 300.0), (300.0, 240.0)))),
 		check("跟着拖过去", |a| {
 			let at = value(a, "内容：图片 1.562 ");

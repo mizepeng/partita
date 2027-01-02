@@ -3,6 +3,8 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use windows::Win32::UI::WindowsAndMessaging::IDC_SIZENS;
+
 use super::super::parts::*;
 use super::general::{mark, switch};
 use super::*;
@@ -195,7 +197,7 @@ impl Window {
 			id.hash(&mut hasher);
 			hasher.finish()
 		};
-		row(vec![grip.padding(4.0, 6.0, 10.0, 6.0).tip(t::drag_to_reorder()).named(grip_name(&id)).at(Align::Center), content.fill().at(Align::Center)])
+		row(vec![grip.padding(4.0, 6.0, 10.0, 6.0).pointer(IDC_SIZENS).tip(t::drag_to_reorder()).named(grip_name(&id)).at(Align::Center), content.fill().at(Align::Center)])
 			.padding(0.0, 2.0, 0.0, 2.0)
 			.faint(if held { 0.6 } else { 1.0 })
 			.keyed(key)

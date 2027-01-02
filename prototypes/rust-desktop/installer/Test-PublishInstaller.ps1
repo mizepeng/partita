@@ -20,7 +20,9 @@ $hash = (Get-FileHash -LiteralPath $package).Hash.ToLowerInvariant()
 $sha = '1' * 40
 $base = 'https://downloads.example.org/partita'
 @{ commit = $sha; hash = $hash; downloadBase = $base } | ConvertTo-Json | Set-Content -LiteralPath $receipt
-$classic = @{ tag_name = 'v1.29.0'; id = 1; draft = $false; prerelease = $false; body = '' }
+$page = "## 本版更新`r`n- 新增：甲`n- 修复：乙`r`n`r`n## 主要功能`r`n- 丙"
+$classic = [pscustomobject]@{ tag_name = 'v1.29.0'; name = 'v1.29.0'; id = 1; draft = $false; prerelease = $false; target_commitish = $sha; published_at = '2027-01-01T00:00:00Z'; body = $page
+	assets = @([pscustomobject]@{ id = 11; name = 'Partita-Setup-1.29.0.exe'; size = 5; state = 'uploaded'; digest = "sha256:$('0' * 64)" }) }
 # events 依次记下每次对外的写入。steal 是哪一次写入以后 latest 被抢走，抢走的是 thief。
 $mock = @{ release = $null; channel = $null; package = $null; pointer = $null; latest = $classic; public = $null; events = [Collections.Generic.List[string]]::new()
 	fail = ''; steal = ''; thief = $null; next = 100; wait = $false }
@@ -102,6 +104,17 @@ function Invoke-ReleaseApi($Route, $Method = 'GET', $Payload) {
 				return $asset
 			}
 			throw "没有这个附件：$id"
+		}
+		'releases/1' {
+			if ($Method -eq 'PATCH') {
+				Assert-Condition ($Payload.Count -eq 1 -and $Payload.body) '改经典版的发行页只能带正文'
+				Assert-Condition ($mock.pointer -and -not $mock.release.draft) '两处的清单还没有换好就改了经典版的发行页'
+				$classic.body = $Payload.body
+				if ($mock.fail -eq 'page') { $classic.assets[0].size++ }
+				Add-Event '改经典版发行页'
+			}
+			# 每次给一份新的，和真的接口一样。
+			return $classic | ConvertTo-Json -Depth 4 | ConvertFrom-Json
 		}
 		'releases/*' {
 			$owner = @($mock.release, $mock.channel) | Where-Object { $_ -and $_.id -eq [int]($Route -split '/')[-1] }
@@ -198,6 +211,11 @@ function Assert-Swapped([string]$Fake, [string]$Expected) {
 	Copy-Item -LiteralPath $Fake -Destination $package -Force
 	@{ commit = $sha; hash = (Get-FileHash -LiteralPath $package).Hash.ToLowerInvariant(); downloadBase = $base } | ConvertTo-Json | Set-Content -LiteralPath $receipt
 	Assert-Failure $Expected
+}
+
+# 经典版的发行页最上面应该有的那一行。
+function Get-Link([string]$Number) {
+	return "> 这是**经典版**。另有占用内存更少、不用另外装 .NET 的 **Rust 版**：[查看 Rust 版 $Number](https://github.com/mizepeng/partita/releases/tag/rust-v$Number)"
 }
 
 # 一份签过名的清单，字段可以改。
@@ -306,16 +324,37 @@ try {
 	$mock.fail = 'pointer'
 	Assert-Failure '模拟镜像清单中断'
 	Assert-Condition (@($mock.channel.assets).Count -eq 1 -and -not $mock.pointer) 'GitHub 的清单应该先换好'
+	Assert-Condition ($classic.body -ceq $page) '清单没有换好时不应改经典版的发行页'
+	# 读到的是乱码，写回去就把线上的页面弄坏了。
 	$mock.fail = ''
+	$classic.body = [Text.Encoding]::GetEncoding(936).GetString([Text.Encoding]::UTF8.GetBytes($page))
+	Assert-Failure '发行说明不完整，没有改'
+	$classic.body = $page
 	Invoke-RustRelease
+	Assert-Condition ($mock.release.body.StartsWith("> 这是 **Rust 版**。大家一直在用的**经典版**在这里：[查看经典版最新版本](https://github.com/mizepeng/partita/releases/latest)`n`n## 本版更新`n- ")) 'Rust 版的正文没有指向经典版'
+	Assert-Condition ($classic.body -ceq "$(Get-Link $version)`r`n`r`n$page") '经典版的发行页没有补上指向这一版的那一行，或者动了别的'
 	$done = & $writes
 	Invoke-RustRelease
 	Assert-Condition ((& $writes) -eq $done) '重跑时有重复的写入'
 	$all = $mock.events -join '、'
-	foreach ($once in '建草稿', '公开', '建预发布', '换 GitHub 清单', '换镜像清单', '传安装包到镜像') { Assert-Condition (@($mock.events | Where-Object { $_ -ceq $once }).Count -eq 1) "应该只做一次：$once（$all）" }
+	foreach ($once in '建草稿', '公开', '建预发布', '换 GitHub 清单', '换镜像清单', '传安装包到镜像', '改经典版发行页') { Assert-Condition (@($mock.events | Where-Object { $_ -ceq $once }).Count -eq 1) "应该只做一次：$once（$all）" }
 	$online = $mock.pointer | ConvertFrom-Json
 	Assert-Condition ($online.version -ceq $version -and $online.sha256 -ceq $hash -and @($online.recalled).Count -eq 0) '清单内容不对'
 	if ($Keep) { [IO.File]::WriteAllText($Keep, $mock.pointer) }
+
+	# 经典版的发行页指着旧版本时只换那一行。改完发现附件也变了、latest 被抢走，都要报出来。
+	$classic.body = "$(Get-Link '1.9.9')`r`n`r`n$page"
+	Invoke-RustRelease
+	Assert-Condition ($classic.body -ceq "$(Get-Link $version)`r`n`r`n$page") '经典版的发行页没有换成这一版，或者动了别的'
+	$classic.body = $page
+	$mock.fail = 'page'
+	Assert-Failure '改完和预期的不一样'
+	$mock.fail = ''
+	$classic.body = $page
+	$mock.steal = '改经典版发行页'; $mock.thief = $rust
+	Assert-Failure '更新经典版发行页 以后 GitHub 的 latest 被换掉了'
+	$mock.latest = $classic
+	$mock.steal = ''
 
 	# 做完以后匿名再看一次，latest 已经变了要报出来。
 	$mock.wait = $true
@@ -328,7 +367,9 @@ try {
 	$settings.Recalled = @($version)
 	Assert-Failure '请用 -ManifestOnly'
 	$ManifestOnly = $true
+	$classic.body = $page
 	Invoke-RustRelease
+	Assert-Condition ($classic.body -ceq $page) '只换清单时不应改经典版的发行页'
 	$online = $mock.pointer | ConvertFrom-Json
 	Assert-Condition ($online.version -ceq $version -and $online.sha256 -ceq $hash -and @($online.recalled) -contains $version) '召回没有写进清单'
 	Assert-Condition (@($mock.channel.assets).Count -eq 1 -and $mock.channel.assets[0].text -ceq $mock.pointer) '两处的清单不一样'

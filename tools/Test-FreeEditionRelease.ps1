@@ -19,7 +19,7 @@ $sha = '1' * 40
 $base = 'https://downloads.example.org/partita'
 @{ commit = $sha; hashes = $testFiles.Hash; downloadBase = $base } | ConvertTo-Json | Set-Content -LiteralPath $receipt
 $mock = @{ release = $null; objects = @{}; patch = 0; create = 0; uploads = 0; puts = 0; site = $null; fail = ''; pointer = $null; switches = 0
-	latest = 'v1.0.0'; public = $null; wait = $false
+	latest = 'v1.0.0'; public = $null; wait = $false; rust = @(); relinks = 0
 }
 
 function Assert-Condition($Value, $Message) {
@@ -50,7 +50,12 @@ function ossutil {
 
 function Get-MirrorConfig { return @{ Base = $base } }
 function Get-MainCommit { return $sha }
-function Get-ExistingRelease { return $mock.release }
+# 只有列出全部发行版会走到这里。和真的接口一样分成几页。
+function Invoke-GitHub($Options) {
+	Assert-Condition ("$Options" -ceq "api --hostname github.com repos/$repo/releases?per_page=100 --paginate --slurp") '演练不应走到别的 GitHub 请求'
+	$global:LASTEXITCODE = 0
+	return ConvertTo-Json -Depth 6 -Compress @(@($mock.rust), @($mock.release | Where-Object { $_ }))
+}
 function Invoke-ReleaseApi($Route, $Method, $Payload) {
 	switch -Wildcard ($Route) {
 		'' { return @{ permissions = @{ push = $true } } }
@@ -82,7 +87,12 @@ function Invoke-ReleaseApi($Route, $Method, $Payload) {
 			return $mock.release.assets | Where-Object id -eq 99
 		}
 		'releases/2' {
-			if ($Method -eq 'PATCH') {
+			if ($Method -eq 'PATCH' -and $Payload.body) {
+				Assert-Condition ($mock.release.draft -and $Payload.Count -eq 1) '只能改草稿的正文，别的不能带'
+				$mock.release.body = $Payload.body
+				$mock.relinks++
+			}
+			elseif ($Method -eq 'PATCH') {
 				Assert-Condition ($mock.objects.Count -eq 2 -and $mock.release.assets.Count -eq $testFiles.Count -and $Payload.make_latest -eq 'true') '半成品进入 latest'
 				$mock.patch++
 				$mock.release.draft = $false
@@ -160,6 +170,16 @@ function Invoke-WebRequest($Uri) {
 	return @{ Content = Get-Content -Raw -LiteralPath "$directory/site/$path" }
 }
 
+# 正文第一行指向哪一个 Rust 版，没有这一行时是空的。下面空一行才是「本版更新」。
+function Get-Linked([string]$Body) {
+	$pattern = '\A> 这是\*\*经典版\*\*。另有占用内存更少、不用另外装 \.NET 的 \*\*Rust 版\*\*：\[查看 Rust 版 (?<shown>[\d.]+)\]\(https://github\.com/mizepeng/partita/releases/tag/rust-v\k<shown>\)\r?\n\r?\n## 本版更新\r?\n'
+	return [regex]::Match($Body, $pattern).Groups['shown'].Value
+}
+
+function New-RustRelease([string]$Name, [switch]$Draft, [switch]$Prerelease) {
+	return [pscustomobject]@{ tag_name = $Name; draft = [bool]$Draft; prerelease = [bool]$Prerelease }
+}
+
 Write-Host '以下均为本地模拟，未连接真实 GitHub、OSS 或官网。'
 # 版本号决定是哪一版：经典版 1.x，Rust 版 2.0.0 以上。
 foreach ($good in @('classic', '1.28.0'), @('classic', '1.0.0'), @('rust', '2.0.0'), @('rust', '10.3.1')) { Assert-EditionVersion @good }
@@ -233,8 +253,25 @@ Assert-Condition ($mock.create -eq 0 -and $mock.puts -eq 0) '拦下以后不应�
 $mock.fail = 'denied'
 Assert-Failure '匿名读取权限'
 Assert-Condition ($mock.create -eq 0 -and $mock.puts -eq 0) '预检失败时不应创建草稿或写入镜像'
+# 还没有正式的 Rust 版时，正文直接从「本版更新」开始。有了就指向版本号最大的那一个，草稿、预发布和固定标签都不算。
+$mock.rust = @((New-RustRelease 'rust' -Prerelease), (New-RustRelease 'rust-v2.0.0' -Draft), (New-RustRelease 'rust-preview-0.1.1'))
+$mirror = Get-MirrorConfig
+$changes = Get-Changes
+Assert-Condition ((Get-ReleaseNotes $testFiles).StartsWith('## 本版更新')) '没有 Rust 版时不应有指向它的那一行'
+$mock.rust = @((New-RustRelease 'rust' -Prerelease), (New-RustRelease 'rust-v2.0.9'), (New-RustRelease 'rust-v2.0.10'), (New-RustRelease 'rust-v2.0.2'),
+	(New-RustRelease 'rust-v2.1.0' -Prerelease), (New-RustRelease 'rust-v3.0.0' -Draft), (New-RustRelease 'rust-v1.9.0'))
 $mock.fail = 'github'
 Assert-Failure '模拟 GitHub 中断'
+Assert-Condition ((Get-Linked $mock.release.body) -ceq '2.0.10') '正文没有指向最新的正式 Rust 版'
+# 草稿建好以后 Rust 版又发了新版，续发时只换那一行。正文别处不一样的仍要拦下。
+$drafted = $mock.release.body
+$mock.rust += New-RustRelease 'rust-v2.1.1'
+$mock.release.body = $drafted + '多出来的'
+Assert-Failure '发行说明与本次构建不符'
+Assert-Condition (-not $mock.relinks) '正文对不上时不应改草稿'
+$mock.release.body = $drafted
+Assert-Failure '模拟 GitHub 中断'
+Assert-Condition ($mock.relinks -eq 1 -and $mock.release.body -ceq $drafted.Replace('2.0.10', '2.1.1')) '续发时没有换成新的 Rust 版，或者动了别的'
 $mock.release.target_commitish = '2' * 40
 Assert-Failure '目标或类型不符'
 $mock.release.target_commitish = $sha
@@ -256,7 +293,10 @@ Assert-Failure '模拟清单上传中断'
 Assert-Condition ($mock.patch -eq 1 -and -not $mock.pointer) '发布中断后清单状态错误'
 $mock.fail = ''
 Invoke-FreeEditionRelease
+# 公开以后那一行归 Rust 版的脚本改。两边的版本不一样时照样能复核，不改线上的。
+$mock.rust += New-RustRelease 'rust-v2.2.0'
 Invoke-FreeEditionRelease
+Assert-Condition ($mock.relinks -eq 1 -and (Get-Linked $mock.release.body) -ceq '2.1.1') '复核时不应改已经公开的正文'
 Assert-Condition ($mock.switches -eq 1 -and $mock.pointer.sha256 -ceq $testFiles[0].Hash) '清单重复上传或摘要不符'
 # 发布后 latest 被别的版本抢走，要报出来。一种是一直不对，一种是等官网的时候才变。
 $mock.wait = $true

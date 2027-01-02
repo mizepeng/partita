@@ -14,6 +14,8 @@ pub mod window;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use windows::core::PCWSTR;
+
 use crate::hotkey::Hotkey;
 pub use paint::{Canvas, Picture, boxes};
 pub use theme::Tone;
@@ -228,6 +230,8 @@ pub struct Node<T> {
 	pub name: Option<String>,
 	/// 只用鼠标点，键盘的焦点不过来。
 	pub aside: bool,
+	/// 鼠标停在上面时的指针。不写的话，链接是小手，文本框是竖线，别的是箭头。
+	pub pointer: Option<PCWSTR>,
 	/// 同一层里的次序会变时，用它认出是同一个。
 	pub key: Option<u64>,
 	/// 里面的各项是一个列表，`name` 是它的名字。只给屏幕阅读器看。
@@ -437,6 +441,7 @@ impl<T> Default for Node<T> {
 			tip: None,
 			name: None,
 			aside: false,
+			pointer: None,
 			key: None,
 			list: false,
 			live: false,
@@ -665,6 +670,10 @@ impl<T> Node<T> {
 	/// 点它的时候，键盘的焦点留在原来的地方。
 	pub fn aside(self) -> Self {
 		Self { aside: true, ..self }
+	}
+
+	pub fn pointer(self, pointer: PCWSTR) -> Self {
+		Self { pointer: Some(pointer), ..self }
 	}
 
 	/// 里面的各项是叫这个名字的列表。
