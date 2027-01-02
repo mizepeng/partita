@@ -199,6 +199,7 @@ pub mod tests {
 	use std::os::windows::fs::OpenOptionsExt;
 
 	use super::*;
+	use crate::replace::tests::unhurried;
 
 	/// 每个测试用自己的临时文件夹，结束时删掉。
 	pub struct Folder(pub Store);
@@ -305,7 +306,7 @@ pub mod tests {
 			std::thread::sleep(std::time::Duration::from_millis(300));
 			drop(locked);
 		});
-		assert_eq!(store.load(), (settings(2.0), false));
+		assert_eq!(unhurried(|| store.load()), (settings(2.0), false));
 		waiter.join().unwrap();
 		assert!(!fs::read_dir(store.folder()).unwrap().flatten().any(|f| f.file_name().to_string_lossy().contains("broken")));
 	}
@@ -327,7 +328,7 @@ pub mod tests {
 			std::thread::sleep(std::time::Duration::from_millis(300));
 			drop(file);
 		});
-		store.save_for_switch(&settings(2.0)).unwrap();
+		unhurried(|| store.save_for_switch(&settings(2.0))).unwrap();
 		waiter.join().unwrap();
 		assert_eq!(store.peek().unwrap(), settings(2.0));
 		let file = hold();

@@ -648,7 +648,7 @@ impl Startup {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::replace::tests::hold;
+	use crate::replace::tests::{hold, unhurried};
 
 	fn lines(text: &str) -> Vec<String> {
 		text.lines().map(str::to_owned).collect()
@@ -684,7 +684,7 @@ mod tests {
 			std::thread::sleep(Duration::from_millis(300));
 			drop(held);
 		});
-		bundle.write(&lines("[Everything]\na=2")).unwrap();
+		unhurried(|| bundle.write(&lines("[Everything]\na=2"))).unwrap();
 		release.join().unwrap();
 		assert_eq!(text(), "\u{FEFF}[Everything]\r\na=2\r\n");
 		let held = hold(&bundle.config(), FILE_SHARE_READ.0);

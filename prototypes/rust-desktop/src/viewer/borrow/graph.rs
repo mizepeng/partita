@@ -648,7 +648,7 @@ mod tests {
 		fn wait(&mut self, fits: impl Fn(&dyn Fn(u32, u32) -> [u8; 3]) -> bool) -> (u32, u32) {
 			let start = Instant::now();
 			let mut last = Vec::new();
-			while start.elapsed() < Duration::from_secs(5) {
+			while start.elapsed() < Duration::from_secs(30) {
 				if let Some((width, height, data)) = self.pool.read() {
 					let at = |x: u32, y: u32| unsafe { data.add(((y * width + x) * 4) as usize).cast::<[u8; 3]>().read() };
 					if fits(&at) {

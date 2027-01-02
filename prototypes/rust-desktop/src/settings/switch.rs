@@ -292,6 +292,7 @@ mod tests {
 
 	use super::super::store::tests::Folder;
 	use super::*;
+	use crate::replace::tests::unhurried;
 
 	const CLASSIC: Version = Version(1, 28, 0);
 	const RUST: Version = Version(2, 0, 0);
@@ -400,7 +401,7 @@ mod tests {
 				}
 			})
 		};
-		let backup = attempt(true).unwrap();
+		let backup = unhurried(|| attempt(true)).unwrap();
 		assert!(backup.load().is_ok());
 		assert_eq!(attempt(false).unwrap_err().raw_os_error(), Some(ERROR_ACCESS_DENIED.0 as i32));
 		drop(held.take());

@@ -420,17 +420,20 @@ mod tests {
 		std::fs::copy(Path::new(&std::env::var_os("SystemRoot").unwrap()).join(r"System32\cmd.exe"), &copy).unwrap();
 		// 不显示窗口，标准输入关掉才退出。
 		let start = || Command::new(&copy).args(["/d", "/q", "/k"]).creation_flags(0x0800_0000).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-		let (mut good, mut stuck) = (start(), start());
+		let mut good = start();
 		let leaving = good.stdin.take();
 		let waiter = std::thread::spawn(move || {
 			std::thread::sleep(Duration::from_millis(200));
 			drop(leaving);
 		});
-		// 电脑忙时，关掉标准输入以后过一两秒才退出。
-		assert_eq!(close_others(&name, 4.0), 1);
+		// 会自己退出的就等它，退出了马上往下走。电脑很忙时，关掉标准输入以后过几秒才退出。
+		assert_eq!(close_others(&name, 60.0), 0);
 		waiter.join().unwrap();
-		assert_eq!(stuck.wait().unwrap().code(), Some(1));
 		assert_eq!(good.wait().unwrap().code(), Some(0));
+		// 一直不退出的才直接结束。
+		let mut stuck = start();
+		assert_eq!(close_others(&name, 0.5), 1);
+		assert_eq!(stuck.wait().unwrap().code(), Some(1));
 		assert_eq!(close_others(&name, 1.0), 0);
 		// 只管指定的那个文件夹里的。
 		let mut other = start();

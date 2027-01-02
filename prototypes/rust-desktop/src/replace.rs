@@ -30,6 +30,14 @@ const REPLACE: u32 = 0x1 | 0x2;
 /// 文件被占着时最多等这么久。
 const PATIENCE: Duration = Duration::from_secs(2);
 
+#[cfg(not(test))]
+fn patience() -> Duration {
+	PATIENCE
+}
+
+#[cfg(test)]
+use tests::patience;
+
 /// 像是被别的程序占着。只读的、没有权限的也是这几种，分不出来。
 pub fn held(error: &io::Error) -> bool {
 	[ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION].iter().any(|e| error.raw_os_error() == Some(e.0 as i32))
@@ -37,7 +45,7 @@ pub fn held(error: &io::Error) -> bool {
 
 /// 杀毒、索引、git 这类程序刚好开着文件时，过一会儿再试。等不到，或者是别的原因，照样返回错误。
 pub fn patiently<T>(mut work: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-	let until = Instant::now() + PATIENCE;
+	let until = Instant::now() + patience();
 	loop {
 		match work() {
 			Err(error) if held(&error) && Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
@@ -143,6 +151,7 @@ fn supplant(from: &Path, to: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 pub mod tests {
+	use std::cell::Cell;
 	use std::os::windows::fs::MetadataExt;
 
 	use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY};
@@ -156,6 +165,24 @@ pub mod tests {
 			assert!(start.elapsed() < Duration::from_secs(10), "一直等不到");
 			std::thread::sleep(Duration::from_millis(1));
 		}
+	}
+
+	thread_local! {
+		static LIMIT: Cell<Duration> = const { Cell::new(PATIENCE) };
+	}
+
+	pub fn patience() -> Duration {
+		LIMIT.get()
+	}
+
+	/// 本线程做 `work` 时，文件被占着最多等 30 秒。
+	///
+	/// 等得到的测试用它：处理器占满时，放开文件的那个线程可能两秒里都轮不到。放开了就不再等，平时不会变慢。等不到的测试照用正式的时限。
+	pub fn unhurried<T>(work: impl FnOnce() -> T) -> T {
+		LIMIT.set(Duration::from_secs(30));
+		let result = work();
+		LIMIT.set(PATIENCE);
+		result
 	}
 
 	/// 每个测试用自己的临时文件夹，结束时删掉。

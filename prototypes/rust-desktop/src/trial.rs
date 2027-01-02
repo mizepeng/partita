@@ -262,7 +262,7 @@ mod tests {
 		});
 		started.recv().unwrap();
 		assert!(!wait(&official, 0.05));
-		assert!(wait(&official, 5.0));
+		assert!(wait(&official, 30.0));
 		holder.join().unwrap();
 	}
 }
