@@ -170,14 +170,19 @@ foreach ($bad in @('classic', '2.0.0'), @('classic', '0.9.0'), @('classic', '10.
 # 经典版的更新清单只收经典版的在线包。冒充的文件用原证书签名，只在这里用，用完就删。
 $fakes = Join-Path $directory 'fakes'
 New-Item -ItemType Directory $fakes | Out-Null
+# 只有 Windows PowerShell 的编译器会写进产品名称和版本，所以写成脚本交给它运行。不要用 -EncodedCommand 传，会被安全软件拦下。
+$compiler = Join-Path $fakes 'New-FakeInstaller.ps1'
+Set-Content -LiteralPath $compiler -Encoding utf8BOM -Value @'
+param([string]$Path, [string]$Product, [string]$FileVersion)
+$ProgressPreference = 'SilentlyContinue'
+$code = "[assembly: System.Reflection.AssemblyProduct(`"$Product`")] " +
+		"[assembly: System.Reflection.AssemblyInformationalVersion(`"$FileVersion`")] class P { static void Main() { } }"
+Add-Type -TypeDefinition $code -OutputAssembly $Path -OutputType ConsoleApplication
+'@
 function New-FakeInstaller([string]$Name, [string]$Product, [string]$FileVersion, [switch]$Unsigned) {
 	$path = Join-Path $fakes $Name
-	$code = "[assembly: System.Reflection.AssemblyProduct(`"$Product`")] " +
-			"[assembly: System.Reflection.AssemblyInformationalVersion(`"$FileVersion`")] class P { static void Main() { } }"
-	$command = "`$ProgressPreference = 'SilentlyContinue'; Add-Type -TypeDefinition '$code' -OutputAssembly '$path' -OutputType ConsoleApplication"
-	$encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
-	# 只有 Windows PowerShell 的编译器会写进产品名称和版本。
-	& (Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe') -NoProfile -NonInteractive -EncodedCommand $encoded | Out-Null
+	& (Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe') -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $compiler `
+			-Path $path -Product $Product -FileVersion $FileVersion | Out-Null
 	Assert-Condition (Test-Path -LiteralPath $path) "没有生成冒充的安装包：$Name"
 	if (-not $Unsigned) {
 		Set-AuthenticodeSignature -LiteralPath $path -Certificate (Get-Item -LiteralPath "Cert:\CurrentUser\My\$publisherThumbprint") -HashAlgorithm SHA256 | Out-Null
