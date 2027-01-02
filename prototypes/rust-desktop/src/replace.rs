@@ -186,7 +186,7 @@ pub mod tests {
 	}
 
 	/// 像别的程序那样开着一个文件，`share` 是它允许别人做什么。
-	fn hold(file: &Path, share: u32) -> File {
+	pub fn hold(file: &Path, share: u32) -> File {
 		OpenOptions::new().read(true).share_mode(share).open(file).unwrap()
 	}
 

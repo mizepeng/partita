@@ -28,6 +28,7 @@ use crate::digest::{hex, sha256, signed};
 use crate::guard::local;
 use crate::launch::image_of;
 use crate::metrics::log;
+use crate::replace::patiently;
 use crate::text::{fold, same, settings as t};
 use crate::tools::described;
 use crate::update::verify::publisher;
@@ -296,11 +297,11 @@ impl Bundle {
 		self.write(&lines.map(str::to_owned))
 	}
 
-	/// 先写到旁边再换过来，写到一半断电也不会坏。
+	/// 先写到旁边再换过来，写到一半断电也不会坏。刚好被杀毒、索引这类程序开着时等一会儿，只在后台线程里调用。
 	fn write(&self, lines: &[String]) -> Result<(), Error> {
 		let (config, temporary) = (self.config(), self.data.join(format!("Everything-{}.ini.{}.tmp", self.instance, std::process::id())));
 		let text: String = std::iter::once("\u{FEFF}").chain(lines.iter().flat_map(|l| [l.as_str(), "\r\n"])).collect();
-		std::fs::write(&temporary, text).and_then(|()| std::fs::rename(&temporary, config)).inspect_err(|_| _ = std::fs::remove_file(&temporary))
+		std::fs::write(&temporary, text).and_then(|()| patiently(|| std::fs::rename(&temporary, &config))).inspect_err(|_| _ = std::fs::remove_file(&temporary))
 	}
 
 	/// 启动它。已经在运行、没有配置、文件不对或者以管理员身份运行时都不启动。
@@ -409,7 +410,7 @@ impl Bundle {
 		}
 		if self.config().is_file() {
 			// 只改包含哪些磁盘，用户在它的选项里设的文件夹和排除规则都留着。
-			let text = std::fs::read_to_string(self.config())?;
+			let text = patiently(|| std::fs::read_to_string(self.config()))?;
 			let mut lines: Vec<String> = text.trim_start_matches('\u{FEFF}').lines().map(str::to_owned).collect();
 			if !include_volumes(&mut lines, install, removable) {
 				return Err(ErrorKind::InvalidData.into());
@@ -647,6 +648,7 @@ impl Startup {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::replace::tests::hold;
 
 	fn lines(text: &str) -> Vec<String> {
 		text.lines().map(str::to_owned).collect()
@@ -662,6 +664,34 @@ mod tests {
 		assert!(bundle.change_service(true).is_err() && !bundle.available());
 		assert_eq!(bundle.detect(false), State::Unusable(Issue::NotRunning));
 		assert_eq!(bundle.detect(true), State::Unusable(Issue::Missing));
+	}
+
+	/// 配置刚好被别的程序开着、不让换掉时，等它放开。一直不放开就报错，原来的不动，也不留下临时文件。
+	#[test]
+	fn a_busy_config_is_waited_for() {
+		let store = std::env::temp_dir().join(format!("partita-bundled-{}", std::process::id()));
+		let bundle = Bundle::new(&store);
+		std::fs::create_dir_all(&bundle.data).unwrap();
+		let text = || std::fs::read_to_string(bundle.config()).unwrap();
+		bundle.write(&lines("[Everything]\na=1")).unwrap();
+		let held = hold(&bundle.config(), FILE_SHARE_READ.0);
+		// 确实换不了，不是白等。
+		let other = bundle.data.join("别的");
+		std::fs::write(&other, "").unwrap();
+		assert!(crate::replace::held(&std::fs::rename(&other, bundle.config()).unwrap_err()));
+		std::fs::remove_file(other).unwrap();
+		let release = std::thread::spawn(move || {
+			std::thread::sleep(Duration::from_millis(300));
+			drop(held);
+		});
+		bundle.write(&lines("[Everything]\na=2")).unwrap();
+		release.join().unwrap();
+		assert_eq!(text(), "\u{FEFF}[Everything]\r\na=2\r\n");
+		let held = hold(&bundle.config(), FILE_SHARE_READ.0);
+		assert!(crate::replace::held(&bundle.write(&lines("a=3")).unwrap_err()));
+		drop(held);
+		assert_eq!((text().lines().last(), std::fs::read_dir(&bundle.data).unwrap().count()), (Some("a=2"), 1));
+		std::fs::remove_dir_all(store).unwrap();
 	}
 
 	#[test]

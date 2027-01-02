@@ -494,7 +494,7 @@ mod tests {
 			assert!(write(change).is_empty(), "第 {i} 种");
 		}
 		// 没有写完的、名字不对的不算。
-		fs::rename(&folder, folder.with_file_name("20270201-102030-000-Switch.partial")).unwrap();
+		patiently(|| fs::rename(&folder, folder.with_file_name("20270201-102030-000-Switch.partial"))).unwrap();
 		assert!(store.switch_backups().is_empty());
 	}
 
