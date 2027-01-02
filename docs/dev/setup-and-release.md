@@ -191,7 +191,7 @@ pwsh -NoProfile -File installer/Publish-FreeEdition.ps1 -Publish
 
 [Publish-FreeEdition.ps1](../../installer/Publish-FreeEdition.ps1) 负责完整的免费版流程。不要再单独建 Release 或预先手工打包上传。
 
-1. 构建签名包，保存本批记录，生成签名清单和 UTF-8 发行说明。`Get-ReleaseNotes` 使用本版更新日志首节、上版主要功能和实际下载地址，用表格说明两种包的区别和适合的人。脚本输出正文后会继续发布。
+1. 构建签名包，保存本批记录，生成签名清单和 UTF-8 发行说明。`Get-ReleaseNotes` 使用本版更新日志首节、上版主要功能和实际下载地址，用表格说明两种包的区别和适合的人。第一行指向最新的正式 Rust 版，以后只发 Rust 版时由它的脚本更新。脚本输出正文后会继续发布。
 2. 先建或复用 GitHub 草稿，下载附件逐一核对。向 `releases/X.Y.Z/<文件名>` 上传相同的两份 Partita 包，从匿名下载域名完整读回，比较大小和 SHA-256。
 3. 复查 main、目标标签及草稿附件，最后才把草稿公开为最新正式版。验证匿名 GitHub latest、标签提交和全部公开附件后，再以一次 PUT 更新 OSS 签名清单并匿名验签。发布前 latest 已经不是经典版的 `v1.x.y` 时停下，先在 GitHub 上把最新的经典版设回 latest。
 4. [官网工作流](../../.github/workflows/site.yml) 收到发布事件后在 main 触发 Pages 部署。发布脚本核对 `data/release.json` 和中英文页面标记。另需在实际页面核对两种包的四条直链和摘要。脚本最后再匿名查一次 latest，仍是本版才算通过。
@@ -234,7 +234,7 @@ pwsh -NoProfile -File prototypes/rust-desktop/installer/Publish-Installer.ps1
 2. 第二条拿测试包离线演练整个发布过程，GitHub、OSS 和下载都是替身，不连网。
 3. 第三条是只读预检，什么都不上传。它和经典版用同一套 OSS 配置，也只在和远端一致的干净 `main` 上运行。
 
-用户明确要求发布以后，给第三条加上 `-Publish`。它重新编译正式的安装包，先传 GitHub 草稿和 `releases/rust/X.Y.Z/`，两处都能匿名下载、核对通过，再把 `rust-vX.Y.Z` 公开，最后换清单，GitHub 固定预发布 `rust` 的先换，镜像的后换。每动一次 GitHub 都核对 latest 没有变，变了立即停下。中断了用原命令重跑，已经公开的不改。本批记录在 `artifacts/rust-releases/X.Y.Z/`，保留整个目录。
+用户明确要求发布以后，给第三条加上 `-Publish`。它重新编译正式的安装包，先传 GitHub 草稿和 `releases/rust/X.Y.Z/`，两处都能匿名下载、核对通过，再把 `rust-vX.Y.Z` 公开，最后换清单，GitHub 固定预发布 `rust` 的先换，镜像的后换。每动一次 GitHub 都核对 latest 没有变，变了立即停下。最后把最新经典版发行页第一行的链接换成这一版，只换这一行，改完核对别的没有变，改之前的正文留在本批记录里。中断了用原命令重跑，已经公开的 Rust 版不改。本批记录在 `artifacts/rust-releases/X.Y.Z/`，保留整个目录。
 
 - 桶策略要另外匿名只读开放 `releases/rust/*`。没有开放时，脚本在上传任何东西之前就停下。
 - 出了严重问题、修好的还没有时，把版本写进 `recalled`，提交以后用 `-Publish -ManifestOnly` 只换清单，安装包不动。写进去的不能再去掉。
