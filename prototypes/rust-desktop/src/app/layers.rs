@@ -28,7 +28,7 @@ const BUSY: f64 = 0.1;
 
 /// 排层级时怎么看待一个窗口。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
 	/// 本程序平时贴着桌面的窗口，散放图标的也算，是不是在置顶那一层。
 	Own { topmost: bool },
 	/// 看不见也点不到，不挡着什么，越过它。
@@ -50,14 +50,18 @@ enum Place {
 	Top,
 }
 
-/// `above` 是桌面上面的窗口，从下往上。`count` 是本程序有几个贴着桌面的窗口。
-fn place(above: &[Kind], count: usize) -> Place {
-	let own = |k: &Kind| matches!(k, Kind::Own { .. });
-	let near = above.iter().position(|k| !own(k) && *k != Kind::Ignored);
+/// 贴着桌面的窗口要插在第几个下面，不管现在在不在位，上面什么也没有时为空。后一项是桌面上有没有看得见的普通窗口。
+fn anchor(above: &[Kind]) -> (Option<usize>, bool) {
+	let near = above.iter().position(|k| !matches!(k, Kind::Own { .. } | Kind::Ignored));
 	// 挡在前面的第一个看得见的窗口。
 	let real = above.iter().position(|k| matches!(k, Kind::Normal | Kind::Topmost));
 	let shown = real.is_some_and(|i| above[i] == Kind::Normal);
-	let anchor = if shown { near } else { real };
+	(if shown { near } else { real }, shown)
+}
+
+/// `above` 是桌面上面的窗口，从下往上。`count` 是本程序有几个贴着桌面的窗口。
+fn place(above: &[Kind], count: usize) -> Place {
+	let (anchor, shown) = anchor(above);
 	let settled = above[..anchor.unwrap_or(above.len())].iter().filter(|k| matches!(k, Kind::Own { topmost } if *topmost != shown)).count();
 	if settled == count { Place::Ready } else { anchor.map_or(Place::Top, Place::Below) }
 }
@@ -67,6 +71,8 @@ thread_local! {
 	static EXACT: Cell<bool> = const { Cell::new(false) };
 	/// 正在速览，本程序的窗口都在最上面，不改写。
 	static LIFTED: Cell<bool> = const { Cell::new(false) };
+	/// 正在把贴着桌面的窗口整组重新排，已经在位的也要跟着排。
+	static TOGETHER: Cell<bool> = const { Cell::new(false) };
 }
 
 /// 平时贴着桌面的窗口，和临时盖住应用的那一对。
@@ -189,6 +195,12 @@ fn below(windows: &[(HWND, Kind)], count: usize) -> Option<HWND> {
 	}
 }
 
+/// 贴着桌面的窗口都在位，散放图标的也在分区下面。`count` 是一共有几个。
+fn in_order(windows: &[(HWND, Kind)], count: usize) -> bool {
+	let roles: Vec<isize> = windows.iter().filter(|w| unsafe { IsWindowVisible(w.0) }.as_bool()).map(|w| role(w.0)).collect();
+	below(windows, count).is_none() && sunk(&roles)
+}
+
 /// 置顶那一层最下面的窗口。盖住应用的分区插在它下面，任务栏和别的置顶窗口仍在上面。
 fn lowest_topmost() -> HWND {
 	let mut found = HWND_TOPMOST;
@@ -253,7 +265,13 @@ pub fn keep_in_place(window: HWND, position: &mut WINDOWPOS) {
 			let mut all = stack(desktop);
 			// 只看要挪的这一个，别的窗口在不在位置上不管。
 			all.iter_mut().filter(|(w, k)| *w != window && matches!(k, Kind::Own { .. })).for_each(|(_, k)| *k = Kind::Ignored);
-			match below(&all, 1) {
+			let wanted = if TOGETHER.get() {
+				let kinds: Vec<Kind> = all.iter().map(|w| w.1).collect();
+				Some(anchor(&kinds).0.map_or(HWND_TOPMOST, |i| all[i].0))
+			} else {
+				below(&all, 1)
+			};
+			match wanted {
 				Some(anchor) => position.hwndInsertAfter = anchor,
 				None => position.flags |= SWP_NOZORDER,
 			}
@@ -322,6 +340,15 @@ fn restack(windows: &[HWND]) {
 	if let Err(error) = moved() {
 		log(format_args!("调整窗口层级失败：{error}"));
 	}
+}
+
+/// 把贴着桌面的窗口整组重新排，先挪的在下面。
+///
+/// 已经在位的也要挪：有的在位、有的被挪开时，光挪后一种会插到前一种的上面，次序就乱了，而每一个单看都在位，再也排不对。
+fn restack_low(windows: &[HWND]) {
+	TOGETHER.set(true);
+	restack(windows);
+	TOGETHER.set(false);
 }
 
 /// 桌面上方第一个窗口是谁，只查不显示任何窗口。用来在真实桌面上预先核对层级。
@@ -414,16 +441,27 @@ impl App {
 			return;
 		};
 		let (low, above) = (low_windows(&self.screens), stack(desktop));
-		let roles: Vec<isize> = above.iter().filter(|w| unsafe { IsWindowVisible(w.0) }.as_bool()).map(|w| role(w.0)).collect();
-		if below(&above, low.len()).is_none() && sunk(&roles) {
+		if in_order(&above, low.len()) {
+			self.stuck.clear();
+			return;
+		}
+		// 上次摆完就是这个样子，再摆也一样。每摆一次系统都会再报一次次序变了，接着摆就停不下来。
+		if above == self.stuck {
 			return;
 		}
 		self.restacked += 1;
-		restack(&low);
+		restack_low(&low);
 		for screen in &self.screens {
 			restack(&screen.front_windows());
 		}
 		settle_backs(&self.screens);
+		self.stuck = stack(desktop);
+		if in_order(&self.stuck, low.len()) {
+			self.stuck.clear();
+		} else {
+			let roles: Vec<isize> = self.stuck.iter().map(|w| role(w.0)).collect();
+			log(format_args!("贴着桌面的窗口没有摆好，等别的窗口变了再摆：{roles:?}"));
+		}
 	}
 
 	/// 前台或者层级变了。

@@ -168,7 +168,10 @@ pub fn peek_and_search() -> VecDeque<Step> {
 		}),
 		check("退出速览，分区回到桌面上面", |a| a.peeking.is_none() && shade(a).is_none() && !held(a, super::peek::ESCAPE_KEY) && fence(a, "映射").style().bare, 0.5),
 		check("不再置顶，仍贴着桌面", |a| super::layers::describe_place().contains("桌面") && super::check_layers::above_desktop(a, true), 0.5),
+		act("记下摆过几次窗口", super::check_layers::note_restacked),
 		check("藏着的又藏起来", |a| fence(a, "工作").away(), 2.0),
+		Step::Wait(0.5),
+		check("退出以后不反复摆窗口", super::check_layers::calm, 0.0),
 		act("再进一次，点遮罩", |a| {
 			toggle(a)?;
 			unsafe { PostMessageW(shade(a), WM_LBUTTONDOWN, WPARAM(0), LPARAM(0)) }
