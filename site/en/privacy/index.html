@@ -22,14 +22,14 @@
 				The Alibaba Cloud update information applies from the first free release that uses this service.
 				The information about activation codes and Afdian purchases applies from the release of Partita 1.25.0.
 				In December 2026, we added details about the search index, open history and when files are moved.
-				In January 2027, we added details about trying the Rust version and corrected "Deleting your data".
+				In January 2027, we added details about trying the Rust version and the copy of the old version kept during setup, and corrected "Deleting your data".
 				The information about the Rust version and switching versions applies from the release of Partita Rust 2.0.0.</p>
 			<!-- else -->
 			<p>In short: Partita doesn't collect or upload any personal information. This policy took effect on December 7, 2026.
 				The Alibaba Cloud update information applies from the first free release that uses this service.
 				The information about activation codes and Afdian purchases applies from the release of Partita 1.25.0.
 				In December 2026, we added details about the search index, open history and when files are moved.
-				In January 2027, we added details about trying the Rust version and corrected "Deleting your data".</p>
+				In January 2027, we added details about trying the Rust version and the copy of the old version kept during setup, and corrected "Deleting your data".</p>
 			<!-- end -->
 		</div>
 
@@ -59,6 +59,7 @@
 			</ul>
 			<p>A <strong>file search index</strong> exists only if you turn on "Search local files in Peek". Partita's built-in copy of Everything then indexes your PC's fixed NTFS drives. If you chose folders in an earlier version, only those are indexed until you switch to searching the whole PC. The index holds details such as file and folder names, paths, sizes and dates, but not file contents. It's stored with the search settings in <code>%LOCALAPPDATA%\MyDesktop\Everything</code> and is never uploaded. Turning this search off doesn't delete the index. See "Deleting your data" below for how to remove it.</p>
 			<p>When you <strong>try the Rust version</strong> (available on the About page in settings since Partita 1.27.0), the downloaded preview and a copy of your data are kept in <code>%LOCALAPPDATA%\MyDesktop\RustTrial</code>. The copy includes your zones and settings, the shortcut category list, <code>usage.json</code> and, if you've activated the supporter edition, your activation code. The preview's own log is there too. The data is copied again each time you start the preview. This folder isn't deleted automatically when you end the preview. See "Deleting your data" below for how to remove it.</p>
+			<p>When you <strong>install, update or switch versions</strong> (since Partita 1.28.0), Setup first keeps a copy of your current version in the <code>InstallBackup</code> folder inside the installation folder, so it can put that version back if something goes wrong. The copy contains program files, shortcuts and installation records, but not your zones or settings. The installation records include the installation path and the Windows user name used when Partita was installed. This folder is deleted automatically when setup finishes. If the power goes out during setup, or the old version can't be put back completely, it stays until the next time you install or uninstall Partita.</p>
 			<!-- if rust -->
 			<p><strong>Switching between Classic and the Rust version</strong> adds these files to your PC:</p>
 			<ul>
