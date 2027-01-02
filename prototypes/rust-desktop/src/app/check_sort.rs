@@ -66,7 +66,7 @@ pub fn prepare_sort(root: &Path) -> Result<Takeover> {
 			}
 			INNER[0].iter().try_for_each(|name| std::fs::write(library.join(FOLDER).join(name), ""))?;
 			TABBED[0].iter().try_for_each(|name| std::fs::write(desktop.join(name), ""))?;
-			std::process::Command::new("cmd").args(["/D", "/C", "mklink", "/J"]).arg(library.join(JUNCTION)).arg(library.join(FOLDER)).output().map(|_| ())
+			files::make_junction(&library.join(JUNCTION), &library.join(FOLDER))
 		})();
 		settings.fences[0].members = FILES[0].iter().chain(&[FOLDER]).map(|n| key(n)).collect();
 		settings.fences[1].folder_path = library.to_string_lossy().into_owned();

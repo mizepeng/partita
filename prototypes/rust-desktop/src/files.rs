@@ -3,13 +3,16 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::os::windows::fs::MetadataExt;
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::SystemTime;
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
-use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, FILE_FLAGS_AND_ATTRIBUTES};
+use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAGS_AND_ATTRIBUTES};
+use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects};
 use windows::Win32::UI::Shell::StrCmpLogicalW;
@@ -137,6 +140,27 @@ pub fn kind_key(path: &Path, folder: bool) -> String {
 	}
 	let name = path.file_name().unwrap_or_default().to_string_lossy();
 	name.rfind('.').map_or_else(String::new, |dot| name[dot..].to_lowercase())
+}
+
+/// 建一个指向 `target` 的联接，只给检查用。
+///
+/// 不用 `cmd` 的 `mklink`：本程序没有控制台，启动命令行程序时系统会给它开一个终端窗口，弹到用户面前。
+pub fn make_junction(link: &Path, target: &Path) -> std::io::Result<()> {
+	const SET_REPARSE_POINT: u32 = 0x0009_00A4;
+	const MOUNT_POINT: u32 = 0xA000_0003;
+	let target = std::path::absolute(target)?;
+	let wide = |text: std::ffi::OsString| text.encode_wide().collect::<Vec<u16>>();
+	let (real, shown) = (wide([r"\??\".as_ref(), target.as_os_str()].into_iter().collect()), wide(target.into_os_string()));
+	let bytes = |units: &[u16]| size_of_val(units) as u16;
+	// `REPARSE_DATA_BUFFER`：种类、后面有多长、保留，再是两个名称各在哪里、多长，最后是名称，都以零结尾。
+	let fields = [0, bytes(&real), bytes(&real) + 2, bytes(&shown)];
+	let data: Vec<u8> = fields.iter().chain(&real).chain(&[0]).chain(&shown).chain(&[0]).flat_map(|u| u.to_le_bytes()).collect();
+	let mut buffer = MOUNT_POINT.to_le_bytes().to_vec();
+	buffer.extend((data.len() as u32).to_le_bytes());
+	buffer.extend(data);
+	std::fs::create_dir(link)?;
+	let folder = std::fs::OpenOptions::new().write(true).custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0).open(link)?;
+	unsafe { DeviceIoControl(HANDLE(folder.as_raw_handle()), SET_REPARSE_POINT, Some(buffer.as_ptr().cast()), buffer.len() as u32, None, 0, None, None) }.map_err(|_| std::io::Error::last_os_error())
 }
 
 /// 一种类型在资源管理器里的名称。
@@ -703,8 +727,10 @@ mod tests {
 		let root = std::env::temp_dir().join(format!("partita-junction-{}", std::process::id()));
 		std::fs::create_dir_all(root.join("资料")).unwrap();
 		std::fs::write(root.join("说明.txt"), "四个字").unwrap();
-		let made = std::process::Command::new("cmd").args(["/D", "/C", "mklink", "/J"]).arg(root.join("联接")).arg(root.join("资料")).output().unwrap();
-		assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+		make_junction(&root.join("联接"), &root.join("资料")).unwrap();
+		// 真的通到那个文件夹。
+		std::fs::write(root.join("资料").join("里面.txt"), "").unwrap();
+		assert!(root.join("联接").join("里面.txt").is_file());
 		let mut found: Vec<(String, bool, u64)> = list(&root, &Listing::default()).unwrap().into_iter().map(|f| (file_name(&f.path), f.folder, f.size)).collect();
 		found.sort();
 		std::fs::remove_dir(root.join("联接")).unwrap();
