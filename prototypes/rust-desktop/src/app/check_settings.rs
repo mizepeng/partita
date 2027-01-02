@@ -52,6 +52,13 @@ pub(super) fn look(app: &mut App) -> Result<()> {
 	probe(app, Probe::Look)
 }
 
+/// 鼠标移到一个控件上，再列出全部控件，里面有现在的指针。
+pub(super) fn over(app: &mut App, name: &str) -> Result<()> {
+	probe(app, Probe::Over(name.to_owned()))?;
+	app.tell_panel(Sent::Probe(Probe::Look));
+	Ok(())
+}
+
 /// 窗口里有合要求的一行。没有就再看一次，等它变。
 pub(super) fn finds(app: &App, wanted: impl Fn(&str) -> bool) -> bool {
 	let found = app.replies.iter().rev().find(|r| r.contains('\n')).is_some_and(|r| r.lines().any(wanted));
@@ -250,6 +257,11 @@ pub fn settings_window() -> VecDeque<Step> {
 			turn(a, Page::Overlays)
 		}),
 		check("列出来了", |a| finds(a, |l| l == format!("{}：勾选 是", t::system_overlays())), 2.0),
+		act("鼠标移到第一个的把手上", |a| {
+			let first = handlers(a)[0].id.clone();
+			over(a, &format!("{} · {first}", t::drag_to_reorder()))
+		}),
+		check("是上下箭头", |a| shows(a, "指针：上下"), 2.0),
 		act("把第一个拖到最下面", |a| {
 			let first = handlers(a)[0].id.clone();
 			probe(a, Probe::Drag(format!("{} · {first}", t::drag_to_reorder()), 1500.0))
@@ -281,6 +293,8 @@ pub fn settings_window() -> VecDeque<Step> {
 			let added = &rules[rules.len() - 2];
 			rules.len() as u64 == NOTED.get() + 1 && added.name == "图纸" && added.extensions == "dwg dxf" && rules[rules.len() - 1].is_fallback
 		}, 2.0),
+		act("鼠标移到名称框里", |a| over(a, &format!("name {}", now(a).rules.len() - 1))),
+		check("是竖线", |a| shows(a, "指针：竖线"), 2.0),
 		act("删掉它", |a| {
 			let place = now(a).rules.len() - 1;
 			tap(a, &format!("{} {place}", t::delete_rule()))

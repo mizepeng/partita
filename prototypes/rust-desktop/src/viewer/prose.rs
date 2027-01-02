@@ -484,8 +484,10 @@ impl Prose {
 		self.picked
 	}
 
-	/// 能选中文字的地方鼠标是竖线。
+	/// 能选中文字的地方鼠标是竖线，行号上不是。
 	pub fn over_text(&self, x: f32, y: f32) -> bool {
-		x < self.pane.x.view && y < self.pane.y.view
+		// 正文的框比字往左多 5，和 WPF 版一样。
+		let from = self.numbers.map_or(0.0, |wide| EDGE[0] + wide + NUMBERS_GAP - 5.0 - self.pane.x.at);
+		(from..self.pane.x.view).contains(&x) && y < self.pane.y.view
 	}
 }

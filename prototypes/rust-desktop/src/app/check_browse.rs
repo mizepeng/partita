@@ -95,6 +95,8 @@ pub fn browse() -> VecDeque<Step> {
 		}, 5.0),
 		act("再进一级", |a| double(a, "书库", "乙")),
 		check("内容和路径都对", |a| shows(a, "书库", &["二.txt"]) && fence(a, "书库").crumbs.len() == 5, 5.0),
+		act("鼠标移到路径里的中间一级", |a| send(a, WM_MOUSEMOVE, crumb(a, "书库", "甲"))),
+		check("是小手", |_| super::window::CURSOR.get() == IDC_HAND, 1.0),
 		act("点路径里的中间一级", |a| {
 			sketch(a, "书库", "路径")?;
 			let point = crumb(a, "书库", "甲");
@@ -152,6 +154,8 @@ pub fn browse() -> VecDeque<Step> {
 			press(a, point)
 		}),
 		check("输入框没了，仍按它筛", |a| a.field.is_none() && tab(a, "书库").typed.as_deref() == Some("bao") && names(a, "书库").len() == 3, 1.0),
+		act("鼠标移到标题上写着的筛选文字", |a| send(a, WM_MOUSEMOVE, title(a, "书库"))),
+		check("是竖线", |_| super::window::CURSOR.get() == IDC_IBEAM, 1.0),
 		act("点标题上写着的筛选文字", |a| {
 			sketch(a, "书库", "筛选")?;
 			let point = title(a, "书库");

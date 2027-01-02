@@ -272,6 +272,7 @@ impl App {
 			let cursor = match self.pointer.and_then(|(window, point)| self.under(window, point)) {
 				Some(Under::Part(_, _, Spot::Crumb(_) | Spot::Lock(_))) => IDC_HAND,
 				None if self.pointer.is_some_and(|(window, point)| self.cover_under(window, point).is_some()) => IDC_HAND,
+				None if self.pointer.is_some_and(|(_, point)| matches!(hit, Hit::Title(fence) if self.filter_under(screen, fence, point))) => IDC_IBEAM,
 				Some(Under::Part(_, _, Spot::Divider(_))) => IDC_SIZEWE,
 				_ => Self::cursor_at(&self.screens[screen].shapes(), hit),
 			};
@@ -337,11 +338,11 @@ impl App {
 		f.crumbs.iter().position(|c| c.pressable() && c.area.contains(local)).filter(|_| f.tab().typed.is_none())
 	}
 
-	/// 这个位置在筛选框上。
-	fn on_field(&self, screen: usize, fence: usize, point: Point) -> bool {
+	/// 这个位置在还在筛选的框上，点了接着改。正在改的那个另有窗口。
+	fn filter_under(&self, screen: usize, fence: usize, point: Point) -> bool {
 		let s = &self.screens[screen];
 		let (f, frame) = (&s.fences[fence], s.frame(fence));
-		frame.field(self.painter.lead(&frame, f.tab(), f.locked, f.tabs.len())).contains(f.shape(&s.metrics).local(point))
+		f.tab().typed.is_some() && f.tabs.len() == 1 && frame.field(self.painter.lead(&frame, f.tab(), f.locked, f.tabs.len())).contains(f.shape(&s.metrics).local(point))
 	}
 
 	/// 这个位置上的图标，分区里的和散放的都算。
@@ -901,8 +902,7 @@ impl App {
 			let to = self.crumb_under(d.screen, d.fence, d.from).and_then(|i| f.crumbs[i].to.clone());
 			if to.is_some() {
 				self.navigate(f.tab().number, to);
-			} else if f.tab().typed.is_some() && f.tabs.len() == 1 && self.on_field(d.screen, d.fence, d.from) {
-				// 点了还在筛选的框，接着改。
+			} else if self.filter_under(d.screen, d.fence, d.from) {
 				let number = f.tab().number;
 				self.open_filter(number)?;
 			}
