@@ -73,18 +73,30 @@ Press Ctrl+Alt+P and icons turn into same-colored blobs while names and zone tit
 - **Safe to use**: putting desktop icons in a zone only records which zone they belong to and doesn't move the files. Folder zones show real folders, so dragging files into one moves or copies them. After you exit Partita the desktop is exactly as before, and if the program closes unexpectedly the desktop icons come back automatically. For gaming or to save memory, turn off hardware acceleration in Settings. Not sure how to do something? See Settings → Help
 ## 2. Install and uninstall
 ### 2.1 Install
-Supports Windows 11 (64-bit). You can install it on Windows 10 at your own risk; it is not tested there and compatibility is not guaranteed.
-1. Download an installer from the [website](https://mizepeng.github.io/partita/en/#download), which always lists the versions you can get and how they differ. You can also use the [latest release on GitHub](https://github.com/mizepeng/partita/releases/latest), which has two installers.
-   Use `Partita-Setup-<version>.exe` for online setup or `Partita-Offline-<version>.exe` to install without internet access.
+Supports Windows 11 (64-bit). Setup and everyday features have also been tested on Windows 10 22H2 (64-bit) in a virtual machine, but compatibility isn't guaranteed on every PC.
+
+Partita comes in two versions. Both are free and keep the same features. They install to the same place, so only one is installed at a time, and they share the same zones and settings:
+
+| | Classic | Rust version |
+| --- | --- | --- |
+| Version number | 1.x | 2.x, rewritten in Rust |
+| .NET 10 Desktop Runtime | Needed. Setup installs it if it's missing | Not needed |
+| Memory use | More than the Rust version | Less |
+| Installer | `Partita-Setup-<version>.exe` (online, smaller)<br>`Partita-Offline-<version>.exe` (works without internet access) | `Partita-Rust-Setup-<version>.exe` (one installer with everything included, so it installs offline too) |
+| GitHub | [Latest release](https://github.com/mizepeng/partita/releases/latest) | [Releases tagged rust-v](https://github.com/mizepeng/partita/releases?q=rust-v) |
+
+If you already have Partita, you can switch to the other version under Settings → About (Classic needs to be 1.28.0 or later). A backup is made first. See the [FAQ](https://mizepeng.github.io/partita/en/faq/#editions) for help choosing and switching.
+
+1. Download an installer from the [website](https://mizepeng.github.io/partita/en/#download) or GitHub
 2. Run the installer and follow the steps. If you see "Windows protected your PC", click "More info" → "Run anyway". If it says "Setup was unable to create the directory", right-click the installer and choose "Run as administrator"; if that still fails, temporarily allow the installer in your security software and try again
 3. After you click "Finish", Partita starts automatically and asks on first launch whether to tidy up the desktop. From then on its icon is in the notification area at the bottom right of the taskbar (it may be hidden under "^"); right-click the icon to create zones, open Settings or exit
 
 The installer also takes care of the following, with nothing else to do:
-- If the .NET 10 Desktop Runtime is missing, the online installer downloads it from Microsoft (about 60 MB). The offline installer includes it.
+- For Classic, if the .NET 10 Desktop Runtime is missing, the online installer downloads it from Microsoft (about 60 MB). The offline installer includes it.
 - Partita is added to the desktop context menu
 - Start with Windows (you can untick this during setup, and turn it on or off later from the tray menu)
 ### 2.2 Uninstall
-In "Settings → Apps → Installed apps", find "Partita Classic" (called 「格律 经典版」 on Chinese Windows; older versions are listed as "Partita" or 「格律」) and click "Uninstall". The desktop goes back to how it was. You will be asked whether to also delete your zone settings and backups; they are kept by default, so you can pick up where you left off after reinstalling.
+In "Settings → Apps → Installed apps", find "Partita Classic" (called 「格律 经典版」 on Chinese Windows; older versions are listed as "Partita" or 「格律」), or "Partita Rust" (「格律 Rust 版」) for the Rust version, and click "Uninstall". The desktop goes back to how it was. You will be asked whether to also delete your zone settings and backups; they are kept by default, so you can pick up where you left off after reinstalling.
 ## 3. Feedback and suggestions
 Problems and ideas are welcome in [Issues](https://github.com/mizepeng/partita/issues/new/choose) (writing in English is fine). When reporting a problem, attach `app.log` from the data folder (Settings → About → Settings and log folder); it makes the cause much easier to find.
 
