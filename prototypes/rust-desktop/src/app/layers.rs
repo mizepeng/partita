@@ -201,36 +201,24 @@ fn in_order(windows: &[(HWND, Kind)], count: usize) -> bool {
 	below(windows, count).is_none() && sunk(&roles)
 }
 
+/// 置顶那一层的窗口，从上往下。
+///
+/// 用过输入法以后，中间会夹着没有置顶标记的窗口，都看不见，不能碰到它们就当作到头了。
+fn topmost_layer() -> impl Iterator<Item = (HWND, Kind)> {
+	std::iter::successors(unsafe { GetTopWindow(None) }.ok(), |w| unsafe { GetWindow(*w, GW_HWNDNEXT) }.ok())
+		.map(|w| (w, kind_of(w), extended(w).contains(WS_EX_TOPMOST)))
+		.take_while(|(_, kind, topmost)| *topmost || *kind == Kind::Ignored)
+		.filter_map(|(window, kind, topmost)| topmost.then_some((window, kind)))
+}
+
 /// 置顶那一层最下面的窗口。盖住应用的分区插在它下面，任务栏和别的置顶窗口仍在上面。
 fn lowest_topmost() -> HWND {
-	let mut found = HWND_TOPMOST;
-	let mut next = unsafe { GetTopWindow(None) };
-	while let Ok(window) = next {
-		if !extended(window).contains(WS_EX_TOPMOST) {
-			break;
-		}
-		if kind_of(window) == Kind::Topmost {
-			found = window;
-		}
-		next = unsafe { GetWindow(window, GW_HWNDNEXT) };
-	}
-	found
+	topmost_layer().filter(|(_, kind)| *kind == Kind::Topmost).last().map_or(HWND_TOPMOST, |(window, _)| window)
 }
 
 /// 置顶那一层里，本程序这一种窗口最下面的一个。
 fn lowest(wanted: isize) -> Option<HWND> {
-	let mut found = None;
-	let mut next = unsafe { GetTopWindow(None) };
-	while let Ok(window) = next {
-		if !extended(window).contains(WS_EX_TOPMOST) {
-			break;
-		}
-		if role(window) == wanted {
-			found = Some(window);
-		}
-		next = unsafe { GetWindow(window, GW_HWNDNEXT) };
-	}
-	found
+	topmost_layer().map(|(window, _)| window).filter(|w| role(*w) == wanted).last()
 }
 
 /// 贴着桌面的分区窗口里最下面的一个。
