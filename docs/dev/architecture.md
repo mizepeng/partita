@@ -117,7 +117,7 @@
 | OSS `releases/X.Y.Z/Partita-Setup-X.Y.Z.exe` | 在线安装、软件内更新 | 与 GitHub 同名附件逐字节相同，发布前从匿名地址校验 |
 | OSS `releases/X.Y.Z/Partita-Offline-X.Y.Z.exe` | 手动离线安装 | 同样验证，不作为自动更新候选 |
 | OSS `releases/latest.json` | 带镜像地址的免费版客户端 | GitHub 已公开、标签与匿名 latest 一致且公开附件全部验过后才切换 |
-| 官网 `data/release.json` | 中英文页面的下载区 | Pages 构建时从 GitHub 最新正式发行版生成 |
+| 官网 `data/release.json` | 中英文页面的下载区 | Pages 构建时从 GitHub 最新正式发行版生成，Rust 版的从它的更新清单和发行版生成 |
 
 `Partita-Setup-` 与 `Partita-Offline-` 使用相同产品标识，安装后运行同一程序。1.17.0 及以前的客户端只认 `MyDesktop-Setup-`。
 原先每版另附在线包的旧名副本，只上传 GitHub。2026-12-18 起停发，这些旧客户端从此收不到自动更新。停发前构建的批次只能在其发布提交上续发。
@@ -125,6 +125,10 @@
 版本目录中的对象禁止覆盖。清单独立更新，旧清单在新版制品就绪前继续生效。GitHub 公开、OSS 切换和 Pages 部署分开完成，可能暂时显示不同版本。
 [site.yml](../../.github/workflows/site.yml) 将发布事件转到 main 部署。[Build-Site.ps1](../../site/Build-Site.ps1) 从附件取大小和摘要，从正文匹配同版文件的国内地址和 GitHub 地址。刚上传的网站包可能要等一会儿才查得到，工作流会自动重试部署。
 匹配不到镜像时该包只显示 GitHub 下载。历史版本没有离线包时隐藏离线入口。网站构建无需 OSS 凭据，客户端也不依赖官网更新。
+
+官网的 Rust 版取自[更新清单](requirements/20270101-rust-release/contract.md)，验过签名才用。GitHub 上没有 `rust-v*` 标签、清单也读不到，才算没有发布，只显示经典版。
+已经发布而清单读不到、验不过时构建失败，线上的网站保持原样，不会把 Rust 版撤下。页面里 `<!-- if rust -->` 这类标记由构建脚本展开，推荐哪一版只改 `site.js` 的 `recommended`。
+各种情况用 [Test-Site.ps1](../../tools/Test-Site.ps1) 离线检查。
 
 ### 运行时与安装
 

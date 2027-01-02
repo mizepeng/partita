@@ -13,6 +13,8 @@ const SITE = {
 	bilibili: "https://space.bilibili.com/40760541",
 	// 首页「看完整介绍视频」的链接：B 站上的 MyDesktop 介绍视频
 	introVideo: "https://www.bilibili.com/video/BV1SppP6pEUB/",
+	// 两个版本都能下载时推荐哪一版：classic 是经典版，rust 是 Rust 版。推荐标记、卡片和更新日志的先后、首页最上面的下载按钮都跟着它，只改这一处
+	recommended: "classic",
 };
 
 /*
@@ -214,6 +216,35 @@ function loadRelease() {
 }
 
 /*
+ * 经典版和 Rust 版。release.json 最外层是经典版，rust 是 Rust 版，还没有发布时没有 rust，页面里也没有它的内容（见 Build-Site.ps1）。
+ * log 是更新日志的文件名，没有时不显示这一版的日志。
+ */
+const EDITIONS = {
+	classic: {
+		name: T("经典版", "Classic"),
+		info: release => release,
+		log: () => "CHANGELOG.md",
+	},
+	rust: {
+		name: T("Rust 版", "Rust version"),
+		info: release => release.rust,
+		log: release => release.rust?.changelog,
+	},
+};
+
+if (!(SITE.recommended in EDITIONS)) {
+	throw new Error(`未知的 recommended：${SITE.recommended}`);
+}
+
+/*
+ * 推荐的排在前面。Rust 版还没有发布，或者暂停提供时，推荐经典版。
+ */
+function editionOrder(release) {
+	const rustFirst = SITE.recommended === "rust" && release.rust && !release.rust.paused;
+	return rustFirst ? ["rust", "classic"] : ["classic", "rust"];
+}
+
+/*
  * 打开带锚点的网址（程序里的「支持作者」会打开 #sponsor）时，浏览器按当时的布局平滑滚动过去。
  * 版本信息在滚动途中读到的话，下载卡片会变高，窄屏时排在它下面的赞助版卡片跟着下移，滚动就停偏了。
  * 所以布局变化后再对准一次锚点；用户已经自己滚动过就不动。
@@ -249,28 +280,41 @@ async function applyRelease() {
 		});
 		return;
 	}
-	const values = {
-		version: "v" + release.version,
-		date: formatDate(release.publishedAt),
-		size: formatSize(release.installer.size),
-	};
+	const best = editionOrder(release)[0];
+	// 写在某一版卡片里的用那一版的信息，其余的用推荐的那一版。页面和版本信息不是同一次部署的，可能还没有这一版，就留着默认的链接
+	const infoOf = el => EDITIONS[el.closest("[data-edition]")?.dataset.edition ?? best].info(release);
 	targets.forEach(el => {
 		const key = el.dataset.rel;
-		if (key === "download") {
-			el.href = release.installer.mirror || release.installer.url;
+		if (key === "edition") {
+			el.textContent = EDITIONS[best].name;
+			return;
 		}
-		else if (key === "notes") {
-			el.href = release.url;
+		const info = infoOf(el);
+		if (!info) {
+			return;
 		}
-		else if (key in values) {
-			el.textContent = values[key];
-		}
-		else {
-			throw new Error(`未知的 data-rel：${key}`);
+		switch (key) {
+			case "version":
+				el.textContent = "v" + info.version;
+				break;
+			case "date":
+				el.textContent = formatDate(info.publishedAt);
+				break;
+			case "size":
+				el.textContent = formatSize(info.installer.size);
+				break;
+			case "download":
+				el.href = info.installer.mirror || info.installer.url;
+				break;
+			case "notes":
+				el.href = info.url;
+				break;
+			default:
+				throw new Error(`未知的 data-rel：${key}`);
 		}
 	});
 	document.querySelectorAll("[data-package]").forEach(row => {
-		const item = release[row.dataset.package];
+		const item = infoOf(row)?.[row.dataset.package];
 		if (!item) {
 			return;
 		}
@@ -288,8 +332,22 @@ async function applyRelease() {
 		row.querySelector("[data-sha]").textContent = item.sha256;
 		row.hidden = false;
 	});
+	document.querySelectorAll(".edition[data-edition]").forEach(card => {
+		const first = card.dataset.edition === best;
+		const badge = card.querySelector("[data-recommended]");
+		if (badge) {
+			badge.hidden = !first;
+		}
+		// 只有推荐的那一版用实心按钮
+		if (!first) {
+			card.querySelectorAll(".btn-primary").forEach(button => button.classList.replace("btn-primary", "btn-ghost"));
+		}
+		if (first) {
+			card.parentElement.prepend(card);
+		}
+	});
 	document.querySelectorAll("[data-rel-ready]").forEach(el => {
-		el.hidden = false;
+		el.hidden = !infoOf(el);
 	});
 	realignAnchor();
 }
@@ -379,7 +437,17 @@ function parseChangelog(markdown) {
 	return releases;
 }
 
-function renderRelease(release, isLatest) {
+/*
+ * 更新日志里每一版的标记：召回的先写出来，它就算最新也不再推荐下载。
+ */
+function releaseBadge(version, info, isLatest) {
+	if (info.recalled?.includes(version)) {
+		return `<span class="badge badge-paused">${T("已召回", "Recalled")}</span>`;
+	}
+	return isLatest ? `<span class="badge badge-free">${T("最新版本", "Latest")}</span>` : "";
+}
+
+function renderRelease(release, badge) {
 	const items = release.items.map(item => {
 		const label = item.kind in KIND_LABELS ? `<span class="kind kind-${item.kind}">${KIND_LABELS[item.kind]}</span>` : '<span class="kind kind-other">·</span>';
 		return `<li data-kind="${item.kind}">${label}<span${ZH_CONTENT}>${inlineMarkdown(item.text)}</span></li>`;
@@ -390,19 +458,33 @@ function renderRelease(release, isLatest) {
 			<div class="release-head">
 				<h2>${release.version}</h2>
 				<time datetime="${release.date}">${release.date}</time>
-				${isLatest ? `<span class="badge badge-free">${T("最新版本", "Latest")}</span>` : ""}
+				${badge}
 			</div>
 			<div>${notes}<ul class="changes">${items}</ul></div>
 		</article>`;
 }
 
-async function loadReleasedChangelog() {
-	const [markdown, release] = await Promise.all([
-		fetchData("CHANGELOG.md").then(r => r.text()),
-		loadRelease(),
-	]);
+async function loadReleasedChangelog(edition) {
+	const release = await loadRelease();
+	const markdown = await fetchData(EDITIONS[edition].log(release)).then(r => r.text());
 	// 只显示已经发了 Release 的版本：发版时先提交更新日志、几分钟后才建 Release，这段时间里不显示下载不到的新版本
-	return parseChangelog(markdown).filter(r => compareVersion(r.version, release.version) <= 0);
+	const { version } = EDITIONS[edition].info(release);
+	return parseChangelog(markdown).filter(r => compareVersion(r.version, version) <= 0);
+}
+
+/*
+ * 网址里的锚点指着哪一版：#rust、#classic，或者 #v2.0.0 这样的版本号，主版本号是 1 的是经典版。都不是时用推荐的那一版。
+ */
+function editionFromHash(release) {
+	const name = location.hash.slice(1);
+	if (name in EDITIONS) {
+		return name;
+	}
+	const major = name.match(/^v(\d+)\./)?.[1];
+	if (!major) {
+		return editionOrder(release)[0];
+	}
+	return major === "1" ? "classic" : "rust";
 }
 
 async function initChangelogPage() {
@@ -410,28 +492,58 @@ async function initChangelogPage() {
 	if (!container) {
 		return;
 	}
-	let releases;
-	try {
-		releases = await loadReleasedChangelog();
-	}
-	catch (err) {
-		showLoadError(container, ["更新日志", "changelog"], err);
-		return;
-	}
+	let shown = "";
+	const show = async () => {
+		try {
+			const release = await loadRelease();
+			const editions = editionOrder(release).filter(e => EDITIONS[e].log(release));
+			const wanted = editionFromHash(release);
+			const edition = editions.includes(wanted) ? wanted : editions[0];
+			if (edition === shown) {
+				return;
+			}
+			shown = edition;
+			const releases = await loadReleasedChangelog(edition);
+			// 读的时候又点了另一版，留给后来的那次
+			if (edition === shown) {
+				renderChangelog(container, editions, edition, EDITIONS[edition].info(release), releases);
+			}
+		}
+		catch (err) {
+			shown = "";
+			showLoadError(container, ["更新日志", "changelog"], err);
+		}
+	};
+	window.addEventListener("hashchange", show);
+	await show();
+}
+
+function renderChangelog(container, editions, edition, info, releases) {
 	const counts = { add: 0, improve: 0, fix: 0 };
 	releases.forEach(r => r.items.forEach(i => {
 		if (i.kind in counts) {
 			counts[i.kind]++;
 		}
 	}));
-	container.innerHTML = `
+	// 只有一版时不显示切换
+	const tabs = editions.length < 2 ? "" : `
+		<nav class="edition-tabs" aria-label="${T("选择版本", "Choose a version")}">
+			${editions.map(e => `<a href="#${e}"${e === edition ? ' aria-current="true"' : ""}>${EDITIONS[e].name}</a>`).join("")}
+		</nav>`;
+	const total = releases.length;
+	// 换一版时整块重画，用键盘选的焦点要留在切换上
+	const focused = container.querySelector(".edition-tabs")?.contains(document.activeElement);
+	container.innerHTML = `${tabs}
 		<div class="filters" role="group" aria-label="${T("按类型筛选", "Filter by type")}">
-			<button class="chip" type="button" data-filter="all" aria-pressed="true">${T(`全部 · ${releases.length} 个版本`, `All · ${releases.length} versions`)}</button>
+			<button class="chip" type="button" data-filter="all" aria-pressed="true">${T(`全部 · ${total} 个版本`, `All · ${total} ${total === 1 ? "version" : "versions"}`)}</button>
 			<button class="chip" type="button" data-filter="add" aria-pressed="false">${KIND_LABELS.add} ${counts.add}</button>
 			<button class="chip" type="button" data-filter="improve" aria-pressed="false">${KIND_LABELS.improve} ${counts.improve}</button>
 			<button class="chip" type="button" data-filter="fix" aria-pressed="false">${KIND_LABELS.fix} ${counts.fix}</button>
 		</div>
-		${releases.map((r, i) => renderRelease(r, i === 0)).join("")}`;
+		${releases.map((r, i) => renderRelease(r, releaseBadge(r.version, info, i === 0))).join("")}`;
+	if (focused) {
+		container.querySelector(".edition-tabs [aria-current]").focus();
+	}
 	openExternalInNewTab(container);
 	container.querySelectorAll(".chip").forEach(chip => {
 		chip.addEventListener("click", () => {
@@ -453,20 +565,27 @@ async function initChangelogPage() {
 	}
 }
 
+/*
+ * 首页的「最近更新」，两版都发布以后各显示最新的一版。暂停提供的不显示。
+ */
 async function initLatestChanges() {
 	const container = document.getElementById("latest-changes");
 	if (!container) {
 		return;
 	}
-	let latest;
 	try {
-		latest = (await loadReleasedChangelog())[0];
+		const release = await loadRelease();
+		const editions = editionOrder(release).filter(e => EDITIONS[e].log(release) && !EDITIONS[e].info(release).paused);
+		const latest = await Promise.all(editions.map(async e => (await loadReleasedChangelog(e))[0]));
+		container.innerHTML = latest.map((one, i) => {
+			const badge = release.rust ? `<span class="badge badge-free">${EDITIONS[editions[i]].name}</span>` : releaseBadge(one.version, release, true);
+			return renderRelease(one, badge);
+		}).join("");
 	}
 	catch (err) {
 		showLoadError(container, ["最近更新", "latest changes"], err);
 		return;
 	}
-	container.innerHTML = renderRelease(latest, true).replace('class="release"', 'class="release" style="border-top:none;padding:0;grid-template-columns:1fr"');
 	openExternalInNewTab(container);
 }
 

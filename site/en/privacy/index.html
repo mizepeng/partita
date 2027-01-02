@@ -8,7 +8,7 @@
 	<meta name="theme-color" content="#070b18">
 	<link rel="icon" href="../../favicon.ico" sizes="any">
 	<link rel="icon" href="../../assets/img/app.png" type="image/png">
-	<link rel="stylesheet" href="../../assets/site.css">
+	<link rel="stylesheet" href="../../assets/site.css?v=4">
 	<script>document.documentElement.classList.add("js");</script>
 </head>
 <body data-root="../../" data-page="privacy">
@@ -17,17 +17,31 @@
 	<main class="wrap">
 		<div class="page-head">
 			<h1>Privacy policy</h1>
+			<!-- if rust -->
 			<p>In short: Partita doesn't collect or upload any personal information. This policy took effect on December 7, 2026.
 				The Alibaba Cloud update information applies from the first free release that uses this service.
 				The information about activation codes and Afdian purchases applies from the release of Partita 1.25.0.
-				In December 2026, we added details about the search index, open history and when files are moved.</p>
+				In December 2026, we added details about the search index, open history and when files are moved.
+				In January 2027, we added details about trying the Rust version and the copy of the old version kept during setup, and corrected "Deleting your data".
+				The information about the Rust version and switching versions applies from the release of Partita Rust 2.0.0.</p>
+			<!-- else -->
+			<p>In short: Partita doesn't collect or upload any personal information. This policy took effect on December 7, 2026.
+				The Alibaba Cloud update information applies from the first free release that uses this service.
+				The information about activation codes and Afdian purchases applies from the release of Partita 1.25.0.
+				In December 2026, we added details about the search index, open history and when files are moved.
+				In January 2027, we added details about trying the Rust version and the copy of the old version kept during setup, and corrected "Deleting your data".</p>
+			<!-- end -->
 		</div>
 
 		<div class="page-body prose">
 			<h2>Scope</h2>
 			<p>This privacy policy covers this website and the following editions of Partita:</p>
 			<ul>
+				<!-- if rust -->
+				<li><strong>Free edition</strong>: released on this website and GitHub in two versions, Classic (1.x) and the Rust version (2.x). Both use the same data. Unless noted, everything below applies to both.</li>
+				<!-- else -->
 				<li><strong>Free edition</strong>: released on this website and GitHub.</li>
+				<!-- end -->
 				<li><strong>Supporter edition</strong>: activated on the app's About page with an activation code bought on Afdian. It's the same app as the free edition, so everything below about the free edition applies to it too.</li>
 				<li><strong>Store edition</strong>: the supporter edition previously released on the Microsoft Store. It's no longer available there. If you already have it installed, the information below about the Store edition applies.</li>
 			</ul>
@@ -44,6 +58,17 @@
 				<li><code>file-search.json</code>: files you've opened from search results. Each entry has only a keyed hash of the path, a score and a time. Paths and search terms aren't saved. It holds up to 500 entries. To clear it, select "Clear file usage" in settings.</li>
 			</ul>
 			<p>A <strong>file search index</strong> exists only if you turn on "Search local files in Peek". Partita's built-in copy of Everything then indexes your PC's fixed NTFS drives. If you chose folders in an earlier version, only those are indexed until you switch to searching the whole PC. The index holds details such as file and folder names, paths, sizes and dates, but not file contents. It's stored with the search settings in <code>%LOCALAPPDATA%\MyDesktop\Everything</code> and is never uploaded. Turning this search off doesn't delete the index. See "Deleting your data" below for how to remove it.</p>
+			<p>When you <strong>try the Rust version</strong> (available on the About page in settings since Partita 1.27.0), the downloaded preview and a copy of your data are kept in <code>%LOCALAPPDATA%\MyDesktop\RustTrial</code>. The copy includes your zones and settings, the shortcut category list, <code>usage.json</code> and, if you've activated the supporter edition, your activation code. The preview's own log is there too. The data is copied again each time you start the preview. This folder isn't deleted automatically when you end the preview. See "Deleting your data" below for how to remove it.</p>
+			<p>When you <strong>install, update or switch versions</strong> (since Partita 1.28.0), Setup first keeps a copy of your current version in the <code>InstallBackup</code> folder inside the installation folder, so it can put that version back if something goes wrong. The copy contains program files, shortcuts and installation records, but not your zones or settings. The installation records include the installation path and the Windows user name used when Partita was installed. This folder is deleted automatically when setup finishes. If the power goes out during setup, or the old version can't be put back completely, it stays until the next time you install or uninstall Partita.</p>
+			<!-- if rust -->
+			<p><strong>Switching between Classic and the Rust version</strong> adds these files to your PC:</p>
+			<ul>
+				<li><strong>A backup from before the switch</strong>, in <code>%APPDATA%\MyDesktop\backups</code>, in a folder whose name ends in <code>-Switch</code>. It contains your zones and settings, the shortcut category list, your supporter edition activation code, the two open history files above, and <code>switch.json</code>, which records which version you switched from and to. The latest 5 are kept, and you can restore or delete them on the Backup page in settings. To clear your open history or activation code, delete these backups too. If you switch by running the other version's installer yourself, a backup is made the first time it starts.</li>
+				<li><strong>Installers</strong>, in <code>%LOCALAPPDATA%\MyDesktop\Switch</code>: the Rust version's installer downloaded for the switch, and a Classic installer kept in case you want to switch back. They contain none of your data.</li>
+				<li><strong>A setup log</strong>, in the Windows temporary folder <code>%TEMP%</code>, with a name starting with <code>Setup Log</code>. It helps find the cause if a switch fails. It contains installation paths, which may include your Windows user name.</li>
+			</ul>
+			<p>The Rust version also keeps <code>rust-starts.json</code> in the data folder. It holds only the version number and how many times in a row it failed to start, and is deleted after the app has run normally for a minute.</p>
+			<!-- end -->
 
 			<h2>When your files are moved</h2>
 			<p>Putting desktop icons in a desktop zone, tidying up with one click and automatic tidying only change which zone an icon belongs to. The files stay in your desktop folder.</p>
@@ -55,8 +80,16 @@
 					If the mirror is unavailable or verification fails, it tries GitHub. Older versions use GitHub directly.
 					Requests include the app version. Your desktop files, settings and logs stay on your PC. The service receives routine network information such as your IP address.
 					You can turn off automatic checks in settings.</li>
+				<li><strong>Trying the Rust version</strong>: the preview is downloaded only when you choose to try it, also from Alibaba Cloud OSS first, then GitHub if the mirror is unavailable or verification fails.</li>
+				<!-- if rust -->
+				<li><strong>Classic and the Rust version</strong> each check only for their own updates. The other version's installer is looked up and downloaded only when you choose to switch. Switching from Classic to Rust also downloads a Classic installer to keep as a spare.
+					Update information and installers for both come from Alibaba Cloud OSS (<code>partita-releases.oss-cn-beijing.aliyuncs.com</code>) and GitHub (<code>github.com/mizepeng/partita</code>). Those for the Rust version are under <code>releases/rust</code> and in releases whose tags start with <code>rust</code>.</li>
+				<li>If .NET 10 Desktop Runtime is needed, the <strong>online installer for Classic</strong> downloads it from Microsoft (<code>builds.dotnet.microsoft.com</code>).
+					The <strong>offline installer</strong> includes the runtime. The Rust version doesn't use .NET, and its installer doesn't go online.</li>
+				<!-- else -->
 				<li>If .NET 10 Desktop Runtime is needed, the <strong>online installer</strong> downloads it from Microsoft (<code>builds.dotnet.microsoft.com</code>).
 					The <strong>offline installer</strong> includes the runtime.</li>
+				<!-- end -->
 				<li><strong>Activating the supporter edition</strong> doesn't use the internet. Your code is verified on your PC, and neither the code nor any other information is uploaded. The activation status is stored only on your PC.</li>
 				<li><strong>Store edition</strong>: the app itself doesn't go online. Updates are handled by the Microsoft Store.</li>
 			</ul>
@@ -72,8 +105,20 @@
 			<p>Only when you report a problem on GitHub Issues yourself, and attach <code>app.log</code> yourself, does that content become public on GitHub. Feedback sent as Bilibili comments or messages is kept or made public according to Bilibili's rules. Logs may contain file names and paths, so take a look before sending and remove anything you'd rather not share.</p>
 
 			<h2>Deleting your data</h2>
-			<p>Quit Partita, then delete the data folder described above. If you've used file search, also delete <code>%LOCALAPPDATA%\MyDesktop\Everything</code>. That removes all data Partita has saved.</p>
-			<p>Uninstalling the free edition removes the search index automatically and asks whether to delete <code>%APPDATA%\MyDesktop</code>. If you choose to delete it, your supporter edition activation is deleted too, and you can activate again later with the same code. Uninstalling the Store edition removes its own app data folder automatically, but leaves the <code>%APPDATA%\MyDesktop</code> folder shared with the free edition, so delete that yourself if you want to.</p>
+			<p><strong>Uninstalling the free edition</strong> automatically removes the search index, the folder left by trying the Rust version, and temporary files downloaded for updates, and asks whether to delete <code>%APPDATA%\MyDesktop</code>. If you choose to delete it, your zones, settings, logs, backups, open history and supporter edition activation are deleted together, and you can activate again later with the same code. If you keep it, you can pick up where you left off after reinstalling.</p>
+			<!-- if rust -->
+			<p>Uninstalling Classic or the Rust version removes the same things, including installers left from switching versions. The setup log from switching isn't deleted automatically. To remove it, delete files whose names start with <code>Setup Log</code> in <code>%TEMP%</code>. Other apps may leave logs with the same kind of name, and deleting those does no harm.</p>
+			<!-- end -->
+			<p><strong>To delete the data without uninstalling</strong>, quit Partita first, then delete these folders. Skip any that don't exist:</p>
+			<ul>
+				<li><code>%APPDATA%\MyDesktop</code>: zones, settings, logs, backups, open history and activation code.</li>
+				<li><code>%LOCALAPPDATA%\MyDesktop\Everything</code>: the file search index.</li>
+				<li><code>%LOCALAPPDATA%\MyDesktop\RustTrial</code>: the preview and the copied data left by trying the Rust version, including your activation code if you've activated the supporter edition.</li>
+				<!-- if rust -->
+				<li><code>%LOCALAPPDATA%\MyDesktop\Switch</code>: installers used for switching versions.</li>
+				<!-- end -->
+			</ul>
+			<p><strong>Uninstalling the Store edition</strong> removes its own app data folder automatically, but leaves the <code>%APPDATA%\MyDesktop</code> folder shared with the free edition, so delete that yourself if you want to.</p>
 
 			<h2>This website</h2>
 			<p>The China mirror links take you to Alibaba Cloud OSS and GitHub downloads take you to GitHub. The supporter edition's buy button takes you to Afdian.</p>
@@ -91,6 +136,6 @@
 	</main>
 
 	<footer class="site-footer"></footer>
-	<script src="../../assets/site.js" defer></script>
+	<script src="../../assets/site.js?v=4" defer></script>
 </body>
 </html>

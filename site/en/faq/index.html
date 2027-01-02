@@ -8,7 +8,7 @@
 	<meta name="theme-color" content="#070b18">
 	<link rel="icon" href="../../favicon.ico" sizes="any">
 	<link rel="icon" href="../../assets/img/app.png" type="image/png">
-	<link rel="stylesheet" href="../../assets/site.css">
+	<link rel="stylesheet" href="../../assets/site.css?v=4">
 	<script>document.documentElement.classList.add("js");</script>
 </head>
 <body data-root="../../" data-page="faq">
@@ -21,6 +21,49 @@
 		</div>
 
 		<div class="page-body">
+			<!-- if rust -->
+			<section class="faq-group" id="editions">
+				<h2>Classic and the Rust version</h2>
+				<details class="faq">
+					<summary>What's the difference, and which one should I get?</summary>
+					<div class="answer">
+						<p>Both are free and keep the same features, apart from a few small interface details. Classic is the original Partita and needs the .NET 10 Desktop Runtime. The Rust version is a rewrite in Rust that doesn't need .NET and uses less memory.</p>
+						<p>The main differences: on Windows 10, liquid glass in the Rust version refracts your wallpaper instead of the live screen. The Rust version picks the display to capture automatically, so you can't choose one yourself. Rounded corners in its settings window and file preview only go up to 8.</p>
+						<p>If you're not sure, get the one marked Recommended in the <a href="../#download">download section</a>. If you already use Partita, there's no rush to switch. Automatic updates stay within the same version and never switch you to the other one.</p>
+						<p>The supporter edition isn't a third version. It's the same app as the free edition with exactly the same features, plus a thank-you card. The same activation code works in both Classic and the Rust version.</p>
+					</div>
+				</details>
+				<details class="faq">
+					<summary>How do I switch to the other version?</summary>
+					<div class="answer">
+						<!-- if rust-paused -->
+						<p>The Rust version is paused, so you can switch to it only after it's fixed.</p>
+						<!-- else -->
+						<p><strong>From Classic to Rust</strong>: on the About page in Partita settings, click "Switch…" next to "Switch to the Rust version". You need Classic 1.28.0 or later, so update first on the same page if yours is older. To take a look first, click "Try it first…" there. Nothing is installed for the preview.</p>
+						<!-- end -->
+						<p><strong>From Rust to Classic</strong>: on the About page in Partita settings, click "Switch back…". It's also in the tray icon's right-click menu.</p>
+						<p>After you confirm, Partita downloads and checks the installer, and Windows asks for administrator permission. Click Yes to switch, and the new version opens when setup is done. If you click No or something goes wrong along the way, you stay on your current version. In the rare case that your old version can't be put back completely, Setup tells you what to do. Your settings are kept.</p>
+						<p>You can also download the other version's installer from the download section and run it. Both install to the same place, so only the new one is left afterwards.</p>
+					</div>
+				</details>
+				<details class="faq">
+					<summary>Will I lose my zones and settings?</summary>
+					<div class="answer">
+						<p>No. Both versions use the same settings, so your zones, appearance, rules and supporter edition activation code carry over. Files on your desktop aren't touched.</p>
+						<p>A backup is also made before you switch, and the latest 5 are kept. To go back to how things were, open the Backup page in Partita settings, find "Settings from before switching versions", and restore one.</p>
+					</div>
+				</details>
+				<details class="faq">
+					<summary>The Rust version won't start. What can I do?</summary>
+					<div class="answer">
+						<p>After two failed starts in a row, a message appears. Choose "Switch back to Classic" to go back with your zones and settings kept, or "Try again".</p>
+						<p>If nothing appears at all, download the Classic installer from the <a href="../#download">download section</a> and run it. It puts Classic back and keeps your settings too.</p>
+						<p>An outdated graphics driver may be the cause, so try updating it. The files on your desktop aren't affected.</p>
+					</div>
+				</details>
+			</section>
+
+			<!-- end -->
 			<section class="faq-group">
 				<h2>Installing</h2>
 				<details class="faq">
@@ -37,16 +80,42 @@
 					</div>
 				</details>
 				<details class="faq">
+					<summary>The power went out during setup, and now Partita won't open?</summary>
+					<div class="answer">
+						<p>Download the installer again from the <a href="../#download">download section</a> and run it once more. Your zones and settings are kept, and the files on your desktop aren't affected.</p>
+						<p>When the power goes out, some program files may not be completely written, and Windows may say "The file or directory is corrupted and unreadable". Installing again replaces them with good copies.</p>
+						<p>If you search local files in Peek, the index may need to be rebuilt. Partita does this automatically, and your files show up again after a short while.</p>
+					</div>
+				</details>
+				<details class="faq">
+					<summary>Version 1.27.1 doesn't open on Windows 10?</summary>
+					<div class="answer">
+						<p>Download the latest Classic installer (1.28.0 or later) from the <a href="../#download">download section</a> and run it. Partita should then open normally. You don't need to uninstall first, and your zones and settings are kept.</p>
+						<p>Version 1.27.1 can't start on some older Windows 10 PCs, and nothing appears when you open it. This is fixed in 1.28.0. Partita can't update itself while it won't open, so you need to install this update yourself. After that, you'll get update notices as usual.</p>
+					</div>
+				</details>
+				<details class="faq">
 					<summary>Which versions of Windows are supported?</summary>
 					<div class="answer">
-						<p>Windows 11 (64-bit). You can install and try it on Windows 10, but it isn't tested and compatibility isn't guaranteed.</p>
+						<!-- if rust -->
+						<p>Both versions support Windows 11 (64-bit). Setup and everyday features have also been tested on Windows 10 22H2 (64-bit) in a virtual machine, but compatibility isn't guaranteed on every PC.</p>
+						<p>Setup for the Rust version first checks that it can run on your PC. If it can't, nothing is installed, and a copy of Classic you already have isn't affected.</p>
+						<!-- else -->
+						<p>Windows 11 (64-bit). Setup and everyday features have also been tested on Windows 10 22H2 (64-bit) in a virtual machine, but compatibility isn't guaranteed on every PC.</p>
+						<!-- end -->
 					</div>
 				</details>
 				<details class="faq">
 					<summary>Do I need to install .NET myself?</summary>
 					<div class="answer">
+						<!-- if rust -->
+						<p>No, not for either version. The Rust version doesn't use .NET at all. It has one installer with everything included, so it installs offline too.</p>
+						<p>Classic needs the .NET 10 Desktop Runtime. If it's missing, the online installer downloads it from Microsoft. The offline installer includes it.
+							Both skip this step if your runtime is current.</p>
+						<!-- else -->
 						<p>No. If needed, the online installer downloads the .NET 10 Desktop Runtime from Microsoft. The offline installer includes it.
 							Both skip this step if your runtime is current.</p>
+						<!-- end -->
 					</div>
 				</details>
 				<details class="faq">
@@ -76,7 +145,10 @@
 				<details class="faq">
 					<summary>How do I uninstall it?</summary>
 					<div class="answer">
-						<p>In Windows, go to Settings &gt; Apps &gt; Installed apps, find Partita, and click Uninstall. Older versions that haven't been updated appear as "MyDesktop 桌面分区".</p>
+						<p>In Windows, go to Settings &gt; Apps &gt; Installed apps, find Partita Classic, and click Uninstall. Version 1.27.1 and earlier appear as Partita, and even older ones as "MyDesktop 桌面分区".</p>
+						<!-- if rust -->
+						<p>The Rust version appears as Partita Rust.</p>
+						<!-- end -->
 					</div>
 				</details>
 				<details class="faq">
@@ -110,7 +182,12 @@
 				<details class="faq">
 					<summary>How do I update to a new version?</summary>
 					<div class="answer">
+						<!-- if rust -->
 						<p>You don't need to download anything yourself. When a new version is out, a notification appears. Open it and confirm on the About page in settings, and Partita downloads the update, checks the installer's signature, installs it and restarts. You can also check anytime with Check for updates… in the tray menu.</p>
+						<p>Classic updates only to newer Classic releases, and the Rust version only to newer Rust releases.</p>
+						<!-- else -->
+						<p>You don't need to download anything yourself. When a new version is out, a notification appears. Open it and confirm on the About page in settings, and Partita downloads the update, checks the installer's signature, installs it and restarts. You can also check anytime with Check for updates… in the tray menu.</p>
+						<!-- end -->
 					</div>
 				</details>
 				<details class="faq">
@@ -148,6 +225,6 @@
 	</main>
 
 	<footer class="site-footer"></footer>
-	<script src="../../assets/site.js" defer></script>
+	<script src="../../assets/site.js?v=4" defer></script>
 </body>
 </html>

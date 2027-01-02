@@ -551,6 +551,10 @@ code {
 	margin: 0 8px;
 }
 
+.hero-meta > [data-rel-ready] {
+	white-space: nowrap;
+}
+
 /* 演示画面：带发光的屏幕框 */
 .screen {
 	position: relative;
@@ -861,6 +865,12 @@ kbd {
 	border: 1px solid rgba(63, 207, 142, 0.3);
 }
 
+.badge-paused {
+	color: #ffd9a8;
+	background: rgba(255, 179, 91, 0.14);
+	border: 1px solid rgba(255, 179, 91, 0.35);
+}
+
 .edition-price {
 	margin-top: 14px;
 	font-family: var(--font-display);
@@ -898,10 +908,14 @@ kbd {
 }
 
 .checks li::before {
-	content: "";
 	position: absolute;
 	left: 0;
 	top: 0.3em;
+}
+
+.checks li::before,
+.compare-same strong::before {
+	content: "";
 	width: 19px;
 	height: 19px;
 	border-radius: 50%;
@@ -963,6 +977,85 @@ kbd {
 .release-info .sha {
 	font-family: var(--mono);
 	font-size: 12px;
+}
+
+.edition-paused {
+	margin: 22px 0 0;
+	padding: 16px 18px;
+	border-radius: 12px;
+	color: #ffe3c2;
+	background: rgba(255, 179, 91, 0.08);
+	border: 1px solid rgba(255, 179, 91, 0.3);
+}
+
+/* 经典版和 Rust 版并列时，对比表、换版本的说明和赞助版卡片各占一整行 */
+.editions > .wide,
+.two-editions .edition-sponsor {
+	grid-column: 1 / -1;
+	min-width: 0;
+}
+
+.editions .compare {
+	margin-top: 0;
+}
+
+.switch {
+	padding: 26px 32px;
+	border-radius: 20px;
+	background: var(--surface);
+	border: 1px solid var(--border);
+}
+
+.switch h3 {
+	margin: 0;
+	font-size: 18px;
+}
+
+.switch-ways {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 24px;
+	margin-top: 14px;
+}
+
+.switch-ways p {
+	margin: 0;
+	font-size: 15px;
+	color: var(--text-2);
+}
+
+.switch-ways strong {
+	display: block;
+	color: var(--text);
+}
+
+.switch-note {
+	margin: 16px 0 0;
+	padding-top: 14px;
+	border-top: 1px solid var(--border);
+	font-size: 14px;
+	color: var(--text-3);
+}
+
+/* 占一整行时，演示放到右边 */
+@media (min-width: 961px) {
+	.two-editions .edition-sponsor {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		column-gap: 40px;
+		align-content: start;
+	}
+
+	.two-editions .edition-sponsor > * {
+		grid-column: 1;
+	}
+
+	.two-editions .edition-sponsor .sponsor-demo {
+		grid-column: 2;
+		grid-row: 1 / span 6;
+		align-self: center;
+		margin-top: 0;
+	}
 }
 
 /* 赞助版卡片：流动的彩虹描边、扫光和闪烁的星点 */
@@ -1158,6 +1251,41 @@ kbd {
 	color: var(--text);
 }
 
+/* 两列一样的合成一格，写在中间 */
+.compare td[colspan] {
+	text-align: center;
+}
+
+/* 最想让人看到的一行：两版功能相同 */
+.compare-same {
+	background: linear-gradient(90deg, rgba(91, 140, 255, 0.16), rgba(164, 107, 255, 0.16));
+}
+
+.compare tbody .compare-same th {
+	color: var(--text);
+	font-weight: 600;
+}
+
+.compare-same td {
+	padding-top: 18px;
+	padding-bottom: 18px;
+}
+
+.compare-same strong {
+	font-size: 17px;
+}
+
+.compare-same strong::before {
+	display: inline-block;
+	margin-right: 10px;
+	vertical-align: -0.2em;
+}
+
+/* 一行放不下时整句换到下一行 */
+.compare-same span {
+	display: inline-block;
+}
+
 .compare-wrap {
 	overflow-x: auto;
 }
@@ -1279,6 +1407,33 @@ kbd {
 }
 
 /* 更新日志 */
+.edition-tabs {
+	display: inline-flex;
+	gap: 4px;
+	margin-bottom: 20px;
+	padding: 4px;
+	border-radius: 999px;
+	background: var(--surface);
+	border: 1px solid var(--border);
+}
+
+.edition-tabs a {
+	padding: 6px 20px;
+	border-radius: 999px;
+	font-size: 15px;
+	color: var(--text-2);
+}
+
+.edition-tabs a:hover {
+	color: var(--text);
+}
+
+.edition-tabs a[aria-current] {
+	color: #fff;
+	font-weight: 600;
+	background: rgba(91, 140, 255, 0.28);
+}
+
 .filters {
 	display: flex;
 	flex-wrap: wrap;
@@ -1334,6 +1489,20 @@ kbd {
 
 .release-head .badge {
 	margin-top: 8px;
+}
+
+/* 首页的「最近更新」竖着排，两版之间隔开一条线 */
+#latest-changes .release {
+	grid-template-columns: 1fr;
+}
+
+#latest-changes .release:first-child {
+	padding-top: 0;
+	border-top: none;
+}
+
+#latest-changes .release:last-child {
+	padding-bottom: 0;
 }
 
 .changes {
@@ -1730,6 +1899,7 @@ html:not(.js) .faq[open] summary::after {
 	}
 
 	.editions,
+	.switch-ways,
 	.duo,
 	.steps {
 		grid-template-columns: 1fr;
@@ -1813,6 +1983,10 @@ html:not(.js) .faq[open] summary::after {
 		padding: 28px 22px 24px;
 	}
 
+	.switch {
+		padding: 22px 20px;
+	}
+
 	.release {
 		grid-template-columns: 1fr;
 		gap: 12px;
@@ -1824,7 +1998,14 @@ html:not(.js) .faq[open] summary::after {
 
 	.compare th,
 	.compare td {
-		padding: 12px 14px;
+		padding: 12px 10px;
+	}
+}
+
+/* 很窄的手机：英文行名单词长，字小一点才不会贴到右边一列 */
+@media (max-width: 360px) {
+	.compare {
+		font-size: 13.5px;
 	}
 }
 

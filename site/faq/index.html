@@ -8,7 +8,7 @@
 	<meta name="theme-color" content="#070b18">
 	<link rel="icon" href="../favicon.ico" sizes="any">
 	<link rel="icon" href="../assets/img/app.png" type="image/png">
-	<link rel="stylesheet" href="../assets/site.css">
+	<link rel="stylesheet" href="../assets/site.css?v=4">
 	<script>document.documentElement.classList.add("js");</script>
 </head>
 <body data-root="../" data-page="faq">
@@ -21,6 +21,49 @@
 		</div>
 
 		<div class="page-body">
+			<!-- if rust -->
+			<section class="faq-group" id="editions">
+				<h2>经典版和 Rust 版</h2>
+				<details class="faq">
+					<summary>经典版和 Rust 版有什么区别，选哪个？</summary>
+					<div class="answer">
+						<p>两版都免费，功能保持同步，少数界面细节不完全一样。经典版是一直以来的格律，需要 .NET 10 桌面运行时。Rust 版是用 Rust 重写的，不需要 .NET，占用内存更少。</p>
+						<p>不一样的地方主要有：在 Windows 10 上，Rust 版的液态玻璃折射的是壁纸，不会实时取屏幕画面；液态玻璃取景的显示器由 Rust 版自动选择，不能手动指定；Rust 版设置窗口和文件预览的圆角最多到 8。</p>
+						<p>拿不准时，选<a href="../#download">下载区</a>里标着「推荐」的那一版。已经在用的不用急着换：自动更新只会更新到同一版，不会自动换成另一版。</p>
+						<p>赞助版不是第三个版本。它和免费版是同一个程序，功能完全相同，只是多一张感谢卡。经典版和 Rust 版都能用同一个激活码。</p>
+					</div>
+				</details>
+				<details class="faq">
+					<summary>怎么换成另一版？</summary>
+					<div class="answer">
+						<!-- if rust-paused -->
+						<p>Rust 版暂停提供，修好以后才能换过去。</p>
+						<!-- else -->
+						<p><strong>经典版换成 Rust 版</strong>：在格律设置的「关于」页点「换成 Rust 版…」。需要经典版 1.28.0 或更高版本，旧版本先在同一页更新。想先看看的话，点旁边的「先试用…」，试用不用安装。</p>
+						<!-- end -->
+						<p><strong>Rust 版换回经典版</strong>：在格律设置的「关于」页，或者右键托盘图标，点「换回经典版…」。</p>
+						<p>确认以后，格律会下载并核对安装包，再由 Windows 请求管理员权限。点「是」就开始换，装完自动打开。点「否」或者中途没有成功，留在原来的版本。极少数情况下没能完整换回来，安装程序会告诉你怎么处理，设置不会丢。</p>
+						<p>也可以从下载区下载另一版的安装包，直接运行。两版装在同一个位置，装好以后就只有新的那一版。</p>
+					</div>
+				</details>
+				<details class="faq">
+					<summary>换了以后，分区和设置会丢吗？</summary>
+					<div class="answer">
+						<p>不会。两版用同一份设置，分区、外观、整理规则和赞助版激活码都接着用，桌面上的文件也不会动。</p>
+						<p>换之前还会自动备份一份，只保留最近 5 份。想回到换之前的样子，在格律设置的「备份」页找到「换版本前的设置」，点恢复就行。</p>
+					</div>
+				</details>
+				<details class="faq">
+					<summary>Rust 版打不开，怎么办？</summary>
+					<div class="answer">
+						<p>连着两次没能正常启动时，会弹出一个提示。选「换回经典版」就会换回去，分区和设置都会留着。也可以选「再试一次」。</p>
+						<p>要是什么都没有弹出来，就从<a href="../#download">下载区</a>下载经典版的安装包，直接运行，它会装回经典版，设置同样会留着。</p>
+						<p>打不开可能是显卡驱动太旧，可以更新显卡驱动以后再试。桌面上的文件不受影响。</p>
+					</div>
+				</details>
+			</section>
+
+			<!-- end -->
 			<section class="faq-group">
 				<h2>安装</h2>
 				<details class="faq">
@@ -37,21 +80,50 @@
 					</div>
 				</details>
 				<details class="faq">
+					<summary>安装途中断电，之后格律打不开了？</summary>
+					<div class="answer">
+						<p>到<a href="../#download">下载区</a>重新下载安装包，再安装一次就好。分区和设置不会丢，桌面上的文件也不受影响。</p>
+						<p>断电时程序文件可能还没有写完，这时打开格律，Windows 可能会提示「文件或目录损坏且无法读取」。再装一次，这些文件就会换成好的。</p>
+						<p>开着本机文件搜索的话，索引可能需要重新建立，格律会自动完成，等一会儿就能搜到。</p>
+					</div>
+				</details>
+				<details class="faq">
+					<summary>Windows 10 上装了 1.27.1，双击没有反应？</summary>
+					<div class="answer">
+						<p>到<a href="../#download">下载区</a>下载最新的经典版安装包（1.28.0 或更高版本），直接运行，装好就能打开。不用先卸载，分区和设置都会保留。</p>
+						<p>这是 1.27.1 在一部分较旧的 Windows 10 上的问题，1.28.0 已经修好。格律打不开就没法自动更新，所以这一次要自己下载安装，以后会照常提示更新。</p>
+					</div>
+				</details>
+				<details class="faq">
 					<summary>支持哪些系统？</summary>
 					<div class="answer">
-						<p>支持 Windows 11（64 位）。在 Windows 10 上可以自行安装试用，但没有经过测试，不保证兼容。</p>
+						<!-- if rust -->
+						<p>两版都支持 Windows 11（64 位）。Windows 10 22H2（64 位）在虚拟机里测过安装和常用功能，不保证每台电脑都兼容。</p>
+						<p>Rust 版的安装程序会先检查这台电脑能不能运行，不能就不装，已经装着的经典版不受影响。</p>
+						<!-- else -->
+						<p>支持 Windows 11（64 位）。Windows 10 22H2（64 位）在虚拟机里测过安装和常用功能，不保证每台电脑都兼容。</p>
+						<!-- end -->
 					</div>
 				</details>
 				<details class="faq">
 					<summary>需要另外安装 .NET 吗？</summary>
 					<div class="answer">
+						<!-- if rust -->
+						<p>都不用。Rust 版用不到 .NET，安装包只有一种，需要的文件都在里面，离线也能装。</p>
+						<p>经典版需要 .NET 10 桌面运行时，缺少时在线包会从微软下载安装，离线包会用内置的安装程序。已满足版本要求时会跳过。</p>
+						<!-- else -->
 						<p>不用。缺少 .NET 10 桌面运行时时，在线包会从微软下载安装，离线包会用内置的安装程序。已满足版本要求时会跳过。</p>
+						<!-- end -->
 					</div>
 				</details>
 				<details class="faq">
 					<summary>GitHub 下载很慢，或者打不开？</summary>
 					<div class="answer">
+						<!-- if rust -->
+						<p>可以到<a href="../#download">下载区</a>选择「国内下载」。如果经典版的在线包下载运行时失败，改用离线包。旧版本可能只有 GitHub 下载。</p>
+						<!-- else -->
 						<p>可以到<a href="../#download">下载区</a>选择「国内下载」。如果在线包下载运行时失败，改用离线包。旧版本可能只有 GitHub 下载。</p>
+						<!-- end -->
 					</div>
 				</details>
 			</section>
@@ -75,7 +147,10 @@
 				<details class="faq">
 					<summary>怎么卸载？</summary>
 					<div class="answer">
-						<p>在 Windows「设置 → 应用 → 已安装的应用」里找到「格律」（还没更新的旧版本显示为「MyDesktop 桌面分区」），点「卸载」。</p>
+						<p>在 Windows「设置 → 应用 → 已安装的应用」里找到「格律 经典版」，点「卸载」。1.27.1 和更早的版本显示为「格律」，再早的显示为「MyDesktop 桌面分区」。</p>
+						<!-- if rust -->
+						<p>装的是 Rust 版时，显示为「格律 Rust 版」。</p>
+						<!-- end -->
 					</div>
 				</details>
 				<details class="faq">
@@ -109,7 +184,12 @@
 				<details class="faq">
 					<summary>怎么更新到新版本？</summary>
 					<div class="answer">
+						<!-- if rust -->
 						<p>不用手动下载。有新版本时，通知区会弹出提示；点开后在设置的「关于」页确认，格律会自动下载、核对安装包签名、安装并重新启动。托盘菜单里的「检查更新…」可以随时手动检查。</p>
+						<p>经典版只更新到新的经典版，Rust 版只更新到新的 Rust 版。</p>
+						<!-- else -->
+						<p>不用手动下载。有新版本时，通知区会弹出提示；点开后在设置的「关于」页确认，格律会自动下载、核对安装包签名、安装并重新启动。托盘菜单里的「检查更新…」可以随时手动检查。</p>
+						<!-- end -->
 					</div>
 				</details>
 				<details class="faq">
@@ -146,6 +226,6 @@
 	</main>
 
 	<footer class="site-footer"></footer>
-	<script src="../assets/site.js" defer></script>
+	<script src="../assets/site.js?v=4" defer></script>
 </body>
 </html>
