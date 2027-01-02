@@ -152,6 +152,8 @@ impl Page {
 pub enum Do {
 	Focus,
 	Press,
+	/// 只选中它，别的都不选。选中以后怎样由各个列表自己定：导航换页、下拉框换成它，图标和文件只是选着，不打开。
+	Select,
 	/// 展开或者收起下拉框。
 	Fold(bool),
 	Slide(f64),
@@ -702,8 +704,7 @@ impl IToggleProvider_Impl for Element_Impl {
 
 impl ISelectionItemProvider_Impl for Element_Impl {
 	fn Select(&self) -> Result<()> {
-		// 列表里的按一下是打开，这里只选中。别的选中就是按。
-		self.ask(if self.read(|page, i| page.parts[i].kind == Kind::Item && page.parts[i].focusable)? { Do::Focus } else { Do::Press })
+		self.ask(Do::Select)
 	}
 
 	fn AddToSelection(&self) -> Result<()> {

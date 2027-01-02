@@ -179,7 +179,7 @@ impl<T: App> Host<T> {
 				open.at = Some(at);
 				open.show(count.unwrap_or(0));
 				match what {
-					Do::Press => self.choose_open(),
+					Do::Press | Do::Select => self.choose_open(),
 					_ => self.redraw(),
 				}
 				return;
@@ -207,7 +207,14 @@ impl<T: App> Host<T> {
 		match what {
 			Do::Reveal => self.bring(area, clip),
 			Do::Focus if focusable => self.focus(id, true),
-			Do::Press => {
+			// 焦点不过去的一列，比如设置窗口搜到的结果，选中只是选着它，按了才算。
+			Do::Select if matches!(item.sort, Sort::Item(_)) && !focusable => {
+				let name = item.name.clone();
+				if self.app.selected(&name) {
+					self.changed();
+				}
+			}
+			Do::Press | Do::Select => {
 				if focusable {
 					self.focus(id, false);
 				}

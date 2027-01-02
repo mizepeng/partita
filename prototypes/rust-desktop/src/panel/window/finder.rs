@@ -576,6 +576,16 @@ impl Window {
 		}
 	}
 
+	/// 屏幕阅读器选中了一个结果，和用上下键选到它一样，不跳过去。
+	pub(super) fn result_selected(&mut self, name: &str) -> bool {
+		let Some(at) = self.finder.found.iter().position(|&i| row_name(&self.finder.entries()[i]) == name) else {
+			return false;
+		};
+		self.finder.at = at;
+		self.show_result();
+		true
+	}
+
 	/// 切到这一项所在的页，滚到中间圈起来。焦点留在搜索框，尤其不能跑进录快捷键的框里。
 	fn jump(&mut self, index: usize) {
 		window::focus_on(find::title());

@@ -561,6 +561,10 @@ impl App for Window {
 		self.focus_moved(name)
 	}
 
+	fn selected(&mut self, name: &str) -> bool {
+		self.result_selected(name)
+	}
+
 	fn ringed(&self) -> Option<&str> {
 		self.finder.ringed()
 	}

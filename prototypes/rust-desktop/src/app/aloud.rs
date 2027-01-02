@@ -214,7 +214,7 @@ impl App {
 				self.land_on(at, false);
 				self.open_all(&[at])?;
 			}
-			(Subject::Item(at), Do::Focus) => {
+			(Subject::Item(at), Do::Focus | Do::Select) => {
 				self.focused_by_reader = Some((now(), ask.id, self.chosen_items()));
 				self.focus = self.zone(at);
 				self.land_on(at, false);
@@ -232,7 +232,7 @@ impl App {
 			}
 			(Subject::Item(at), Do::Reveal) => self.reveal(at),
 			(Subject::List(number), Do::Focus) => self.focus = Some(number),
-			(Subject::Tab(screen, fence, tab), Do::Press) => {
+			(Subject::Tab(screen, fence, tab), Do::Press | Do::Select) => {
 				self.switch_tab(screen, fence, tab);
 				self.keep_layout();
 			}
