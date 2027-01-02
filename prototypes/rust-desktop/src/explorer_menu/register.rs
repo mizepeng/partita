@@ -2,6 +2,9 @@
 //!
 //! 优先用和程序放在一起的扩展包，Windows 11 的新式菜单和「显示更多选项」里都会有。没有包或者装不上时，
 //! 改成写当前用户的注册表，只出现在「显示更多选项」里。只有安装好的程序才登记，开发时编译出来的不动系统。
+//!
+//! Windows 10 上两样都要：扩展包登记的是文件夹空白处（`Directory\Background`），Windows 11 连桌面一起算，Windows 10 不算
+//! （19045 实测），专指桌面的 `DesktopBackground` 要 Windows 11 22H2 才有。文件夹的菜单扩展包已经有，不往注册表里写，免得有两个。
 
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -11,6 +14,7 @@ use std::sync::Mutex;
 use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
+use crate::clock::is_windows_10;
 use crate::metrics::log;
 use crate::single::Order;
 use crate::{autostart, registry, text, usage};
@@ -29,6 +33,8 @@ struct Place<'a> {
 	root: HKEY,
 	/// 不是默认位置的数据文件夹，写进注册表菜单的命令里。
 	data: Option<PathBuf>,
+	/// 扩展包管不到桌面空白处。在 Windows 10 上它也登记得成功，从结果看不出来，所以按系统版本判断。
+	windows_10: bool,
 	/// 运行一段 PowerShell，没成功时给出它说的原因。
 	run: &'a dyn Fn(&str) -> Result<(), String>,
 }
@@ -42,13 +48,14 @@ pub fn apply(enabled: bool, data: Option<PathBuf>) {
 			return;
 		};
 		let marker = Path::new(&local).join(r"MyDesktop\desktop-menu-package.txt");
-		if let Err(error) = (Place { program, marker, root: HKEY_CURRENT_USER, data, run: &power_shell }).apply(enabled) {
+		if let Err(error) = (Place { program, marker, root: HKEY_CURRENT_USER, data, windows_10: is_windows_10(), run: &power_shell }).apply(enabled) {
 			log(format_args!("更新桌面右键菜单失败：{error}"));
 		}
 	});
 }
 
 impl Place<'_> {
+	/// 每次启动都做一遍，所以老用户更新以后菜单自己出来，Windows 10 升到 Windows 11 以后注册表那份自己删掉。
 	fn apply(&self, enabled: bool) -> std::io::Result<()> {
 		let packaged = if enabled {
 			self.install()?
@@ -56,9 +63,9 @@ impl Place<'_> {
 			self.uninstall()?;
 			false
 		};
-		// 两种同时在的话，「显示更多选项」里会有两个格律。
+		// Windows 11 上两种同时在的话，「显示更多选项」里会有两个格律。
 		registry::remove(self.root, KEY);
-		if enabled && !packaged { self.write() } else { Ok(()) }
+		if enabled && (self.windows_10 || !packaged) { self.write() } else { Ok(()) }
 	}
 
 	fn folder(&self) -> &Path {
@@ -199,11 +206,13 @@ mod tests {
 			std::fs::create_dir_all(folder.join("程序")).expect("能建");
 			let mut root = HKEY::default();
 			unsafe { RegLoadAppKeyW(&HSTRING::from(folder.join("hive").as_os_str()), &mut root, KEY_ALL_ACCESS.0, 0, None) }.ok().expect("能建一份");
+			// 下面的测试会删里面的键。先确认是刚建的空的一份，不是用户的。
+			assert!(registry::children(root, "").is_empty(), "不是新建的注册表");
 			Self { folder, root }
 		}
 
 		fn place<'a>(&self, run: &'a dyn Fn(&str) -> Result<(), String>, data: Option<&str>) -> Place<'a> {
-			Place { program: self.folder.join(r"程序\MyDesktop.exe"), marker: self.folder.join(r"记录\包.txt"), root: self.root, data: data.map(Into::into), run }
+			Place { program: self.folder.join(r"程序\MyDesktop.exe"), marker: self.folder.join(r"记录\包.txt"), root: self.root, data: data.map(Into::into), windows_10: false, run }
 		}
 
 		fn read(&self, path: &str, name: &str) -> Option<String> {
@@ -273,6 +282,46 @@ mod tests {
 		let kept = |script: &str| if script.starts_with("if (-not") { Ok(()) } else { Err("同一版的内容变了".to_owned()) };
 		bench.place(&kept, None).apply(true).expect("沿用");
 		assert_eq!(bench.read("", "MUIVerb"), None);
+	}
+
+	/// 扩展包在 Windows 10 上登记得成功，桌面空白处却没有菜单，要另外写一份。文件夹的不写，扩展包已经有了。
+	#[test]
+	fn windows_10_gets_both() {
+		let bench = Bench::new("old");
+		std::fs::write(bench.folder.join(r"程序\MyDesktop.DesktopMenu.msix"), "包").expect("能写");
+		let ran = RefCell::new(Vec::new());
+		let run = |script: &str| {
+			ran.borrow_mut().push(script.to_owned());
+			Ok(())
+		};
+		let old = Place { windows_10: true, ..bench.place(&run, None) };
+		old.apply(true).expect("第一次安装");
+		assert_eq!((ran.borrow().len(), old.marker.exists()), (1, true));
+		assert_eq!(registry::children(bench.root, &format!(r"{KEY}\shell")), ["1NewFence", "2NewPortalFence", "3NewSmartFence", "4Organize", "5Privacy", "6Settings"]);
+		assert_eq!(registry::children(bench.root, r"Software\Classes"), ["DesktopBackground"]);
+		// 关掉设置，两样都撤掉。
+		old.apply(false).expect("撤得掉");
+		assert_eq!((ran.borrow().len(), old.marker.exists(), bench.read("", "MUIVerb")), (2, false, None));
+		assert!(ran.borrow()[1].contains("Remove-AppxPackage"));
+	}
+
+	/// 以前的版本在 Windows 10 上只登记了扩展包，更新以后不用重装，菜单也要出来。系统升到 Windows 11 以后再删掉。
+	#[test]
+	fn the_menu_follows_the_system() {
+		let bench = Bench::new("follow");
+		std::fs::write(bench.folder.join(r"程序\MyDesktop.DesktopMenu.msix"), "包").expect("能写");
+		let ran = RefCell::new(0);
+		let run = |_: &str| {
+			*ran.borrow_mut() += 1;
+			Ok(())
+		};
+		let new = bench.place(&run, None);
+		new.apply(true).expect("以前的版本");
+		assert_eq!((*ran.borrow(), bench.read("", "MUIVerb")), (1, None));
+		Place { windows_10: true, ..bench.place(&run, None) }.apply(true).expect("更新以后");
+		assert_eq!((*ran.borrow(), bench.read("", "MUIVerb").as_deref(), bench.read(r"\shell\6Settings", "MUIVerb").is_some()), (1, Some("格律"), true));
+		new.apply(true).expect("升到 Windows 11 以后");
+		assert_eq!((*ran.borrow(), bench.read("", "MUIVerb")), (1, None));
 	}
 
 	/// 只让系统自带的 PowerShell 分析一遍语法，不运行。

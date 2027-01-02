@@ -233,14 +233,14 @@ pub(super) fn text_line(app: &App, words: &str) -> bool {
 pub(super) fn sweep(folder: &Path) -> Result<()> {
 	let until = now() + 2.0;
 	loop {
-		match std::fs::remove_dir_all(folder) {
-			Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+		match crate::demo::sweep(folder) {
+			Err(error) => {
 				if now() > until {
 					return Err(failed(error));
 				}
 				std::thread::sleep(std::time::Duration::from_millis(10));
 			}
-			_ => return Ok(()),
+			Ok(()) => return Ok(()),
 		}
 	}
 }

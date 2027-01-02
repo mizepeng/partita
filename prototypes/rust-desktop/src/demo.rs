@@ -31,6 +31,26 @@ pub fn is_demo(root: &Path) -> bool {
 	root.join(MARK).is_file()
 }
 
+/// 检查要用的文件夹：还没有，或者是空的，才拿来用，并放上记号。
+pub fn claim(root: &Path) -> Result<()> {
+	fs::create_dir_all(root)?;
+	if fs::read_dir(root)?.next().is_some() {
+		return Err(Error::new(ErrorKind::AlreadyExists, "文件夹里已经有东西，没有改动它"));
+	}
+	fs::write(root.join(MARK), "")
+}
+
+/// 检查里删整个文件夹都走这里，没有这个文件夹也算删掉了。往上找得到记号，才说明是检查自己新建的，找不到就停下不删。
+pub fn sweep(folder: &Path) -> Result<()> {
+	if !folder.ancestors().skip(1).any(is_demo) {
+		return Err(Error::new(ErrorKind::PermissionDenied, "不在检查自己建的文件夹里，没有删它"));
+	}
+	match fs::remove_dir_all(folder) {
+		Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
+		_ => Ok(()),
+	}
+}
+
 /// 在 `root` 生成测试文件。目录已经存在就拒绝，不碰里面的东西。
 pub fn create(root: &Path) -> Result<()> {
 	if root.exists() {
@@ -137,6 +157,28 @@ fn picture(shade: usize) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// 只删自己建的文件夹里面的。别人的、上一层的、记号所在的那一层，都不动。
+	#[test]
+	fn only_its_own_folders_are_swept() {
+		let root = std::env::temp_dir().join(format!("partita-demo-sweep-{}", std::process::id()));
+		let (ours, theirs) = (root.join("检查的"), root.join("别人的"));
+		fs::create_dir_all(theirs.join("里面")).unwrap();
+		fs::write(theirs.join("里面").join("文件.txt"), "内容").unwrap();
+		assert!(claim(&theirs).is_err() && !is_demo(&theirs));
+		claim(&ours).unwrap();
+		assert!(claim(&ours).is_err());
+		let inside = ours.join("数据").join("Switch");
+		fs::create_dir_all(&inside).unwrap();
+		for refused in [&theirs.join("里面"), &theirs, &root, &ours] {
+			assert_eq!(sweep(refused).unwrap_err().kind(), ErrorKind::PermissionDenied, "{}", refused.display());
+		}
+		assert!(theirs.join("里面").join("文件.txt").is_file() && ours.is_dir());
+		sweep(&inside).unwrap();
+		sweep(&inside).unwrap();
+		assert!(ours.join("数据").is_dir() && !inside.exists());
+		fs::remove_dir_all(&root).unwrap();
+	}
 
 	#[test]
 	fn sizes_match_the_sixty_names() {

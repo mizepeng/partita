@@ -180,7 +180,8 @@ pub fn run(root: &Path) -> bool {
 		log: root.join("启动.log"),
 		missed: 0,
 	};
-	let prepared = std::fs::create_dir_all(&folder)
+	let prepared = demo::claim(root)
+		.and_then(|()| std::fs::create_dir_all(&folder))
 		.and_then(|()| std::fs::create_dir_all(&check.data))
 		.and_then(|()| std::fs::create_dir_all(&check.local))
 		.and_then(|()| std::fs::copy(std::env::current_exe()?, &check.program))
@@ -271,7 +272,9 @@ pub fn run(root: &Path) -> bool {
 	check.expect("安装程序要换文件时自己退出，备份留着", left_now && check.gone() && check.backups().len() == 1);
 
 	// 找不到能换的。
-	let _ = std::fs::remove_dir_all(single::switch_folder(&check.data));
+	if let Err(error) = demo::sweep(&single::switch_folder(&check.data)) {
+		check.expect(&format!("删掉备好的安装包：{error}"), false);
+	}
 	scene(|s| *s = Scene { classic: None, page: None, ..Scene::plain() });
 	let opened = check.command(&check.program).arg(rescue::ARGUMENT).arg(&check.data).arg("--log").arg(&check.log).spawn().is_ok();
 	let shown = opened && check.shows(&[swap::rescue_title()]);

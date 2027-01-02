@@ -181,7 +181,7 @@ impl Actor {
 pub fn run(root: &Path) -> bool {
 	let tools = root.join("正式版");
 	let mut check = Check { official: tools.join("MyDesktop.exe"), home: root.join("正式 数据"), local: root.join("本机"), tools, missed: 0 };
-	let prepared = std::fs::create_dir_all(&check.tools).and_then(|()| std::fs::create_dir_all(&check.home)).and_then(|()| std::fs::copy(std::env::current_exe()?, &check.official));
+	let prepared = demo::claim(root).and_then(|()| std::fs::create_dir_all(&check.tools)).and_then(|()| std::fs::create_dir_all(&check.home)).and_then(|()| std::fs::copy(std::env::current_exe()?, &check.official));
 	if let Err(error) = prepared {
 		log(format_args!("试用检查不符：放不好扮演正式版的程序：{error}"));
 		return false;
