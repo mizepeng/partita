@@ -8,7 +8,7 @@ description = "格律的 Rust 版"
 
 # 试用版的版本号，0.x，由 installer/Build-Preview.ps1 读取。
 [package.metadata.preview]
-version = "0.1.2"
+version = "0.1.3"
 
 # 安装版的版本号，2.0.0 起（1.x 是经典版），由 installer/Build-Installer.ps1 读取。和试用版的各管各的。
 [package.metadata.installer]
