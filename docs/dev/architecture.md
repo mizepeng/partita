@@ -122,9 +122,10 @@
 - 运行时安装接受退出码 0 和 3010，保留已有版本。准备或安装失败时，已有较旧正式版 10.x 可以继续，交互安装会提示，静默时不弹窗。没有可用的 10.x 时拦住安装，允许重试。
 - 运行时低于 `FenceManager.MinimumRuntime` 时，程序按 `RuntimeNoticeDate` 每天最多提示一次。点击通知经资源管理器用默认浏览器下载。
 - 升级运行时时同步核对 `RuntimeVersion`、`RuntimeSha256`、许可归档的 `NoticesSha512` 及 `FenceManager` 中的 `MinimumRuntime` 和 `RuntimeDownloadUrl`。构建缓存的下载与校验见开发环境文档。
+- 装到一半失败时，Inno 不还原已经换掉的文件。[KeepOldVersion.iss](../../installer/KeepOldVersion.iss) 在动手前检查占用和空间、给旧版留底，失败后换回来，Rust 版的脚本也包含它。留底和换上的新文件都要先写进磁盘，新文件要在启动程序以前写。旧文件自己坏了不能挡住安装。脚本里的弹窗用 `TellOnTop`，放在所有普通窗口上面又不抢键盘，不直接用 Inno 的 `MsgBox`。规则见[两版约定](requirements/20270101-rust-release/contract.md#装到一半失败)。
 - 安装和卸载前先让运行中的实例正常退出。卸载会注销扩展包、清理证书和开机自启，并询问是否删除配置。默认及静默卸载都保留配置。
 - 静默的自动更新和换版本在程序退出以后，不论停在哪一步（`DeinitializeSetup` 里 `ProgramClosed` 还是真），都以原用户身份重新打开安装目录里的程序，带 `--install-failed`，程序据此通知没有装成。
-- 升级会覆盖 `Components\Everything\Everything.exe`，本机文件搜索必需的索引服务 `Everything (PartitaSearch)` 开着时文件被占用，Restart Manager 停不掉它（1.23.0 手动安装停在「关闭应用程序」页）。`PrepareToInstall` 在 Restart Manager 检查之前核对服务 `ImagePath` 指向本安装目录且带 `-svc`，经服务控制管理器停止并等服务进程退出，最多约 30 秒。停不下来时中止安装并提示。装完或中途退出时，只重新启动安装前在运行的服务。用户自己的 Everything 和其他实例不受影响。
+- 升级会覆盖 `Components\Everything\Everything.exe`，本机文件搜索必需的索引服务 `Everything (PartitaSearch)` 开着时文件被占用，Restart Manager 停不掉它（1.23.0 手动安装停在「关闭应用程序」页）。`PrepareToInstall` 在 Restart Manager 检查之前核对服务 `ImagePath` 指向本安装目录且带 `-svc`，经服务控制管理器停止并等服务进程退出，最多约 30 秒。停不下来时中止安装并提示。装完或中途退出时，重新启动安装前在运行的服务。上次没有装完，或者原来的 `Everything.exe` 坏了时，服务停着不是用户要停，登记为自动启动的也启动，停用的和手动的不动。用户自己的 Everything 和其他实例不受影响。
 
 ### 客户端如何选源
 

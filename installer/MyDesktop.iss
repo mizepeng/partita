@@ -28,6 +28,14 @@
 ; 同版本基础运行时 zip 只用来提取 LICENSE.txt、ThirdPartyNotices.txt。SHA-512 来自上面的 releases.json。
 #define NoticesSha512 "a176095f1db69b42c81acc60940744078d6bf2d2ac643e418342aa9c81889f4bd13e42f4621b131f9e77e4bc781ad46e375956219df9a4f979031d2a5a8d93cd"
 #define RuntimeSha256 "91c2795a7b1e2480caa83fce9514dc2e2d21e277d9a297311faba6040bad7330"
+; 要放进安装目录的文件一共多少字节，KeepOldVersion.iss 用它看空间够不够
+#define NewFilesBytes FileSize(PublishDir + "MyDesktop.exe") + FileSize(PublishDir + "MyDesktop.DesktopMenu.msix")
+#define NewFilesBytes NewFilesBytes + FileSize(PublishDir + "Components\Everything\Everything.exe")
+#define NewFilesBytes NewFilesBytes + FileSize(PublishDir + "Components\Everything\Everything.lng")
+#define NewFilesBytes NewFilesBytes + FileSize(PublishDir + "Components\Everything\License.txt")
+#ifdef Offline
+  #define NewFilesBytes NewFilesBytes + FileSize(PublishDir + "LICENSE.txt") + FileSize(PublishDir + "ThirdPartyNotices.txt")
+#endif
 
 [Setup]
 AppId={{26C2B19F-E49A-4CA1-B523-E8932B5A74F6}
@@ -117,6 +125,18 @@ en.RuntimeKeptOld=The .NET Desktop Runtime couldn't be updated. Setup will conti
 chs.RuntimeKeptOld=.NET 桌面运行时没有更新成功，将继续安装%1，暂时使用电脑上已有的旧版运行时。
 en.RuntimeUpdateLater=After it starts, %1 will show a notification to download the new runtime.
 chs.RuntimeUpdateLater=%1启动后会在通知区提示下载新版运行时。
+en.KeepNoSpace=There isn't enough free space on %1. Setup needs %2 MB there, including a copy of your current version in case something goes wrong, and only %3 MB is free.%n%nNothing has been changed. Free up some space, then run Setup again.
+chs.KeepNoSpace=%1 的空间不够。安装要用 %2 MB，其中包括给现在的版本留一份底，现在只剩 %3 MB。%n%n什么都没有改动。请腾出一些空间，再重新运行安装程序。
+en.KeepFailed=Setup couldn't make a copy of your current version, so it stopped before replacing any files. This file couldn't be read or copied:%n%n%1%n%nClose any program that's using it, then run Setup again.
+chs.KeepFailed=没能给现在的版本留一份底，所以还没开始换文件就停下了。下面这个文件读不了或者复制不了：%n%n%1%n%n请关闭正在使用它的程序，再重新运行安装程序。
+en.FileInUse=Another program is using this file, so Setup can't replace it:%n%n%1%n%nNo files have been replaced. Close that program, then run Setup again.
+chs.FileInUse=下面这个文件正被别的程序占用，没法更新：%n%n%1%n%n这次还没有换任何文件。请关闭占用它的程序，再重新运行安装程序。
+en.OldVersionBack=Setup didn't finish. The version you had before has been put back, and you can keep using it.
+chs.OldVersionBack=安装没有完成，已经换回原来的版本，可以接着用。
+en.OldVersionNotBack=Setup didn't finish, and the version you had before couldn't be put back completely. These files couldn't be restored, usually because another program is still using them:%n%n%1%n%nOld and new files are mixed right now, so %3 may not open or work properly.%n%nClose the programs using these files, then click Retry. If that doesn't help, click Cancel, restart your PC, and run the %3 installer again. Your settings are safe. A copy of your previous version is in:%n%2
+chs.OldVersionNotBack=安装没有完成，原来的版本也没能完整换回来。下面这些文件换不回去，多半是还被别的程序占用：%n%n%1%n%n现在新旧文件混在一起，%3可能打不开或者用不正常。%n%n请关闭占用它们的程序，然后点「重试」。还是不行就点「取消」，重启电脑，再运行一次%3的安装程序。你的设置没有丢，原来的文件留在：%n%2
+en.OldVersionDamaged=Setup didn't finish, and the version you had before couldn't be put back completely. These files were already damaged or unreadable before Setup started, so there was no good copy to restore:%n%n%1%n%n%2 may not open or work properly. Run the %2 installer again to fix it. Your settings are safe.
+chs.OldVersionDamaged=安装没有完成，原来的版本也没能完整换回来。下面这些文件在这次安装以前就已经坏了或者读不出来，没有好的可以换回去：%n%n%1%n%n%2可能打不开或者用不正常。请再运行一次%2的安装程序，装好就能接着用。你的设置没有丢。
 en.DeleteDataTitle=Also delete %1's zone settings, logs and backups?
 chs.DeleteDataTitle=是否同时删除%1的分区设置、日志和备份？
 en.DeleteDataText=If you keep them, your zones will be back when you reinstall.
@@ -170,10 +190,11 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupA
 Root: HKCU; Subkey: "Software\Classes\DesktopBackground\Shell\MyDesktop"; Flags: uninsdeletekey dontcreatekey
 
 [Run]
+; 信任右键菜单扩展包的签名证书，程序启动时会自动注册扩展包。
+; 每次安装都会执行的只有这一条，要放在第一个：在它前面让换上的文件写进磁盘，那时程序还没有启动，见 KeepOldVersion.iss
+Filename: "{sys}\certutil.exe"; Parameters: "-addstore -f TrustedPeople ""{tmp}\MyDesktop.cer"""; Flags: runhidden; StatusMsg: "{cm:ConfiguringMenu}"; BeforeInstall: FlushNewFiles
 ; 勾选开机自动启动时先删掉本用户已有的开机计划任务，只留刚写的 Run 项，由程序启动时换成计划任务：免得重启前两个都在、开机启动两次
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -Command ""Get-ScheduledTask -TaskPath '\' -ErrorAction SilentlyContinue | Where-Object TaskName -eq 'MyDesktop 开机启动（{username}）' | Unregister-ScheduledTask -Confirm:$false"""; Flags: runhidden waituntilterminated; Tasks: autostart; Check: not IsAutoUpdate
-; 信任右键菜单扩展包的签名证书，程序启动时会自动注册扩展包
-Filename: "{sys}\certutil.exe"; Parameters: "-addstore -f TrustedPeople ""{tmp}\MyDesktop.cer"""; Flags: runhidden; StatusMsg: "{cm:ConfiguringMenu}"
 Filename: "{app}\MyDesktop.exe"; Description: "{cm:LaunchProgram,{cm:ProductName}}"; Flags: nowait postinstall skipifsilent
 ; 程序自动更新时静默安装（参数 /autoupdate=1），装完以原来的用户身份重新启动它
 Filename: "{app}\MyDesktop.exe"; Flags: nowait runasoriginaluser; Check: IsAutoUpdate
@@ -198,6 +219,9 @@ Type: filesandordirs; Name: "{localappdata}\MyDesktop\Switch"
 Type: dirifempty; Name: "{localappdata}\MyDesktop"
 ; 自动更新时下载到临时目录的安装包
 Type: filesandordirs; Name: "{%TEMP}\MyDesktop-Update"
+
+; 安装前留底、装不成时换回原来的版本，和 Rust 版共用一份
+#include "KeepOldVersion.iss"
 
 [Code]
 const
@@ -271,6 +295,14 @@ begin
 	if not RegQueryStringValue(HKLM64, 'SYSTEM\CurrentControlSet\Services\' + SearchServiceName, 'ImagePath', Image) then
 		exit;
 	Result := (Pos('"' + Lowercase(SearchProgram) + '" ', Lowercase(Image)) = 1) and (Pos(' -svc ', Lowercase(Image) + ' ') > 0);
+end;
+
+// 索引服务登记为自动启动。用户停用了或者改成手动时是 False
+function SearchServiceIsAutomatic: Boolean;
+var
+	Start: Cardinal;
+begin
+	Result := SearchServiceImageIsOurs and RegQueryDWordValue(HKLM64, 'SYSTEM\CurrentControlSet\Services\' + SearchServiceName, 'Start', Start) and (Start = 2);
 end;
 
 // 卸载时要以管理员身份运行 Everything.exe 移除服务，除了 ImagePath 还要核对文件就是随包分发的那一份。
@@ -387,6 +419,12 @@ begin
 	if not SearchServiceWasRunning then
 		exit;
 	SearchServiceWasRunning := False;
+	// 没有装成，原来的 Everything.exe 又是坏的
+	if IsBroken(SearchProgram) then
+	begin
+		Log('Everything.exe 坏了，不启动快速索引服务');
+		exit;
+	end;
 	Started := False;
 	Manager := OpenSCManager('', 'ServicesActive', SC_MANAGER_CONNECT);
 	if Manager <> 0 then
@@ -427,7 +465,7 @@ begin
 	else
 	begin
 		Log('快速索引服务没能重新启动');
-		SuppressibleMsgBox(CustomMessage('IndexServiceStartFailed'), mbError, MB_OK, IDOK);
+		TellOnTop(CustomMessage('IndexServiceStartFailed'), mbError, MB_OK, True, IDOK);
 	end;
 end;
 
@@ -531,11 +569,11 @@ begin
 		except
 #ifdef Offline
 			Log(GetExceptionMessage);
-			SuppressibleMsgBox(CustomMessage('RuntimeExtractFailed'), mbCriticalError, MB_OK, IDOK);
+			TellOnTop(CustomMessage('RuntimeExtractFailed'), mbCriticalError, MB_OK, True, IDOK);
 #else
 			if not DownloadPage.AbortedByUser then
-				SuppressibleMsgBox(FmtMessage(CustomMessage('RuntimeDownloadFailed'), [GetExceptionMessage]) + #13#10#13#10 + CustomMessage('CheckConnection'),
-						mbCriticalError, MB_OK, IDOK);
+				TellOnTop(FmtMessage(CustomMessage('RuntimeDownloadFailed'), [GetExceptionMessage]) + #13#10#13#10 + CustomMessage('CheckConnection'),
+						mbCriticalError, MB_OK, True, IDOK);
 #endif
 		end;
 		if Result then
@@ -547,7 +585,7 @@ begin
 			Result := Exec(ExpandConstant('{tmp}\{#RuntimeFile}'), '/install /quiet /norestart', '', SW_HIDE, ewWaitUntilTerminated, ResultCode)
 					and ((ResultCode = 0) or (ResultCode = 3010));
 			if not Result then
-				SuppressibleMsgBox(FmtMessage(CustomMessage('RuntimeInstallFailed'), [IntToStr(ResultCode)]), mbCriticalError, MB_OK, IDOK);
+				TellOnTop(FmtMessage(CustomMessage('RuntimeInstallFailed'), [IntToStr(ResultCode)]), mbCriticalError, MB_OK, True, IDOK);
 		end;
 	finally
 		DownloadPage.ProgressBar.Style := npbstNormal;
@@ -566,15 +604,15 @@ begin
 		if not Result and FindRuntime(False) then
 		begin
 			Log('运行时 {#RuntimeVersion} 没有装上，电脑上已有旧版 10.x，继续安装');
-			SuppressibleMsgBox(FmtMessage(CustomMessage('RuntimeKeptOld'), [CustomMessage('ProductName')]) + #13#10#13#10
-					+ FmtMessage(CustomMessage('RuntimeUpdateLater'), [CustomMessage('ProductName')]), mbInformation, MB_OK, IDOK);
+			TellOnTop(FmtMessage(CustomMessage('RuntimeKeptOld'), [CustomMessage('ProductName')]) + #13#10#13#10
+					+ FmtMessage(CustomMessage('RuntimeUpdateLater'), [CustomMessage('ProductName')]), mbInformation, MB_OK, True, IDOK);
 			Result := True;
 		end;
 	end;
 end;
 
 // 覆盖安装或升级前，用新版程序让正在运行的 MyDesktop 正常退出并恢复桌面图标，不论它是从哪里启动的，是经典版还是 Rust 版；
-// 它退出时会关掉自己启动的 Everything 客户端。随后停掉格律自己的快速索引服务。
+// 它退出时会关掉自己启动的 Everything 客户端。随后停掉格律自己的快速索引服务，再给现在的版本留底。
 // 本函数在 Restart Manager 检查文件占用之前调用，两者都停掉后不会再出现「关闭应用程序」页
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
@@ -583,34 +621,51 @@ begin
 	ExtractTemporaryFile('MyDesktop.exe');
 	ProgramClosed := True;
 	Exec(ExpandConstant('{tmp}\MyDesktop.exe'), '--command exit', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-	Result := '';
 	if not StopSearchService then
-		Result := CustomMessage('IndexServiceStopFailed');
+		Result := CustomMessage('IndexServiceStopFailed')
+	else
+		Result := KeepOldVersion(SearchServiceIsAutomatic, SearchServiceWasRunning);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
+	// 从这里开始换文件
+	if CurStep = ssInstall then
+		FilesTouched := True;
 	if CurStep = ssPostInstall then
 	begin
 		ProgramClosed := False;
+		DropKept;
 		RestartSearchService;
 	end;
 end;
 
-// 停了服务但没装完（取消、出错、停服务超时）也要恢复安装前的状态。
-// 自动更新和换版本是静默安装，中止了用户看不到，也不会走到 [Run]：不论停在哪一步，都把刚退出的程序以原用户身份重新打开，
-// 装到一半的文件 Inno 已经还原。--install-failed 让它说明没有装成，以前的版本不认识这个参数，照常启动
+// 没有装完（取消、出错、停服务超时）也要恢复安装前的样子。Inno 这时已经回滚完，可是不还原被换掉的文件，
+// 要先用留底换回来，再启动停下的服务。
+// 自动更新和换版本是静默安装，中止了用户看不到，也不会走到 [Run]：不论停在哪一步，都把刚退出的程序以原用户身份重新打开。
+// 带 --install-failed 让它说明没有装成、还是原来的版本，以前的版本不认识这个参数，照常启动。
+// 没能完整换回来时已经弹窗说明过：主程序是原来的就照常打开，不带这个参数，不是就不打开
 procedure DeinitializeSetup;
 var
+	Complete: Boolean;
+	Parameters: String;
 	ResultCode: Integer;
 begin
+	Complete := PutOldVersionBack(IsAutoUpdate);
 	RestartSearchService;
-	if ProgramClosed and IsAutoUpdate then
+	if not ProgramClosed or not IsAutoUpdate then
+		exit;
+	if not Complete and not OldProgramBack then
 	begin
-		Log('没有装完，重新打开原来的程序');
-		if not ExecAsOriginalUser(ExpandConstant('{app}\MyDesktop.exe'), '--install-failed', '', SW_SHOWNORMAL, ewNoWait, ResultCode) then
-			Log(Format('重新打开失败，错误 %d', [ResultCode]));
+		Log('主程序没能换回来，不重新打开');
+		exit;
 	end;
+	Log('没有装完，重新打开原来的程序');
+	Parameters := '';
+	if Complete then
+		Parameters := '--install-failed';
+	if not ExecAsOriginalUser(ExpandConstant('{app}\MyDesktop.exe'), Parameters, '', SW_SHOWNORMAL, ewNoWait, ResultCode) then
+		Log(Format('重新打开失败，错误 %d', [ResultCode]));
 end;
 
 // 卸载完成后询问是否一并删除分区设置、日志和备份，默认保留（重新安装后可以接着用）；静默卸载时一律保留。
@@ -619,7 +674,7 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
 	DataDir: String;
-	ExitCode: Integer;
+	ExitCode, Answer: Integer;
 begin
 	// 服务可能是在安装后的任意时间启用，必须在卸载时检查归属并在移除文件之前处理。
 	if CurUninstallStep = usUninstall then
@@ -630,7 +685,7 @@ begin
 					SW_HIDE, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) or OwnSearchService then
 			begin
 				Log('Could not remove the PartitaSearch indexing service.');
-				SuppressibleMsgBox(CustomMessage('IndexServiceRemoveFailed'), mbError, MB_OK, IDOK);
+				TellOnTop(CustomMessage('IndexServiceRemoveFailed'), mbError, MB_OK, True, IDOK);
 			end;
 		end;
 		exit;
@@ -638,8 +693,14 @@ begin
 	if CurUninstallStep <> usPostUninstall then
 		exit;
 	DataDir := ExpandConstant('{userappdata}\MyDesktop');
-	if DirExists(DataDir) and not UninstallSilent
-			and (TaskDialogMsgBox(FmtMessage(CustomMessage('DeleteDataTitle'), [CustomMessage('ProductName')]), CustomMessage('DeleteDataText'),
-				mbConfirmation, MB_YESNO, [CustomMessage('KeepData'), CustomMessage('DeleteData')], 0) = IDNO) then
+	if not DirExists(DataDir) or UninstallSilent then
+		exit;
+	// 用户确认卸载以后可能去用别的窗口了，这时它也会被整个挡住。任务对话框没有置顶的写法，显示出来以后由 BoxTick 放上去。
+	// 刚确认过卸载，默认又是「保留」，所以系统让它当当前窗口时不用还回去
+	WatchBox(False);
+	Answer := TaskDialogMsgBox(FmtMessage(CustomMessage('DeleteDataTitle'), [CustomMessage('ProductName')]), CustomMessage('DeleteDataText'),
+			mbConfirmation, MB_YESNO, [CustomMessage('KeepData'), CustomMessage('DeleteData')], 0);
+	StopWatchingBox;
+	if Answer = IDNO then
 		DelTree(DataDir, True, True, True);
 end;
