@@ -167,8 +167,13 @@ pub enum Said {
 	Rebuild(Rebuild),
 	/// 自动检查的结果。
 	Probed(String),
-	/// 自动检查：本来要打开的文件、网址或者程序。
+	/// 自动检查：本来要打开的文件、网址或者程序，或者要改的开机启动。
 	Opened(String),
+}
+
+/// 自动检查时不真的改开机启动，只用 [`Said::Opened`] 告诉主程序本来要改成什么。
+pub fn startup_line(on: bool) -> String {
+	format!("开机启动改成 {on}")
 }
 
 /// 要主程序做的事。

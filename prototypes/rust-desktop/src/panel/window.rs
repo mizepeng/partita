@@ -29,7 +29,7 @@ use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 use super::coat;
 use super::parts::covering;
 use super::sync::Sync;
-use super::{Deed, Gone, Reply, Said, Sent, State, say};
+use super::{Deed, Gone, Reply, Said, Sent, State, say, startup_line};
 use crate::edition::Version;
 use crate::hello::{self, Hello};
 use crate::metrics::log;
@@ -357,8 +357,9 @@ impl Window {
 		reasons
 	}
 
-	/// 去后台查开机启动开着没有。`wanted` 有值时先改成它。
+	/// 去后台查开机启动开着没有。`wanted` 有值时先改成它。试用时只查不改：开机启动归正式版管，恢复默认也不能登记试用的程序。
 	fn ask_startup(&self, wanted: Option<bool>) {
+		let wanted = wanted.filter(|_| !crate::trial::active());
 		let (Some(poster), arguments, sandbox) = (self.poster, self.state.arguments.clone(), self.state.sandbox) else {
 			return;
 		};
@@ -366,7 +367,10 @@ impl Window {
 			use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 			let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
 			let changed = match wanted {
-				Some(on) if sandbox => return poster.send(Startup(Ok(on))),
+				Some(on) if sandbox => {
+					say(&Said::Opened(startup_line(on)));
+					return poster.send(Startup(Ok(on)));
+				}
 				Some(on) => autostart::set(on, &arguments),
 				None => Ok(()),
 			};

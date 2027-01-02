@@ -5,7 +5,7 @@ use std::cell::Cell;
 use super::check::*;
 use super::check_commands::count;
 use super::*;
-use crate::panel::{Reply, Sent};
+use crate::panel::{Reply, Sent, startup_line};
 use crate::badges::SYSTEM;
 use crate::settings::{AppSettings, BackgroundEffect, HideTarget, IconSizeMode, OverlayHandler, OverlayMode};
 use crate::text::settings::{self as t, Page};
@@ -131,7 +131,7 @@ pub fn settings_window() -> VecDeque<Step> {
 			tap(a, t::reset_page_button())?;
 			tap(a, t::reset_page_button())
 		}),
-		check("恢复了", |a| now(a).peek_show_search, 2.0),
+		check("恢复了，开机启动也改成开着", |a| now(a).peek_show_search && a.replies.contains(&startup_line(true)), 2.0),
 		// 桌面。
 		act("桌面", |a| turn(a, Page::Desktop)),
 		check("到了", |a| on_page(a, Page::Desktop, &format!("{}：勾选 是", t::draw_to_create_label())), 2.0),
