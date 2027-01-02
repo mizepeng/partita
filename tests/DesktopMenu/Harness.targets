@@ -1,0 +1,9 @@
+<Project>
+	<!-- 只编入桌面右键菜单的后台测试入口，不生成扩展包。扩展包的登记换成替身，不调用系统的安装命令，也不碰真的记录文件。 -->
+	<Target Name="PackDesktopMenu" />
+	<ItemGroup>
+		<Compile Remove="Core\DesktopMenuPackage.cs" />
+		<Compile Include="$(MSBuildThisFileDirectory)DesktopMenuPackageStandIn.cs" />
+		<Compile Include="$(MSBuildThisFileDirectory)DesktopMenuChecks.cs" />
+	</ItemGroup>
+</Project>
