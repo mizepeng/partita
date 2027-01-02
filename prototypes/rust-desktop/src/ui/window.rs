@@ -104,6 +104,11 @@ pub trait App: Sized + 'static {
 		false
 	}
 
+	/// 屏幕阅读器选中了叫这个名字的一项，焦点不在它上面。返回真就重新搭界面。
+	fn selected(&mut self, _name: &str) -> bool {
+		false
+	}
+
 	/// 主要的滚动区里，圈起来给用户看的控件叫什么。
 	fn ringed(&self) -> Option<&str> {
 		None
@@ -605,7 +610,7 @@ impl Surface {
 			let target = composition.CreateTargetForHwnd(window, true)?;
 			let (root, face) = (composition.CreateVisual()?, composition.CreateVisual()?);
 			face.SetContent(&chain)?;
-			root.AddVisual(&face, true, None)?;
+			root.AddVisual(&face, false, None)?;
 			target.SetRoot(&root)?;
 			composition.Commit()?;
 			let watch = if shared.is_none() { Watch::over(&device, window) } else { None };

@@ -9,8 +9,7 @@ use crate::badges::SYSTEM;
 use crate::metrics::now;
 use crate::settings::{BackgroundEffect, OverlayMode, PreviewProvider, StartupVisibility};
 use crate::text::find::{self, alias};
-use crate::text::{arrange, icons, read};
-use crate::update::{Status, Version};
+use crate::text::{arrange, icons, read, switch as swap};
 use crate::{bundled::Service, pinyin, search};
 
 /// 一个名称，和去掉空白、转成小写以后两种语言的写法。
@@ -237,8 +236,7 @@ fn new_version(waiting: bool) -> impl Fn(&Window) -> Option<Spot> {
 	move |w| {
 		let view = &w.update;
 		let Some(release) = &view.release else {
-			let idle = !matches!(view.status, Status::Checking | Status::Downloading | Status::Verifying | Status::Installing);
-			return Some(Spot::new(t::check_update(), if idle { find::no_update() } else { find::busy() }));
+			return Some(Spot::new(t::check_update(), if view.busy() { find::busy() } else { find::no_update() }));
 		};
 		let ready = !waiting || matches!(view.status, Status::Available | Status::Failed);
 		(!ready).then(|| Spot::new(&t::update_version_title(&release.version.to_string(), &Version::own().to_string()), find::busy()))
@@ -435,6 +433,7 @@ fn catalog() -> Vec<Entry> {
 	b.add(t::backup_now, "");
 	b.add(t::export_settings_button, "");
 	b.add(t::import_settings_button, alias::IMPORT);
+	b.add(swap::section_backups, alias::SWITCH_BACKUP).unless(|w| w.switches.is_empty().then(|| Spot::new(t::section_backups(), swap::search_no_backup())));
 	b.add(t::section_backups, alias::BACKUP);
 
 	b.page(Page::Reset);
@@ -455,12 +454,15 @@ fn catalog() -> Vec<Entry> {
 	b.section(t::section_updates);
 	b.add(t::auto_update_label, "");
 	b.add(t::check_update, "").unless(|w| {
-		let busy = matches!(w.update.status, Status::Checking | Status::Downloading | Status::Verifying | Status::Installing);
-		busy.then(|| Spot::new(t::check_update(), find::busy()))
+		(w.update.busy() || w.back.busy()).then(|| Spot::new(t::check_update(), find::busy()))
 	});
 	b.add(find::update_notes, "").called(|w| w.update.release.as_ref().map_or_else(String::new, |r| t::update_version_title(&r.version.to_string(), &Version::own().to_string()))).unless(new_version(false));
 	b.add(t::install_update, "").unless(new_version(true));
 	b.add(t::skip_update, "").unless(new_version(true));
+	b.add(swap::label, alias::SWITCH).called(|_| swap::button()).unless(|w| {
+		let trying = crate::trial::active().then(|| Spot::new(&w.version_place(), swap::in_trial()));
+		trying.or_else(|| (w.update.busy() || w.back.busy()).then(|| Spot::new(swap::label(), find::busy())))
+	});
 	b.section(t::section_data);
 	b.add(t::data_dir_label, alias::DATA);
 	b.section(t::section_feedback);
@@ -572,6 +574,16 @@ impl Window {
 		if let Some(entry) = self.finder.found.get(self.finder.at).map(|&i| &self.finder.entries()[i]) {
 			window::reveal(row_name(entry));
 		}
+	}
+
+	/// 屏幕阅读器选中了一个结果，和用上下键选到它一样，不跳过去。
+	pub(super) fn result_selected(&mut self, name: &str) -> bool {
+		let Some(at) = self.finder.found.iter().position(|&i| row_name(&self.finder.entries()[i]) == name) else {
+			return false;
+		};
+		self.finder.at = at;
+		self.show_result();
+		true
 	}
 
 	/// 切到这一项所在的页，滚到中间圈起来。焦点留在搜索框，尤其不能跑进录快捷键的框里。
@@ -725,7 +737,10 @@ mod tests {
 	fn finds_the_same_as_the_original() {
 		let samples: [Sample; 2] = serde_json::from_str(include_str!("../../../fixtures/settings-search.json")).unwrap();
 		for (language, sample) in [Language::Chinese, Language::English].into_iter().zip(samples) {
-			let entries = read(language, catalog);
+			let mut entries = read(language, catalog);
+			// 结果是 1.27.1 导出的，那时还没有换版本的这两项。
+			let later = read(language, || [swap::section_backups(), swap::label()]);
+			entries.retain(|entry| !later.contains(&entry.title.shown.as_str()));
 			let all: Vec<(String, String)> = entries.iter().map(|e| (e.title.shown.clone(), e.path.clone())).collect();
 			assert_eq!(all, sample.all);
 			for (typed, mut wanted) in sample.found {

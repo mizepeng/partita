@@ -3,6 +3,8 @@
 use super::super::parts::*;
 use super::*;
 use crate::settings::store::{BackupReason, read_exported, stamp};
+use crate::settings::switch;
+use crate::text::switch as swap;
 
 /// 备份的时间写成 `2026-12-28 09:30:05`。
 fn written(time: &str) -> String {
@@ -13,6 +15,7 @@ fn written(time: &str) -> String {
 impl Window {
 	pub(super) fn list_backups(&mut self) {
 		self.backups = self.store.as_ref().map(Store::backups).unwrap_or_default();
+		self.switches = self.store.as_ref().map(Store::switch_backups).unwrap_or_default();
 	}
 
 	/// 备份一份现在的配置。没成功就说明原因。
@@ -59,6 +62,40 @@ impl Window {
 		}
 	}
 
+	/// 换成换版本前的设置，要先整份核对过，用户也答应。
+	fn restore_switch(&mut self, backup: &switch::Backup) {
+		self.settle();
+		let folder = backup.folder.clone();
+		match backup.load() {
+			Ok(_) => self.confirm(swap::restore_title(), swap::restore_confirm(&written(&backup.time)), t::restore_and_restart(), move |w| w.deed(Deed::RestoreSwitch(folder.clone()))),
+			Err(error) => self.tell(swap::restore_title(), swap::backup_unreadable(&error)),
+		}
+	}
+
+	/// 换过版本才有的一节。
+	fn switch_backups(&self) -> Vec<N> {
+		if self.switches.is_empty() {
+			return Vec::new();
+		}
+		let mut page = vec![section(swap::section_backups()), hint(swap::backups_hint()).margin(0.0, 0.0, 0.0, 8.0)];
+		page.extend(self.switches.iter().map(|backup| {
+			let (time, restored, deleted) = (written(&backup.time), backup.clone(), backup.clone());
+			let remove = move |w: &mut Self| {
+				deleted.delete();
+				w.list_backups();
+			};
+			let about = swap::backup_text(backup.from, backup.to);
+			card(beside(
+				words(&time, &about),
+				row(vec![
+					button(t::restore(), move |w: &mut Self| w.restore_switch(&restored)).named(format!("{} · {about}", t::restore())),
+					icon_button('\u{E74D}', format!("{about} · {}", t::delete_backup()), remove).tip(t::delete_backup()).margin(8.0, 0.0, 0.0, 0.0),
+				]),
+			))
+		}));
+		page
+	}
+
 	pub(super) fn backup(&self) -> Vec<N> {
 		let act = |name: &str, act: fn(&mut Self)| button(name, act);
 		let buttons = vec![
@@ -70,9 +107,9 @@ impl Window {
 			page_title(Page::Backup.name()),
 			hint(t::backup_page_hint()),
 			wrap(buttons, 8.0, 8.0).margin(0.0, 16.0, 0.0, 0.0),
-			section(t::section_backups()),
-			hint(t::no_backups()).when(self.backups.is_empty()),
 		];
+		page.extend(self.switch_backups());
+		page.extend([section(t::section_backups()), hint(t::no_backups()).when(self.backups.is_empty())]);
 		page.extend(self.backups.iter().map(|backup| {
 			let (time, restored, deleted) = (written(&backup.time), backup.file.clone(), backup.file.clone());
 			let remove = move |w: &mut Self| {

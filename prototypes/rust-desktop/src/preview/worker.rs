@@ -129,7 +129,7 @@ struct Decoder {
 impl Decoder {
 	fn start(number: u64, answers: Sender<Event>) -> Result<Self> {
 		let mut child = crate::jobs::spawn(&["--decode"], true, true)?;
-		let job = confine(&child).inspect_err(|_| {
+		let job = confine(&child, MOST_MEMORY).inspect_err(|_| {
 			let _ = child.kill();
 		})?;
 		let pipe = child.stdin.take().expect("已要求建管道");
@@ -162,10 +162,10 @@ impl Drop for Decoder {
 }
 
 /// 限制它和它启动的进程占多少内存。它收到要读的文件才开始干活，在那之前限制好就行。
-fn confine(child: &Child) -> Result<HANDLE> {
+pub fn confine(child: &Child, most: usize) -> Result<HANDLE> {
 	unsafe {
 		let job = CreateJobObjectW(None, None)?;
-		let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION { ProcessMemoryLimit: MOST_MEMORY, ..Default::default() };
+		let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION { ProcessMemoryLimit: most, ..Default::default() };
 		limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_PROCESS_MEMORY;
 		SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&raw const limits).cast(), size_of_val(&limits) as u32)?;
 		AssignProcessToJobObject(job, HANDLE(child.as_raw_handle()))?;

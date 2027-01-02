@@ -269,17 +269,30 @@ fn wander(check: &mut Check, stand_in: &mut StandIn) {
 	check.expect("里面的窗口都算桌面", 0.0, |_| host::find().is_some_and(|d| [d.host, d.view, d.list].into_iter().all(host::is_desktop)) && host::progman().is_some_and(|p| host::is_desktop(p.0)));
 
 	let erased = || host::find().map_or(0, |d| unsafe { GetPropW(d.host, ERASED) }.0.addr());
-	stand_in.play("cover");
-	// 临时的窗口撤走时系统自己也可能让它重画，等那一下过去再数。
-	std::thread::sleep(Duration::from_millis(250));
-	let before = erased();
-	std::thread::sleep(Duration::from_millis(700));
-	log(format_args!("临时的壁纸窗口撤走后，桌面背景画了 {} 次", erased() - before));
+	// 依次做几件事，每件做完等这么多毫秒，返回这期间桌面背景画了几次。
+	let mut play = |tricks: &[(&str, u64)]| {
+		let before = erased();
+		for &(trick, after) in tricks {
+			stand_in.play(trick);
+			std::thread::sleep(Duration::from_millis(after));
+		}
+		erased() - before
+	};
+	// 反馈者的日志里临时的壁纸窗口只铺几十毫秒，开着淡入切换主题时有几层叠着，铺一秒多，最后一起撤走。
+	let short = play(&[("lay", 60), ("lift", 900)]);
+	let covered = play(&[("lay", 1200), ("fade", 30), ("fade", 1000), ("lift", 600)]);
+	let bare = play(&[("lift", 15), ("lift", 900)]);
+	let resident = play(&[("lay", 100), ("fade", 1000), ("lift", 900)]);
+	log(format_args!("桌面背景画了几次：铺几十毫秒就撤走 {short}，还有壁纸层时 {covered}，几层都撤走 {bare}，只撤走淡入的那层 {resident}"));
 	if is_windows_10() {
-		check.expect("临时的壁纸窗口撤走以后重画背景", 0.0, |_| erased() > before);
+		check.expect("临时的壁纸窗口撤走以后重画背景", 0.0, |_| short > 0);
+		check.expect("还有壁纸层盖着时不重画", 0.0, |_| covered == 0);
+		check.expect("铺了一秒多、有几层叠着的，都撤走以后也重画背景", 0.0, |_| bare > 0);
+		check.expect("常驻的壁纸层还在时不重画", 0.0, |_| resident == 0);
 	} else {
-		check.expect("不是 Windows 10 时不去重画", 0.0, |_| erased() == before);
+		check.expect("不是 Windows 10 时不去重画", 0.0, |_| short + covered + bare + resident == 0);
 	}
+	play(&[("lift", 0)]);
 	stand_in.play("back");
 	check.expect("搬回 Progman 也找得到", 2.0, at("Progman"));
 	std::thread::sleep(Duration::from_secs(1));

@@ -75,6 +75,11 @@ impl Drop {
 		!matches!(self.what, What::Files { .. })
 	}
 
+	/// 松手时插在指着的位置。按名称、日期等排列的分区放进去以后照常排好，不插。
+	pub const fn inserts(&self) -> bool {
+		matches!(self.what, What::Reorder { .. } | What::Assign { slot: Some(_), .. } | What::Files { then: Then::Join { slot: Some(_), .. }, .. })
+	}
+
 	/// 要移动或复制的文件。
 	pub fn files(&self) -> &[PathBuf] {
 		if let What::Files { paths, .. } = &self.what { paths } else { &[] }
@@ -143,7 +148,7 @@ impl App {
 			}
 		});
 		if reorder {
-			return if inside && ordered { own_move(on(None, marker), What::Reorder { number, keys, slot }) } else { None };
+			return if inside && ordered { own_move(on(Some(Highlight::Edge(true)), marker), What::Reorder { number, keys, slot }) } else { None };
 		}
 		// 按名称、日期等排列的分区不插入，放进来以后照常排好。
 		let inserts = inside && ordered && (frame.style.free || settings.is_some_and(|s| s.sort_by == SortField::Custom));
@@ -159,6 +164,12 @@ impl App {
 		let (action, paths) = self.choose_files(&folder, paths, offer)?;
 		let then = if group.desktop || inserts { Then::Join { number, slot } } else { Then::Nothing };
 		Some(Drop { target: on(highlight, marker), action, what: What::Files { folder, paths, then } })
+	}
+
+	/// 停在分区上，但是分区自己不收：交给里面的图标，或者不让放。和正式版一样边照样亮着。
+	pub fn edge(&self, window: HWND, point: Point, accepted: bool) -> Option<Target> {
+		let (screen, hit) = self.hit(window, point)?;
+		Some(Target { screen, fence: hit.fence()?, highlight: Some(Highlight::Edge(accepted)), marker: None })
 	}
 
 	/// 能放进 `folder` 的那些，移动还是复制。
@@ -257,7 +268,7 @@ impl App {
 		self.commit().map(|_| ())
 	}
 
-	/// 拖到内容的上下边缘时滚动，好放到看不见的位置。停在能接收的图标上时不滚，免得它从鼠标下面跑掉。
+	/// 拖到内容的上下边缘时滚动，好插到看不见的位置。不插的分区不滚，停在能接收的图标上时也不滚，免得它从鼠标下面跑掉。
 	pub fn scroll_at_edge(&mut self, window: HWND, point: Point) {
 		let Some((screen, Hit::Body(fence))) = self.hit(window, point) else {
 			return;

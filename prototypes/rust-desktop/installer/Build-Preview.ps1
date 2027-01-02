@@ -16,7 +16,7 @@
 	放到 GitHub 上固定的预发布 rust-preview 里，不影响正式版的 latest，再放到 OSS 的 releases/rust-preview/。正式版先从 OSS 下载，不行再用 GitHub。
 	两边都是先传程序，匿名下载核对过，最后才换清单，中断了重新运行就行。
 	OSS 用正式发布的那套配置（见 docs/dev/setup-and-release.md），桶策略要允许匿名读取 releases/rust-preview/*。
-	已经放出去的版本不覆盖，内容变了就先改 Cargo.toml 的版本号。
+	已经放出去的版本不覆盖，内容变了就先改 Cargo.toml 的 [package.metadata.preview]。它不影响安装版，[package] 的版本号不要动。
 #>
 #Requires -Version 7.4
 param(
@@ -105,7 +105,7 @@ function Publish-Mirror([string[]]$Files) {
 		$check = New-Item -ItemType Directory -Path (Join-Path $staging 'mirror')
 		if (-not (Invoke-OssObject $name)) { Invoke-OssObject $name $program | Out-Null }
 		Get-PublicFile "$($mirror.Base)/releases/$tag/$name" (Join-Path $check $name)
-		if ((Get-FileHash -LiteralPath (Join-Path $check $name)).Hash -ne (Get-FileHash -LiteralPath $program).Hash) { throw "OSS 上已有内容不同的 $name，请先改 Cargo.toml 的版本号" }
+		if ((Get-FileHash -LiteralPath (Join-Path $check $name)).Hash -ne (Get-FileHash -LiteralPath $program).Hash) { throw "OSS 上已有内容不同的 $name，请先改 Cargo.toml 里试用版的版本号" }
 		# 清单每次都要换，也不能缓存。不回显工具输出，避免把鉴权失败的内容写进日志。
 		& ossutil api put-object @($mirror.Options) --key "releases/$tag/manifest.json" --body "file://$manifest" --content-type 'application/json; charset=utf-8' --cache-control no-store 2>&1 | Out-Null
 		if ($LASTEXITCODE) { throw '换 OSS 上的清单失败' }
@@ -127,7 +127,7 @@ function Publish-Preview([string]$Commit, [string[]]$Files) {
 	$program, $licenses, $manifest = $Files
 	$there = $release.assets | Where-Object name -CEQ (Split-Path $program -Leaf)
 	if ($there -and $there.digest -cne "sha256:$((Get-FileHash -LiteralPath $program).Hash.ToLowerInvariant())") {
-		throw "$version 已经放出去了，内容和这次的不同。请先改 Cargo.toml 的版本号"
+		throw "$version 已经放出去了，内容和这次的不同。请先改 Cargo.toml 里试用版的版本号"
 	}
 	if (-not $there) { Invoke-Gh release upload $tag $program --repo $repo | Out-Host }
 	Invoke-Gh release upload $tag $licenses --repo $repo --clobber | Out-Host
@@ -142,7 +142,7 @@ function Publish-Preview([string]$Commit, [string[]]$Files) {
 }
 
 if ($Unsigned -and $Publish) { throw '没签名的不能发布' }
-$version = Get-RustVersion
+$version = Get-PreviewVersion
 $commit = if ($Publish) { Assert-PublicSource }
 $certificate = $null
 if (-not $Unsigned) {
@@ -154,7 +154,7 @@ $name = "Partita-Rust-Preview-$version.exe"
 $files = $name, 'Rust-licenses.txt', 'manifest.json' | ForEach-Object { Join-Path $output $_ }
 $staging = Join-Path $root "artifacts\rust-preview-$([guid]::NewGuid())"
 New-Item -ItemType Directory -Force $output, $staging | Out-Null
-$before = 'PARTITA_PULSE_EXT', 'PARTITA_PRODUCT' | ForEach-Object { @{ Name = $_; Value = [Environment]::GetEnvironmentVariable($_) } }
+$before = 'PARTITA_PULSE_EXT', 'PARTITA_PRODUCT', 'PARTITA_VERSION' | ForEach-Object { @{ Name = $_; Value = [Environment]::GetEnvironmentVariable($_) } }
 Push-Location $here
 try {
 	# 重新编译和签名出来的程序不会一模一样，验收过的这一份要原样发布。
@@ -170,7 +170,7 @@ try {
 		return
 	}
 	$extension = if ($PulseExtension) { (Resolve-Path -LiteralPath $PulseExtension).Path } else { (Resolve-Path -LiteralPath (New-PreviewBundle)).Path }
-	($env:PARTITA_PULSE_EXT, $env:PARTITA_PRODUCT) = ($extension, $product)
+	($env:PARTITA_PULSE_EXT, $env:PARTITA_PRODUCT, $env:PARTITA_VERSION) = ($extension, $product, $version)
 	& cargo build --release --locked
 	if ($LASTEXITCODE) { throw '编译失败' }
 	$program = Join-Path $staging $name

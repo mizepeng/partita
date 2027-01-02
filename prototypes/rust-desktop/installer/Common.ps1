@@ -1,9 +1,32 @@
-﻿# 安装包和预览版共用的部分。要先定好 $here（prototypes\rust-desktop），并在那里运行。
+﻿# 安装包、发布和预览版共用的部分。要先定好 $here（prototypes\rust-desktop），并在那里运行。
 
-function Get-RustVersion {
-	$version = [regex]::Match([IO.File]::ReadAllText((Join-Path $here 'Cargo.toml')), '(?m)^version = "(\d+\.\d+\.\d+)"').Groups[1].Value
-	if (-not $version) { throw 'Cargo.toml 的版本号必须是 X.Y.Z' }
+# Cargo.toml 里 [package.metadata.<名称>] 那一节的内容。
+function Get-MetadataSection([string]$Name) {
+	$text = [IO.File]::ReadAllText((Join-Path $here 'Cargo.toml')).Replace("`r", '')
+	return [regex]::Match($text, "(?m)^\[package\.metadata\.$Name\]\n(?<body>(?:(?!\[)[^\n]*\n)*)").Groups['body'].Value
+}
+
+# 试用版的版本号。1 和以上的主版本号是经典版和 Rust 安装版的，试用版只能是 0。
+function Get-PreviewVersion {
+	$version = [regex]::Match((Get-MetadataSection preview), '(?m)^version = "(0\.\d+\.\d+)"$').Groups[1].Value
+	if (-not $version) { throw 'Cargo.toml 里试用版的版本号必须是 0.Y.Z' }
 	return $version
+}
+
+# 安装版的版本号和召回过的版本，和试用版的各编各的号。
+function Get-InstallerSettings {
+	$section = Get-MetadataSection installer
+	$version = [regex]::Match($section, '(?m)^version = "([^"]*)"$').Groups[1].Value
+	$recalled = [regex]::Match($section, '(?m)^recalled = \[([^\]]*)\]$')
+	if (-not $recalled.Success) { throw 'Cargo.toml 里没有写召回过哪些版本' }
+	$list = @($recalled.Groups[1].Value -split ',' | ForEach-Object { $_.Trim().Trim('"') } | Where-Object { $_ })
+	Assert-EditionVersion rust $version
+	return @{ Version = $version; Recalled = $list }
+}
+
+# 经典版和 Rust 版共用的规则在仓库的 installer\EditionRules.ps1，由 InstallerFiles.ps1 带进来。
+function Assert-EditionRules {
+	if (-not (Get-Command Assert-EditionInstaller -ErrorAction SilentlyContinue)) { throw '缺少 installer\EditionRules.ps1，请先合入经典版那一侧（需求 20270101-rust-release）' }
 }
 
 # 编进程序里的库都要附上许可，只在编译时用到的不用。
@@ -11,7 +34,11 @@ function Write-Licenses([string]$To) {
 	$linked = & cargo tree --locked --edges normal,no-proc-macro --target x86_64-pc-windows-msvc --prefix none --format '{p}'
 	if ($LASTEXITCODE) { throw '列不出用到的库' }
 	$names = $linked | ForEach-Object { ($_ -split ' ')[0] } | Sort-Object -Unique | Where-Object { $_ -ne 'rust-desktop' }
-	$packages = (& cargo metadata --locked --format-version 1 --filter-platform x86_64-pc-windows-msvc | ConvertFrom-Json).packages
+	# cargo 一律输出 UTF-8。没有控制台窗口时默认按系统代码页读，遇到中文系统不认的字，JSON 就坏了。
+	$encoding = [Console]::OutputEncoding
+	[Console]::OutputEncoding = [Text.UTF8Encoding]::new()
+	try { $packages = (& cargo metadata --locked --format-version 1 --filter-platform x86_64-pc-windows-msvc | ConvertFrom-Json).packages }
+	finally { [Console]::OutputEncoding = $encoding }
 	$used = $packages | Where-Object name -In $names
 	if (-not $used -or $LASTEXITCODE) { throw '读不出用到的库' }
 	$texts = [ordered]@{}

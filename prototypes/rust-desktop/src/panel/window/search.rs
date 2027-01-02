@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use super::super::parts::*;
 use super::*;
-use crate::bundled::{Bundle, Endpoint, External, Issue, Service, Startup as Launch, State as Engine};
+use crate::bundled::{Bundle, Endpoint, External, Issue, Rebuild, Service, Startup as Launch, State as Engine};
 use crate::guard::Guard;
 use crate::usage::clear_files;
 
@@ -65,7 +65,9 @@ pub(super) struct Search {
 
 impl Window {
 	fn bundle(&self) -> Bundle {
-		if self.state.sandbox { Bundle::stand_in(&self.state.folder) } else { Bundle::new(&self.state.folder) }
+		let mut bundle = if self.state.sandbox { Bundle::stand_in(&self.state.folder) } else { Bundle::new(&self.state.folder) };
+		bundle.rebuild = self.state.rebuild;
+		bundle
 	}
 
 	/// 能搜文件：总的开关开着，也没有开隐私模式。
@@ -137,28 +139,54 @@ impl Window {
 			return;
 		};
 		self.search.busy = true;
-		let (bundle, launched) = (self.bundle(), self.search.launched);
+		let (mut bundle, launched) = (self.bundle(), self.search.launched);
 		self.search.launched = act == Act::Warm;
 		std::thread::spawn(move || {
 			use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 			let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
 			let sure = |done: bool| done.then_some(true).ok_or(());
+			let before = bundle.rebuild;
+			let tell = |now: Rebuild| {
+				if now != before {
+					say(&Said::Rebuild(now));
+				}
+			};
 			let change = |install: bool| bundle.change_service(install).map_err(|error| log(format_args!("更改索引服务失败：{error}")));
+			let mut warming = None;
 			let done = match act {
 				Act::Enable(true) => change(true),
 				Act::Enable(false) => sure(bundle.available() && bundle.initialize().is_ok()),
 				Act::Stop | Act::Leave => sure(bundle.stop(launched)),
-				Act::Options => sure(bundle.open_options()),
+				Act::Options => {
+					let done = bundle.open_options();
+					tell(bundle.rebuild);
+					sure(done)
+				}
 				Act::Remove => change(false),
 				Act::Warm => {
-					let _ = Launch::new(bundle, None).ensure(|time| {
+					let mut launch = Launch::new(bundle, None);
+					let _ = launch.ensure(|_, time| {
 						std::thread::sleep(time);
 						Ok::<_, std::convert::Infallible>(())
 					});
+					tell(launch.bundle.rebuild);
+					warming = Some(launch);
 					Ok(true)
 				}
 			};
 			poster.send(Acted(act, done));
+			// 坏的索引正在重建，看着它建好。窗口先关掉了，就由下一次速览说。
+			let Some(mut launch) = warming.filter(|l| l.bundle.rebuild == Rebuild::Going) else {
+				return;
+			};
+			while launch.probe().is_none() {
+				if !launch.building() {
+					return;
+				}
+				std::thread::sleep(Duration::from_millis(250));
+			}
+			launch.bundle.rebuilt(launch.started);
+			tell(Rebuild::Done);
 		});
 	}
 

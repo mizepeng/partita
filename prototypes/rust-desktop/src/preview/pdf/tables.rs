@@ -6,6 +6,8 @@ use std::sync::LazyLock;
 
 use windows::Win32::Globalization::{MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MB_ERR_INVALID_CHARS, MultiByteToWideChar};
 
+use crate::preview::decode::{GB18030, ready_gb18030};
+
 /// 字形名和它的 Unicode。
 const NAMES: &str = "\
 	space 20 exclam 21 quotedbl 22 numbersign 23 dollar 24 percent 25 ampersand 26 quotesingle 27 parenleft 28 parenright 29 asterisk 2A plus 2B comma 2C hyphen 2D period 2E \
@@ -108,6 +110,9 @@ pub fn glyph(name: &str) -> Option<Vec<u16>> {
 
 /// 按系统的代码页转成文字，转不了时为空。
 pub fn legacy(page: u32, bytes: &[u8]) -> Option<Vec<u16>> {
+	if page == GB18030 {
+		ready_gb18030();
+	}
 	let mut units = [0; 8];
 	let flags = if page == 10_000 { MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0) } else { MB_ERR_INVALID_CHARS };
 	let count = unsafe { MultiByteToWideChar(page, flags, bytes, Some(&mut units)) };

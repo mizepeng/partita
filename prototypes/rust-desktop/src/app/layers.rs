@@ -26,10 +26,17 @@ const LEAVE: f64 = 0.3;
 /// 还在操作，过一会儿再看。
 const BUSY: f64 = 0.1;
 
+/// 贴着桌面的窗口一次最多接连摆这么多遍。
+const TRIES: usize = 3;
+
+/// 还是没有摆好，过这么久再试。一轮比一轮隔得久，最久隔 [`RETRY_LONGEST`]。
+const RETRY: f64 = 0.25;
+const RETRY_LONGEST: f64 = 30.0;
+
 /// 排层级时怎么看待一个窗口。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
-	/// 本程序平时贴着桌面的窗口，是不是在置顶那一层。
+pub(super) enum Kind {
+	/// 本程序平时贴着桌面的窗口，散放图标的也算，是不是在置顶那一层。
 	Own { topmost: bool },
 	/// 看不见也点不到，不挡着什么，越过它。
 	Ignored,
@@ -50,14 +57,18 @@ enum Place {
 	Top,
 }
 
-/// `above` 是桌面上面的窗口，从下往上。`count` 是本程序有几个贴着桌面的窗口。
-fn place(above: &[Kind], count: usize) -> Place {
-	let own = |k: &Kind| matches!(k, Kind::Own { .. });
-	let near = above.iter().position(|k| !own(k) && *k != Kind::Ignored);
+/// 贴着桌面的窗口要插在第几个下面，不管现在在不在位，上面什么也没有时为空。后一项是桌面上有没有看得见的普通窗口。
+fn anchor(above: &[Kind]) -> (Option<usize>, bool) {
+	let near = above.iter().position(|k| !matches!(k, Kind::Own { .. } | Kind::Ignored));
 	// 挡在前面的第一个看得见的窗口。
 	let real = above.iter().position(|k| matches!(k, Kind::Normal | Kind::Topmost));
 	let shown = real.is_some_and(|i| above[i] == Kind::Normal);
-	let anchor = if shown { near } else { real };
+	(if shown { near } else { real }, shown)
+}
+
+/// `above` 是桌面上面的窗口，从下往上。`count` 是本程序有几个贴着桌面的窗口。
+fn place(above: &[Kind], count: usize) -> Place {
+	let (anchor, shown) = anchor(above);
 	let settled = above[..anchor.unwrap_or(above.len())].iter().filter(|k| matches!(k, Kind::Own { topmost } if *topmost != shown)).count();
 	if settled == count { Place::Ready } else { anchor.map_or(Place::Top, Place::Below) }
 }
@@ -67,6 +78,8 @@ thread_local! {
 	static EXACT: Cell<bool> = const { Cell::new(false) };
 	/// 正在速览，本程序的窗口都在最上面，不改写。
 	static LIFTED: Cell<bool> = const { Cell::new(false) };
+	/// 正在把贴着桌面的窗口整组重新排，已经在位的也要跟着排。
+	static TOGETHER: Cell<bool> = const { Cell::new(false) };
 }
 
 /// 平时贴着桌面的窗口，和临时盖住应用的那一对。
@@ -77,15 +90,27 @@ const FRONT: isize = 2;
 const LOW_BACK: isize = 3;
 const FRONT_BACK: isize = 4;
 
+/// 散放图标的窗口，也贴着桌面，在 [`LOW`] 和 [`LOW_BACK`] 下面。
+const GROUND: isize = 5;
+
 /// 亚克力窗口垫在哪一对下面。
 pub fn back(window: HWND, front: bool) {
 	unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, if front { FRONT_BACK } else { LOW_BACK }) };
 }
 
-/// 记下窗口属于哪一种，并告诉任务栏它们不是全屏的程序：窗口和显示器一样大，任务栏会以为有全屏程序而躲到下面。
 pub(super) fn enroll(window: HWND, front: bool) {
+	mark(window, if front { FRONT } else { LOW });
+}
+
+/// 散放图标的窗口。
+pub(super) fn enroll_ground(window: HWND) {
+	mark(window, GROUND);
+}
+
+/// 记下窗口属于哪一种，并告诉任务栏它们不是全屏的程序：窗口和显示器一样大，任务栏会以为有全屏程序而躲到下面。
+fn mark(window: HWND, role: isize) {
 	unsafe {
-		SetWindowLongPtrW(window, GWLP_USERDATA, if front { FRONT } else { LOW });
+		SetWindowLongPtrW(window, GWLP_USERDATA, role);
 		if let Err(error) = SetPropW(window, w!("NonRudeHWND"), Some(HANDLE(std::ptr::dangling_mut()))) {
 			log(format_args!("标不了窗口不是全屏的：{error}"));
 		}
@@ -123,7 +148,7 @@ fn kind_of(window: HWND) -> Kind {
 	}
 	let style = extended(window);
 	if process_of(window) == std::process::id() {
-		if role(window) == LOW {
+		if matches!(role(window), LOW | GROUND) {
 			return Kind::Own { topmost: style.contains(WS_EX_TOPMOST) };
 		}
 		// 输入框、盖住应用的那一对都不算数。普通的对话框照样挡住分区。
@@ -177,41 +202,40 @@ fn below(windows: &[(HWND, Kind)], count: usize) -> Option<HWND> {
 	}
 }
 
+/// 贴着桌面的窗口都在位，散放图标的也在分区下面。`count` 是一共有几个。
+fn in_order(windows: &[(HWND, Kind)], count: usize) -> bool {
+	let roles: Vec<isize> = windows.iter().filter(|w| unsafe { IsWindowVisible(w.0) }.as_bool()).map(|w| role(w.0)).collect();
+	below(windows, count).is_none() && sunk(&roles)
+}
+
+/// 置顶那一层的窗口，从上往下。
+///
+/// 用过输入法以后，中间会夹着没有置顶标记的窗口，都看不见，不能碰到它们就当作到头了。
+fn topmost_layer() -> impl Iterator<Item = (HWND, Kind)> {
+	std::iter::successors(unsafe { GetTopWindow(None) }.ok(), |w| unsafe { GetWindow(*w, GW_HWNDNEXT) }.ok())
+		.map(|w| (w, kind_of(w), extended(w).contains(WS_EX_TOPMOST)))
+		.take_while(|(_, kind, topmost)| *topmost || *kind == Kind::Ignored)
+		.filter_map(|(window, kind, topmost)| topmost.then_some((window, kind)))
+}
+
 /// 置顶那一层最下面的窗口。盖住应用的分区插在它下面，任务栏和别的置顶窗口仍在上面。
 fn lowest_topmost() -> HWND {
-	let mut found = HWND_TOPMOST;
-	let mut next = unsafe { GetTopWindow(None) };
-	while let Ok(window) = next {
-		if !extended(window).contains(WS_EX_TOPMOST) {
-			break;
-		}
-		if kind_of(window) == Kind::Topmost {
-			found = window;
-		}
-		next = unsafe { GetWindow(window, GW_HWNDNEXT) };
-	}
-	found
+	topmost_layer().filter(|(_, kind)| *kind == Kind::Topmost).last().map_or(HWND_TOPMOST, |(window, _)| window)
 }
 
 /// 置顶那一层里，本程序这一种窗口最下面的一个。
 fn lowest(wanted: isize) -> Option<HWND> {
-	let mut found = None;
-	let mut next = unsafe { GetTopWindow(None) };
-	while let Ok(window) = next {
-		if !extended(window).contains(WS_EX_TOPMOST) {
-			break;
-		}
-		if role(window) == wanted {
-			found = Some(window);
-		}
-		next = unsafe { GetWindow(window, GW_HWNDNEXT) };
-	}
-	found
+	topmost_layer().map(|(window, _)| window).filter(|w| role(*w) == wanted).last()
 }
 
-/// 贴着桌面的窗口里最下面的一个。
+/// 贴着桌面的分区窗口里最下面的一个。
 fn lowest_low() -> Option<HWND> {
-	stack(desktop()?).into_iter().find(|w| matches!(w.1, Kind::Own { .. })).map(|w| w.0)
+	stack(desktop()?).into_iter().find(|w| matches!(w.1, Kind::Own { .. }) && role(w.0) == LOW).map(|w| w.0)
+}
+
+/// `roles` 是桌面上面看得见的窗口，从下往上。散放图标的是不是都在亚克力和分区下面。
+fn sunk(roles: &[isize]) -> bool {
+	roles.iter().skip_while(|r| !matches!(**r, LOW | LOW_BACK)).all(|r| *r != GROUND)
 }
 
 /// 窗口的层级要变了，改写成该在的位置。
@@ -223,20 +247,26 @@ pub fn keep_in_place(window: HWND, position: &mut WINDOWPOS) {
 		return;
 	}
 	match role(window) {
-		LOW if LIFTED.get() => position.flags |= SWP_NOZORDER,
+		LOW | GROUND if LIFTED.get() => position.flags |= SWP_NOZORDER,
 		FRONT => position.hwndInsertAfter = if LIFTED.get() { HWND_TOPMOST } else { lowest_topmost() },
 		role @ (LOW_BACK | FRONT_BACK) => match if role == FRONT_BACK { lowest(FRONT) } else if LIFTED.get() { lowest(LOW) } else { lowest_low() } {
 			Some(canvas) => position.hwndInsertAfter = canvas,
 			None => position.flags |= SWP_NOZORDER,
 		},
-		LOW => {
+		LOW | GROUND => {
 			let Some(desktop) = desktop() else {
 				return;
 			};
 			let mut all = stack(desktop);
 			// 只看要挪的这一个，别的窗口在不在位置上不管。
 			all.iter_mut().filter(|(w, k)| *w != window && matches!(k, Kind::Own { .. })).for_each(|(_, k)| *k = Kind::Ignored);
-			match below(&all, 1) {
+			let wanted = if TOGETHER.get() {
+				let kinds: Vec<Kind> = all.iter().map(|w| w.1).collect();
+				Some(anchor(&kinds).0.map_or(HWND_TOPMOST, |i| all[i].0))
+			} else {
+				below(&all, 1)
+			};
+			match wanted {
 				Some(anchor) => position.hwndInsertAfter = anchor,
 				None => position.flags |= SWP_NOZORDER,
 			}
@@ -261,6 +291,7 @@ pub(super) fn top(window: HWND) {
 /// 速览开始，分区和图标都提到最上面，直到 [`unlift`]。
 pub(super) fn lift_all(screens: &[Screen]) {
 	LIFTED.set(true);
+	screens.iter().for_each(|s| top(s.ground));
 	for screen in screens {
 		screen.backs().into_iter().chain([screen.canvas, screen.input]).for_each(top);
 		raise_front(screen);
@@ -276,6 +307,16 @@ pub(super) fn unlift() {
 pub(super) fn raise_front(screen: &Screen) {
 	screen.front_windows().into_iter().for_each(top);
 	restack(&screen.backs());
+}
+
+/// 平时贴着桌面的窗口，先挪的在下面：各个显示器的散放图标，再是分区。
+pub(super) fn low_windows(screens: &[Screen]) -> Vec<HWND> {
+	screens.iter().map(|s| s.ground).chain(screens.iter().flat_map(|s| [s.canvas, s.input])).collect()
+}
+
+/// 亚克力都垫到各自的那一对下面。画布摆好了，才知道垫在谁下面。
+pub(super) fn settle_backs(screens: &[Screen]) {
+	restack(&screens.iter().flat_map(Screen::backs).collect::<Vec<_>>());
 }
 
 /// 一起挪这些窗口，中间的样子不会显示出来。先挪的在下面。
@@ -294,6 +335,20 @@ fn restack(windows: &[HWND]) {
 	if let Err(error) = moved() {
 		log(format_args!("调整窗口层级失败：{error}"));
 	}
+}
+
+/// 把贴着桌面的窗口整组重新排，先挪的在下面。
+///
+/// 已经在位的也要挪：有的在位、有的被挪开时，光挪后一种会插到前一种的上面，次序就乱了，而每一个单看都在位，再也排不对。
+fn restack_low(windows: &[HWND]) {
+	TOGETHER.set(true);
+	restack(windows);
+	TOGETHER.set(false);
+}
+
+/// 试过 `rounds` 轮还是没有摆好，过多久再试。
+fn retry_after(rounds: i32) -> f64 {
+	(RETRY * 2f64.powi(rounds - 1)).min(RETRY_LONGEST)
 }
 
 /// 桌面上方第一个窗口是谁，只查不显示任何窗口。用来在真实桌面上预先核对层级。
@@ -362,6 +417,18 @@ pub(super) fn watch(reporter: Reporter) {
 	});
 }
 
+/// 贴着桌面的窗口摆过了还是不对。
+pub(super) struct Stuck {
+	/// 摆完时桌面上面的窗口，从下往上。
+	above: Vec<(HWND, Kind)>,
+	/// 试过几轮。
+	pub(super) rounds: i32,
+	/// 上一轮是什么时候。
+	tried: f64,
+	/// 下一轮是什么时候。
+	due: f64,
+}
+
 /// 点击以后浮到应用之上的分区。
 pub(super) struct Raised {
 	/// 其中一个标签的编号。
@@ -378,24 +445,51 @@ impl App {
 	/// 贴着桌面的窗口被挤开了就摆回去，盖住应用的分区仍在它们上面。
 	pub(super) fn keep_layers(&mut self) {
 		PENDING.store(false, Ordering::Relaxed);
-		if LIFTED.get() {
-			return;
-		}
-		let shown = self.desk.as_ref().is_none_or(|d| d.shown);
+		let shown = !LIFTED.get() && self.desk.as_ref().is_none_or(|d| d.shown);
 		let Some(desktop) = desktop().filter(|_| shown) else {
+			self.stuck = None;
 			return;
 		};
-		let low: Vec<HWND> = self.screens.iter().flat_map(|s| [s.canvas, s.input]).collect();
-		if below(&stack(desktop), low.len()).is_none() {
+		let (low, mut above) = (low_windows(&self.screens), stack(desktop));
+		if in_order(&above, low.len()) {
+			if let Some(stuck) = self.stuck.take() {
+				log(format_args!("贴着桌面的窗口已经在位了，之前试过 {} 轮", stuck.rounds));
+			}
 			return;
 		}
-		self.restacked += 1;
-		restack(&low);
-		for screen in &self.screens {
-			restack(&screen.front_windows());
+		let at = now();
+		if let Some(stuck) = &mut self.stuck {
+			// 每摆一次系统都会再报一次次序变了，没摆好又接着摆就停不下来，所以到时候才再试。别的窗口变了就早一点，但也要隔开。
+			if above != stuck.above {
+				stuck.due = stuck.due.min(stuck.tried + RETRY);
+			}
+			if at < stuck.due {
+				return;
+			}
 		}
-		// 画布摆好了，亚克力才知道垫在谁下面。
-		restack(&self.screens.iter().flat_map(Screen::backs).collect::<Vec<_>>());
+		for turn in 1..=TRIES {
+			self.restacked += 1;
+			restack_low(&low);
+			for screen in &self.screens {
+				restack(&screen.front_windows());
+			}
+			settle_backs(&self.screens);
+			above = stack(desktop);
+			if in_order(&above, low.len()) {
+				let rounds = self.stuck.take().map_or(0, |s| s.rounds);
+				if (rounds, turn) != (0, 1) {
+					log(format_args!("贴着桌面的窗口第 {} 轮第 {turn} 遍才摆好", rounds + 1));
+				}
+				return;
+			}
+			// 说好插在哪个窗口下面以后，那个窗口被提到上面或者关掉了，先摆的就会跟着上去或者不动。速览刚退出时输入法和拿回前台的程序都在动。马上再摆一遍就对。
+		}
+		let rounds = self.stuck.as_ref().map_or(0, |s| s.rounds) + 1;
+		if rounds == 1 {
+			let roles: Vec<isize> = above.iter().map(|w| role(w.0)).filter(|r| *r != 0).collect();
+			log(format_args!("贴着桌面的窗口没有摆好，过一会儿再摆：{} 个窗口里有 {roles:?}", above.len()));
+		}
+		self.stuck = Some(Stuck { above, rounds, tried: at, due: at + retry_after(rounds) });
 	}
 
 	/// 前台或者层级变了。
@@ -576,6 +670,9 @@ impl App {
 			self.look_again = None;
 			self.keep_layers();
 		}
+		if self.stuck.as_ref().is_some_and(|s| at >= s.due) {
+			self.keep_layers();
+		}
 		if self.yielding.is_some_and(|due| at >= due) {
 			let front = unsafe { GetForegroundWindow() };
 			// 等的时候又回到了桌面，或者已经收起了，就不用让。
@@ -602,7 +699,7 @@ impl App {
 		} else if self.raised.is_some() {
 			self.release_raise();
 		}
-		[self.look_again, self.yielding, self.raised.as_ref().map(|r| r.due)].into_iter().flatten().reduce(f64::min)
+		[self.look_again, self.yielding, self.raised.as_ref().map(|r| r.due), self.stuck.as_ref().map(|s| s.due)].into_iter().flatten().reduce(f64::min)
 	}
 
 	/// 鼠标进出了分区。正浮着的那个马上重新算离开的时间。
@@ -635,6 +732,21 @@ mod tests {
 		assert_eq!(place(&[LOW_OWN, Kind::Normal], 2), Place::Below(1));
 		// 应用紧挨着桌面。
 		assert_eq!(place(&[Kind::Ignored, Kind::Normal], 2), Place::Below(1));
+	}
+
+	#[test]
+	fn loose_icons_stay_under_the_fences() {
+		// 两个显示器：散放图标、亚克力、分区，中间夹着别的程序的窗口。
+		assert!(sunk(&[GROUND, 0, GROUND, LOW_BACK, LOW, LOW, 0, LOW, LOW, 0]));
+		assert!(sunk(&[GROUND, 0]));
+		// 垫到了图标下面的亚克力，模糊不到图标。
+		assert!(!sunk(&[LOW_BACK, GROUND, LOW, LOW]));
+		assert!(!sunk(&[GROUND, LOW, LOW, GROUND, LOW, LOW]));
+	}
+
+	#[test]
+	fn retries_get_further_apart() {
+		assert_eq!([1, 2, 3, 7, 8, 1000].map(retry_after), [0.25, 0.5, 1.0, 16.0, 30.0, 30.0]);
 	}
 
 	#[test]

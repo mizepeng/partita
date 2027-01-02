@@ -3,7 +3,9 @@
 use serde::de::Error;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::Value;
+use serde_json::{Map, Value};
+
+use super::Kept;
 
 /// 一个参数：保存用的名称、范围、步长和默认值。
 pub struct Parameter {
@@ -20,10 +22,12 @@ macro_rules! parameters {
 		#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 		pub struct GlassStyle {
 			$(pub $field: i16,)*
+			/// 另一版加的参数。
+			pub extra: Kept,
 		}
 
 		impl GlassStyle {
-			pub const STANDARD: Self = Self { $($field: $standard,)* };
+			pub const STANDARD: Self = Self { $($field: $standard,)* extra: Kept::NONE };
 
 			/// 顺序同时是保存和编辑器里的先后。
 			pub const PARAMETERS: &'static [Parameter] = &[
@@ -200,7 +204,7 @@ impl GlassStyle {
 	/// 初版冰晶带蓝绿底色，后来去掉了。
 	pub fn without_old_ice(self) -> Self {
 		let ice = LEGACY[10];
-		if self == (GlassStyle { tint: 24, tint_hue: 205, ..ice }) { ice } else { self }
+		if self == (GlassStyle { tint: 24, tint_hue: 205, ..ice }) { Self { extra: self.extra, ..ice } } else { self }
 	}
 
 	/// 只在两种材质之间过渡，圆角立即到位，角度走短的一边。
@@ -223,7 +227,7 @@ impl GlassStyle {
 		result
 	}
 
-	/// 读保存的材质。`strict` 用于导入预设文件：有不认识的或超出范围的参数就整份拒绝。
+	/// 读保存的材质，不认识的参数留着。`strict` 用于导入预设文件：有不认识的或超出范围的参数就整份拒绝。
 	pub fn parse(value: &Value, strict: bool) -> Option<Self> {
 		let fallback = (!strict).then_some(S);
 		let Some(object) = value.as_object().filter(|o| o.get("Version").and_then(Value::as_i64) == Some(1)) else {
@@ -246,7 +250,12 @@ impl GlassStyle {
 				None => {}
 			}
 		}
-		if strict && (count == 0 || object.len() != count + 1) { None } else { Some(style) }
+		if strict {
+			return (count > 0 && object.len() == count + 1).then_some(style);
+		}
+		let known = |name: &str| matches!(name, "Version" | "Sweep") || Self::PARAMETERS.iter().any(|p| p.name == name);
+		style.extra = Kept::new(object.iter().filter(|(name, _)| !known(name)).map(|(name, value)| (name.clone(), value.clone())).collect::<Map<_, _>>());
+		Some(style)
 	}
 }
 
@@ -262,6 +271,9 @@ impl Serialize for GlassStyle {
 		map.serialize_entry("Version", &1)?;
 		for p in Self::PARAMETERS {
 			map.serialize_entry(p.name, &(p.get)(self))?;
+		}
+		for (name, value) in self.extra.fields() {
+			map.serialize_entry(name, value)?;
 		}
 		map.end()
 	}
@@ -286,11 +298,13 @@ pub struct GlassQuality {
 	pub fullscreen: i32,
 	pub saver: i32,
 	pub follow_transparency: bool,
+	#[serde(flatten)]
+	pub extra: Kept,
 }
 
 impl GlassQuality {
 	pub const STANDARD: Self =
-		Self { percent: 100, fps: 60, samples: 2, antialias: 1, lighting: 2, motion: 2, fullscreen: 1, saver: 1, follow_transparency: true };
+		Self { percent: 100, fps: 60, samples: 2, antialias: 1, lighting: 2, motion: 2, fullscreen: 1, saver: 1, follow_transparency: true, extra: Kept::NONE };
 	pub const SIZES: [i32; 6] = [50, 75, 100, 125, 150, 200];
 	pub const RATES: [i32; 8] = [0, 30, 60, 90, 120, 144, 165, 240];
 	pub const LEVELS: [Self; 4] = [

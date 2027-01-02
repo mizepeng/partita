@@ -127,6 +127,9 @@ mod tests {
 
 	use super::*;
 
+	/// 等对方的最多等这么久，等到了就往下走。平时几毫秒，处理器占满时会慢很多。
+	const LONG: Duration = Duration::from_secs(30);
+
 	fn name(which: &str) -> String {
 		format!("Partita.Test.{}.{which}", std::process::id())
 	}
@@ -136,19 +139,19 @@ mod tests {
 		let name = name("talk");
 		let mut server = Server::new(&name).unwrap();
 		let other = std::thread::spawn(move || {
-			let mut pipe = connect(&name, Duration::from_secs(2), true).unwrap();
+			let mut pipe = connect(&name, LONG, true).unwrap();
 			let mut line = String::new();
 			BufReader::new(pipe.try_clone().unwrap()).read_line(&mut line).unwrap();
 			pipe.write_all(format!("收到 {line}").as_bytes()).unwrap();
 			// 主程序那头关掉以后就读不到了。
 			pipe.read_exact(&mut [0]).is_err()
 		});
-		server.accept(Duration::from_secs(2)).unwrap();
+		server.accept(LONG).unwrap();
 		assert_eq!(server.client().unwrap(), std::process::id());
 		// 比缓冲区长的也要写得完。
 		let long = "路".repeat(5000);
 		server.write(format!("{long}\n").as_bytes()).unwrap();
-		assert_eq!(server.line(Duration::from_secs(2)).unwrap(), format!("收到 {long}"));
+		assert_eq!(server.line(LONG).unwrap(), format!("收到 {long}"));
 		drop(server);
 		assert!(other.join().unwrap());
 	}
@@ -157,9 +160,9 @@ mod tests {
 	fn a_hasty_caller_is_still_heard() {
 		let name = name("hasty");
 		let mut server = Server::new(&name).unwrap();
-		connect(&name, Duration::from_secs(1), false).unwrap().write_all(b"one\n").unwrap();
-		server.accept(Duration::from_secs(1)).unwrap();
-		assert_eq!(server.line(Duration::from_secs(1)).unwrap(), "one");
+		connect(&name, LONG, false).unwrap().write_all(b"one\n").unwrap();
+		server.accept(LONG).unwrap();
+		assert_eq!(server.line(LONG).unwrap(), "one");
 	}
 
 	#[test]
@@ -170,10 +173,10 @@ mod tests {
 		// 同一个名称不能再建一个。
 		assert!(Server::new(&name).is_err());
 		assert!(server.accept(Duration::from_millis(30)).is_err());
-		let pipe = connect(&name, Duration::from_secs(1), true).unwrap();
-		server.accept(Duration::from_secs(1)).unwrap();
+		let pipe = connect(&name, LONG, true).unwrap();
+		server.accept(LONG).unwrap();
 		assert_eq!(server.line(Duration::from_millis(30)).unwrap_err().code(), ERROR_TIMEOUT.to_hresult());
 		drop(pipe);
-		assert!(server.line(Duration::from_secs(1)).is_err());
+		assert!(server.line(LONG).is_err());
 	}
 }

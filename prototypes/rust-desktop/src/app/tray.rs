@@ -213,8 +213,18 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
 			BALLOON_CLICKED => push(Event::NoticeClicked),
 			_ => {}
 		},
-		// 控制台或者远程断开、注销、锁屏。
-		WM_WTSSESSION_CHANGE if matches!(wparam.0, 2 | 4 | 6 | 7) => push(Event::Interrupted),
+		WM_WTSSESSION_CHANGE => {
+			let what = ["", "接上控制台", "断开控制台", "接上远程", "断开远程", "登录", "注销", "锁屏", "解锁"].get(wparam.0).copied().filter(|what| !what.is_empty());
+			log(format_args!("会话变化：{}", what.unwrap_or("其他")));
+			if matches!(wparam.0, 2 | 4 | 6 | 7) {
+				push(Event::Interrupted);
+			}
+		}
+		// 只为排查：桌面变黑、画面不对常常是睡眠唤醒以后才有的。
+		WM_POWERBROADCAST if matches!(wparam.0 as u32, PBT_APMSUSPEND | PBT_APMRESUMEAUTOMATIC) => {
+			log(if wparam.0 as u32 == PBT_APMSUSPEND { "系统要睡眠了" } else { "系统从睡眠中醒来" });
+			return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+		}
 		WM_HOTKEY => push(Event::Hotkey(wparam.0 as i32)),
 		WM_COPYDATA => {
 			let task = DATA.with(|d| d.get().and_then(|data| single::receive(lparam, data)));
@@ -225,6 +235,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
 		// 商店更新、卸载或者注销时系统要关掉本程序。返回以后随时可能被结束，要在这里收拾好。
 		WM_ENDSESSION if wparam.0 != 0 => {
 			log(format_args!("系统要结束本程序，标志 0x{:X}", lparam.0));
+			crate::rescue::settle();
 			if !transfer::leave() {
 				push(Event::Quit);
 			}

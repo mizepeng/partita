@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{AppSettings, FenceSettings, IconSizeMode};
+use super::{AppSettings, FenceSettings, IconSizeMode, kept};
 
 /// 大小是 DIP，间距是原来留白的百分比。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,6 +106,7 @@ impl AppSettings {
 	}
 
 	pub fn set_icon_layout(&mut self, layout: IconLayout) {
+		kept::chose(&mut self.extra, kept::DEFAULT_ICON_SIZE);
 		(self.default_icon_size, self.default_icon_size_dip) = split(layout.size);
 		(self.default_icon_horizontal_spacing, self.default_icon_vertical_spacing) = (layout.wide, layout.tall);
 	}
@@ -117,6 +118,7 @@ impl FenceSettings {
 	}
 
 	pub fn set_icon_options(&mut self, options: IconOptions) {
+		kept::chose(&mut self.extra, kept::ICON_SIZE);
 		let size = options.size.map(split);
 		(self.icon_size, self.icon_size_dip) = (size.map(|s| s.0), size.and_then(|s| s.1));
 		(self.icon_horizontal_spacing, self.icon_vertical_spacing) = (options.wide, options.tall);

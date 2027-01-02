@@ -475,7 +475,10 @@ impl App {
 				for (i, screen) in self.screens.iter().enumerate() {
 					let path = path.with_extension(format!("{i}.png"));
 					snapshot::save(&self.gpu, &screen.compose(&self.gpu, &self.painter)?, &path)?;
-					snapshot::capture(screen.canvas, screen.area.width(), screen.area.height(), &path.with_extension("window.png"))?;
+					// 散放图标单独在一个窗口里。
+					for (window, name) in [(screen.canvas, "window.png"), (screen.ground, "ground.png")] {
+						snapshot::capture(window, screen.area.width(), screen.area.height(), &path.with_extension(name))?;
+					}
 					log(format_args!("画面已存到 {}", path.display()));
 				}
 				Task::None

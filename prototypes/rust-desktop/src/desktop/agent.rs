@@ -3,7 +3,7 @@
 //! 主程序不用加载外壳组件，资源管理器卡住时也不会跟着卡。主程序不管是正常退出还是被强制结束，
 //! 管道都会断开，助手据此恢复系统图标，所以它同时是守护进程。
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::io::AsRawHandle;
@@ -14,23 +14,23 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
-use windows::Win32::Foundation::{E_FAIL, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Storage::FileSystem::GetFileAttributesW;
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+use windows::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification};
+use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::{CREATE_NO_WINDOW, CreateEventW, ExitProcess, SetEvent, WaitForSingleObject};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Controls::LVM_CANCELEDITLABEL;
-use windows::Win32::UI::Shell::Common::ITEMIDLIST;
-use windows::Win32::UI::Shell::{
-	FOLDERID_Desktop, GPFIDL_DEFAULT, SHCNE_ASSOCCHANGED, SHCNE_ID, SHCNE_UPDATEDIR, SHCNE_UPDATEIMAGE, SHCNE_UPDATEITEM, SHCNRF_NewDelivery, SHCNF_PATHW, SHCNRF_ShellLevel,
-	SHChangeNotification_Lock, SHChangeNotification_Unlock, SHChangeNotify, SHChangeNotifyEntry, SHChangeNotifyRegister, SHGetKnownFolderIDList, SHGetPathFromIDListEx,
-};
+use windows::Win32::UI::Shell::{SHCNE_UPDATEDIR, SHCNE_UPDATEITEM, SHCNF_PATHW, SHChangeNotify};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{Error, HSTRING, PCWSTR, Result, w};
+use windows::core::{HSTRING, PCWSTR, Result, w};
 
+use super::changes::{self, Listener};
 use super::folder::{Watch, is_replacement};
+use super::handoff::{Action, Handoff};
 use super::host::{self, Desktop};
 use super::layout::Snapshot;
 use super::view::{Source, View, desktop_folders};
@@ -40,7 +40,7 @@ use crate::metrics::{self, log, now};
 use crate::model::Point;
 use crate::registry::KeyWatch;
 use crate::text::fold;
-use crate::trial;
+use crate::{rescue, trial};
 
 /// 主程序让助手做的事，一行一条。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -65,6 +65,8 @@ pub enum Command {
 	Relayout,
 	/// 主程序只是要重启自己。试用时据此知道不用把正式版开回来。
 	Stay,
+	/// 映射分区正显示这些文件夹，以前说的作废。
+	Portals(Vec<PathBuf>),
 	/// 自动测试用：发一条角标变化的通知。隔离桌面上没有外壳转发，只能收到自己进程发的。
 	Notify { path: PathBuf, folder: bool },
 }
@@ -104,18 +106,9 @@ const LATER: f64 = 1.2;
 const RETRY: f64 = 0.2;
 /// 等系统列表按新的缩放排好，最多等这么久。
 const RELAYOUT_MOST: f64 = 4.0;
-/// 角标变化的通知常常一来一大批，攒这么久再一起说。
-const GATHER: f64 = 0.5;
 
-/// 临时的壁纸窗口最多存在这么久。用户的日志里是 38 到 102 毫秒，留得久的是常驻的壁纸层。
-const PASSING: f64 = 1.0;
-/// 临时的壁纸窗口撤走以后，等这么久再让桌面重画。
-const SETTLED: f64 = 0.3;
-/// 两次重画至少隔这么久。
-const REPAINT_EVERY: f64 = 3.0;
-
-/// 系统的角标变化通知送来的消息。
-const CHANGED: u32 = WM_APP + 1;
+/// 最短的壁纸层铺了 38 毫秒，系统时钟一格约 16 毫秒。窗口事件没有晚这么多毫秒才处理的，不会漏认壁纸层。
+const LATE: u32 = 30;
 
 /// 快捷方式属性里勾的「以管理员身份运行此程序」记在这里，快捷方式文件本身不变。
 const LAYERS: PCWSTR = w!(r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers");
@@ -132,41 +125,67 @@ enum Seen {
 	Editing(HWND),
 	MenuClosed,
 	Restarted,
+	/// Windows 10 上有一层壁纸撤走了。
+	LayerGone,
+	/// 解锁或者重新连上了。
+	Unlocked,
+}
+
+/// Windows 10 上正铺着的一层壁纸。淡入时会有好几层叠着，常驻的那层也在里面。
+struct Laid {
+	window: HWND,
+	since: f64,
+	/// 挂钩子的时候就已经铺着了，不知道从什么时候开始。
+	before: bool,
 }
 
 thread_local! {
 	static SEEN: RefCell<VecDeque<Seen>> = const { RefCell::new(VecDeque::new()) };
-	/// 攒着的角标变化，和什么时候说。
-	static STALE: RefCell<Option<(f64, Stale)>> = const { RefCell::new(None) };
-	/// Windows 10 上盖住桌面的临时壁纸窗口，和出现的时刻。
-	static COVER: Cell<Option<(HWND, f64)>> = const { Cell::new(None) };
-	/// 它撤走以后什么时候让桌面重画。
-	static BARE: Cell<f64> = const { Cell::new(f64::MAX) };
+	static LAID: RefCell<Vec<Laid>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Windows 10 上换壁纸、切回桌面时，资源管理器会临时铺一个壁纸窗口：盖住全部显示器、鼠标能穿过、不激活。
-/// 淡入用的分层窗口不算，它撤走时系统自己会画好。
-fn is_passing(window: HWND) -> bool {
-	let style = WINDOW_EX_STYLE(unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } as u32);
-	style & (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_LAYERED) == WS_EX_TRANSPARENT | WS_EX_NOACTIVATE && host::is_whole(window)
+fn see(seen: Seen) {
+	SEEN.with_borrow_mut(|list| {
+		if !list.contains(&seen) {
+			list.push_back(seen);
+		}
+	});
 }
 
-unsafe extern "system" fn on_event(_: HWINEVENTHOOK, event: u32, window: HWND, object: i32, _: i32, _: u32, _: u32) {
+/// 记下一层壁纸铺上了，已经记着的不动。
+fn lay(window: HWND, before: bool) {
+	LAID.with_borrow_mut(|all| {
+		if !all.iter().any(|l| l.window == window) {
+			all.push(Laid { window, since: now(), before });
+		}
+	});
+}
+
+/// 判断要不要重画用的时刻，毫秒。
+fn moment() -> i64 {
+	(now() * 1000.0) as i64
+}
+
+unsafe extern "system" fn on_event(_: HWINEVENTHOOK, event: u32, window: HWND, object: i32, _: i32, _: u32, time: u32) {
 	if window.is_invalid() {
 		return;
 	}
 	if object == OBJID_WINDOW.0 && matches!(event, EVENT_OBJECT_DESTROY | EVENT_OBJECT_HIDE) {
-		if let Some((_, shown)) = COVER.get().filter(|c| c.0 == window) {
-			COVER.set(None);
-			if now() - shown < PASSING {
-				BARE.set(now() + SETTLED);
-			}
+		let gone = LAID.with_borrow_mut(|all| all.iter().position(|l| l.window == window).map(|i| all.remove(i)));
+		if let Some(Laid { since, before, .. }) = gone {
+			// 铺了多久只写进日志，要不要重画看最后剩下什么。
+			log(format_args!("桌面助手：壁纸层 {window:?} 撤走了，铺了{} {:.0} 毫秒", if before { "至少" } else { "" }, (now() - since) * 1000.0));
+			see(Seen::LayerGone);
 		}
 		return;
 	}
-	if object == OBJID_WINDOW.0 && event == EVENT_OBJECT_SHOW && host::class_is(window, "WorkerW") && is_windows_10() {
-		COVER.set(is_passing(window).then(|| (window, now())));
-		BARE.set(f64::MAX);
+	if object == OBJID_WINDOW.0 && event == EVENT_OBJECT_SHOW && is_windows_10() {
+		if host::is_wallpaper_layer(window) {
+			lay(window, false);
+		} else if !unsafe { IsWindow(Some(window)) }.as_bool() && unsafe { GetTickCount() }.wrapping_sub(time) >= LATE {
+			// 壁纸层可能只铺几十毫秒。助手忙的时候，轮到处理它已经销毁了，认不出是什么，也去看一次桌面。
+			see(Seen::LayerGone);
+		}
 	}
 	// 任务栏的界面事件很多，先用只看这个窗口的条件筛掉。
 	let seen = match event {
@@ -176,64 +195,21 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, event: u32, window: HWND, o
 		EVENT_OBJECT_CREATE | EVENT_OBJECT_SHOW | EVENT_OBJECT_FOCUS if host::class_is(window, "Edit") => Seen::Editing(window),
 		_ => return,
 	};
-	SEEN.with_borrow_mut(|list| {
-		if !list.contains(&seen) {
-			list.push_back(seen);
-		}
-	});
+	see(seen);
 }
 
 unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
 	if message != 0 && message == TASKBAR_CREATED.load(Ordering::Relaxed) {
 		SEEN.with_borrow_mut(|list| list.push_back(Seen::Restarted));
 	}
-	if message == CHANGED {
-		note_change(HANDLE(wparam.0 as *mut _), lparam.0 as u32);
+	if message == WM_WTSSESSION_CHANGE && matches!(wparam.0 as u32, WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT | WTS_SESSION_LOGON | WTS_SESSION_UNLOCK) {
+		see(Seen::Unlocked);
+	}
+	if message == changes::CHANGED {
+		changes::note(HANDLE(wparam.0 as *mut _), lparam.0 as u32);
 		return LRESULT(0);
 	}
 	unsafe { DefWindowProcW(window, message, wparam, lparam) }
-}
-
-/// 角标软件发来的一条通知：git 提交、网盘同步完成以后，文件没变，角标变了。资源管理器也是靠它刷新的。
-fn note_change(change: HANDLE, process: u32) {
-	let (mut ids, mut event) = (std::ptr::null_mut::<*mut ITEMIDLIST>(), 0);
-	let lock = unsafe { SHChangeNotification_Lock(change, process, Some(&mut ids), Some(&mut event)) };
-	if lock.is_invalid() {
-		return;
-	}
-	let event = SHCNE_ID(event as u32);
-	let mut path = [0u16; 1024];
-	let all = event.0 & (SHCNE_UPDATEIMAGE.0 | SHCNE_ASSOCCHANGED.0) != 0;
-	// 不在文件系统里的没有路径，不管。
-	let found = !all && !ids.is_null() && unsafe { !(*ids).is_null() && SHGetPathFromIDListEx(*ids, &mut path, GPFIDL_DEFAULT).as_bool() };
-	let _ = unsafe { SHChangeNotification_Unlock(lock) };
-	if !all && !found {
-		return;
-	}
-	STALE.with_borrow_mut(|stale| {
-		let (_, stale) = stale.get_or_insert_with(|| (now() + GATHER, Stale::Some { items: HashSet::new(), folders: HashSet::new() }));
-		if all {
-			*stale = Stale::All;
-		} else if let Stale::Some { items, folders } = stale {
-			let length = path.iter().position(|&c| c == 0).unwrap_or(path.len());
-			let path = fold(String::from_utf16_lossy(&path[..length]).trim_end_matches('\\'));
-			if event.0 & SHCNE_UPDATEDIR.0 != 0 { folders } else { items }.insert(path);
-		}
-	});
-}
-
-/// 接收所有位置的角标变化通知。收不到只是角标更新得慢，图标照常显示。
-fn listen_for_changes(window: HWND) -> Result<()> {
-	unsafe {
-		// 以管理员身份运行时，放行资源管理器发来的。
-		let _ = ChangeWindowMessageFilterEx(window, CHANGED, MSGFLT_ALLOW, None);
-		let desktop = SHGetKnownFolderIDList(&FOLDERID_Desktop, 0, None)?;
-		let entry = SHChangeNotifyEntry { pidl: desktop, fRecursive: true.into() };
-		let events = SHCNE_UPDATEITEM.0 | SHCNE_UPDATEDIR.0 | SHCNE_UPDATEIMAGE.0 | SHCNE_ASSOCCHANGED.0;
-		let registered = SHChangeNotifyRegister(window, SHCNRF_ShellLevel | SHCNRF_NewDelivery, events as i32, CHANGED, 1, &entry);
-		CoTaskMemFree(Some(desktop.cast_const().cast()));
-		if registered == 0 { Err(Error::new(E_FAIL, "注册失败")) } else { Ok(()) }
-	}
 }
 
 /// 收广播用的窗口，从不显示。
@@ -242,7 +218,14 @@ fn listen_for_taskbar() -> Result<HWND> {
 		TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::Relaxed);
 		let instance = GetModuleHandleW(None)?.into();
 		RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(procedure), hInstance: instance, lpszClassName: w!("PartitaRustDesktopAgent"), ..Default::default() });
-		CreateWindowExW(WS_EX_TOOLWINDOW, w!("PartitaRustDesktopAgent"), None, WS_POPUP, 0, 0, 0, 0, None, None, Some(instance), None)
+		let window = CreateWindowExW(WS_EX_TOOLWINDOW, w!("PartitaRustDesktopAgent"), None, WS_POPUP, 0, 0, 0, 0, None, None, Some(instance), None)?;
+		// 锁着屏的时候壁纸层撤走了，要等解锁以后再看桌面。
+		if is_windows_10()
+			&& let Err(error) = WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION)
+		{
+			log(format_args!("桌面助手：收不到解锁的通知：{error}"));
+		}
+		Ok(window)
 	}
 }
 
@@ -309,11 +292,16 @@ struct Agent {
 	hooks: Vec<HWINEVENTHOOK>,
 	/// 挂着钩子的那个资源管理器。
 	hooked: Option<Desktop>,
+	/// 图标视图正从一个窗口搬到另一个，这会儿两边都找不到它。
+	moving: bool,
 	last: Option<Snapshot>,
 	/// 什么时候再读，从早到晚。
 	reads: Vec<f64>,
 	next_poll: f64,
 	folders: Vec<Watch>,
+	/// 映射分区正显示的文件夹，主程序盯着里面的文件，这里只收角标变化。
+	portals: Vec<PathBuf>,
+	listener: Listener,
 	/// 「显示桌面图标」等设置所在的键。
 	settings: Option<KeyWatch>,
 	/// 当前用户和所有用户的 [`LAYERS`]。
@@ -324,8 +312,8 @@ struct Agent {
 	ghosts: Ghosts,
 	repair: bool,
 	settling: Option<Settling>,
-	/// 上次让桌面重画是什么时候。
-	repainted: f64,
+	/// 壁纸层撤走以后要不要让桌面重画。
+	handoff: Handoff,
 	failed: bool,
 }
 
@@ -338,7 +326,7 @@ fn tell(event: &Event) {
 }
 
 /// 收尾：恢复系统图标，然后退出。主线程这时可能正卡在资源管理器的调用里，所以不经过它。
-fn finish(main: Option<&trial::Main>) -> ! {
+fn finish(main: Option<&trial::Main>, start: Option<&rescue::Main>) -> ! {
 	// 先改标记，主线程就算正要隐藏，也会看到它再恢复回来。
 	if HIDDEN.swap(false, Ordering::SeqCst) {
 		let restored = host::restore();
@@ -349,6 +337,9 @@ fn finish(main: Option<&trial::Main>) -> ! {
 	if let Some(main) = main {
 		main.see_off();
 	}
+	if let Some(start) = start {
+		start.look_after();
+	}
 	unsafe { ExitProcess(0) }
 }
 
@@ -358,7 +349,7 @@ pub fn serve(source: Source) -> Result<()> {
 	let commands: Arc<Mutex<VecDeque<Command>>> = Arc::default();
 	let arrived = unsafe { CreateEventW(None, false, false, None)? };
 	let (queue, signal) = (commands.clone(), arrived.0 as isize);
-	let main = trial::Main::open();
+	let (main, start) = (trial::Main::open(), rescue::Main::open());
 	std::thread::spawn(move || {
 		for line in BufReader::new(std::io::stdin().lock()).lines().map_while(std::result::Result::ok) {
 			match serde_json::from_str(&line) {
@@ -376,13 +367,10 @@ pub fn serve(source: Source) -> Result<()> {
 				Err(error) => log(format_args!("桌面助手：看不懂的命令：{error}")),
 			}
 		}
-		finish(main.as_ref());
+		finish(main.as_ref(), start.as_ref());
 	});
 	let window = listen_for_taskbar()?;
-	if let Err(error) = listen_for_changes(window) {
-		log(format_args!("桌面助手：收不到角标变化的通知，角标不会随状态及时更新：{error}"));
-	}
-	let mut agent = Agent::new(source);
+	let mut agent = Agent::new(source, window);
 	loop {
 		agent.connect();
 		let mut handles = vec![arrived];
@@ -419,7 +407,7 @@ fn is_set(event: HANDLE) -> bool {
 }
 
 impl Agent {
-	fn new(source: Source) -> Self {
+	fn new(source: Source, window: HWND) -> Self {
 		let settings = KeyWatch::open(HKEY_CURRENT_USER, host::ADVANCED, false).inspect_err(|error| log(format_args!("桌面助手：无法监视资源管理器的设置：{error}"))).ok();
 		// 替身桌面只用来测试，不动注册表。所有用户的那个键没有也很正常。
 		let layers = [KeyWatch::open(HKEY_CURRENT_USER, LAYERS, source == Source::Explorer), KeyWatch::open(HKEY_LOCAL_MACHINE, LAYERS, false)];
@@ -429,17 +417,20 @@ impl Agent {
 			view: None,
 			hooks: Vec::new(),
 			hooked: None,
+			moving: false,
 			last: None,
 			reads: vec![0.0],
 			next_poll: 0.0,
 			folders: Vec::new(),
+			portals: Vec::new(),
+			listener: Listener::new(window),
 			settings,
 			touched: HashSet::new(),
 			editing: None,
 			ghosts: Ghosts::default(),
 			repair: false,
 			settling: None,
-			repainted: f64::MIN,
+			handoff: Handoff::new(),
 			failed: false,
 		}
 	}
@@ -447,7 +438,9 @@ impl Agent {
 	/// 资源管理器第一次出现或者重启以后，重新挂钩子、换视图。
 	fn connect(&mut self) {
 		let found = host::find();
-		if found == self.hooked {
+		// 资源管理器还是那一个，只是暂时找不到视图，不当成它没了。不然钩子要重挂，这中间壁纸层撤走了也不知道。
+		self.moving = found.is_none() && self.hooked.is_some_and(|old| host::progman().is_some_and(|(_, process)| process == old.process));
+		if self.moving || found == self.hooked {
 			return;
 		}
 		if let (Some(old), Some(new)) = (self.hooked, found)
@@ -461,6 +454,10 @@ impl Agent {
 		for hook in self.hooks.drain(..) {
 			let _ = unsafe { UnhookWinEvent(hook) };
 		}
+		if found.map(|new| new.process) != self.hooked.map(|old| old.process) {
+			self.handoff.cancel();
+		}
+		LAID.take();
 		let replaced = self.hooked.is_some() || self.last.is_some();
 		self.view = None;
 		self.editing = None;
@@ -479,10 +476,15 @@ impl Agent {
 			}
 		}
 		log(format_args!("桌面助手：找到桌面，进程 {}，图标在 {:?} 里", desktop.process, desktop.host));
+		if is_windows_10() {
+			// 幻灯片放映的壁纸层可能早就铺着，它撤走时也要认得。先挂钩子再找，中间出现的不会漏。
+			host::layers().into_iter().map(|l| l.0).filter(|&w| host::is_wallpaper_layer(w)).for_each(|w| lay(w, true));
+		}
 		if replaced {
 			self.last = None;
 			tell(&Event::Replaced);
 		}
+		self.hear();
 		self.keep_hidden();
 		self.soon();
 		self.reads.insert(0, now());
@@ -493,26 +495,37 @@ impl Agent {
 	}
 
 	fn next_time(&self) -> f64 {
-		let retry = if self.hooked.is_none() { now() + RETRY } else { f64::MAX };
-		let stale = STALE.with_borrow(|stale| stale.as_ref().map_or(f64::MAX, |s| s.0));
-		self.reads.first().copied().unwrap_or(f64::MAX).min(self.next_poll).min(retry).min(stale).min(BARE.get())
+		let retry = if self.hooked.is_none() || self.moving { now() + RETRY } else { f64::MAX };
+		let look = if self.handoff.due() == Handoff::NEVER { f64::MAX } else { self.handoff.due() as f64 / 1000.0 };
+		self.reads.first().copied().unwrap_or(f64::MAX).min(self.next_poll).min(retry).min(changes::due()).min(look)
 	}
 
-	/// 临时的壁纸窗口撤走了，图标列表又是我们藏的，桌面的背景要有人来画。
+	/// 壁纸层撤走了，只剩图标视图的 `WorkerW` 盖着 `Progman`，图标列表又是我们藏的，桌面的背景要有人来画。
+	/// 条件都按现在的样子判断，不用记得撤走那时怎样。
 	fn repaint(&mut self) {
-		if now() < BARE.get() {
+		let time = moment();
+		if time < self.handoff.due() {
 			return;
 		}
-		BARE.set(f64::MAX);
-		// 动态壁纸画在图标视图上面，重画会闪一下。
-		if HIDDEN.load(Ordering::SeqCst)
-			&& now() - self.repainted > REPAINT_EVERY
-			&& !crate::live::is_animated()
-			&& self.hooked.is_some_and(|desktop| desktop.repaint())
-		{
-			self.repainted = now();
-			log("桌面助手：临时的壁纸窗口撤走了，让桌面重画背景");
-		}
+		let layers: Vec<_> = host::layers().into_iter().map(|l| l.1).collect();
+		// 有用户说桌面变成全黑时，要从日志里看出重画了没有，没有的话为什么。
+		let skipped = match self.handoff.check(time, !host::is_unlocked(), &layers) {
+			Action::None => return,
+			Action::Locked => "锁着屏，解锁以后再看",
+			Action::Covered => "图标视图没有盖住 Progman，或者还有壁纸层",
+			Action::Later => "刚重画过，晚一点再看",
+			Action::Repaint if !HIDDEN.load(Ordering::SeqCst) => "系统图标没有藏起来",
+			// 动态壁纸画在图标视图上面，重画会闪一下。
+			Action::Repaint if crate::live::is_animated() => "正在用动态壁纸",
+			Action::Repaint if host::is_black() => "背景本来就是纯黑",
+			Action::Repaint if !host::find().is_some_and(|desktop| desktop.repaint()) => "用户关掉了桌面图标，或者窗口又变了",
+			Action::Repaint => {
+				self.handoff.repainted(time);
+				log("桌面助手：壁纸层都撤走了，让桌面重画背景");
+				return;
+			}
+		};
+		log(format_args!("桌面助手：壁纸层撤走以后看过桌面，没有让它重画背景：{skipped}"));
 	}
 
 	/// 该藏的时候系统又把列表显示出来了，藏回去。
@@ -564,6 +577,10 @@ impl Agent {
 			}
 			// 读命令的线程收到时就记下了。
 			Command::Stay => {}
+			Command::Portals(folders) => {
+				self.portals = folders;
+				self.hear();
+			}
 			Command::Notify { path, folder } => {
 				let path = HSTRING::from(path.as_path());
 				unsafe { SHChangeNotify(if folder { SHCNE_UPDATEDIR } else { SHCNE_UPDATEITEM }, SHCNF_PATHW, Some(path.as_ptr().cast()), None) };
@@ -582,6 +599,8 @@ impl Agent {
 		match seen {
 			Seen::Restarted => self.next_poll = 0.0,
 			Seen::MenuClosed => self.soon(),
+			Seen::LayerGone => self.handoff.layer_gone(moment()),
+			Seen::Unlocked => self.handoff.unlocked(moment()),
 			Seen::ListShown(window) if self.hooked.is_some_and(|d| d.list == window) => {
 				self.keep_hidden();
 				self.soon();
@@ -658,22 +677,32 @@ impl Agent {
 			let _ = layer.listen();
 			true
 		});
-		STALE.with_borrow_mut(|stale| {
-			if changed {
-				*stale = Some((now() + GATHER, Stale::All));
-			}
-			if let Some((_, stale)) = stale.take_if(|s| s.0 <= now()) {
-				tell(&Event::Stale(stale));
-			}
-		});
+		if changed {
+			changes::spoil();
+		}
+		if let Some(stale) = changes::take() {
+			tell(&Event::Stale(stale));
+		}
+	}
+
+	fn desktops(&self) -> Vec<PathBuf> {
+		match &self.source {
+			Source::Explorer => desktop_folders(),
+			Source::StandIn(bridge) => vec![bridge.with_extension("")],
+		}
+	}
+
+	/// 收桌面和映射分区里的角标变化。资源管理器还没有的时候没有人转发，等它出来。
+	fn hear(&mut self) {
+		if let Some(desktop) = self.hooked {
+			let folders = self.desktops().into_iter().chain(self.portals.iter().cloned());
+			self.listener.follow(desktop.process, folders);
+		}
 	}
 
 	/// 桌面文件夹可能被 OneDrive 等搬走，换了就改为监视新的。
 	fn follow_folders(&mut self) {
-		let wanted = match &self.source {
-			Source::Explorer => desktop_folders(),
-			Source::StandIn(bridge) => vec![bridge.with_extension("")],
-		};
+		let wanted = self.desktops();
 		if self.folders.iter().map(|f| &f.folder).eq(&wanted) {
 			return;
 		}
@@ -691,6 +720,7 @@ impl Agent {
 		if now() >= self.next_poll {
 			self.next_poll = now() + POLL;
 			self.follow_folders();
+			self.hear();
 			self.keep_hidden();
 			self.reads.insert(0, 0.0);
 		}
@@ -794,6 +824,7 @@ impl Link {
 		if let Source::StandIn(bridge) = source {
 			program.arg(bridge);
 		}
+		program.envs(rescue::charge());
 		let mut child = program.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).spawn()?;
 		let (commands, events) = (child.stdin.take().expect("已要求建管道"), child.stdout.take().expect("已要求建管道"));
 		std::thread::Builder::new().name("desktop".to_owned()).spawn(move || {
@@ -837,33 +868,6 @@ mod tests {
 		assert_eq!(serde_json::from_str::<Event>(&line).unwrap(), event);
 		let command = Command::Move { keys: vec!["::{645FF040-5081-101B-9F08-00AA002F954E}".to_owned()], points: vec![Point { x: -3, y: 4 }] };
 		assert_eq!(serde_json::from_str::<Command>(&serde_json::to_string(&command).unwrap()).unwrap(), command);
-	}
-
-	/// 经过真的外壳转一圈。只说一个临时文件变了，别的程序收到也不会做什么。
-	#[test]
-	fn badge_changes_come_through_the_shell() {
-		let folder = std::env::temp_dir().join(format!("partita-rust-badge-{}", std::process::id()));
-		std::fs::create_dir_all(&folder).unwrap();
-		let file = folder.join("变了.txt");
-		std::fs::write(&file, "一").unwrap();
-		let window = listen_for_taskbar().unwrap();
-		listen_for_changes(window).unwrap();
-		let name = HSTRING::from(file.as_path());
-		unsafe { SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, Some(name.as_ptr().cast()), None) };
-		// 临时文件夹可能写成短名称，只比最后一段。同时也会有别的程序在发。
-		let heard = || STALE.with_borrow(|s| s.as_ref().is_some_and(|(_, s)| *s == Stale::All || matches!(s, Stale::Some { items, .. } if items.iter().any(|i| i.ends_with(&fold("变了.txt"))))));
-		let start = now();
-		while !heard() && now() - start < 5.0 {
-			let mut message = MSG::default();
-			while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
-				unsafe { DispatchMessageW(&message) };
-			}
-			std::thread::sleep(std::time::Duration::from_millis(10));
-		}
-		let heard = heard();
-		let _ = unsafe { DestroyWindow(window) };
-		std::fs::remove_dir_all(&folder).unwrap();
-		assert!(heard);
 	}
 
 	#[test]

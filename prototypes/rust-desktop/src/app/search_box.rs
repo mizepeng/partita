@@ -95,6 +95,8 @@ pub(super) enum Files {
 	Ready,
 	/// 正在搜。
 	Waiting,
+	/// 正在建索引，建好了自动列出文件。
+	Building,
 }
 
 pub(super) struct SearchBox {
@@ -166,13 +168,17 @@ impl SearchBox {
 	/// 能不能搜文件，或者正在搜。
 	pub(super) fn set_state(&mut self, state: Files) {
 		if self.state != state {
-			// 正看着靠后的几个，文件来了也不收起来。
-			if state == Files::Waiting && self.chosen.is_some_and(|c| c >= 4) {
-				self.opened[0] = true;
+			if state == Files::Waiting {
+				self.keep_open();
 			}
 			self.state = state;
 			self.arrange(true);
 		}
+	}
+
+	/// 正看着靠后的几个，文件来了也不收起来。
+	fn keep_open(&mut self) {
+		self.opened[0] |= self.chosen.is_some_and(|c| c >= 4);
 	}
 
 	/// 文件来自哪一份 Everything。
@@ -187,6 +193,9 @@ impl SearchBox {
 
 	/// 文件搜到了。`served` 是真的问过，不是用不了。`lost` 是用户自己装的那一份用不了。
 	pub(super) fn arrive(&mut self, files: Vec<Found>, truncated: bool, served: bool, lost: bool) {
+		if self.state == Files::Building {
+			self.keep_open();
+		}
 		let before = self.chosen_key();
 		self.lost = lost;
 		self.truncated = truncated && !files.is_empty();
@@ -354,6 +363,16 @@ impl SearchBox {
 		self.chosen.map(|c| self.label(c))
 	}
 
+	/// 一行结果都没有时说什么。
+	pub(super) fn says(&self) -> &'static str {
+		match self.state {
+			Files::Off => text::search_no_result(),
+			Files::Ready => t::search_no_matches(),
+			Files::Waiting => t::searching_files(),
+			Files::Building => t::building_file_index(),
+		}
+	}
+
 	pub(super) fn state(&self) -> Files {
 		self.state
 	}
@@ -447,14 +466,13 @@ impl ui::window::App for SearchBox {
 		let input = field(ui::Field { text: self.query.clone(), hint: hint.to_owned(), lines: 1, bare: true, ..Default::default() }, Self::typed).named(QUERY).fill().margin(14.0, 0.0, 0.0, 0.0);
 		let top = row(vec![glyph('\u{E721}', 18.0).tone(Tone::Secondary), input]).tall(56.0).padding(18.0, 0.0, 18.0, 0.0);
 		let empty = self.lines.is_empty();
-		let nothing = match self.state {
-			Files::Off => text::search_no_result(),
-			Files::Ready => t::search_no_matches(),
-			Files::Waiting => t::searching_files(),
-		};
+		// 建索引要等一阵子，桌面图标先全列着，下面说一声。
+		let building = self.state == Files::Building && !empty && !self.text().is_empty();
 		let list = scroll(column((0..self.lines.len()).map(|i| self.line(i)).collect())).at_most(f32::INFINITY, self.room);
 		let note = if self.lost {
 			t::external_search_fallback().to_owned()
+		} else if building {
+			t::building_file_index().to_owned()
 		} else if self.truncated {
 			t::refine_file_search().to_owned()
 		} else {
@@ -462,8 +480,8 @@ impl ui::window::App for SearchBox {
 		};
 		let results = column(vec![
 			list.when(!empty),
-			words(nothing).size(14.0).tone(Tone::Secondary).margin(18.0, 8.0, 18.0, 8.0).when(empty),
-			words(note).size(12.0).tone(Tone::Secondary).margin(18.0, 6.0, 18.0, 4.0).when(self.lost || self.truncated || self.more > 0),
+			words(self.says()).size(14.0).tone(Tone::Secondary).margin(18.0, 8.0, 18.0, 8.0).when(empty),
+			words(note).size(12.0).tone(Tone::Secondary).margin(18.0, 6.0, 18.0, 4.0).when(self.lost || building || self.truncated || self.more > 0),
 		]);
 		// 桌面上一个图标都没有，又没输入时，只剩输入框。
 		let below = column(vec![ui::line(), results.margin(0.0, 5.0, 0.0, 6.0)]).when(!empty || !self.text().is_empty());
@@ -606,6 +624,26 @@ mod tests {
 		b.arrive(vec![file("别处.txt")], false, true, false);
 		assert_eq!(b.rows(), ["#文件", r"D:\资料\别处.txt"]);
 		assert_eq!(b.chosen, Some(1));
+	}
+
+	/// 建索引要一阵子，这时桌面图标全列着。正看着靠后的，文件来了也不收起来。
+	#[test]
+	fn icons_stay_while_the_index_is_built() {
+		let mut b = SearchBox::new(many(8), 500.0);
+		b.set_state(Files::Ready);
+		b.typed("文件".to_owned());
+		b.set_state(Files::Waiting);
+		assert_eq!((b.rows().len(), b.says()), (4, t::searching_files()));
+		b.set_state(Files::Building);
+		assert_eq!((b.rows().len(), b.says()), (8, t::building_file_index()));
+		(0..5).for_each(|_| b.step(false));
+		let chosen = b.chosen_row();
+		b.arrive(vec![file("文件甲.txt")], false, true, false);
+		assert_eq!((b.rows().len(), b.chosen_row(), b.says()), (11, chosen, t::search_no_matches()));
+		// 接着输入时还在建。
+		b.set_state(Files::Building);
+		b.typed("没有".to_owned());
+		assert_eq!((b.rows().len(), b.says()), (0, t::building_file_index()));
 	}
 
 	/// 列着文件时接着输入、结果又来一次，或者搜不了了。

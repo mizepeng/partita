@@ -3,6 +3,7 @@
 //!
 //! 实例名、配置、索引和服务都是自己的。用户另外装的 Everything 只在选了用它时拿来查询，不启动、不退出，也不改它的设置，见 [`External`]。
 
+use std::fmt::Display;
 use std::io::{Error, ErrorKind};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
@@ -10,12 +11,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, FILETIME, HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM};
 use windows::Win32::Storage::FileSystem::{FILE_SHARE_READ, GetDriveTypeW};
 use windows::Win32::System::Registry::{HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegCloseKey, RegGetValueW, RegOpenKeyExW};
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::{
-	CREATE_NO_WINDOW, GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+	CREATE_NO_WINDOW, GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+	TerminateProcess, WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -26,8 +29,10 @@ use windows::core::{HSTRING, PCWSTR, w};
 use crate::autostart::owner;
 use crate::digest::{hex, sha256, signed};
 use crate::guard::local;
+use crate::index::{damage, flush, reported};
 use crate::launch::image_of;
 use crate::metrics::log;
+use crate::replace::patiently;
 use crate::text::{fold, same, settings as t};
 use crate::tools::described;
 use crate::update::verify::publisher;
@@ -60,6 +65,7 @@ pub enum Issue {
 	Version,
 	Loading,
 	Launch,
+	Damaged,
 }
 
 impl Issue {
@@ -77,8 +83,21 @@ impl Issue {
 			Self::Version => "未就绪：组件版本不符",
 			Self::Loading => "未就绪：索引数据库未加载",
 			Self::Launch => "启动组件失败",
+			Self::Damaged => "索引重建以后还是坏的",
 		}
 	}
+}
+
+/// 格律这次启动以后重建过索引没有，只重建一次。各个子进程里的由主程序对上。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Rebuild {
+	#[default]
+	Unused,
+	/// 正在建。
+	Going,
+	Done,
+	/// 重建以后还是坏的，格律退出以前不再启动它。
+	Hopeless,
 }
 
 /// 正在运行的那一个。进程编号会被系统重复使用，连启动时刻一起记。
@@ -89,6 +108,9 @@ pub struct Endpoint {
 	window: isize,
 }
 
+/// 打开进程时不多要权限。
+const NOTHING: PROCESS_ACCESS_RIGHTS = PROCESS_ACCESS_RIGHTS(0);
+
 struct Owned(HANDLE);
 
 impl Drop for Owned {
@@ -97,8 +119,8 @@ impl Drop for Owned {
 	}
 }
 
-fn open(process: u32) -> Option<Owned> {
-	unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, false, process) }.ok().map(Owned)
+fn open(process: u32, more: PROCESS_ACCESS_RIGHTS) -> Option<Owned> {
+	unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | more, false, process) }.ok().map(Owned)
 }
 
 fn started(process: &Owned) -> Option<u64> {
@@ -121,7 +143,7 @@ impl Endpoint {
 	pub fn alive(&self) -> bool {
 		let mut owner = 0;
 		unsafe { GetWindowThreadProcessId(self.window(), Some(&mut owner)) };
-		owner == self.process && open(self.process).is_some_and(|p| started(&p) == Some(self.started) && unsafe { WaitForSingleObject(p.0, 0) } == WAIT_TIMEOUT)
+		owner == self.process && open(self.process, NOTHING).is_some_and(|p| started(&p) == Some(self.started) && unsafe { WaitForSingleObject(p.0, 0) } == WAIT_TIMEOUT)
 	}
 
 	/// 问一个数，没有回应时为空。
@@ -172,6 +194,14 @@ impl State {
 		}
 	}
 
+	/// 卡在「索引坏了」的错误框上，不回应，也退不出。
+	fn jammed(self) -> Option<Endpoint> {
+		match self {
+			Self::Busy(endpoint, Issue::Loading | Issue::Silent) if reported(endpoint.process) => Some(endpoint),
+			_ => None,
+		}
+	}
+
 	pub const fn issue(self) -> Option<Issue> {
 		match self {
 			Self::Ready(_) => None,
@@ -210,6 +240,12 @@ pub struct Bundle {
 	custom: bool,
 	/// 自动检查用替身，不核对文件。
 	stand_in: bool,
+	/// 重建过索引没有。
+	pub rebuild: Rebuild,
+	/// 刚才启动它的时候没有索引，正从头建。
+	pub fresh: bool,
+	/// 坏的索引删不掉，下次启动时叫它别读。
+	reindex: bool,
 }
 
 impl Bundle {
@@ -225,7 +261,7 @@ impl Bundle {
 		};
 		let instance = if custom { format!("PartitaTest{}", &hex(&sha256(data.to_string_lossy().as_bytes()).unwrap_or_default())[..16]) } else { INSTANCE.to_owned() };
 		let program = official.map(|o| o.exe.clone()).or_else(|| std::env::current_exe().ok()).and_then(|exe| Some(exe.parent()?.join(r"Components\Everything\Everything.exe"))).unwrap_or_default();
-		Self { program, data, instance, custom, stand_in: false }
+		Self { program, data, instance, custom, stand_in: false, rebuild: Rebuild::Unused, fresh: false, reindex: false }
 	}
 
 	/// 自动检查用：由本程序冒充 Everything，别的都一样。
@@ -235,6 +271,10 @@ impl Bundle {
 
 	pub fn config(&self) -> PathBuf {
 		self.data.join(format!("Everything-{}.ini", self.instance))
+	}
+
+	pub fn index(&self) -> PathBuf {
+		self.config().with_extension("db")
 	}
 
 	fn find(&self) -> Option<HWND> {
@@ -296,17 +336,20 @@ impl Bundle {
 		self.write(&lines.map(str::to_owned))
 	}
 
-	/// 先写到旁边再换过来，写到一半断电也不会坏。
+	/// 先写到旁边再换过来，写到一半断电也不会坏。刚好被杀毒、索引这类程序开着时等一会儿，只在后台线程里调用。
 	fn write(&self, lines: &[String]) -> Result<(), Error> {
 		let (config, temporary) = (self.config(), self.data.join(format!("Everything-{}.ini.{}.tmp", self.instance, std::process::id())));
 		let text: String = std::iter::once("\u{FEFF}").chain(lines.iter().flat_map(|l| [l.as_str(), "\r\n"])).collect();
-		std::fs::write(&temporary, text).and_then(|()| std::fs::rename(&temporary, config)).inspect_err(|_| _ = std::fs::remove_file(&temporary))
+		std::fs::write(&temporary, text).and_then(|()| patiently(|| std::fs::rename(&temporary, &config))).inspect_err(|_| _ = std::fs::remove_file(&temporary))
 	}
 
-	/// 启动它。已经在运行、没有配置、文件不对或者以管理员身份运行时都不启动。
-	fn start(&self) -> bool {
+	/// 启动它。已经在运行、没有配置、文件不对或者以管理员身份运行时都不启动。索引断电时弄坏了就先删掉，让它从头建。
+	fn start(&mut self) -> Result<(), Issue> {
+		if self.rebuild == Rebuild::Hopeless {
+			return Err(Issue::Damaged);
+		}
 		if self.find().is_some() {
-			return false;
+			return Err(Issue::Launch);
 		}
 		let refused = if !self.config().is_file() {
 			Some("内置搜索组件没有配置文件，未启动")
@@ -319,24 +362,73 @@ impl Bundle {
 		};
 		if let Some(reason) = refused {
 			log(reason);
-			return false;
+			return Err(Issue::Launch);
 		}
+		if !self.reindex && let Some(what) = damage(&self.index()) {
+			self.discard(&what)?;
+		}
+		self.fresh = self.reindex || !self.index().exists();
 		let mut command = Command::new(&self.program);
 		if self.stand_in {
 			command.arg("--fake-search");
 		}
-		command.args(["-instance", &self.instance, "-config"]).arg(self.config()).arg("-db").arg(self.config().with_extension("db")).args(["-startup", "-first-instance"]);
-		command.current_dir(&self.data).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0);
-		match command.spawn() {
-			Ok(_) => true,
-			Err(error) => {
-				log(format_args!("启动内置搜索组件失败：{error}"));
-				false
-			}
+		command.args(["-instance", &self.instance, "-config"]).arg(self.config()).arg("-db").arg(self.index()).args(["-startup", "-first-instance"]);
+		if std::mem::take(&mut self.reindex) {
+			// 官方的参数，不读旧的索引，从头建。坏的文件会一直留到它退出，所以能删就先删。
+			command.arg("-reindex");
 		}
+		command.current_dir(&self.data).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0);
+		command.spawn().map(|_| ()).map_err(|error| {
+			log(format_args!("启动内置搜索组件失败：{error}"));
+			Issue::Launch
+		})
 	}
 
-	/// 请它自己退出，它会存好选项和索引。`launched` 是刚刚启动过，窗口可能还没建好。返回是不是已经没有在运行。
+	/// 索引坏了，删掉它，下次启动时组件会从头建。只有这一个文件，配置和索引服务不动。这次已经重建过就不再重建。
+	fn discard(&mut self, what: &dyn Display) -> Result<(), Issue> {
+		if self.rebuild != Rebuild::Unused {
+			self.rebuild = Rebuild::Hopeless;
+			log(format_args!("搜索索引重建以后还是坏的，这次不再启动搜索组件：{what}"));
+			return Err(Issue::Damaged);
+		}
+		self.rebuild = Rebuild::Going;
+		if let Err(error) = patiently(|| std::fs::remove_file(self.index()))
+			&& error.kind() != ErrorKind::NotFound
+		{
+			self.reindex = true;
+			log(format_args!("坏的搜索索引删不掉（{error}），改用 -reindex 重建"));
+		}
+		log(format_args!("搜索索引坏了：{what}。{}，重新建立", if self.reindex { "不读它" } else { "已删掉" }));
+		Ok(())
+	}
+
+	/// 结束核对过的这一个进程。
+	fn end(&self, endpoint: Endpoint) -> bool {
+		let Some(process) = open(endpoint.process, PROCESS_TERMINATE).filter(|p| started(p) == Some(endpoint.started)) else {
+			return self.find().is_none();
+		};
+		unsafe { TerminateProcess(process.0, 1).is_ok() && WaitForSingleObject(process.0, 2000) == WAIT_OBJECT_0 }
+	}
+
+	/// 它卡在「索引坏了」的错误框上：结束它，扔掉坏的索引，之后可以再启动。
+	fn unjam(&mut self, endpoint: Endpoint) -> Result<(), Issue> {
+		if !self.end(endpoint) {
+			return Err(Issue::Silent);
+		}
+		self.discard(&"搜索组件报告数据库损坏，已结束它")
+	}
+
+	/// 正在建的索引建好了，说一声。`since` 是从什么时候开始建的，不知道就不说用了多久。
+	pub fn rebuilt(&mut self, since: Option<Instant>) -> bool {
+		let going = self.rebuild == Rebuild::Going;
+		if going {
+			self.rebuild = Rebuild::Done;
+			log(format_args!("搜索索引重建好了{}", since.map_or(String::new(), |at| format!("，用了 {:.1} 秒", at.elapsed().as_secs_f64()))));
+		}
+		going
+	}
+
+	/// 请它自己退出，它会存好选项和索引，再把它们写进磁盘。`launched` 是刚刚启动过，窗口可能还没建好。返回是不是已经没有在运行。
 	pub fn stop(&self, launched: bool) -> bool {
 		let mut target = self.detect(false).control();
 		for _ in 0..if launched { 20 } else { 0 } {
@@ -346,14 +438,28 @@ impl Bundle {
 			std::thread::sleep(Duration::from_millis(40));
 			target = self.detect(false).control();
 		}
-		let Some((endpoint, process)) = target.filter(Endpoint::alive).and_then(|e| Some((e, open(e.process)?))) else {
+		let Some((endpoint, process)) = target.filter(Endpoint::alive).and_then(|e| Some((e, open(e.process, NOTHING)?))) else {
 			return self.find().is_none();
 		};
-		unsafe { PostMessageW(Some(endpoint.window()), WM_USER, WPARAM(EXIT), LPARAM(0)).is_ok() && WaitForSingleObject(process.0, 2000) == WAIT_OBJECT_0 }
+		if reported(endpoint.process) {
+			// 不结束它，更新时它会一直占着程序文件。索引它自己已经删了，没删的下次启动前会查出来。
+			log("搜索组件卡在索引损坏的错误框上，结束它");
+			return self.end(endpoint);
+		}
+		if !unsafe { PostMessageW(Some(endpoint.window()), WM_USER, WPARAM(EXIT), LPARAM(0)).is_ok() && WaitForSingleObject(process.0, 2000) == WAIT_OBJECT_0 } {
+			return false;
+		}
+		// 这时内容还在系统的缓存里，断电会丢掉后面一段。
+		for file in [self.index(), self.config()] {
+			if let Err(error) = flush(&file) {
+				log(format_args!("搜索索引没能写进磁盘：{error}"));
+			}
+		}
+		true
 	}
 
 	/// 打开它自己的选项窗口，没有运行就先启动。
-	pub fn open_options(&self) -> bool {
+	pub fn open_options(&mut self) -> bool {
 		for turn in 0..30 {
 			let state = self.detect(turn == 0);
 			if let Some(endpoint) = state.control().filter(Endpoint::alive) {
@@ -363,7 +469,7 @@ impl Bundle {
 				}
 			}
 			if turn == 0 && state == State::Idle {
-				self.start();
+				let _ = self.start();
 			}
 			std::thread::sleep(Duration::from_millis(100));
 		}
@@ -409,7 +515,7 @@ impl Bundle {
 		}
 		if self.config().is_file() {
 			// 只改包含哪些磁盘，用户在它的选项里设的文件夹和排除规则都留着。
-			let text = std::fs::read_to_string(self.config())?;
+			let text = patiently(|| std::fs::read_to_string(self.config()))?;
 			let mut lines: Vec<String> = text.trim_start_matches('\u{FEFF}').lines().map(str::to_owned).collect();
 			if !include_volumes(&mut lines, install, removable) {
 				return Err(ErrorKind::InvalidData.into());
@@ -461,7 +567,7 @@ fn verified(window: HWND, trusted: impl FnOnce(&Path) -> Result<(), Issue>) -> R
 	if session(process).is_none() || session(process) != session(std::process::id()) {
 		return Err(Issue::OtherSession);
 	}
-	let handle = open(process).ok_or(Issue::Access)?;
+	let handle = open(process, NOTHING).ok_or(Issue::Access)?;
 	if owner(handle.0).map_err(|_| Issue::Access)? != owner(unsafe { GetCurrentProcess() }).map_err(|_| Issue::Access)? {
 		return Err(Issue::OtherUser);
 	}
@@ -600,16 +706,18 @@ pub struct Startup {
 	pub running: bool,
 	/// 最近一次为什么不能用。
 	pub issue: Option<Issue>,
+	/// 最近一次看到的。
+	last: State,
 }
 
 impl Startup {
 	pub const fn new(bundle: Bundle, started: Option<Instant>) -> Self {
-		Self { bundle, started, running: false, issue: None }
+		Self { bundle, started, running: false, issue: None, last: State::Idle }
 	}
 
 	fn detect(&mut self, thorough: bool) -> State {
 		let state = self.bundle.detect(thorough);
-		self.issue = state.issue();
+		(self.issue, self.last) = (state.issue(), state);
 		state
 	}
 
@@ -617,9 +725,27 @@ impl Startup {
 		self.detect(false).ready()
 	}
 
-	/// `pause` 等一会儿，出错就是不用再等了。
-	pub fn ensure<E>(&mut self, mut pause: impl FnMut(Duration) -> Result<(), E>) -> Result<Option<Endpoint>, E> {
-		let state = self.detect(true);
+	/// 在运行，索引还没有加载好或者建好。
+	pub fn building(&self) -> bool {
+		self.issue == Some(Issue::Loading)
+	}
+
+	/// 刚才看到它卡在「索引坏了」的错误框上，要重新启动。
+	pub fn jammed(&self) -> bool {
+		self.last.jammed().is_some()
+	}
+
+	/// `pause` 等一会儿，出错就是不用再等了。卡在错误框上的先结束掉。
+	pub fn ensure<E>(&mut self, mut pause: impl FnMut(&Self, Duration) -> Result<(), E>) -> Result<Option<Endpoint>, E> {
+		let mut state = self.detect(true);
+		if let Some(endpoint) = state.jammed() {
+			if let Err(issue) = self.bundle.unjam(endpoint) {
+				self.issue = Some(issue);
+				return Ok(None);
+			}
+			self.started = None;
+			state = self.detect(true);
+		}
 		self.running = matches!(state, State::Busy(..));
 		if let Some(endpoint) = state.ready() {
 			return Ok(Some(endpoint));
@@ -628,16 +754,19 @@ impl Startup {
 			if state != State::Idle {
 				return Ok(None);
 			}
-			if !self.bundle.start() {
-				self.issue = Some(Issue::Launch);
+			if let Err(issue) = self.bundle.start() {
+				self.issue = Some(issue);
 				return Ok(None);
 			}
 			self.started = Some(Instant::now());
 		}
 		for turn in 0..20 {
-			pause(Duration::from_millis(if turn < 4 { 60 } else { 150 }))?;
+			pause(self, Duration::from_millis(if turn < 4 { 60 } else { 150 }))?;
 			if let Some(endpoint) = self.probe() {
 				return Ok(Some(endpoint));
+			}
+			if self.jammed() {
+				break;
 			}
 		}
 		Ok(None)
@@ -647,6 +776,7 @@ impl Startup {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::replace::tests::{hold, unhurried};
 
 	fn lines(text: &str) -> Vec<String> {
 		text.lines().map(str::to_owned).collect()
@@ -662,6 +792,61 @@ mod tests {
 		assert!(bundle.change_service(true).is_err() && !bundle.available());
 		assert_eq!(bundle.detect(false), State::Unusable(Issue::NotRunning));
 		assert_eq!(bundle.detect(true), State::Unusable(Issue::Missing));
+	}
+
+	/// 配置刚好被别的程序开着、不让换掉时，等它放开。一直不放开就报错，原来的不动，也不留下临时文件。
+	#[test]
+	fn a_busy_config_is_waited_for() {
+		let store = std::env::temp_dir().join(format!("partita-bundled-{}", std::process::id()));
+		let bundle = Bundle::new(&store);
+		std::fs::create_dir_all(&bundle.data).unwrap();
+		let text = || std::fs::read_to_string(bundle.config()).unwrap();
+		bundle.write(&lines("[Everything]\na=1")).unwrap();
+		let held = hold(&bundle.config(), FILE_SHARE_READ.0);
+		// 确实换不了，不是白等。
+		let other = bundle.data.join("别的");
+		std::fs::write(&other, "").unwrap();
+		assert!(crate::replace::held(&std::fs::rename(&other, bundle.config()).unwrap_err()));
+		std::fs::remove_file(other).unwrap();
+		let release = std::thread::spawn(move || {
+			std::thread::sleep(Duration::from_millis(300));
+			drop(held);
+		});
+		unhurried(|| bundle.write(&lines("[Everything]\na=2"))).unwrap();
+		release.join().unwrap();
+		assert_eq!(text(), "\u{FEFF}[Everything]\r\na=2\r\n");
+		let held = hold(&bundle.config(), FILE_SHARE_READ.0);
+		assert!(crate::replace::held(&bundle.write(&lines("a=3")).unwrap_err()));
+		drop(held);
+		assert_eq!((text().lines().last(), std::fs::read_dir(&bundle.data).unwrap().count()), (Some("a=2"), 1));
+		std::fs::remove_dir_all(store).unwrap();
+	}
+
+	/// 坏的索引只重建一次，只删索引这一个文件。再坏就不再启动，文件没有了也一样。
+	#[test]
+	fn a_broken_index_is_rebuilt_only_once() {
+		let store = std::env::temp_dir().join(format!("partita-rebuild-{}", std::process::id()));
+		let mut bundle = Bundle::new(&store);
+		std::fs::create_dir_all(&bundle.data).unwrap();
+		std::fs::write(bundle.config(), "配置").unwrap();
+		std::fs::write(bundle.index(), "坏的").unwrap();
+		assert!(!bundle.rebuilt(None));
+		assert_eq!((bundle.discard(&"坏的"), bundle.rebuild, bundle.reindex, bundle.index().exists()), (Ok(()), Rebuild::Going, false, false));
+		assert!(bundle.rebuilt(None) && !bundle.rebuilt(None) && bundle.rebuild == Rebuild::Done);
+		std::fs::write(bundle.index(), "又坏了").unwrap();
+		assert_eq!((bundle.discard(&"又坏了"), bundle.rebuild, bundle.index().exists()), (Err(Issue::Damaged), Rebuild::Hopeless, true));
+		std::fs::remove_file(bundle.index()).unwrap();
+		assert_eq!(bundle.start(), Err(Issue::Damaged));
+		// 各个子进程里的对上时，留走得最远的。
+		assert!(Rebuild::Unused < Rebuild::Going && Rebuild::Going < Rebuild::Done && Rebuild::Done < Rebuild::Hopeless);
+		// 删不掉就记着，下次启动叫它别读，这时不算第二次坏。
+		let mut bundle = Bundle::new(&store);
+		std::fs::write(bundle.index(), "坏的").unwrap();
+		let held = hold(&bundle.index(), FILE_SHARE_READ.0);
+		assert_eq!((bundle.discard(&"坏的"), bundle.reindex, bundle.index().exists()), (Ok(()), true, true));
+		drop(held);
+		assert_eq!(std::fs::read_to_string(bundle.config()).unwrap(), "配置");
+		std::fs::remove_dir_all(store).unwrap();
 	}
 
 	#[test]

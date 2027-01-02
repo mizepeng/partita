@@ -2,6 +2,7 @@
 //!
 //! 在本进程里取一遍图标会留下约 4 MB 的 Shell 缓存。缩略图等第三方扩展也加载在辅助进程里，出错不影响界面。
 
+use std::cell::LazyCell;
 use std::io::{BufReader, BufWriter, Error, ErrorKind, Read, Write};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::AsRawHandle;
@@ -24,8 +25,9 @@ use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, I
 use windows::core::{HSTRING, Interface, PCWSTR, Result};
 
 use crate::badges::{Badges, Looks};
+use crate::collate::Collator;
 use crate::disk;
-use crate::files::ANY_FOLDER;
+use crate::files::{ANY_FOLDER, KindName};
 use crate::metrics;
 use crate::settings::rules::has_extension;
 
@@ -64,8 +66,16 @@ impl Helper {
 	}
 
 	/// 类型的名称，`key` 见 [`crate::files::kind_key`]。错误的含义同 `name`。
-	pub fn kind(&mut self, key: &str) -> std::io::Result<Option<String>> {
-		self.text(KIND, Path::new(key))
+	pub fn kind(&mut self, key: &str) -> std::io::Result<Option<KindName>> {
+		let Some(mut rank) = self.data(KIND, Path::new(key))? else {
+			return Ok(None);
+		};
+		// 前面四个字节是名称的长度，名称后面是排先后用的键。
+		let (length, _) = rank.split_first_chunk().ok_or(ErrorKind::InvalidData)?;
+		let end = size_of::<u32>() + u32::from_le_bytes(*length) as usize;
+		let text = String::from_utf8_lossy(rank.get(size_of::<u32>()..end).ok_or(ErrorKind::InvalidData)?).into_owned();
+		rank.drain(..end);
+		Ok(Some(KindName { text, rank }))
 	}
 
 	/// `.lnk` 指向的文件。指向系统对象的没有路径。错误的含义同 `name`。
@@ -79,15 +89,19 @@ impl Helper {
 	}
 
 	fn text(&mut self, kind: u8, path: &Path) -> std::io::Result<Option<String>> {
+		Ok(self.data(kind, path)?.map(|text| String::from_utf8_lossy(&text).into_owned()))
+	}
+
+	fn data(&mut self, kind: u8, path: &Path) -> std::io::Result<Option<Vec<u8>>> {
 		write_request(&mut self.requests, kind, path)?;
 		if self.found()? == 0 {
 			return Ok(None);
 		}
 		let mut length = [0; 4];
 		self.answers.read_exact(&mut length)?;
-		let mut text = vec![0; u32::from_le_bytes(length) as usize];
-		self.answers.read_exact(&mut text)?;
-		Ok(Some(String::from_utf8_lossy(&text).into_owned()))
+		let mut data = vec![0; u32::from_le_bytes(length) as usize];
+		self.answers.read_exact(&mut data)?;
+		Ok(Some(data))
 	}
 
 	/// 边长是 `size`、预乘透明度的像素。错误的含义同 `name`。
@@ -161,6 +175,8 @@ pub fn serve() -> std::io::Result<()> {
 	let mut requests = BufReader::new(std::io::stdin().lock());
 	let mut answers = BufWriter::new(std::io::stdout().lock());
 	let mut badges = Badges::default();
+	// 多数时候用不到，用到了再建。
+	let collator = LazyCell::new(Collator::user);
 	while let Some((kind, path)) = read_request(&mut requests)? {
 		let answer = match kind {
 			LOOKS => {
@@ -169,11 +185,14 @@ pub fn serve() -> std::io::Result<()> {
 			}
 			NAME | KIND | TARGET => {
 				let text = match kind {
-					NAME => display_name(&path),
-					TARGET => link_target(&path),
-					_ => Ok(kind_name(&path)),
+					NAME => display_name(&path).map(String::into_bytes),
+					TARGET => link_target(&path).map(String::into_bytes),
+					_ => {
+						let name = kind_name(&path);
+						Ok([&(name.len() as u32).to_le_bytes(), name.as_bytes(), &collator.key(&name)].concat())
+					}
 				};
-				text.map(|name| [&(name.len() as u32).to_le_bytes(), name.as_bytes()].concat())
+				text.map(|text| [&(text.len() as u32).to_le_bytes(), text.as_slice()].concat())
 			}
 			_ => {
 				let mut size = [0; 4];

@@ -340,7 +340,7 @@ mod tests {
 				gpu.finish().unwrap();
 				let compare = [(); 3].map(|()| {
 					let start = now();
-					let differs = gpu.differs(&paper.view, &paper.view, &[reach.offset(-area.left, -area.top)]).unwrap();
+					let differs = gpu.differs(&paper.view, &paper.view, &[reach.offset(-area.left, -area.top)], 1.0).unwrap();
 					assert!(!differs, "和自己比不会不一样，除非显卡太忙");
 					format!("{:.2}", (now() - start) * 1000.0)
 				});

@@ -21,6 +21,7 @@ use std::sync::mpsc::{Receiver, channel};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::bundled::Rebuild;
 use crate::hello::Hello;
 use crate::metrics::log;
 use crate::settings::glass::{GlassQuality, GlassStyle};
@@ -30,7 +31,7 @@ use crate::settings::{AppSettings, FenceLockMethod, Pairs};
 use crate::text::settings::Page;
 use crate::text::{self, Language};
 use crate::ui::window::{Poster, Probe, Restyle};
-use crate::update::View;
+use crate::update::Bulletin;
 
 pub use dialogs::{message, welcome};
 pub use sync::apply;
@@ -123,6 +124,8 @@ pub struct State {
 	pub draft: Option<(GlassStyle, GlassQuality)>,
 	/// 自动检查：不动系统的设置，不打开别的程序，也不弹系统的对话框。
 	pub sandbox: bool,
+	/// 这次启动以后重建过内置搜索的索引没有。
+	pub rebuild: Rebuild,
 }
 
 /// 主程序对窗口说的。
@@ -132,8 +135,8 @@ pub enum Sent {
 	Start { which: Which, settings: Box<AppSettings>, state: State },
 	/// 配置或者情况变了，`heard` 是已经收到窗口的第几次改动。
 	State { settings: Box<AppSettings>, state: State, heard: u64 },
-	/// 更新的状态变了，只发给设置窗口。
-	Update(Box<View>),
+	/// 更新或者换版本的状态变了，只发给设置窗口。
+	Update(Box<Bulletin>),
 	/// 窗口已经开着，又要打开一次：到前面来，说了哪一页就换过去。
 	Open(Option<Page>),
 	/// 要改别的分区的材质，可是编辑器里还有没用上的改动。
@@ -160,10 +163,17 @@ pub enum Said {
 	/// 第几次改动，和改了的几项。空值是去掉这一项。
 	Set(u64, Map<String, Value>),
 	Do(Deed),
+	/// 内置搜索的索引坏了，重建到了哪一步。
+	Rebuild(Rebuild),
 	/// 自动检查的结果。
 	Probed(String),
-	/// 自动检查：本来要打开的文件、网址或者程序。
+	/// 自动检查：本来要打开的文件、网址或者程序，或者要改的开机启动。
 	Opened(String),
+}
+
+/// 自动检查时不真的改开机启动，只用 [`Said::Opened`] 告诉主程序本来要改成什么。
+pub fn startup_line(on: bool) -> String {
+	format!("开机启动改成 {on}")
 }
 
 /// 要主程序做的事。
@@ -174,6 +184,8 @@ pub enum Deed {
 	TidyUp,
 	/// 换成这份备份或者导出的配置，然后重启。用户已经答应了。
 	Restore(PathBuf),
+	/// 换成这份换版本前的备份，然后重启。用户已经答应了。
+	RestoreSwitch(PathBuf),
 	/// 打开全局的液态玻璃编辑器。
 	EditGlass,
 	/// 打开调全局图标大小和间距的对话框。
@@ -208,8 +220,12 @@ pub enum Deed {
 	/// 下载并安装显示着的新版本。
 	InstallUpdate,
 	SkipUpdate,
-	/// 不下载了。
+	/// 不下载了，更新和换版本都用它。
 	CancelUpdate,
+	/// 找能换回去的经典版。
+	FindClassic,
+	/// 用户看过换回经典版的说明，答应了没有。
+	GoBack(bool),
 	Restart,
 }
 

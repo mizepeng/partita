@@ -36,6 +36,9 @@ const SCATTERED: u32 = 64;
 /// 一次最多排除这么多窗口，再多就是哪里不对了。
 const MOST: usize = 64;
 
+/// 比前后两帧时最多等显卡这么久，秒。每一帧都要比，等不起，没有结果就当作变了。
+const PATIENCE: f64 = 0.003;
+
 /// 取景会话的排除名单。前三个是 WinRT 接口都有的，用不到。
 #[windows::core::interface("bb91f61b-218a-587d-8580-2701a74c0525")]
 unsafe trait IExclusions: windows::core::IUnknown {
@@ -342,7 +345,7 @@ impl Mirror {
 		let place = self.place;
 		let areas: Vec<Rect> = areas.iter().filter_map(|a| a.intersect(place)).map(|a| a.offset(-place.left, -place.top)).collect();
 		let start = now();
-		let differs = gpu.differs(&before, &after, &areas)?;
+		let differs = gpu.differs(&before, &after, &areas, PATIENCE)?;
 		self.doubt.learn(differs);
 		let (times, same, seconds) = &mut self.compared;
 		(*times, *same, *seconds) = (*times + 1, *same + u32::from(!differs), *seconds + now() - start);
@@ -504,10 +507,12 @@ mod tests {
 		};
 		let (left, right) = (Rect::new(0, 0, 20, 64), Rect::new(40, 10, 24, 40));
 		let (plain, same, other) = (make(None), make(None), make(Some((45, 12))));
-		assert!(!gpu.differs(&plain, &same, &[left, right]).unwrap());
-		assert!(gpu.differs(&plain, &other, &[left, right]).unwrap());
-		assert!(!gpu.differs(&plain, &other, &[left]).unwrap());
-		assert!(!gpu.differs(&plain, &other, &[]).unwrap());
+		// 显卡正忙着别的时，平时那几毫秒不一定有结果，这里只看比得对不对。
+		let differs = |before, after, areas: &[Rect]| gpu.differs(before, after, areas, 10.0).unwrap();
+		assert!(!differs(&plain, &same, &[left, right]));
+		assert!(differs(&plain, &other, &[left, right]));
+		assert!(!differs(&plain, &other, &[left]));
+		assert!(!differs(&plain, &other, &[]));
 	}
 
 	/// 真的取一次景，看排除以后画面里还有没有那个窗口。拿显示着的任务栏试，只在显卡里比，不读回也不保存。

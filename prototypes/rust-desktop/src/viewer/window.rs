@@ -24,7 +24,7 @@ use super::sheets::Sheets;
 use super::side::{Side, TILE};
 use super::sizing::{LEAST, Sizing};
 use super::stage::{Act, Content, Laid, Notice, Pointer, Stage};
-use super::{Said, Sent, Show, Start, moment, say, symbol};
+use super::{Lend, Said, Sent, Show, Start, moment, say, symbol};
 use crate::metrics::{Memory, log, now};
 use crate::preview::mp4::Mend;
 use crate::preview::worker::Reader;
@@ -144,6 +144,11 @@ pub struct Viewer {
 	movies: u32,
 	/// 正在放的文件要照顾的地方。
 	mend: Mend,
+	lend: Lend,
+	/// 这个文件借过电脑上装的解码器了，借不到也不再试。
+	lent: bool,
+	/// 系统自带的能放一部分，只是没有声音，或者没有画面。借不到时还用它。
+	partly: bool,
 	/// 换了显卡设备要重新打开，原来播到第几秒、是不是正播着。
 	resume: Option<(f64, bool)>,
 	/// 正拖着进度，拖到了第几秒。
@@ -169,7 +174,7 @@ fn picture(reply: &mut Reply) -> Option<Rc<Picture>> {
 }
 
 pub fn open(start: Start, started: impl FnOnce(Poster)) -> Result<()> {
-	let Start { show, look, hidden, work, scale, back, sandbox, pressed, .. } = start;
+	let Start { show, look, hidden, work, scale, back, sandbox, pressed, lend, .. } = start;
 	let ink = Ink::new(&look, &Palette::read());
 	let frame = Sizing::of(&show.thing.path, show.thing.folder, None).bounds(work, scale, look.font(), work);
 	let (arrive, arrivals) = channel();
@@ -212,6 +217,9 @@ pub fn open(start: Start, started: impl FnOnce(Poster)) -> Result<()> {
 		louder: 50.0,
 		movies: 0,
 		mend: Mend::default(),
+		lend,
+		lent: false,
+		partly: false,
 		resume: None,
 		seeking: None,
 		beat: 0.0,
@@ -497,11 +505,10 @@ impl Viewer {
 				self.read();
 			}
 			Kind::Audio | Kind::Video => {
+				// 声音系统放不了的，先看能不能借到放得了的。
 				self.mend = std::mem::take(&mut reply.mend);
-				if self.mend.mute {
-					self.status = join([&*self.status, t::file_preview_soundless()]);
-				}
-				self.put_movie(reply.kind == Kind::Audio);
+				(self.lent, self.partly, self.resume) = (false, self.mend.mute, None);
+				self.put_movie();
 			}
 			Kind::Information => self.notice('\u{E8A5}', note, join([&*thing.kind, &*size, &*thing.modified])),
 		}
@@ -609,27 +616,66 @@ impl Viewer {
 		self.reading = Some(reply);
 	}
 
-	fn put_movie(&mut self, audio: bool) {
+	fn put_movie(&mut self) {
 		// 在隔离桌面里检查时本来就是管理员身份，也不出声。
 		if crate::app::elevated() && !self.sandbox {
 			self.notice('\u{E8A5}', t::file_preview_elevated(), "");
+			return;
+		}
+		if self.partly && self.borrow() {
+			return;
+		}
+		if matches!(self.lend, Lend::Always(_)) {
+			if !self.borrow() {
+				self.notice('\u{E8A5}', t::file_preview_no_media(), "");
+			}
 			return;
 		}
 		self.movies += 1;
 		let (Some(device), Some(poster)) = (window::device(), self.poster) else {
 			return;
 		};
+		if self.mend.mute {
+			self.soundless();
+		}
 		match Movie::open(&self.show.thing.path, &self.mend, (self.movies, poster), &device, self.volume / 100.0, self.sandbox) {
-			Ok(movie) => {
-				self.stage.borrow_mut().movie = Some(movie);
-				if audio {
-					self.name_only();
-				}
-			}
+			Ok(movie) => self.put_player(movie),
 			Err(error) => {
 				log(format_args!("打不开播放器：{error}"));
-				self.notice('\u{E8A5}', t::file_preview_no_media(), "");
+				if !self.borrow() {
+					self.notice('\u{E8A5}', t::file_preview_no_media(), "");
+				}
 			}
+		}
+	}
+
+	/// 一个文件只借一次。
+	fn may_borrow(&self) -> bool {
+		!self.lent && self.lend != Lend::Never
+	}
+
+	/// 系统自带的放不了，借用电脑上已经装着的解码器。返回开始试了没有。
+	fn borrow(&mut self) -> bool {
+		let (Some(device), Some(poster), true) = (window::device(), self.poster, self.may_borrow()) else {
+			return false;
+		};
+		log("预览窗口：系统自带的解码放不了，试试电脑上装着的");
+		(self.lent, self.movies) = (true, self.movies + 1);
+		self.put_player(Movie::borrow(&self.show.thing.path, (self.movies, poster), &device, self.volume / 100.0, self.sandbox, self.lend.act()));
+		true
+	}
+
+	fn put_player(&mut self, movie: Movie) {
+		self.stage.borrow_mut().movie = Some(movie);
+		if self.kind == Kind::Audio {
+			self.name_only();
+		}
+	}
+
+	/// 状态里说声音放不了，只说一次。
+	fn soundless(&mut self) {
+		if !self.status.contains(t::file_preview_soundless()) {
+			self.status = join([&*self.status, t::file_preview_soundless()]);
 		}
 	}
 
@@ -646,13 +692,32 @@ impl Viewer {
 		match signal {
 			Signal::Ready => {
 				movie.ready = true;
+				let borrowed = movie.borrowed();
+				let blind = self.kind == Kind::Video && !movie.has_video();
+				let soundless = borrowed && self.mend.mute && !movie.has_sound();
+				if blind && if borrowed { self.mend.mute } else { self.may_borrow() } {
+					stage.movie = None;
+					drop(stage);
+					if borrowed {
+						// 借来的没有画面，系统的有画面没有声音，还是看系统的。
+						self.put_movie();
+					} else {
+						// 系统的只放得出声音，借来的说不定有画面。借不到再回来。
+						self.partly = true;
+						self.borrow();
+					}
+					return;
+				}
 				if let Some((time, playing)) = self.resume.take() {
 					movie.seek(time);
 					movie.play(playing);
 				}
-				if self.kind == Kind::Video && !movie.has_video() {
-					drop(stage);
+				drop(stage);
+				if blind {
 					self.name_only();
+				}
+				if soundless {
+					self.soundless();
 				}
 			}
 			Signal::Frame => movie.look(),
@@ -661,14 +726,25 @@ impl Viewer {
 				movie.seek(0.0);
 			}
 			Signal::Failed { error, code } => {
-				log(format_args!("预览窗口：放不了，错误 {error}，{code:#010X} {}", windows::core::HRESULT(code).message().trim()));
-				// 显卡设备丢了的话，等窗口换好新的再打开。
-				if window::device().is_some_and(|d| unsafe { d.GetDeviceRemovedReason() }.is_err()) {
-					return;
+				let borrowed = movie.borrowed();
+				if !borrowed {
+					log(format_args!("预览窗口：放不了，错误 {error}，{code:#010X} {}", windows::core::HRESULT(code).message().trim()));
+					// 显卡设备丢了的话，等窗口换好新的再打开。
+					if window::device().is_some_and(|d| unsafe { d.GetDeviceRemovedReason() }.is_err()) {
+						return;
+					}
 				}
+				// 放到一半才放不了的，换一个从那里接着放。
+				let spot = movie.time().filter(|_| movie.ready).map(|t| (t.0, movie.playing));
+				self.resume = self.resume.or(spot);
 				stage.movie = None;
 				drop(stage);
-				self.notice('\u{E8A5}', t::file_preview_no_media(), "");
+				if borrowed && self.partly {
+					self.put_movie();
+				} else if borrowed || !self.borrow() {
+					self.resume = None;
+					self.notice('\u{E8A5}', t::file_preview_no_media(), "");
+				}
 			}
 		}
 	}
@@ -1369,13 +1445,17 @@ impl App for Viewer {
 	}
 
 	fn renewed(&mut self) {
-		let Some(movie) = self.stage.borrow_mut().movie.take() else {
+		let Some(mut movie) = self.stage.borrow_mut().movie.take() else {
 			return;
 		};
+		if window::device().is_some_and(|device| movie.renew(&device)) {
+			self.stage.borrow_mut().movie = Some(movie);
+			return;
+		}
 		// 还没打开就又换了的，仍照最早的来。
 		self.resume = self.resume.or_else(|| Some((movie.time()?.0, movie.playing)));
 		drop(movie);
-		self.put_movie(self.kind == Kind::Audio);
+		self.put_movie();
 	}
 
 	fn palette(&self) -> Palette {

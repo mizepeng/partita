@@ -101,13 +101,17 @@ impl IShellBrowser_Impl for Browser_Impl {
 }
 
 /// 检查让替身桌面做的事，和 Windows 10 的资源管理器一样。写在它的标准输入里，一行一个。
-const TRICKS: [(&str, u32); 3] = [
+const TRICKS: [(&str, u32); 5] = [
 	// 图标视图搬到一个 `WorkerW` 里。
 	("move", WM_APP + 1),
 	// 搬回 `Progman`。
 	("back", WM_APP + 2),
-	// 临时铺一个壁纸窗口，马上撤走。
-	("cover", WM_APP + 3),
+	// 在装着图标视图的窗口下面铺一层壁纸。
+	("lay", WM_APP + 3),
+	// 同上，铺的是淡入用的分层窗口。
+	("fade", WM_APP + 4),
+	// 撤走最上面的那一层壁纸。
+	("lift", WM_APP + 5),
 ];
 /// 图标视图的背景画过几次，记在装着它的窗口上。
 pub const ERASED: PCWSTR = w!("Erased");
@@ -156,14 +160,20 @@ fn play(trick: &str, progman: HWND) -> Result<()> {
 				let _ = ShowWindow(to, SW_SHOWNA);
 			}
 			"back" => {
+				// 搬家的那一下两边都找不到图标视图，这里拖长一点，让助手一定碰上。
+				SetParent(desktop.view, Some(FindWindowW(w!("Shell_TrayWnd"), None)?))?;
+				Sleep(300);
 				SetParent(desktop.view, Some(progman))?;
 				DestroyWindow(desktop.host)?;
 			}
+			"lift" => {
+				let layer = host::layers().into_iter().map(|l| l.0).find(|&w| host::is_wallpaper_layer(w));
+				DestroyWindow(layer.ok_or(Error::from(E_FAIL))?)?;
+			}
 			_ => {
-				let cover = worker(WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)?;
-				let _ = ShowWindow(cover, SW_SHOWNA);
-				Sleep(60);
-				DestroyWindow(cover)?;
+				let fading = if trick == "fade" { WS_EX_LAYERED } else { WINDOW_EX_STYLE(0) };
+				let layer = worker(WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | fading)?;
+				SetWindowPos(layer, Some(desktop.host), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)?;
 			}
 		}
 	}

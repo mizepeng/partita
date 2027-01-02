@@ -1,4 +1,5 @@
 //! 播放声音和视频，用系统的 Media Foundation。画面直接解码到窗口的显卡设备上，不经过内存。
+//! 它放不了的，借用电脑上已经装着的 DirectShow 解码器，见 [`super::borrow`]。
 //!
 //! 几个入口都是用到时才找：没有媒体功能的 Windows（欧洲的 N 版）上，预览别的文件不受影响。
 
@@ -22,6 +23,7 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows::core::{BSTR, Error, HRESULT, Interface, PCSTR, Result, implement, s, w};
 
+use super::borrow::{Act, Player};
 use super::stream;
 use crate::metrics::now;
 use crate::preview::mp4::Mend;
@@ -95,10 +97,38 @@ struct Screen {
 	bitmap: Option<ID2D1Bitmap1>,
 }
 
+/// 谁在解码。
+enum Source {
+	System { engine: IMFMediaEngine, _manager: IMFDXGIDeviceManager },
+	Borrowed(Player),
+}
+
+impl Screen {
+	/// 大小正好的，换了大小就重新建。
+	fn fit<'a>(screen: &'a mut Option<Self>, device: &ID3D11Device, size: (u32, u32)) -> Result<&'a Self> {
+		if screen.as_ref().is_none_or(|s| s.size != size) {
+			let desc = D3D11_TEXTURE2D_DESC {
+				Width: size.0,
+				Height: size.1,
+				MipLevels: 1,
+				ArraySize: 1,
+				Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+				SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+				Usage: D3D11_USAGE_DEFAULT,
+				BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+				..Default::default()
+			};
+			let mut texture = None;
+			unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture))? };
+			*screen = Some(Self { texture: texture.ok_or_else(Error::empty)?, size, bitmap: None });
+		}
+		Ok(screen.as_ref().expect("刚建好"))
+	}
+}
+
 pub struct Movie {
-	engine: IMFMediaEngine,
+	source: Source,
 	device: ID3D11Device,
-	_manager: IMFDXGIDeviceManager,
 	number: u32,
 	pub ready: bool,
 	pub playing: bool,
@@ -129,8 +159,32 @@ impl Movie {
 				// 这样给的会自己开始打开，再叫它打开的话，它会按路径去读原来的文件。
 				engine.cast::<IMFMediaEngineEx>()?.SetSourceFromByteStream(&stream::open(path, mend.patches.clone(), entries)?, &BSTR::from(path))?;
 			}
-			Ok(Self { engine, device: device.clone(), _manager: manager, number, ready: false, playing: false, screen: None, awaited: None })
+			Ok(Self::with(Source::System { engine, _manager: manager }, number, device))
 		}
+	}
+
+	/// 借用电脑上装着的解码器，打开以后也先停着。放不放得了要等它说。
+	pub fn borrow(path: &str, (number, poster): (u32, Poster), device: &ID3D11Device, volume: f64, silent: bool, act: Act) -> Self {
+		Self::with(Source::Borrowed(Player::open(path, (number, poster), volume, silent, act)), number, device)
+	}
+
+	fn with(source: Source, number: u32, device: &ID3D11Device) -> Self {
+		Self { source, device: device.clone(), number, ready: false, playing: false, screen: None, awaited: None }
+	}
+
+	/// 在借用别的解码器。
+	pub fn borrowed(&self) -> bool {
+		matches!(self.source, Source::Borrowed(_))
+	}
+
+	/// 换了显卡设备。借来的解码器不用显卡，接着放，只把手里的画面重新放上去。返回行不行，不行要重新打开。
+	pub fn renew(&mut self, device: &ID3D11Device) -> bool {
+		if !self.borrowed() {
+			return false;
+		}
+		(self.device, self.screen) = (device.clone(), None);
+		self.refresh(true);
+		true
 	}
 
 	pub fn is(&self, number: u32) -> bool {
@@ -138,20 +192,36 @@ impl Movie {
 	}
 
 	pub fn play(&mut self, on: bool) {
-		self.playing = on && unsafe { self.engine.Play() }.is_ok();
-		if !self.playing {
-			let _ = unsafe { self.engine.Pause() };
+		match &mut self.source {
+			Source::System { engine, .. } => {
+				self.playing = on && unsafe { engine.Play() }.is_ok();
+				if !self.playing {
+					let _ = unsafe { engine.Pause() };
+				}
+			}
+			Source::Borrowed(player) => {
+				self.playing = on;
+				player.play(on);
+			}
 		}
 	}
 
 	/// 播到第几秒和一共几秒，还不知道多长时是空的。
 	pub fn time(&self) -> Option<(f64, f64)> {
-		let length = unsafe { self.engine.GetDuration() };
-		(length.is_finite() && length > 0.0).then(|| (unsafe { self.engine.GetCurrentTime() }.clamp(0.0, length), length))
+		match &self.source {
+			Source::System { engine, .. } => {
+				let length = unsafe { engine.GetDuration() };
+				(length.is_finite() && length > 0.0).then(|| (unsafe { engine.GetCurrentTime() }.clamp(0.0, length), length))
+			}
+			Source::Borrowed(player) => player.time(),
+		}
 	}
 
 	pub fn seek(&mut self, to: f64) {
-		let _ = unsafe { self.engine.SetCurrentTime(to) };
+		match &mut self.source {
+			Source::System { engine, .. } => _ = unsafe { engine.SetCurrentTime(to) },
+			Source::Borrowed(player) => player.seek(to),
+		}
 		self.look();
 	}
 
@@ -163,26 +233,64 @@ impl Movie {
 	}
 
 	pub fn volume(&self, volume: f64) {
-		let _ = unsafe { self.engine.SetVolume(volume) };
+		match &self.source {
+			Source::System { engine, .. } => _ = unsafe { engine.SetVolume(volume) },
+			Source::Borrowed(player) => player.volume(volume),
+		}
 	}
 
 	pub fn has_video(&self) -> bool {
-		unsafe { self.engine.HasVideo().as_bool() }
+		match &self.source {
+			Source::System { engine, .. } => unsafe { engine.HasVideo().as_bool() },
+			Source::Borrowed(player) => player.has_video(),
+		}
+	}
+
+	/// 声音放不放得出来。系统的播放器说不准，当作放得出来。
+	pub fn has_sound(&self) -> bool {
+		match &self.source {
+			Source::System { .. } => true,
+			Source::Borrowed(player) => player.has_sound(),
+		}
 	}
 
 	/// 有新的一帧就取过来，返回有没有。
 	pub fn step(&mut self) -> bool {
-		if !self.ready || !self.has_video() {
-			return false;
-		}
-		let mut time = 0;
-		// 没有新画面时返回的是 S_FALSE，包装过的接口分不出来。
-		let fresh = unsafe { (Interface::vtable(&self.engine).OnVideoStreamTick)(Interface::as_raw(&self.engine), &mut time) } == HRESULT(0);
-		if !fresh || self.take().is_err() {
+		if !self.ready || !self.has_video() || !self.refresh(false) {
 			return false;
 		}
 		self.awaited = None;
 		true
+	}
+
+	/// 把新的画面放进给界面用的纹理，`again` 是没有新的也放一次。返回放了没有。
+	fn refresh(&mut self, again: bool) -> bool {
+		match &self.source {
+			Source::System { engine, .. } => {
+				let mut time = 0;
+				// 没有新画面时返回的是 S_FALSE，包装过的接口分不出来。
+				let fresh = unsafe { (Interface::vtable(engine).OnVideoStreamTick)(Interface::as_raw(engine), &mut time) } == HRESULT(0);
+				fresh && self.take(&engine.clone()).is_ok()
+			}
+			Source::Borrowed(player) => {
+				let (device, screen) = (&self.device, &mut self.screen);
+				player.show(again, |(width, height, data)| {
+					let Ok(screen) = Screen::fit(screen, device, (width, height)) else {
+						return false;
+					};
+					let Ok(context) = (unsafe { device.GetImmediateContext() }) else {
+						return false;
+					};
+					unsafe { context.UpdateSubresource(&screen.texture, 0, None, data.cast(), width * 4, 0) };
+					true
+				})
+			}
+		}
+	}
+
+	/// 手里有没有画面。
+	pub fn seen(&self) -> bool {
+		self.screen.is_some()
 	}
 
 	/// 停着，可是还在等一帧新的画面。
@@ -190,30 +298,14 @@ impl Movie {
 		self.awaited.is_some_and(|until| now() < until)
 	}
 
-	fn take(&mut self) -> Result<()> {
+	fn take(&mut self, engine: &IMFMediaEngine) -> Result<()> {
 		unsafe {
 			let (mut width, mut height) = (0, 0);
-			self.engine.GetNativeVideoSize(Some(&mut width), Some(&mut height))?;
+			engine.GetNativeVideoSize(Some(&mut width), Some(&mut height))?;
 			// 每一帧都重新问：刚打开时报的可能是补齐到整倍数的大小，第一帧解码出来以后才是真的。
 			let size = (width.max(1), height.max(1));
-			if self.screen.as_ref().is_none_or(|s| s.size != size) {
-				let desc = D3D11_TEXTURE2D_DESC {
-					Width: size.0,
-					Height: size.1,
-					MipLevels: 1,
-					ArraySize: 1,
-					Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-					SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-					Usage: D3D11_USAGE_DEFAULT,
-					BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
-					..Default::default()
-				};
-				let mut texture = None;
-				self.device.CreateTexture2D(&desc, None, Some(&mut texture))?;
-				self.screen = Some(Screen { texture: texture.ok_or_else(Error::empty)?, size, bitmap: None });
-			}
-			let screen = self.screen.as_ref().expect("刚建好");
-			self.engine.TransferVideoFrame(&screen.texture, None, &RECT { left: 0, top: 0, right: size.0 as i32, bottom: size.1 as i32 }, None)
+			let screen = Screen::fit(&mut self.screen, &self.device, size)?;
+			engine.TransferVideoFrame(&screen.texture, None, &RECT { left: 0, top: 0, right: size.0 as i32, bottom: size.1 as i32 }, None)
 		}
 	}
 
@@ -242,17 +334,24 @@ impl Movie {
 
 	/// 画面的宽高比，有的视频像素不是方的。
 	fn shape(&self) -> Option<f32> {
-		let (mut x, mut y) = (0, 0);
-		unsafe { self.engine.GetVideoAspectRatio(Some(&mut x), Some(&mut y)) }.ok()?;
-		(x > 0 && y > 0).then_some(x as f32 / y as f32)
+		match &self.source {
+			Source::System { engine, .. } => {
+				let (mut x, mut y) = (0, 0);
+				unsafe { engine.GetVideoAspectRatio(Some(&mut x), Some(&mut y)) }.ok()?;
+				(x > 0 && y > 0).then_some(x as f32 / y as f32)
+			}
+			Source::Borrowed(player) => Some(player.shape()),
+		}
 	}
 }
 
 impl Drop for Movie {
 	fn drop(&mut self) {
-		// 先静音再关，关的时候不能漏出声音。
-		let _ = unsafe { self.engine.SetMuted(true) };
-		let _ = unsafe { self.engine.Shutdown() };
+		// 先静音再关，关的时候不能漏出声音。借来的由它自己的进程收拾。
+		if let Source::System { engine, .. } = &self.source {
+			let _ = unsafe { engine.SetMuted(true) };
+			let _ = unsafe { engine.Shutdown() };
+		}
 	}
 }
 
@@ -278,18 +377,20 @@ mod tests {
 	/// 打开一个文件，等到第一帧画面。静音，没有窗口。
 	fn first(gpu: &Gpu, path: &str, mend: &Mend) -> std::result::Result<Seen, String> {
 		let mut movie = Movie::open(path, mend, (1, Poster::nobody()), &gpu.device, 0.0, true).map_err(|e| e.to_string())?;
+		let Source::System { engine, .. } = &movie.source else { unreachable!() };
+		let engine = engine.clone();
 		let start = now();
 		while now() - start < 8.0 {
 			std::thread::sleep(std::time::Duration::from_millis(5));
-			if let Some(error) = unsafe { movie.engine.GetError() }.ok().filter(|e| unsafe { e.GetErrorCode() } != 0) {
+			if let Some(error) = unsafe { engine.GetError() }.ok().filter(|e| unsafe { e.GetErrorCode() } != 0) {
 				return Err(format!("{:#010X}", unsafe { error.GetExtendedErrorCode() }.err().map_or(0, |e| e.code().0)));
 			}
-			movie.ready = unsafe { movie.engine.GetReadyState() } >= 2;
+			movie.ready = unsafe { engine.GetReadyState() } >= 2;
 			if movie.step() {
 				let screen = movie.screen.take().expect("刚取到");
 				let layer = Layer { width: screen.size.0 as i32, height: screen.size.1 as i32, ..gpu.create_layer(1, 1).unwrap() };
 				let layer = Layer { texture: screen.texture, ..layer };
-				return Ok((unsafe { movie.engine.HasAudio() }.as_bool(), screen.size, snapshot::read(gpu, &layer).unwrap()));
+				return Ok((unsafe { engine.HasAudio() }.as_bool(), screen.size, snapshot::read(gpu, &layer).unwrap()));
 			}
 		}
 		Err("等不到画面".to_owned())

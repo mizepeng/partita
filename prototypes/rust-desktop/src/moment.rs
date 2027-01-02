@@ -45,6 +45,7 @@ impl Moment {
 		SystemTime::now().into()
 	}
 
+	#[cfg(test)]
 	pub fn from_unix(seconds: i64) -> Self {
 		Self(EPOCH.saturating_add(seconds.saturating_mul(SECOND)))
 	}

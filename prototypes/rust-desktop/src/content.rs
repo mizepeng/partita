@@ -136,6 +136,8 @@ pub enum Highlight {
 	Tab(usize),
 	/// 拖着的分区合并进来。
 	Merge,
+	/// 只亮边。为真时在分区里换位置，或者交给停着的那个图标；为假时不让放。
+	Edge(bool),
 }
 
 /// 画到表面的哪里、画分区的哪一块。
@@ -634,7 +636,7 @@ impl Painter {
 			let highlight = match content.highlight {
 				Some(Highlight::Fence) if !content.collapsed => Some(frame.body()),
 				Some(Highlight::Fence | Highlight::Merge) => Some(frame.bar()),
-				Some(Highlight::Tab(_)) | None => None,
+				Some(Highlight::Tab(_) | Highlight::Edge(_)) | None => None,
 			};
 			if let Some(area) = highlight {
 				let (area, radius) = (area.inflate(-f.px(3.0)), 6.0 * f.scale);

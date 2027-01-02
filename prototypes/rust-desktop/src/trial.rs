@@ -6,6 +6,8 @@
 //! 这里等正式版退出以后再接管桌面。结束时桌面助手恢复系统图标，再把正式版开回来，主程序崩溃或者被强行结束也一样。
 //! 正在注销、关机，或者正式版已经在运行时不开。重启电脑以后打开的是正式版。
 //!
+//! 本程序自己作为正式版安装时在另一头：启动和给安装程序让路时先让试用版退出（[`end_preview`]），也认得它开回来时带的参数。
+//!
 //! 情况写在环境变量里，助手、设置窗口这些子进程和重启以后的自己跟着继承。
 
 pub mod check;
@@ -13,6 +15,7 @@ pub mod check;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::{
@@ -22,7 +25,8 @@ use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN}
 use windows::core::{HSTRING, Owned, PWSTR, Result};
 
 use crate::autostart::quote;
-use crate::metrics::log;
+use crate::metrics::{log, now};
+use crate::settings::store::TRIAL;
 use crate::{gpu, single};
 
 /// 只看能不能在这台电脑上运行，不建窗口，退出码是零就行。后面跟着约定的版本。
@@ -32,9 +36,12 @@ pub const CHECK: &str = "--trial-check";
 const AGREEMENT: &str = "1";
 
 /// 把正式版开回来时带的参数，后面是 [`ENDED`] 或者 [`CRASHED`]。
-const RETURNED: &str = "--trial-ended";
+pub const RETURNED: &str = "--trial-ended";
 const ENDED: &str = "ok";
-const CRASHED: &str = "crashed";
+pub const CRASHED: &str = "crashed";
+
+/// 试用版的文件名开头，后面是版本号。
+const PROGRAM: &str = "Partita-Rust-Preview-";
 
 /// 正式版的程序、数据文件夹和主程序的进程编号，各占一个。
 const EXE: &str = "PARTITA_TRIAL_EXE";
@@ -43,6 +50,9 @@ const MAIN: &str = "PARTITA_TRIAL_MAIN";
 
 /// 最多等正式版退出这么多秒，它要保存配置、恢复系统图标。
 const PATIENCE: f64 = 30.0;
+
+/// 让试用版退出时，最多等它恢复系统图标、保存配置这么多秒，再等它的各个进程这么多秒。
+const FAREWELL: (f64, f64) = (20.0, 3.0);
 
 /// 主程序断开以后，最多等它退出这么多毫秒。
 const LEAVING: u32 = 30_000;
@@ -68,6 +78,37 @@ pub fn begin(exe: &Path, home: &Path) {
 	}
 }
 
+/// 安装好的程序从来不是试用版。从试用版的分区里打开它时会继承那些环境变量，要先去掉。同样要在建线程、问 [`official`] 之前调用。
+pub fn forget() {
+	for name in [EXE, HOME, MAIN] {
+		unsafe { std::env::remove_var(name) };
+	}
+}
+
+/// 正式版的数据在 `data` 时，它的试用版把数据放在哪里，程序在上一级。和 `Services/RustTrial.cs` 的 `DataFolder` 一致。
+fn preview(data: &Path) -> Option<PathBuf> {
+	let local = if single::is_home(data) { Path::new(&std::env::var_os("LOCALAPPDATA")?).join("MyDesktop") } else { data.to_owned() };
+	Some(local.join(TRIAL).join("data"))
+}
+
+/// 本程序是正式版，还在试用就让试用版退出，等它恢复系统图标、各个进程都结束。
+///
+/// 要先占住正式版的数据，它的助手看到正式版在运行，就不会再打开一个。
+pub fn end_preview(data: &Path) {
+	let Some(preview) = preview(data).filter(|preview| single::is_running(preview)) else {
+		return;
+	};
+	log("正在试用 Rust 版，先让它退出");
+	let until = now() + FAREWELL.0;
+	while single::is_running(&preview) && now() < until {
+		// 它刚启动时还没有接收命令的窗口，隔一会儿再送一次。
+		single::dismiss_preview(&preview);
+		std::thread::sleep(Duration::from_millis(300));
+	}
+	let closed = preview.parent().map_or(0, |folder| single::close_under(folder, PROGRAM, FAREWELL.1));
+	log(format_args!("试用版已经退出，直接结束了 {closed} 个进程"));
+}
+
 /// 主程序启动时记下自己，助手据此知道它什么时候退出。重启以后要换成新的。同样要在建线程之前调用。
 pub fn take_charge() {
 	if active() {
@@ -90,9 +131,14 @@ pub fn check(agreement: Option<&str>) -> Result<bool> {
 	if agreement != Some(AGREEMENT) {
 		return Ok(false);
 	}
+	renders().map(|()| true)
+}
+
+/// 显卡设备和合成器都建得起来。
+pub fn renders() -> Result<()> {
 	let options = gpu::DeviceOptions::default();
 	let (device, context) = gpu::create_device(&options)?;
-	gpu::Gpu::new(device, context, &options).map(|_| true)
+	gpu::Gpu::new(device, context, &options).map(|_| ())
 }
 
 /// 等正式版退出。返回它退出了没有。
@@ -110,6 +156,11 @@ pub fn entrust(there: bool) {
 	ENTRUSTED.store(there, Ordering::SeqCst);
 }
 
+/// 桌面助手开着。
+pub fn entrusted() -> bool {
+	ENTRUSTED.load(Ordering::SeqCst)
+}
+
 /// 主程序马上要重启自己。主程序和助手里都要记。
 pub fn stay() {
 	STAYING.store(true, Ordering::SeqCst);
@@ -117,7 +168,7 @@ pub fn stay() {
 
 /// 主程序要退出了，助手却没有开着，由主程序自己把正式版开回来。`clean` 是正常退出。
 pub fn give_up(clean: bool) {
-	if let Some(official) = official().filter(|_| !ENTRUSTED.load(Ordering::SeqCst) && !STAYING.load(Ordering::SeqCst)) {
+	if let Some(official) = official().filter(|_| !entrusted() && !STAYING.load(Ordering::SeqCst)) {
 		go_back(official, if clean { ENDED } else { CRASHED });
 	}
 }
@@ -167,9 +218,7 @@ fn go_back(official: &Official, how: &str) {
 
 /// 不让它继承这里的句柄和试用的环境变量。
 fn start(official: &Official, how: &str) -> Result<()> {
-	for name in [EXE, HOME, MAIN] {
-		unsafe { std::env::remove_var(name) };
-	}
+	forget();
 	let exe = official.exe.to_string_lossy();
 	let mut command: Vec<u16> = format!("{} {RETURNED} {how} --data {}\0", crate::autostart::enclosed(&exe), quote(&official.home.to_string_lossy())).encode_utf16().collect();
 	let folder = HSTRING::from(official.exe.parent().unwrap_or(Path::new("")));
@@ -193,6 +242,12 @@ mod tests {
 		assert_eq!(AGREEMENT, "1");
 	}
 
+	/// 测试程序没有安装，用的都当作自己指定的数据文件夹。
+	#[test]
+	fn the_preview_stays_below_its_official_one() {
+		assert_eq!(preview(Path::new(r"D:\数据")), Some(PathBuf::from(r"D:\数据\RustTrial\data")));
+	}
+
 	#[test]
 	fn waits_until_the_official_one_has_left() {
 		let home = std::env::temp_dir().join(format!("partita-trial-{}", std::process::id()));
@@ -207,7 +262,7 @@ mod tests {
 		});
 		started.recv().unwrap();
 		assert!(!wait(&official, 0.05));
-		assert!(wait(&official, 5.0));
+		assert!(wait(&official, 30.0));
 		holder.join().unwrap();
 	}
 }

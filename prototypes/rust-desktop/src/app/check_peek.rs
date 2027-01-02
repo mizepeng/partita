@@ -81,13 +81,15 @@ fn topmost(window: HWND) -> bool {
 	WINDOW_EX_STYLE(unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } as u32).contains(WS_EX_TOPMOST)
 }
 
-/// 从下到上依次是遮罩、分区和图标、搜索框，都在置顶那一层。
+/// 从下到上依次是遮罩、散放图标、亚克力、分区、搜索框，都在置顶那一层。
 fn layered(app: &App) -> bool {
 	let (Some(shade), Some(box_)) = (shade(app), finder(app, |f| f.handle())) else {
 		return false;
 	};
 	let s = &app.screens[0];
-	[shade, s.canvas, s.input, box_].windows(2).all(|w| over(w[1], w[0])) && [shade, s.canvas, s.input, box_].into_iter().all(topmost)
+	let windows = [shade, s.ground, s.canvas, s.input, box_];
+	let backs = s.backs().into_iter().filter(|&b| unsafe { IsWindowVisible(b) }.as_bool()).all(|b| topmost(b) && over(b, s.ground) && over(s.canvas, b));
+	backs && windows.windows(2).all(|w| over(w[1], w[0])) && windows.into_iter().all(topmost)
 }
 
 pub(super) fn toggle(app: &mut App) -> Result<()> {
@@ -165,8 +167,11 @@ pub fn peek_and_search() -> VecDeque<Step> {
 			Ok(())
 		}),
 		check("退出速览，分区回到桌面上面", |a| a.peeking.is_none() && shade(a).is_none() && !held(a, super::peek::ESCAPE_KEY) && fence(a, "映射").style().bare, 0.5),
-		check("不再置顶，仍贴着桌面", |a| super::layers::describe_place().contains("桌面") && [a.screens[0].canvas, a.screens[0].input].into_iter().all(|w| over(w, crate::desktop::host::find().unwrap().host)), 0.5),
+		check("不再置顶，仍贴着桌面", |a| super::layers::describe_place().contains("桌面") && super::check_layers::above_desktop(a, true), 0.5),
+		act("记下摆过几次窗口", super::check_layers::note_restacked),
 		check("藏着的又藏起来", |a| fence(a, "工作").away(), 2.0),
+		Step::Wait(0.5),
+		check("退出以后不反复摆窗口", super::check_layers::calm, 0.0),
 		act("再进一次，点遮罩", |a| {
 			toggle(a)?;
 			unsafe { PostMessageW(shade(a), WM_LBUTTONDOWN, WPARAM(0), LPARAM(0)) }

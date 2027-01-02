@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
+use crate::preview::decode::GB18030;
 use super::file::File;
 use super::syntax::{Dict, Lexer, Object, Token};
 use super::tables::{self, Table};
@@ -196,7 +197,7 @@ fn predefined(name: &str) -> Codes {
 		return Codes::Unicode;
 	}
 	if name.starts_with("GBK2K") {
-		Codes::Page(54_936)
+		Codes::Page(GB18030)
 	} else if name.starts_with("GB") {
 		Codes::Page(936)
 	} else if name.contains("RKSJ") {
@@ -213,7 +214,7 @@ fn predefined(name: &str) -> Codes {
 fn legacy_length(page: u32, text: &[u8]) -> usize {
 	let lead = text[0];
 	match page {
-		54_936 if lead >= 0x81 && text.len() >= 4 && text[1].is_ascii_digit() => 4,
+		GB18030 if lead >= 0x81 && text.len() >= 4 && text[1].is_ascii_digit() => 4,
 		932 => 1 + usize::from(matches!(lead, 0x81..=0x9F | 0xE0..=0xFC)),
 		_ => 1 + usize::from(lead >= 0x81),
 	}

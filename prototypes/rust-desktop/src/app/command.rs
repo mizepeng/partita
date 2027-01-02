@@ -81,6 +81,8 @@ pub(super) enum Command {
 	Support,
 	/// 打开「关于」页，检查新版本。
 	CheckUpdate,
+	/// 换回经典版。
+	FindClassic,
 	Exit,
 }
 
@@ -561,6 +563,7 @@ impl App {
 			Command::Settings => self.open_settings(None),
 			Command::Support => self.support(),
 			Command::CheckUpdate => self.show_updates(),
+			Command::FindClassic => self.show_switch(),
 			Command::Exit => self.quit = true,
 			Command::Pin(number, keys, on) => {
 				self.change_settings(number, false, |own| {
@@ -659,6 +662,11 @@ impl App {
 			self.recall_cells(number);
 		}
 		if matches!(change, Change::Sort(..)) {
+			if matches!(change, Change::Sort(SortField::Type, _))
+				&& let Some(watcher) = &mut self.watcher
+			{
+				watcher.ask(files::Request::ByKind(number));
+			}
 			self.sort_again(number);
 		}
 		// 打开时还展开着的顺带卷起，不然看不出效果。
@@ -678,7 +686,7 @@ impl App {
 			return self.lay_out();
 		}
 		let mut items: Vec<Item> = t.ordered().into_iter().cloned().collect();
-		sorting::sort(&mut items, &self.order_of(t));
+		self.put_in_order(screen, fence, tab, &mut items);
 		self.replace_items(screen, fence, tab, items);
 		self.update_hover();
 	}

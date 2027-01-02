@@ -4,6 +4,7 @@
 //! 规则与 WPF 版 `Views/FilePreviewWindow` 一致。
 
 mod article;
+pub mod borrow;
 mod cells;
 mod code;
 mod grid;
@@ -74,6 +75,27 @@ pub struct Start {
 	pub pressed: f64,
 	/// 自动检查：不出声、不动剪贴板。
 	pub sandbox: bool,
+	pub lend: Lend,
+}
+
+/// 系统自带的解码放不了的媒体，要不要借用电脑上装着的 DirectShow 解码器。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Lend {
+	#[default]
+	Auto,
+	/// 自动检查平时不借，结果才不会随电脑上装了什么变。
+	Never,
+	/// 自动检查：当作系统的都放不了，一律去借，借来的怎么样见 [`borrow::Act`]。
+	Always(borrow::Act),
+	/// 自动检查：系统放不好的才借，和正式用一样，借来的换成替身。
+	Needed(borrow::Act),
+}
+
+impl Lend {
+	/// 借来的是真的还是替身。
+	fn act(self) -> borrow::Act {
+		if let Self::Always(act) | Self::Needed(act) = self { act } else { borrow::Act::Real }
+	}
 }
 
 /// 主程序对预览说的。

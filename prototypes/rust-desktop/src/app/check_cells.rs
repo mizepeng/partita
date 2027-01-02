@@ -9,12 +9,61 @@ use super::check_fences::*;
 use super::check_keyboard::key;
 use super::check_operations::typed;
 use super::*;
-use crate::settings::{FenceView, SortField};
+use crate::settings::{FenceSettings, FenceView, FreeCell, SortField};
 use crate::transfer::Keys;
 
 thread_local! {
 	/// 挪之前各个图标在哪一格。
 	static BEFORE: RefCell<Vec<(String, (i32, i32))>> = const { RefCell::new(Vec::new()) };
+	/// 正看着的那个图标、它的文件和格子。
+	static CHOSEN: RefCell<(String, PathBuf, (i32, i32))> = const { RefCell::new((String::new(), PathBuf::new(), (0, 0))) };
+}
+
+/// 记下分区里第 `index` 个图标，返回它的文件。
+fn choose_item(app: &App, title: &str, index: usize) -> PathBuf {
+	let (name, cell) = cells(app, title).swap_remove(index);
+	let path = fence(app, title).items()[index].path.clone().expect("是文件");
+	CHOSEN.set((name, path.clone(), cell));
+	path
+}
+
+/// 记着 [`CHOSEN`] 在原来那一格。
+fn recorded(app: &App, title: &str) -> bool {
+	CHOSEN.with_borrow(|(name, path, cell)| settings(app, title).free_cells.iter().any(|c| (c.key == *name || Path::new(&c.key) == path) && (c.column, c.row) == *cell))
+}
+
+/// [`CHOSEN`] 不显示了。
+fn gone(app: &App, title: &str) -> bool {
+	CHOSEN.with_borrow(|c| !has(app, title, &c.0))
+}
+
+/// 除了显示着的，还记着几个图标的格子。
+fn spare(app: &App, title: &str) -> usize {
+	settings(app, title).free_cells.len() - names(app, title).len()
+}
+
+/// 分区里的第一个图标放到 [`CHOSEN`] 空出来的格子。
+fn refill(app: &mut App, title: &str) -> Result<()> {
+	note(app, title);
+	let (at, to) = (inside(app, title, &names(app, title)[0]), corner(app, title, CHOSEN.with_borrow(|c| c.2)));
+	carry(app, &[at], to);
+	Ok(())
+}
+
+fn refilled(app: &App, title: &str) -> bool {
+	let (moved, cell) = (BEFORE.with_borrow(|b| b[0].0.clone()), CHOSEN.with_borrow(|c| c.2));
+	only(app, title, &[(&moved, cell)])
+}
+
+fn change(app: &mut App, title: &str, edit: impl FnOnce(&mut FenceSettings)) {
+	let desk = app.desk.as_mut().expect("检查接管时一定有");
+	edit(desk.settings.fences.iter_mut().find(|f| f.title == title).expect("检查用的分区都在"));
+}
+
+fn hide(path: &Path, hidden: bool) -> Result<()> {
+	use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, SetFileAttributesW};
+	// SAFETY: 参数都是自己的。
+	unsafe { SetFileAttributesW(&windows::core::HSTRING::from(path), if hidden { FILE_ATTRIBUTE_HIDDEN } else { FILE_ATTRIBUTE_NORMAL }) }
 }
 
 /// 每个图标现在在第几列第几行。
@@ -123,6 +172,23 @@ pub fn free_cells() -> VecDeque<Step> {
 			let new = names(a, "工作").into_iter().find(|n| !BEFORE.with_borrow(|b| b.iter().any(|b| b.0 == *n)));
 			count_loose(a) as u64 == NOTED.get() - 1 && new.is_some_and(|n| only(a, "工作", &[(&n, (3, 2))]))
 		}, 2.0),
+		// 删掉的文件让出格子（#46）。
+		act("删掉一个图标的文件", |a| std::fs::remove_file(choose_item(a, "工作", 1)).map_err(failed)),
+		check("它不见了，暂时还记着它的格子", |a| gone(a, "工作") && recorded(a, "工作"), 5.0),
+		act("把另一个放到它空出来的格子", |a| refill(a, "工作")),
+		check("放进去了，别的不动", |a| refilled(a, "工作"), 1.0),
+		act("再删一个，另外塞一条以前的版本留下的记录", |a| {
+			let path = choose_item(a, "工作", 1);
+			let key = path.with_file_name("早就删了.txt").to_string_lossy().into_owned();
+			change(a, "工作", |f| f.free_cells.push(FreeCell { key, column: 0, row: 7, ..Default::default() }));
+			std::fs::remove_file(path).map_err(failed)
+		}),
+		check("以前留下的马上清掉，刚删的先留着", |a| gone(a, "工作") && recorded(a, "工作") && !settings(a, "工作").free_cells.iter().any(|c| c.key.ends_with("早就删了.txt")), 5.0),
+		act("把一个文件设成隐藏", |a| hide(&choose_item(a, "工作", 2), true)),
+		check("它不见了，记着它的格子", |a| gone(a, "工作") && recorded(a, "工作"), 5.0),
+		check("过一阵删掉的都清掉，隐藏的留着", |a| recorded(a, "工作") && spare(a, "工作") == 1, 14.0),
+		act("取消隐藏", |_| CHOSEN.with_borrow(|c| hide(&c.1, false))),
+		check("回到原来的格子", |a| CHOSEN.with_borrow(|c| cells(a, "工作").contains(&(c.0.clone(), c.2))), 5.0),
 		act("去掉空格", |a| {
 			let point = empty(a, "工作");
 			choose(a, point, "choose:去掉空格，重新排紧")
@@ -166,6 +232,21 @@ pub fn free_cells() -> VecDeque<Step> {
 			Ok(())
 		}),
 		check("放在松手的那一格", |a| only(a, "映射", &[("外面来的.txt", (3, 1))]), 4.0),
+		act("删掉它", |a| {
+			let index = names(a, "映射").iter().position(|n| n == "外面来的.txt").expect("刚放进来");
+			std::fs::remove_file(choose_item(a, "映射", index)).map_err(failed)
+		}),
+		check("它不见了，记着它的格子", |a| gone(a, "映射") && recorded(a, "映射"), 5.0),
+		act("把另一个放到它空出来的格子", |a| refill(a, "映射")),
+		check("放进去了，旧记录清掉", |a| refilled(a, "映射") && spare(a, "映射") == 0, 3.0),
+		act("把一个文件设成隐藏", |a| hide(&choose_item(a, "映射", 1), true)),
+		check("它不见了，记着它的格子", |a| gone(a, "映射") && recorded(a, "映射"), 5.0),
+		act("把另一个放到它的格子", |a| refill(a, "映射")),
+		check("放进去了", |a| refilled(a, "映射"), 1.0),
+		Step::Wait(1.0),
+		check("文件还在，记录也留着", |a| recorded(a, "映射") && spare(a, "映射") == 1, 0.0),
+		act("取消隐藏", |_| CHOSEN.with_borrow(|c| hide(&c.1, false))),
+		check("它回来了，放在别的格子，不挤走现在那个", |a| !gone(a, "映射") && refilled(a, "映射"), 5.0),
 		act("改回按名称排", |a| {
 			let point = empty(a, "映射");
 			choose(a, point, "choose:名称")

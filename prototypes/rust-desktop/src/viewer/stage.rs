@@ -377,6 +377,7 @@ impl Stage {
 			lines.push(format!("说明：{}|{}", notice.text, notice.detail));
 		}
 		if let Some(movie) = &self.movie {
+			lines.push(format!("解码：{}，{}", if movie.borrowed() { "借来的" } else { "系统的" }, if movie.seen() { "有画面" } else { "没有画面" }));
 			lines.push(format!("播放：{}{}", if movie.playing { "在播" } else { "停着" }, movie.time().map(|(a, b)| format!(" {a:.1}/{b:.1}")).unwrap_or_default()));
 		}
 		lines.join("\n")

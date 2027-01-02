@@ -467,7 +467,7 @@ mod tests {
 		let mut settings = AppSettings::default();
 		assert_eq!(Looks::from(&settings).order, None);
 		settings.overlay_mode = OverlayMode::Custom;
-		let handler = |id: &str, enabled| OverlayHandler { id: id.to_owned(), enabled };
+		let handler = |id: &str, enabled| OverlayHandler { id: id.to_owned(), enabled, ..Default::default() };
 		settings.custom_overlay_handlers = vec![handler("{B}", true), handler(SYSTEM, false), handler("{a}", false), handler("{b}", true)];
 		// 系统角标那一项看下面的三个开关，不看它自己的。重复的只算一次。
 		assert_eq!(Looks::from(&settings).order, Some(vec!["{B}".to_owned(), SYSTEM.to_owned()]));

@@ -31,7 +31,7 @@ impl App {
 		if self.isolated {
 			self.invoked.push((format!("explorer-menu {enabled}"), Vec::new()));
 		} else if single::installed() {
-			explorer_menu::register::apply(enabled, Some(data).filter(|data| single::home().as_ref() != Some(data)));
+			explorer_menu::register::apply(enabled, Some(data).filter(|data| !single::is_home(data)));
 		}
 	}
 
@@ -79,7 +79,11 @@ impl App {
 		// 开机启动和更新都是正式版的事，试用时不给。
 		let trying = crate::trial::active();
 		if !trying {
-			entries.extend([Entry { startup: true, ..o.item(text::menu_autostart(), Command::Autostart) }, o.item(text::check_for_updates(), Command::CheckUpdate)]);
+			entries.extend([
+				Entry { startup: true, ..o.item(text::menu_autostart(), Command::Autostart) },
+				o.item(text::check_for_updates(), Command::CheckUpdate),
+				o.item(text::switch::button(), Command::FindClassic),
+			]);
 		}
 		if self.desk.as_ref().is_some_and(|d| d.supporter.is_none()) {
 			entries.push(o.item(text::settings::support_author_menu(), Command::Support));
@@ -206,6 +210,14 @@ impl App {
 	pub(super) fn notice_clicked(&mut self) -> Result<()> {
 		let clicked = self.tray.as_mut().and_then(|t| t.clicked.take());
 		clicked.map_or(Ok(()), |act| act(self))
+	}
+
+	/// 安装程序勾选开机启动时只写了 Run 项，很早的版本建的计划任务直接启动主程序，都换成跳板。
+	/// 后一种读计划任务才知道，所以只在版本变了以后看一次。`changed` 是版本变了。
+	pub(super) fn settle_autostart(&self, changed: bool) {
+		if !self.isolated && single::installed() && (changed || crate::autostart::runs_from_registry()) {
+			jobs::settle_autostart();
+		}
 	}
 
 	/// 打开或者关掉开机启动，由子进程去改，改不了再告诉用户。

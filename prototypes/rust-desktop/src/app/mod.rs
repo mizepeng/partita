@@ -42,7 +42,11 @@ mod check_reader;
 mod check_tools;
 mod check_peek;
 mod check_privacy;
+mod check_rescue;
+mod check_sort;
+mod check_stack;
 mod check_studio;
+mod check_switch;
 mod check_together;
 mod check_trial;
 mod check_update;
@@ -156,6 +160,8 @@ pub use check_appearance::{appearance, prepare_appearance};
 pub use check_effects::{effects, film_pace, prepare_effects};
 pub use check_settings::{prepare_settings, settings_window};
 pub use check_dialogs::{dialogs, prepare_dialogs};
+pub use check_sort::{prepare_sort, sorting_by_kind};
+pub use check_stack::{prepare_stack, stacking};
 pub use check_studio::{prepare_studio, studio};
 pub use check_marks::{marks, prepare_marks};
 pub use check_disks::disks;
@@ -173,7 +179,9 @@ pub use check_preview::{file_preview, prepare_preview};
 pub use check_tools::{prepare_tools, third_party};
 pub use check_peek::{peek_and_search, prepare_peek};
 pub use check_privacy::{prepare_privacy, privacy};
-pub use check_update::{prepare_update, updating};
+pub use check_rescue::run as check_rescue;
+pub use check_switch::{prepare_switch, switching};
+pub use check_update::{CURRENT, prepare_update, updating};
 pub use check_welcome::{prepare_welcome, welcome};
 pub use script::passed;
 pub use welcome::elevated;
@@ -249,6 +257,10 @@ pub struct Options {
 	pub tasks: Vec<single::Task>,
 	/// 接管桌面。不给时显示演示内容或者测试文件夹。
 	pub takeover: Option<Takeover>,
+	/// 试用版意外退出以后由它打开的，要告诉用户。
+	pub crashed: bool,
+	/// 安装程序没有装成，由它重新打开的，要告诉用户。
+	pub install_failed: bool,
 }
 
 /// 图标在哪里：第几个分区，或者散放在桌面上。
@@ -335,8 +347,9 @@ pub struct App {
 	/// 映射文件夹刚列出来，图标还没取完。
 	listing: bool,
 	desk: Option<Desk>,
-	/// 问到的类型名称，键见 [`files::kind_key`]。问了还没答的是空的。
-	kinds: HashMap<String, String>,
+	kinds: files::Kinds,
+	/// 有分区要按类型排，在等类型的名称。
+	unsorted: bool,
 	/// 图标层淡入完的时刻，到时去掉淡入的效果。
 	settle_loose: Option<f64>,
 	/// 正从本程序往外拖东西。
@@ -345,6 +358,8 @@ pub struct App {
 	peeking: Option<peek::Peek>,
 	/// 上次启动内置 Everything 的时刻，过一会儿才会再启动。
 	engine_started: Option<std::time::Instant>,
+	/// 这次启动以后重建过它的索引没有，只重建一次。
+	index_rebuild: crate::bundled::Rebuild,
 	/// 自动检查：由本程序冒充 Everything。
 	fake_engine: bool,
 	/// 速览的快捷键被别的程序占用了。
@@ -397,6 +412,8 @@ pub struct App {
 	look_again: Option<f64>,
 	/// 贴着桌面的窗口被挤开后摆回去过几次。
 	restacked: u64,
+	/// 贴着桌面的窗口摆过以后还是不对，等着再试。
+	stuck: Option<layers::Stuck>,
 	/// 选过几次图标，用来记先后。
 	turns: u64,
 	/// 有飞过的图标，它们的高亮还没有显示。
@@ -487,6 +504,8 @@ pub struct App {
 	/// 开着的文件预览，一共开过几次。
 	preview: Option<preview::Preview>,
 	previews: u64,
+	/// 自动检查：预览里的媒体要不要借用电脑上装的解码器。
+	pub lend: crate::viewer::Lend,
 	/// 第三方的预览工具：和它们打交道的一头、现在能不能用、正在等哪一次的回话，和一共问过几次。
 	tools: Option<Tools>,
 	readiness: tools::Readiness,
@@ -630,8 +649,8 @@ impl App {
 		}
 		unsafe { gpu.composition.Commit()? };
 		let tray = desk.as_ref().map(|d| Tray::new(d.store_folder(), options.isolated)).transpose()?;
-		// 从正式版里试用的有托盘可以退出，不占用户的快捷键。
-		if !options.isolated && !crate::trial::active() {
+		// 安装好的和从正式版里试用的有托盘可以退出，不占用户的快捷键。
+		if !options.isolated && !single::installed() && !crate::trial::active() {
 			let modifiers = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
 			// 系统占着消息循环的时候，只有交给窗口的才收得到。
 			if let Err(error) = unsafe { RegisterHotKey(tray.as_ref().map(|t| t.window), global::QUIT_KEY, modifiers, u32::from(VK_Q.0)) } {
@@ -678,10 +697,12 @@ impl App {
 			watch: desk.is_some().then(Watch::new),
 			desk,
 			kinds: HashMap::new(),
+			unsorted: false,
 			settle_loose: None,
 			dragging_out: false,
 			peeking: None,
 			engine_started: None,
+			index_rebuild: Default::default(),
 			fake_engine: false,
 			peek_taken: false,
 			privacy_taken: false,
@@ -711,6 +732,7 @@ impl App {
 			yielding: None,
 			look_again: None,
 			restacked: 0,
+			stuck: None,
 			turns: 0,
 			veiled: false,
 			unveil: None,
@@ -769,6 +791,7 @@ impl App {
 			opened_panels: 0,
 			preview: None,
 			previews: 0,
+			lend: crate::viewer::Lend::Never,
 			tools: None,
 			readiness: tools::Readiness::default(),
 			seeking: None,
@@ -802,6 +825,12 @@ impl App {
 			layers::watch(app.watcher.as_ref().expect("刚放进去").reporter.clone());
 		}
 		app.give_notices();
+		if options.crashed {
+			app.notify(text::trial_label(), text::trial_crashed().to_owned(), None);
+		}
+		if options.install_failed {
+			app.report_failed_install();
+		}
 		app.apply_explorer_menu();
 		app.start_updates();
 		app.apply_peek_hotkey(true);
@@ -826,12 +855,12 @@ impl App {
 	}
 
 	fn show_windows(&mut self) -> Result<()> {
-		for screen in &mut self.screens {
-			for window in [screen.canvas, screen.input] {
-				unsafe { SetWindowPos(window, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)? };
-			}
-			screen.open();
+		for window in layers::low_windows(&self.screens) {
+			unsafe { SetWindowPos(window, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)? };
 		}
+		self.screens.iter_mut().for_each(Screen::open);
+		// 换显示器时，亚克力先垫在了还没撤的旧窗口下面。
+		layers::settle_backs(&self.screens);
 		Ok(())
 	}
 
@@ -886,7 +915,7 @@ impl App {
 		}
 		self.tend_panels();
 		self.tend_welcome()?;
-		let tended = [self.tend_fallback(), self.tend_displays()?, self.tend_ambience()?, self.screens.iter_mut().filter_map(Screen::tend_acrylic).reduce(f64::min), self.tend_desk()?, self.tend_flights()?, self.tend_fences(), self.tend_locks(), self.tend_tips(), self.tend_smart(), self.tend_catching(), self.tend_rename()?, self.tend_layers(), self.tend_peek(), self.tend_aloft(), self.tend_preview(), self.tend_tools(), self.tend_marks(), self.tend_updates(), self.tend_drawing()?, self.tend_rest()?, self.tend_memory(), self.tray.as_mut().and_then(Tray::tend), transfer::tend()].into_iter().flatten().reduce(f64::min);
+		let tended = [self.tend_fallback(), self.tend_displays()?, self.tend_ambience()?, self.screens.iter_mut().filter_map(Screen::tend_acrylic).reduce(f64::min), self.tend_desk()?, self.tend_flights()?, self.tend_fences(), self.tend_locks(), self.tend_tips(), self.tend_smart(), self.tend_catching(), self.tend_rename()?, self.tend_layers(), self.tend_peek(), self.tend_aloft(), self.tend_preview(), self.tend_tools(), self.tend_marks(), self.tend_updates(), crate::rescue::tend(), self.tend_drawing()?, self.tend_rest()?, self.tend_memory(), self.tray.as_mut().and_then(Tray::tend), transfer::tend()].into_iter().flatten().reduce(f64::min);
 		if !self.animating() {
 			self.commit()?;
 		}
@@ -1096,6 +1125,7 @@ impl App {
 				Update::Preview(number, said) => self.preview_said(number, said)?,
 				Update::Tools(heard) => self.tools_heard(heard),
 				Update::Listing { group, folder, entries, missing } => self.listed(group, &folder, entries, missing),
+				Update::Lost { group, folder, names } => self.release_cells(group, &folder, &names),
 				Update::Icon { owner, path, size, key, pixels, tint } => {
 					let place = self.painter.add_icon(size, key, &pixels, tint)?;
 					let group = match owner {

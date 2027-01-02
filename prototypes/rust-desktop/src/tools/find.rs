@@ -116,7 +116,7 @@ pub fn look(kind: PreviewProvider, program: Option<PathBuf>) -> Tool {
 fn running(name: &str) -> Option<Option<PathBuf>> {
 	let wanted = format!("{name}.exe");
 	let mut found = None;
-	for process in processes(&wanted) {
+	for process in processes(|name| text::same(name, &wanted)) {
 		let image = image_of(process).filter(|p| p.is_file());
 		// 自动检查时只认准备好的那个文件夹里的。
 		if stand_in::folder().is_some_and(|folder| image.as_ref().is_none_or(|p| !p.starts_with(folder))) {
@@ -130,8 +130,8 @@ fn running(name: &str) -> Option<Option<PathBuf>> {
 	found
 }
 
-/// 正在运行的、叫这个文件名的进程。
-pub fn processes(wanted: &str) -> Vec<u32> {
+/// 正在运行的、文件名符合条件的进程。
+pub fn processes(wanted: impl Fn(&str) -> bool) -> Vec<u32> {
 	let mut all = Vec::new();
 	unsafe {
 		let Ok(list) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
@@ -142,7 +142,7 @@ pub fn processes(wanted: &str) -> Vec<u32> {
 		let mut more = Process32FirstW(*list, &mut one).is_ok();
 		while more {
 			let length = one.szExeFile.iter().position(|&c| c == 0).unwrap_or(one.szExeFile.len());
-			if text::same(&String::from_utf16_lossy(&one.szExeFile[..length]), wanted) {
+			if wanted(&String::from_utf16_lossy(&one.szExeFile[..length])) {
 				all.push(one.th32ProcessID);
 			}
 			more = Process32NextW(*list, &mut one).is_ok();

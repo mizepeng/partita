@@ -8,6 +8,7 @@ use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW as monitor_info, MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
 use windows::Win32::UI::Input::Ime::{HIMC, ImmAssociateContext};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, KEYEVENTF_KEYUP, SetActiveWindow, SetFocus, VK_F4, VK_F10, VK_LEFT, VK_NONAME, VK_RETURN, keybd_event};
+use windows::core::HSTRING;
 
 use super::*;
 use crate::desktop::host::on_real_desktop;
@@ -36,7 +37,7 @@ impl Focus {
 				return Err(Error::from_thread());
 			}
 			let style = WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT;
-			let window = CreateWindowExW(style, class.lpszClassName, w!("格律 Rust 原型"), WS_POPUP, 0, 0, 1, 1, None, None, Some(instance), None)?;
+			let window = CreateWindowExW(style, class.lpszClassName, &HSTRING::from(text::product()), WS_POPUP, 0, 0, 1, 1, None, None, Some(instance), None)?;
 			let own = Self(window);
 			SetLayeredWindowAttributes(window, COLORREF(0), 0, LWA_ALPHA)?;
 			// 打字是用来找图标的，不经过输入法。

@@ -16,6 +16,7 @@ use super::{Deed, Gone, Recipe, Reply, Said, Sent, State, say};
 use crate::ambience::Ambience;
 use crate::ask;
 use crate::metrics::{log, now};
+use crate::settings::Kept;
 use crate::settings::glass::{CUSTOM, GlassQuality, GlassStyle, PRESETS, Parameter};
 use crate::settings::{AppSettings, Pairs};
 use crate::text::settings as t;
@@ -127,7 +128,7 @@ fn choices(q: &GlassQuality) -> [usize; 10] {
 fn chosen(q: GlassQuality, which: usize, chosen: usize) -> GlassQuality {
 	let value = chosen as i32;
 	match which {
-		0 => GlassQuality::LEVELS.get(chosen).copied().unwrap_or(q),
+		0 => GlassQuality::LEVELS.get(chosen).map_or(q, |level| GlassQuality { extra: q.extra, ..*level }),
 		1 => GlassQuality { percent: GlassQuality::SIZES[chosen], ..q },
 		2 => GlassQuality { fps: GlassQuality::RATES[chosen], ..q },
 		3 => GlassQuality { antialias: value, ..q },
@@ -365,7 +366,8 @@ impl Studio {
 		let Some(path) = self.pick(Some("Partita-glass.json")) else {
 			return;
 		};
-		let text = serde_json::to_string_pretty(&self.style).expect("只有数");
+		// 只写认识的参数，带着另一版加的，别处导入时会被拒绝。
+		let text = serde_json::to_string_pretty(&GlassStyle { extra: Kept::NONE, ..self.style }).expect("只有数");
 		if let Err(error) = std::fs::write(&path, text) {
 			log(format_args!("导出材质失败：{error}"));
 			self.note = Some(t::glass_bad_file());

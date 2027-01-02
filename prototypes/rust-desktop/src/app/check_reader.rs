@@ -13,7 +13,7 @@ use super::check::*;
 use super::check_preview::change;
 use super::check_settings::tap;
 use super::*;
-use crate::settings::{PreviewProvider, PrivacyReveal};
+use crate::settings::{HideTarget, PreviewProvider, PrivacyReveal};
 use crate::text::{find, lock as words};
 use crate::text::settings::{self as t, Page};
 
@@ -290,6 +290,13 @@ fn lacks(kind: &str, name: &str, mark: &str) -> bool {
 	has(kind, name, &[]) && !has(kind, name, &[mark])
 }
 
+/// 设置窗口搜到的第几个结果。导航也是一列，所以要先看着在搜。
+fn result(index: usize) -> Option<String> {
+	let lines = READ.lock().unwrap();
+	let list = lines.as_ref()?.iter().map(|l| l.trim_start_matches('\t')).skip_while(|l| !l.starts_with(&format!("列表 {}｜", t::setting_matches())));
+	list.skip(1).map_while(|l| l.strip_prefix("一项 ")).nth(index).and_then(|l| l.split('｜').next()).map(str::to_owned)
+}
+
 /// 「工作」里第几个图标的名称，和显示的一样不带扩展名。
 fn called(app: &App, index: usize) -> String {
 	fence(app, "工作").items()[index].name.clone()
@@ -365,7 +372,7 @@ pub fn read_aloud() -> VecDeque<Step> {
 			a.guard(number, false);
 			change(a, |s| {
 				(s.privacy_mode, s.privacy_reveal) = (true, PrivacyReveal::Never);
-				let all = crate::settings::PrivacyContent { icons: true, names: true, titles: true };
+				let all = crate::settings::PrivacyContent { icons: true, names: true, titles: true, ..Default::default() };
 				let areas = &mut s.privacy_areas;
 				(areas.desktop_icons, areas.desktop_fences, areas.portal_fences, areas.smart_fences) = (all, all, all, all);
 			})?;
@@ -383,8 +390,15 @@ pub fn read_aloud() -> VecDeque<Step> {
 		act("读设置窗口", |a| on_panel(a, Hand::Read)),
 		check("导航是一个列表，选着「外观」", |_| has("一项", Page::Appearance.name(), &["选着"]) && lacks("一项", Page::General.name(), "选着") && has("输入框", find::title(), &[]) && has("按钮", t::minimize_window(), &[]), 10.0),
 		check("每个能操作的都有名字", |_| !told(|l| ["按钮 ｜", "勾选 ｜", "单选 ｜", "下拉 ｜", "滑块 ｜", "输入框 ｜", "链接 ｜", "一项 ｜"].iter().any(|h| l.starts_with(h))), 1.0),
+		// 和正式版一样，导航里选中就换页，不用再按。
+		act("选中「常规」", |a| on_panel(a, Hand::Pick("一项", Page::General.name().to_owned(), false))),
+		check("选中就换页", |_| has("一项", Page::General.name(), &["选着", "焦点"]) && has("下拉", t::language_title(), &[]), 3.0),
 		act("换到「桌面」", |a| on_panel(a, Hand::Press("一项", Page::Desktop.name().to_owned()))),
 		check("换过去了", |_| has("一项", Page::Desktop.name(), &["选着"]) && has("勾选", t::double_click_hide_label(), &["勾着"]), 10.0),
+		act("展开「双击」", |a| on_panel(a, Hand::Fold(text::menu_double_click().to_owned(), true))),
+		check("里面的各项都在", |_| has("一项", text::hide_icons(), &[]), 10.0),
+		act("选中一项，再收起来", |a| on_panel(a, Hand::Pick("一项", text::hide_icons().to_owned(), false))),
+		check("选中就换成它", |a| desk(a).settings.double_click_target == HideTarget::Icons && has("下拉", text::menu_double_click(), &["收着", &format!("值「{}」", text::hide_icons())]), 3.0),
 		act("取消一个勾", |a| on_panel(a, Hand::Toggle(t::double_click_hide_label().to_owned()))),
 		check("真的取消了", |a| !desk(a).settings.double_click_to_hide && has("勾选", t::double_click_hide_label(), &["没勾"]), 10.0),
 		act("到「常规」", |a| tap(a, Page::General.name())),
@@ -397,6 +411,10 @@ pub fn read_aloud() -> VecDeque<Step> {
 		check("焦点过去了", |_| has("输入框", find::title(), &["焦点"]), 10.0),
 		act("在搜索框里写字", |a| on_panel(a, Hand::Write(find::title().to_owned(), "圆角".to_owned()))),
 		check("找到了，写着的也对", |_| has("输入框", find::title(), &["值「圆角」"]) && has("列表", t::setting_matches(), &[]) && count("一项") > 0, 10.0),
+		act("找有好几个结果的", |a| on_panel(a, Hand::Write(find::title().to_owned(), "分区".to_owned()))),
+		check("先选着第一个", |_| result(0).is_some_and(|name| has("一项", &name, &["选着"])) && result(1).is_some_and(|name| lacks("一项", &name, "选着")), 10.0),
+		act("选中第二个", |a| on_panel(a, Hand::Pick("一项", result(1).expect("刚看过有"), false))),
+		check("只是选着它，还没有跳过去", |_| has("输入框", find::title(), &["值「分区」"]) && result(0).is_some_and(|name| lacks("一项", &name, "选着")) && result(1).is_some_and(|name| has("一项", &name, &["选着"])), 3.0),
 		act("找一个没有的", |a| on_panel(a, Hand::Write(find::title().to_owned(), "没有这样的设置".to_owned()))),
 		check("说没有找到", |_| has("文字", t::search_no_matches(), &[]), 10.0),
 		act("清空", |a| on_panel(a, Hand::Write(find::title().to_owned(), String::new()))),

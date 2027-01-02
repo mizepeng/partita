@@ -63,14 +63,14 @@ pub fn read_time(text: &str) -> Option<f64> {
 	((1..=12).contains(&month) && (1..=31).contains(&date)).then(|| days(year, month, date) as f64 * 86_400.0 + hour * 3600.0 + minute * 60.0 + second)
 }
 
-/// 先写临时文件再换上，写到一半断电也不会丢掉原来的。
+/// 先写临时文件再换上，写到一半退出不会丢掉原来的。不等它刷进磁盘，只用来存丢了也不要紧的，要紧的用 [`crate::replace::write`]。
 pub fn replace(path: &Path, text: &str) -> std::io::Result<()> {
 	if let Some(folder) = path.parent() {
 		std::fs::create_dir_all(folder)?;
 	}
 	let temporary = PathBuf::from(format!("{}.tmp", path.display()));
 	std::fs::write(&temporary, text)?;
-	std::fs::rename(&temporary, path)
+	crate::replace::over(&temporary, path, None)
 }
 
 #[derive(Serialize, Deserialize)]

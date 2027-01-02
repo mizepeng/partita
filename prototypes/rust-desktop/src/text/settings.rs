@@ -307,15 +307,16 @@ texts! {
 	update_download_canceled: "已取消下载", "Download canceled";
 	update_signature_failed: "安装包未通过完整性或签名校验，请重试。", "The installer failed the integrity or signature check. Please try again.";
 	update_confirm_installer: "正在启动安装程序，请在系统弹出的确认里点「是」", "Starting the installer. Click Yes when Windows asks for permission.";
-	update_installer_started: "安装程序已启动，格律即将退出，装完会自动重新启动", "The installer has started. Partita will close now and start again after the update.";
+	update_installer_started: "安装程序已启动，请在系统弹出的确认里点「是」。格律随后会退出，装完自动重新启动", "The installer has started. Click Yes when Windows asks for permission. Partita will close and start again after the update.";
 	update_install_canceled: "已取消安装，可以再点「立即更新」", "Installation canceled. You can click Update now again.";
 	release_notes_chinese: "在发行版页面查看更新内容", "Release notes (Chinese)";
 	website_link: "官网", "Website";
 	thanks_load_failed_link: "致谢名单读取失败 →", "Couldn't load the credits →";
 }
 
+/// 「关于」页是少数写明哪一版的地方。
 pub fn version_label(version: &str) -> String {
-	pick!("版本 {version}", "Version {version}")
+	pick!("版本 {version}（Rust 版）", "Version {version} (Rust)")
 }
 
 pub fn hotkey_in_use(hotkey: &str) -> String {
@@ -354,10 +355,6 @@ pub fn update_check_failed(error: &str) -> String {
 	pick!("无法获取最新版本信息：{error}", "Couldn't get the latest version info: {error}")
 }
 
-pub fn git_hub_rate_limited(detail: &str) -> String {
-	pick!("GitHub 接口被限流（{detail}）", "GitHub's API rate limit was reached ({detail})")
-}
-
 pub fn update_notification_title(version: &str) -> String {
 	pick!("格律 {version} 已发布", "Partita {version} is available")
 }
@@ -370,8 +367,8 @@ pub fn update_failed_body(reason: &str) -> String {
 	pick!("{reason}\n点击查看详情。", "{reason}\nClick for details.")
 }
 
-pub fn update_skipped(tag: &str) -> String {
-	pick!("已跳过 {tag}", "Skipped {tag}")
+pub fn update_skipped(version: &str) -> String {
+	pick!("已跳过 {version}", "Skipped {version}")
 }
 
 pub fn update_download_failed(error: &str) -> String {
@@ -651,6 +648,7 @@ texts! {
 	search_desktop_group: "桌面与分区", "Desktop and zones";
 	search_files_group: "文件", "Files";
 	searching_files: "正在搜索文件…", "Searching files…";
+	building_file_index: "正在建立文件索引，完成后会自动显示文件", "Building the file index. Files will appear when it’s ready.";
 	refine_file_search: "仅显示部分结果，继续输入可缩小范围", "Showing some results. Keep typing to narrow the search.";
 	search_collapse: "收起", "Show less";
 	search_locate: "在文件资源管理器中定位 (Ctrl+Enter)", "Show in File Explorer (Ctrl+Enter)";
@@ -1171,8 +1169,19 @@ pub fn server_refused(status: &str) -> String {
 	pick!("服务器返回 {status}", "the server answered {status}")
 }
 
-pub fn rate_limit_resets_at(clock: &str) -> String {
-	pick!("，额度在 {clock} 恢复", ", resets at {clock}")
+/// 等了很久也没有回答。
+pub fn timed_out() -> &'static str {
+	choose("连接超时", "the connection timed out")
+}
+
+/// 清单没有通过核对。
+pub fn update_manifest_refused() -> &'static str {
+	choose("更新清单没有通过签名核对，请稍后再试。", "The update list failed the signature check. Please try again later.")
+}
+
+/// 两处都明确回答没有清单。
+pub fn update_manifest_missing() -> &'static str {
+	choose("没有找到 Rust 版的更新清单，请稍后再试。", "Couldn't find the update list for the Rust version. Please try again later.")
 }
 
 pub fn update_version_title(version: &str, current: &str) -> String {

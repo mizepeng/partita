@@ -16,7 +16,7 @@ use crate::skin::Faces;
 use crate::text::Language;
 use crate::ui::theme::is_dark;
 use crate::viewer::look::Look;
-use crate::viewer::{Said, Sent, Show, Start, Thing, moment};
+use crate::viewer::{Lend, Said, Sent, Show, Start, Thing, moment};
 
 /// 桌面上的图标不带大小和日期，隔这么久看一次文件变了没有。
 const RECHECK: f64 = 1.0;
@@ -201,6 +201,7 @@ impl App {
 			back: back.0 as isize,
 			pressed: moment(),
 			sandbox: self.isolated,
+			lend: if self.isolated { self.lend } else { Lend::Auto },
 		};
 		self.previews += 1;
 		let (number, tool) = (self.previews, desk.settings.preview());

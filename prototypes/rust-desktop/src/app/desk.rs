@@ -14,16 +14,19 @@ use crate::desktop::agent::{Command, Event as Told, Link};
 use crate::desktop::layout::{self, Entry, Moves, Snapshot, nearest};
 use crate::desktop::members::{self, Missing};
 use crate::desktop::view::{self, desktop_folders};
-use crate::files::{Listing, Request};
+use crate::edition::Version;
+use crate::files::{KindName, Listing, Request};
 use crate::content::LooseLook;
+use crate::replace::held;
 use crate::settings::categories::{self, Categories};
-use crate::settings::store::{BackupReason, Store};
+use crate::settings::store::{BackupReason, FILE_NAME, Store};
+use crate::settings::switch::{Backup, Content};
 use crate::skin::Theme;
-use crate::settings::{AppSettings, FenceGroup, FenceSettings, FenceView, LanguagePreference, SortField};
-use crate::sorting::{self, Order};
+use crate::settings::{AppSettings, FenceGroup, FenceSettings, FenceView, Kept, LanguagePreference, SortField};
+use crate::sorting;
 use crate::usage::Usage;
 use crate::sponsor::{self, Supporter};
-use crate::text::{self, Language, fold};
+use crate::text::{self, Language, fold, switch as swap};
 
 /// 连着改几次设置只写一次文件。
 const SAVE_AFTER: f64 = 1.0;
@@ -83,6 +86,8 @@ pub(super) struct Desk {
 	restart: Option<f64>,
 	/// 连着几次没撑住。
 	stumbles: i32,
+	/// 告诉过这个助手的映射文件夹，还没说过时为空。
+	portals: Option<Vec<PathBuf>>,
 	/// 各个图标的高亮颜色，键已经折叠过大小写。
 	pub(super) marks: HashMap<String, [f32; 3]>,
 	/// 真正的桌面文件夹，第一个是用户自己的。
@@ -136,12 +141,16 @@ impl Desk {
 		let failed = |error: std::io::Error| Error::new(HRESULT(0x8000_4005_u32 as i32), error.to_string());
 		let store = Store::new(&takeover.data).map_err(failed)?;
 		let (mut settings, first) = store.load();
+		if !first {
+			// 自己装安装包从经典版换过来的，要赶在第一次保存之前。
+			store.keep_on_arrival(settings.last_run_version.as_deref());
+		}
 		text::set_language(takeover.language.unwrap_or_else(|| match settings.language {
 			LanguagePreference::FollowSystem => text::system_language(),
 			LanguagePreference::Chinese => Language::Chinese,
 			LanguagePreference::English => Language::English,
 		}));
-		let changed = settings.normalize_groups() | super::locks::drop_dead_locks(&mut settings) | super::marks::prune(&mut settings.highlights, Path::exists) | categories::catch_up(&mut settings, &store, first);
+		let changed = settings.normalize_groups() | super::locks::drop_dead_locks(&mut settings) | super::marks::prune(&mut settings.highlights, files::exists) | categories::catch_up(&mut settings, &store, first);
 		log(format_args!("配置在 {}{}，{} 个分区，{} 组标签", store.folder().display(), if first { "，第一次运行" } else { "" }, settings.fences.len(), settings.groups.len()));
 		let folders = match &takeover.source {
 			view::Source::Explorer => desktop_folders(),
@@ -156,6 +165,7 @@ impl Desk {
 			started: 0.0,
 			restart: Some(0.0),
 			stumbles: 0,
+			portals: None,
 			marks: super::marks::read(&settings.highlights),
 			folders,
 			store,
@@ -225,6 +235,29 @@ impl Desk {
 		self.store.back_up(&self.settings, reason)
 	}
 
+	/// 换版本之前存好手里现在的设置，再整套备份。存不进去就不备份也不换：换过去的那一版读的是磁盘上的，会少了最近的改动。
+	/// 返回的错误是给用户看的。
+	pub(super) fn back_up_switch(&mut self, to: Version) -> std::result::Result<Backup, String> {
+		self.settings.forget_changed();
+		self.wait_saving();
+		if let Err(error) = self.store.save_for_switch(&self.settings) {
+			log(format_args!("换版本之前存不了设置，不换：{error}"));
+			let file = self.store.folder().join(FILE_NAME).display().to_string();
+			return Err(swap::settings_unsaved(&file, (!held(&error)).then(|| text::reason(&error)).as_deref()));
+		}
+		self.save_at = None;
+		let settings = self.settings.to_json().map_err(std::io::Error::from);
+		settings.and_then(|settings| self.store.back_up_switch(settings.as_bytes(), Version::own(), to)).map_err(|error| swap::backup_failed(&text::reason(&error)))
+	}
+
+	/// 换成一份换版本前的备份，别的文件也放回去，手里的不动，等重启以后读新的。
+	pub(super) fn restore_switch(&mut self, content: &Content) -> std::io::Result<()> {
+		self.replace(&content.settings)?;
+		// 打开次数在记下的时候才写，接着马上重启，不会再写了。
+		content.restore_others(&self.store);
+		Ok(())
+	}
+
 	/// 快捷方式分类表，和配置放在一起。
 	pub(super) fn categories(&self) -> Categories {
 		Categories::new(&self.store)
@@ -249,6 +282,7 @@ impl Desk {
 			return;
 		}
 		self.save_at = None;
+		self.settings.forget_changed();
 		let (store, settings) = (self.store.clone(), self.settings.clone());
 		let started = std::thread::Builder::new().name("保存配置".to_owned()).spawn(move || write(&store, &settings));
 		match started {
@@ -277,17 +311,31 @@ impl Desk {
 	}
 
 	/// 直接换掉存着的配置，手里的不动，等重启以后读新的。
+	///
+	/// 上次运行的版本保持现在的：备份里记的是那时的，照搬会误报「已更新」或者「已换成 Rust 版」。
 	pub(super) fn replace(&mut self, settings: &AppSettings) -> std::io::Result<()> {
 		// 先等旧的写完，免得它后写完，把新的盖掉。
 		self.wait_saving();
-		self.store.save(settings)?;
+		let mut settings = settings.clone();
+		settings.last_run_version.clone_from(&self.settings.last_run_version);
+		self.store.save(&settings)?;
 		self.save_at = None;
 		Ok(())
 	}
 
+	/// 映射分区正显示的文件夹和上次说的不一样时告诉助手，它要一个一个登记，才收得全里面的角标变化。
+	fn tell_portals<'a>(&mut self, folders: impl Iterator<Item = &'a PathBuf> + Clone) {
+		if self.link.is_none() || self.portals.as_ref().is_some_and(|told| told.iter().eq(folders.clone())) {
+			return;
+		}
+		let folders: Vec<PathBuf> = folders.cloned().collect();
+		self.send(&Command::Portals(folders.clone()));
+		self.portals = Some(folders);
+	}
+
 	fn start_link(&mut self, reporter: &files::Reporter) {
 		self.turn += 1;
-		(self.started, self.fresh) = (now(), true);
+		(self.started, self.fresh, self.portals) = (now(), true, None);
 		let (reporter, turn) = (reporter.clone(), self.turn);
 		let report = move |event| _ = reporter.send(Update::Desktop(turn, event));
 		match Link::start(&self.source, report) {
@@ -373,7 +421,7 @@ impl Desk {
 		}
 	}
 
-	/// 桌面分区的内容，已经排好。
+	/// 桌面分区的内容，还没有排。
 	fn contents(&self, fence: &FenceSettings, size: i32) -> Vec<Item> {
 		let Some(snapshot) = &self.snapshot else {
 			return Vec::new();
@@ -382,12 +430,12 @@ impl Desk {
 		let mut items: Vec<Item> = fence.members.iter().filter(|m| seen.insert(fold(m))).filter_map(|m| snapshot.find(m)).map(|e| self.item(e, size)).collect();
 		if matches!(fence.sort_by, SortField::Size | SortField::Modified) {
 			for item in items.iter_mut().filter(|i| i.file) {
-				if let Some(data) = item.path.as_ref().and_then(|p| std::fs::metadata(p).ok()) {
-					(item.size, item.modified) = (if data.is_dir() { 0 } else { data.len() }, data.modified().ok());
+				// 只看它自己，链接指向的地方不管。
+				if let Some(data) = item.path.as_ref().and_then(|p| std::fs::symlink_metadata(p).ok()) {
+					(item.size, item.modified) = (if item.folder { 0 } else { data.len() }, data.modified().ok());
 				}
 			}
 		}
-		sorting::sort(&mut items, &Order::from(fence));
 		items
 	}
 }
@@ -496,7 +544,7 @@ impl App {
 		// 回收站空了或者满了，图标要换。
 		let changed: Vec<String> = current.items.iter().filter(|e| e.icon.is_some() && before.and_then(|b| b.find(&e.key)).is_some_and(|b| b.icon != e.icon)).map(|e| fold(&e.key)).collect();
 		let again: Vec<(String, i32)> = desk.icons.keys().filter(|(key, _)| changed.contains(key)).cloned().collect();
-		if desk.missing.tidy(&mut desk.settings.fences, current, &desk.folders, at, Path::exists) {
+		if desk.missing.tidy(&mut desk.settings.fences, current, &desk.folders, at, files::exists) {
 			desk.save_at.get_or_insert(at + SAVE_AFTER);
 		}
 		desk.settle(monitors);
@@ -606,12 +654,13 @@ impl App {
 				for (t, tab) in screen.fences[f].tabs.iter().enumerate().filter(|(_, t)| t.group.desktop) {
 					let size = icon_size(screen, tab);
 					let items = desk.settings.fence(&tab.group.id).map_or(Vec::new(), |f| desk.contents(f, size));
-					wanted.extend(items.iter().filter(|i| i.icon.is_none()).map(|i| (key_of(i), size)));
-					again.push((s, f, t, items));
+					again.push((s, f, t, size, items));
 				}
 			}
 		}
-		for (s, f, t, items) in again {
+		for (s, f, t, size, mut items) in again {
+			self.put_in_order(s, f, t, &mut items);
+			wanted.extend(items.iter().filter(|i| i.icon.is_none()).map(|i| (key_of(i), size)));
 			self.replace_items(s, f, t, items);
 		}
 		self.ask_icons(wanted.into_iter().filter(|w| self.desk.as_ref().is_some_and(|d| !d.asked.contains(w))).collect());
@@ -670,7 +719,7 @@ impl App {
 	/// 自由摆放时各个图标记在第几列第几行。
 	fn fill_places(&self, tab: &Tab, items: &mut [Item]) {
 		let cells = self.settings_of(tab.number).map_or(&[][..], |own| &own.free_cells);
-		let known: HashMap<String, (i32, i32)> = cells.iter().rev().map(|c| (fold(&c.key), (c.column, c.row))).collect();
+		let known = sorting::cells_of(cells, items.iter().map(|i| sorting::order_key(i, tab.group.desktop)));
 		for item in items {
 			item.place = if known.is_empty() { None } else { known.get(&fold(&sorting::order_key(item, tab.group.desktop))).copied() };
 		}
@@ -692,6 +741,19 @@ impl App {
 		}
 	}
 
+	/// 映射文件夹里的这些文件已经没了，格子也给了别的图标，不再记着。
+	pub(super) fn release_cells(&mut self, number: usize, folder: &Path, gone: &[String]) {
+		let current = self.find_tab(number).is_some_and(|(screen, fence, tab)| self.screens[screen].fences[fence].tabs[tab].group.folder.as_deref() == Some(folder));
+		if current {
+			log(format_args!("自由摆放：清掉 {} 条文件已经没了、格子也给了别的图标的记录", gone.len()));
+			self.change_settings(number, false, |own| {
+				let displaced = sorting::displaced(&own.free_cells);
+				let lost = |key: &str| [gone, &displaced].into_iter().all(|keys| keys.iter().any(|k| text::same(k, key)));
+				own.free_cells.retain(|c| !lost(&c.key));
+			});
+		}
+	}
+
 	/// 自由摆放时把这些图标挪到 `cell`。桌面分区的键是完整路径，映射分区的是文件名。
 	pub(super) fn move_to_cell(&mut self, number: usize, keys: &[String], cell: (i32, i32)) {
 		let Some((screen, fence, tab)) = self.find_tab(number) else {
@@ -705,38 +767,59 @@ impl App {
 		let group = &f.tabs[tab].group;
 		let (width, height) = frame.free_cell(group.items.iter().map(|i| i.lines));
 		let shown: Vec<(String, (i32, i32))> = group.items.iter().zip(&f.flow.cells).map(|(i, c)| (sorting::order_key(i, group.desktop), (c.left / width, c.top / height))).collect();
-		let (id, columns) = (group.id.clone(), frame.icon_columns() as i32);
+		let (id, folder, columns) = (group.id.clone(), group.folder.clone(), frame.icon_columns() as i32);
 		if let Some(desk) = &mut self.desk
 			&& let Some(own) = desk.settings.fences.iter_mut().find(|f| f.id == id)
 		{
 			own.free_cells = sorting::move_to_cell(&own.free_cells, &shown, keys, cell, columns);
+			// 文件可能在网络位置上，让后台去看还在不在。桌面分区的跟着成员走，见 `Missing::tidy`。
+			let names = sorting::displaced(&own.free_cells);
 			desk.save_soon();
+			if let (Some(folder), Some(watcher)) = (folder, &mut self.watcher)
+				&& !names.is_empty()
+			{
+				watcher.ask(Request::Lost { group: number, folder, names });
+			}
 		}
 	}
 
 	/// 详细信息视图里填上类型的名称，没问过的去问。
 	fn fill_kinds(&mut self, style: Style, items: &mut [Item]) {
-		let Some(watcher) = self.watcher.as_mut().filter(|_| style.view == FenceView::Details) else {
+		if style.view != FenceView::Details {
 			return;
-		};
-		let mut unknown = Vec::new();
+		}
+		self.ask_kinds(items);
 		for item in items.iter_mut().filter(|i| i.file) {
+			let name = self.kinds.get(&files::kind_key(item.path.as_deref().unwrap_or(Path::new("")), item.folder));
+			item.kind = name.and_then(Option::as_ref).map_or_else(String::new, |n| n.text.clone());
+		}
+	}
+
+	/// 去问这些项目里还不知道的类型叫什么，返回有没有在等的。
+	pub(super) fn ask_kinds(&mut self, items: &[Item]) -> bool {
+		let Some(watcher) = &mut self.watcher else {
+			return false;
+		};
+		let (mut unknown, mut waiting) = (Vec::new(), false);
+		for item in items.iter().filter(|i| i.file) {
 			let key = files::kind_key(item.path.as_deref().unwrap_or(Path::new("")), item.folder);
 			match self.kinds.get(&key) {
-				Some(name) => item.kind.clone_from(name),
+				Some(name) => waiting |= name.is_none(),
 				None => {
-					self.kinds.insert(key.clone(), String::new());
+					self.kinds.insert(key.clone(), None);
 					unknown.push(key);
 				}
 			}
 		}
+		waiting |= !unknown.is_empty();
 		if !unknown.is_empty() {
 			watcher.ask(Request::Kinds(unknown));
 		}
+		waiting
 	}
 
 	/// 问到了一种类型的名称。
-	pub(super) fn name_kind(&mut self, key: String, name: String) {
+	pub(super) fn name_kind(&mut self, key: String, name: KindName) {
 		let mut changed = Vec::new();
 		for (s, screen) in self.screens.iter_mut().enumerate() {
 			for (f, fence) in screen.fences.iter_mut().enumerate() {
@@ -744,7 +827,7 @@ impl App {
 				for (t, tab) in fence.tabs.iter_mut().enumerate().filter(|(_, t)| t.style.view == FenceView::Details) {
 					let mut found = false;
 					for item in tab.all_mut().filter(|i| i.file && files::kind_key(i.path.as_deref().unwrap_or(Path::new("")), i.folder) == key) {
-						item.kind.clone_from(&name);
+						item.kind.clone_from(&name.text);
 						found = true;
 					}
 					if found && t == active {
@@ -753,10 +836,21 @@ impl App {
 				}
 			}
 		}
-		self.kinds.insert(key, name);
+		self.kinds.insert(key, Some(name));
 		self.tips.learn();
 		for (screen, fence) in changed {
 			self.refresh(screen, fence, None);
+		}
+		// 一次问好几种的，都答了再排，图标只动一次。
+		if self.unsorted && self.kinds.values().all(Option::is_some) {
+			self.unsorted = false;
+			let tabs = self.screens.iter().flat_map(|s| &s.fences).flat_map(|f| &f.tabs);
+			let (desktop, folders): (Vec<&Tab>, Vec<&Tab>) = tabs.filter(|t| self.order_of(t).by == SortField::Type).partition(|t| t.group.desktop);
+			let (desktop, folders): (bool, Vec<usize>) = (!desktop.is_empty(), folders.iter().map(|t| t.number).collect());
+			if desktop {
+				self.lay_out();
+			}
+			folders.into_iter().for_each(|number| self.sort_again(number));
 		}
 	}
 
@@ -880,7 +974,9 @@ impl App {
 					}
 				}
 				if f.tabs.len() > 1 {
-					desk.settings.groups.push(FenceGroup { members: f.tabs.iter().map(|t| t.group.id.clone()).collect(), active: f.tab().group.id.clone() });
+					let members: Vec<String> = f.tabs.iter().map(|t| t.group.id.clone()).collect();
+					let extra = groups.iter().find(|g| g.members.iter().any(|m| members.contains(m))).map_or(Kept::NONE, |g| g.extra);
+					desk.settings.groups.push(FenceGroup { members, active: f.tab().group.id.clone(), extra });
 				}
 			}
 		}
@@ -976,6 +1072,7 @@ impl App {
 		if desk.restart.take_if(|t| at >= *t).is_some() {
 			desk.start_link(&watcher.reporter);
 		}
+		desk.tell_portals(self.screens.iter().flat_map(|s| &s.fences).flat_map(|f| &f.tabs).filter_map(|t| t.group.folder.as_ref()));
 		let mut show = false;
 		let mut next = vec![desk.restart, desk.save_at, self.settle_loose];
 		match desk.phase {
@@ -998,7 +1095,7 @@ impl App {
 		let due = desk.missing.due();
 		if due.is_some_and(|t| at >= t)
 			&& let Some(snapshot) = &desk.snapshot
-			&& desk.missing.tidy(&mut desk.settings.fences, snapshot, &desk.folders, at, Path::exists)
+			&& desk.missing.tidy(&mut desk.settings.fences, snapshot, &desk.folders, at, files::exists)
 		{
 			desk.save_soon();
 			self.lay_out();
@@ -1086,7 +1183,7 @@ impl App {
 		let folder = tab.group.folder.clone()?;
 		let settings = self.desk.as_ref().map(|d| &d.settings);
 		let listing = Listing { hidden: settings.is_some_and(|s| s.show_hidden_files), smart: settings.and_then(|s| s.fence(&tab.group.id)).and_then(|f| f.smart.clone()).filter(|_| tab.smart) };
-		Some(Request::Watch { group: tab.number, folder, size: icon_size(screen, tab), listing })
+		Some(Request::Watch { group: tab.number, folder, size: icon_size(screen, tab), listing, by_kind: self.order_of(tab).by == SortField::Type })
 	}
 
 	/// 重新列一个标签的文件夹。

@@ -7,11 +7,13 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+use windows::Win32::System::RemoteDesktop::{WTS_CURRENT_SESSION, WTS_SESSIONSTATE_UNLOCK, WTSActive, WTSFreeMemory, WTSINFOEXW, WTSQuerySessionInformationW, WTSSessionInfoEx};
 use windows::Win32::System::StationsAndDesktops::{GetThreadDesktop, GetUserObjectInformationW, UOI_NAME};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, PCWSTR, w};
+use windows::core::{BOOL, PCWSTR, PWSTR, w};
 
+use super::handoff::Layer;
 use crate::metrics::log;
 use crate::model::Rect;
 use crate::registry;
@@ -136,6 +138,35 @@ pub fn is_whole(window: HWND) -> bool {
 	unsafe { GetWindowRect(window, &mut area) }.is_ok() && area.right - area.left >= width && area.bottom - area.top >= height
 }
 
+/// 资源管理器铺在桌面上画壁纸的窗口：鼠标能穿过的 `WorkerW`。常驻的、临时的、淡入用的都是，普通的不是。
+pub fn is_wallpaper_layer(window: HWND) -> bool {
+	is_worker(window, process_of(window)) && unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } as u32 & WS_EX_TRANSPARENT.0 != 0
+}
+
+/// 看得见的 `Progman` 和资源管理器的 `WorkerW`，从上到下。
+pub fn layers() -> Vec<(HWND, Layer)> {
+	struct Search {
+		progman: HWND,
+		process: u32,
+		found: Vec<(HWND, Layer)>,
+	}
+	unsafe extern "system" fn visit(window: HWND, data: LPARAM) -> BOOL {
+		let search = unsafe { &mut *(data.0 as *mut Search) };
+		let progman = window == search.progman;
+		if unsafe { IsWindowVisible(window) }.as_bool() && (progman || is_worker(window, search.process)) {
+			let icons = child(window, w!("SHELLDLL_DefView"), search.process).is_some();
+			search.found.push((window, Layer { progman, icons, full: is_whole(window) }));
+		}
+		true.into()
+	}
+	let Some((progman, process)) = progman() else {
+		return Vec::new();
+	};
+	let mut search = Search { progman, process, found: Vec::new() };
+	let _ = unsafe { EnumWindows(Some(visit), LPARAM(&raw mut search as isize)) };
+	search.found
+}
+
 /// 是不是资源管理器的桌面，或者在它里面。只读窗口的属性，不发消息，可以在钩子里用。
 ///
 /// 图标视图在 `WorkerW` 里时，前台可能落在 `Progman`、装着图标的或者画壁纸的 `WorkerW` 上，都算桌面。
@@ -172,30 +203,13 @@ impl Desktop {
 		find() == Some(*self) && unsafe { PostMessageW(Some(self.view), WM_COMMAND, WPARAM(id as usize), LPARAM(0)) }.is_ok()
 	}
 
-	/// 除了装着图标视图的，没有另一个画壁纸的 `WorkerW`。
-	fn is_alone(&self) -> bool {
-		struct Search {
-			desktop: Desktop,
-			alone: bool,
-		}
-		unsafe extern "system" fn visit(window: HWND, data: LPARAM) -> BOOL {
-			let search = unsafe { &mut *(data.0 as *mut Search) };
-			let another = window != search.desktop.host && is_worker(window, search.desktop.process) && unsafe { IsWindowVisible(window) }.as_bool() && is_whole(window);
-			search.alone &= !another;
-			search.alone.into()
-		}
-		let mut search = Search { desktop: *self, alone: true };
-		let _ = unsafe { EnumWindows(Some(visit), LPARAM(&raw mut search as isize)) };
-		search.alone
-	}
-
-	/// 让资源管理器重画图标视图的背景。返回有没有这么做。
+	/// 让资源管理器重画图标视图的背景。返回有没有这么做。什么时候该做由 [`super::handoff`] 判断，这里只核对窗口。
 	///
-	/// Windows 10 上临时的壁纸窗口撤走以后，铺满 `WorkerW` 的是图标视图，它不重画就是黑的：
+	/// Windows 10 上壁纸层撤走以后，铺满 `WorkerW` 的是图标视图，它不重画就是黑的：
 	/// 图标列表还藏着，宿主自己重画时又会跳过子窗口。只标成要重画，由它在自己的消息循环里画。
 	pub fn repaint(&self) -> bool {
 		let bare = class_is(self.host, "WorkerW") && !self.is_visible() && !icons_turned_off() && unsafe { IsWindowVisible(self.view) }.as_bool();
-		bare && find() == Some(*self) && self.is_alone() && unsafe { InvalidateRect(Some(self.view), None, true) }.as_bool()
+		bare && find() == Some(*self) && unsafe { InvalidateRect(Some(self.view), None, true) }.as_bool()
 	}
 
 	/// 图标列表在屏幕上的范围。
@@ -209,6 +223,27 @@ impl Desktop {
 /// 用户在系统里关掉了「显示桌面图标」。
 pub fn icons_turned_off() -> bool {
 	registry::number(HKEY_CURRENT_USER, ADVANCED, w!("HideIcons")).is_some_and(|v| v != 0)
+}
+
+/// 没设壁纸图片，背景色就是黑色：桌面本来就是黑的。
+pub fn is_black() -> bool {
+	let text = |path, name| registry::text(HKEY_CURRENT_USER, path, name).unwrap_or_default();
+	text(r"Control Panel\Desktop", "WallPaper").is_empty() && text(r"Control Panel\Colors", "Background").trim() == "0 0 0"
+}
+
+/// 用户看得到桌面：会话连着，也没有锁屏。查不出来当作看不到。
+///
+/// 需要管理员确认的界面不算锁屏，它关掉时系统不发解锁的通知。
+pub fn is_unlocked() -> bool {
+	let (mut buffer, mut bytes) = (PWSTR::null(), 0);
+	unsafe {
+		if WTSQuerySessionInformationW(None, WTS_CURRENT_SESSION, WTSSessionInfoEx, &mut buffer, &mut bytes).is_err() {
+			return false;
+		}
+		let info = (bytes as usize >= size_of::<WTSINFOEXW>()).then(|| buffer.0.cast::<WTSINFOEXW>().read_unaligned());
+		WTSFreeMemory(buffer.0.cast());
+		info.filter(|i| i.Level == 1).map(|i| i.Data.WTSInfoExLevel1).is_some_and(|i| i.SessionState == WTSActive && i.SessionFlags == WTS_SESSIONSTATE_UNLOCK as i32)
+	}
 }
 
 /// 恢复系统图标。用户自己关掉的不去打开。
