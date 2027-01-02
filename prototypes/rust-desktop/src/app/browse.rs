@@ -27,11 +27,24 @@ impl App {
 		let Some(own) = self.desk.as_ref().and_then(|d| d.settings.fence(&tab.group.id)) else {
 			return Order::default();
 		};
-		let order = Order::from(own);
+		let order = Order { kinds: Some(&self.kinds), ..Order::from(own) };
 		if tab.root.is_none() {
 			return order;
 		}
 		Order { by: if order.by == SortField::Custom { SortField::Name } else { order.by }, pinned: &[], ..order }
+	}
+
+	/// 按一个标签的排法排好。按类型排而有的类型还不知道叫什么时，先照现在的先后，都问到了再排，见 [`App::name_kind`]。
+	pub(super) fn put_in_order(&mut self, screen: usize, fence: usize, tab: usize, items: &mut [Item]) {
+		let by_kind = self.order_of(&self.screens[screen].fences[fence].tabs[tab]).by == SortField::Type;
+		let waiting = by_kind && self.ask_kinds(items);
+		let t = &self.screens[screen].fences[fence].tabs[tab];
+		if waiting {
+			self.unsorted = true;
+			sorting::hold(items, &t.ordered());
+		} else {
+			sorting::sort(items, &self.order_of(t));
+		}
 	}
 
 	/// 双击或者按回车打开一个图标。文件夹在分区里进去，除非设置里选了交给资源管理器。
@@ -167,7 +180,7 @@ impl App {
 		(t.missing, t.listed) = (missing, true);
 		let entry = |e: files::Entry| Item { name: e.name, path: Some(e.path), folder: e.folder, file: true, size: e.size, modified: Some(e.modified), faint: e.hidden, ..Default::default() };
 		let mut items: Vec<Item> = entries.into_iter().map(entry).collect();
-		sorting::sort(&mut items, &self.order_of(&self.screens[screen].fences[fence].tabs[tab]));
+		self.put_in_order(screen, fence, tab, &mut items);
 		let arrival = self.arriving.take_if(|a| a.number == number);
 		if arrival.is_some() {
 			let f = &mut self.screens[screen].fences[fence];

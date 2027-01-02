@@ -662,6 +662,11 @@ impl App {
 			self.recall_cells(number);
 		}
 		if matches!(change, Change::Sort(..)) {
+			if matches!(change, Change::Sort(SortField::Type, _))
+				&& let Some(watcher) = &mut self.watcher
+			{
+				watcher.ask(files::Request::ByKind(number));
+			}
 			self.sort_again(number);
 		}
 		// 打开时还展开着的顺带卷起，不然看不出效果。
@@ -681,7 +686,7 @@ impl App {
 			return self.lay_out();
 		}
 		let mut items: Vec<Item> = t.ordered().into_iter().cloned().collect();
-		sorting::sort(&mut items, &self.order_of(t));
+		self.put_in_order(screen, fence, tab, &mut items);
 		self.replace_items(screen, fence, tab, items);
 		self.update_hover();
 	}

@@ -43,6 +43,7 @@ mod check_tools;
 mod check_peek;
 mod check_privacy;
 mod check_rescue;
+mod check_sort;
 mod check_stack;
 mod check_studio;
 mod check_switch;
@@ -159,6 +160,7 @@ pub use check_appearance::{appearance, prepare_appearance};
 pub use check_effects::{effects, film_pace, prepare_effects};
 pub use check_settings::{prepare_settings, settings_window};
 pub use check_dialogs::{dialogs, prepare_dialogs};
+pub use check_sort::{prepare_sort, sorting_by_kind};
 pub use check_stack::{prepare_stack, stacking};
 pub use check_studio::{prepare_studio, studio};
 pub use check_marks::{marks, prepare_marks};
@@ -345,8 +347,9 @@ pub struct App {
 	/// 映射文件夹刚列出来，图标还没取完。
 	listing: bool,
 	desk: Option<Desk>,
-	/// 问到的类型名称，键见 [`files::kind_key`]。问了还没答的是空的。
-	kinds: HashMap<String, String>,
+	kinds: files::Kinds,
+	/// 有分区要按类型排，在等类型的名称。
+	unsorted: bool,
 	/// 图标层淡入完的时刻，到时去掉淡入的效果。
 	settle_loose: Option<f64>,
 	/// 正从本程序往外拖东西。
@@ -692,6 +695,7 @@ impl App {
 			watch: desk.is_some().then(Watch::new),
 			desk,
 			kinds: HashMap::new(),
+			unsorted: false,
 			settle_loose: None,
 			dragging_out: false,
 			peeking: None,

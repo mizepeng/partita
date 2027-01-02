@@ -13,6 +13,7 @@ mod bc7;
 mod blocks;
 mod bundled;
 mod clock;
+mod collate;
 mod content;
 mod demo;
 mod desktop;
@@ -270,6 +271,7 @@ fn main() -> ExitCode {
 			Suite::Update => app::prepare_update(&root),
 			Suite::Switch => app::prepare_switch(&root),
 			Suite::Stack => app::prepare_stack(&root),
+			Suite::Sort => app::prepare_sort(&root),
 			Suite::Align => app::prepare_align(&root),
 			Suite::Find => app::prepare_find(&root),
 			Suite::Coat => app::prepare_coat(&root),
@@ -329,6 +331,7 @@ fn main() -> ExitCode {
 			Suite::Update => app::updating(),
 			Suite::Switch => app::switching(),
 			Suite::Stack => app::stacking(),
+			Suite::Sort => app::sorting_by_kind(),
 			Suite::Align => app::aligning(),
 			Suite::Find => app::setting_search(),
 			Suite::Coat => app::window_looks(),
@@ -701,6 +704,8 @@ enum Suite {
 	Coat,
 	/// 画面里谁盖着谁。
 	Stack,
+	/// 按类型排序。
+	Sort,
 }
 
 impl Suite {
@@ -751,6 +756,7 @@ impl Suite {
 			"--check-find" => Self::Find,
 			"--check-coat" => Self::Coat,
 			"--check-stack" => Self::Stack,
+			"--check-sort" => Self::Sort,
 			"--check-icons" => Self::Icons,
 			"--check-trial-window" => Self::Trial,
 			_ => return None,

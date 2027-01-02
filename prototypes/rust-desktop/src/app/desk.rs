@@ -15,7 +15,7 @@ use crate::desktop::layout::{self, Entry, Moves, Snapshot, nearest};
 use crate::desktop::members::{self, Missing};
 use crate::desktop::view::{self, desktop_folders};
 use crate::edition::Version;
-use crate::files::{Listing, Request};
+use crate::files::{KindName, Listing, Request};
 use crate::content::LooseLook;
 use crate::replace::held;
 use crate::settings::categories::{self, Categories};
@@ -23,7 +23,7 @@ use crate::settings::store::{BackupReason, FILE_NAME, Store};
 use crate::settings::switch::{Backup, Content};
 use crate::skin::Theme;
 use crate::settings::{AppSettings, FenceGroup, FenceSettings, FenceView, Kept, LanguagePreference, SortField};
-use crate::sorting::{self, Order};
+use crate::sorting;
 use crate::usage::Usage;
 use crate::sponsor::{self, Supporter};
 use crate::text::{self, Language, fold, switch as swap};
@@ -421,7 +421,7 @@ impl Desk {
 		}
 	}
 
-	/// 桌面分区的内容，已经排好。
+	/// 桌面分区的内容，还没有排。
 	fn contents(&self, fence: &FenceSettings, size: i32) -> Vec<Item> {
 		let Some(snapshot) = &self.snapshot else {
 			return Vec::new();
@@ -430,12 +430,12 @@ impl Desk {
 		let mut items: Vec<Item> = fence.members.iter().filter(|m| seen.insert(fold(m))).filter_map(|m| snapshot.find(m)).map(|e| self.item(e, size)).collect();
 		if matches!(fence.sort_by, SortField::Size | SortField::Modified) {
 			for item in items.iter_mut().filter(|i| i.file) {
-				if let Some(data) = item.path.as_ref().and_then(|p| std::fs::metadata(p).ok()) {
-					(item.size, item.modified) = (if data.is_dir() { 0 } else { data.len() }, data.modified().ok());
+				// 只看它自己，链接指向的地方不管。
+				if let Some(data) = item.path.as_ref().and_then(|p| std::fs::symlink_metadata(p).ok()) {
+					(item.size, item.modified) = (if item.folder { 0 } else { data.len() }, data.modified().ok());
 				}
 			}
 		}
-		sorting::sort(&mut items, &Order::from(fence));
 		items
 	}
 }
@@ -654,12 +654,13 @@ impl App {
 				for (t, tab) in screen.fences[f].tabs.iter().enumerate().filter(|(_, t)| t.group.desktop) {
 					let size = icon_size(screen, tab);
 					let items = desk.settings.fence(&tab.group.id).map_or(Vec::new(), |f| desk.contents(f, size));
-					wanted.extend(items.iter().filter(|i| i.icon.is_none()).map(|i| (key_of(i), size)));
-					again.push((s, f, t, items));
+					again.push((s, f, t, size, items));
 				}
 			}
 		}
-		for (s, f, t, items) in again {
+		for (s, f, t, size, mut items) in again {
+			self.put_in_order(s, f, t, &mut items);
+			wanted.extend(items.iter().filter(|i| i.icon.is_none()).map(|i| (key_of(i), size)));
 			self.replace_items(s, f, t, items);
 		}
 		self.ask_icons(wanted.into_iter().filter(|w| self.desk.as_ref().is_some_and(|d| !d.asked.contains(w))).collect());
@@ -784,27 +785,41 @@ impl App {
 
 	/// 详细信息视图里填上类型的名称，没问过的去问。
 	fn fill_kinds(&mut self, style: Style, items: &mut [Item]) {
-		let Some(watcher) = self.watcher.as_mut().filter(|_| style.view == FenceView::Details) else {
+		if style.view != FenceView::Details {
 			return;
-		};
-		let mut unknown = Vec::new();
+		}
+		self.ask_kinds(items);
 		for item in items.iter_mut().filter(|i| i.file) {
+			let name = self.kinds.get(&files::kind_key(item.path.as_deref().unwrap_or(Path::new("")), item.folder));
+			item.kind = name.and_then(Option::as_ref).map_or_else(String::new, |n| n.text.clone());
+		}
+	}
+
+	/// 去问这些项目里还不知道的类型叫什么，返回有没有在等的。
+	pub(super) fn ask_kinds(&mut self, items: &[Item]) -> bool {
+		let Some(watcher) = &mut self.watcher else {
+			return false;
+		};
+		let (mut unknown, mut waiting) = (Vec::new(), false);
+		for item in items.iter().filter(|i| i.file) {
 			let key = files::kind_key(item.path.as_deref().unwrap_or(Path::new("")), item.folder);
 			match self.kinds.get(&key) {
-				Some(name) => item.kind.clone_from(name),
+				Some(name) => waiting |= name.is_none(),
 				None => {
-					self.kinds.insert(key.clone(), String::new());
+					self.kinds.insert(key.clone(), None);
 					unknown.push(key);
 				}
 			}
 		}
+		waiting |= !unknown.is_empty();
 		if !unknown.is_empty() {
 			watcher.ask(Request::Kinds(unknown));
 		}
+		waiting
 	}
 
 	/// 问到了一种类型的名称。
-	pub(super) fn name_kind(&mut self, key: String, name: String) {
+	pub(super) fn name_kind(&mut self, key: String, name: KindName) {
 		let mut changed = Vec::new();
 		for (s, screen) in self.screens.iter_mut().enumerate() {
 			for (f, fence) in screen.fences.iter_mut().enumerate() {
@@ -812,7 +827,7 @@ impl App {
 				for (t, tab) in fence.tabs.iter_mut().enumerate().filter(|(_, t)| t.style.view == FenceView::Details) {
 					let mut found = false;
 					for item in tab.all_mut().filter(|i| i.file && files::kind_key(i.path.as_deref().unwrap_or(Path::new("")), i.folder) == key) {
-						item.kind.clone_from(&name);
+						item.kind.clone_from(&name.text);
 						found = true;
 					}
 					if found && t == active {
@@ -821,10 +836,21 @@ impl App {
 				}
 			}
 		}
-		self.kinds.insert(key, name);
+		self.kinds.insert(key, Some(name));
 		self.tips.learn();
 		for (screen, fence) in changed {
 			self.refresh(screen, fence, None);
+		}
+		// 一次问好几种的，都答了再排，图标只动一次。
+		if self.unsorted && self.kinds.values().all(Option::is_some) {
+			self.unsorted = false;
+			let tabs = self.screens.iter().flat_map(|s| &s.fences).flat_map(|f| &f.tabs);
+			let (desktop, folders): (Vec<&Tab>, Vec<&Tab>) = tabs.filter(|t| self.order_of(t).by == SortField::Type).partition(|t| t.group.desktop);
+			let (desktop, folders): (bool, Vec<usize>) = (!desktop.is_empty(), folders.iter().map(|t| t.number).collect());
+			if desktop {
+				self.lay_out();
+			}
+			folders.into_iter().for_each(|number| self.sort_again(number));
 		}
 	}
 
@@ -1157,7 +1183,7 @@ impl App {
 		let folder = tab.group.folder.clone()?;
 		let settings = self.desk.as_ref().map(|d| &d.settings);
 		let listing = Listing { hidden: settings.is_some_and(|s| s.show_hidden_files), smart: settings.and_then(|s| s.fence(&tab.group.id)).and_then(|f| f.smart.clone()).filter(|_| tab.smart) };
-		Some(Request::Watch { group: tab.number, folder, size: icon_size(screen, tab), listing })
+		Some(Request::Watch { group: tab.number, folder, size: icon_size(screen, tab), listing, by_kind: self.order_of(tab).by == SortField::Type })
 	}
 
 	/// 重新列一个标签的文件夹。

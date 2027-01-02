@@ -1,7 +1,7 @@
 //! 在后台线程里列文件，让辅助进程取名称和图标，并盯着文件夹的变动。界面线程只收结果。
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -9,7 +9,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::SystemTime;
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
-use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, FILE_FLAGS_AND_ATTRIBUTES};
+use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, FILE_FLAGS_AND_ATTRIBUTES};
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects};
 use windows::Win32::UI::Shell::StrCmpLogicalW;
@@ -57,8 +57,10 @@ pub struct Entry {
 
 /// 界面线程让后台线程做的事。
 pub enum Request {
-	/// 列出并盯着一个文件夹，图标的边长是 `size`。
-	Watch { group: usize, folder: PathBuf, size: i32, listing: Listing },
+	/// 列出并盯着一个文件夹，图标的边长是 `size`。`by_kind` 见 [`Request::ByKind`]。
+	Watch { group: usize, folder: PathBuf, size: i32, listing: Listing, by_kind: bool },
+	/// 第几个分区要按类型排，以后列出来之前先把里面的类型都问好。
+	ByKind(usize),
 	/// 问 `folder` 里叫这些名称的文件哪些已经没了，文件夹也读不到时不算。
 	Lost { group: usize, folder: PathBuf, names: Vec<String> },
 	/// 不再盯着。
@@ -127,9 +129,26 @@ fn shows_protected() -> bool {
 pub const ANY_FOLDER: &str = "\\";
 
 /// 同一种类型的文件只问一次名称：文件夹是 [`ANY_FOLDER`]，其余是小写的扩展名，没有就是空的。
+///
+/// `.gitignore` 这样以点开头的，资源管理器也把整个名称当成扩展名，和 [`Path::extension`] 不一样。
 pub fn kind_key(path: &Path, folder: bool) -> String {
-	if folder { ANY_FOLDER.to_owned() } else { path.extension().map_or_else(String::new, |e| format!(".{}", e.to_string_lossy().to_lowercase())) }
+	if folder {
+		return ANY_FOLDER.to_owned();
+	}
+	let name = path.file_name().unwrap_or_default().to_string_lossy();
+	name.rfind('.').map_or_else(String::new, |dot| name[dot..].to_lowercase())
 }
+
+/// 一种类型在资源管理器里的名称。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KindName {
+	pub text: String,
+	/// 按类型排时比较它，见 [`crate::collate::Collator::key`]。
+	pub rank: Vec<u8>,
+}
+
+/// 问到的类型名称，键见 [`kind_key`]。问了还没答的是空的。
+pub type Kinds = HashMap<String, Option<KindName>>;
 
 /// 图标是给谁取的。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,7 +172,7 @@ pub enum Update {
 	/// [`Request::Lost`] 问的里面，这些确实没了。
 	Lost { group: usize, folder: PathBuf, names: Vec<String> },
 	/// 一种类型的名称。
-	Kind { key: String, name: String },
+	Kind { key: String, name: KindName },
 	/// 一个图标，边长是 `size`、预乘透明度的像素和它的主色。`key` 相同就是同一张图。
 	Icon { owner: Owner, path: PathBuf, size: i32, key: u64, pixels: Vec<u8>, tint: [f32; 3] },
 	/// 查完了这些项目，不在了的没有。
@@ -256,7 +275,7 @@ pub fn start() -> Result<Watcher> {
 	std::thread::Builder::new()
 		.name("files".to_owned())
 		.spawn(move || {
-			let worker = Worker { wanted, asked: event, folders: BTreeMap::new(), reporter: own, known: HashMap::new(), helper: None, looks: Looks::from(&AppSettings::default()), later: Vec::new(), answered: 0 };
+			let worker = Worker { wanted, asked: event, folders: BTreeMap::new(), reporter: own, known: HashMap::new(), named: HashSet::new(), helper: None, looks: Looks::from(&AppSettings::default()), later: Vec::new(), answered: 0 };
 			let _ = worker.run();
 		})
 		.expect("系统无法创建线程");
@@ -274,6 +293,8 @@ struct Worker {
 	reporter: Reporter,
 	/// 映射文件夹里见过的文件和它们的显示名称。
 	known: HashMap<PathBuf, String>,
+	/// 已经告诉过界面线程叫什么的类型。
+	named: HashSet<String>,
 	helper: Option<Helper>,
 	looks: Looks,
 	/// 没取到、过一会儿再试的图标，和什么时候试。
@@ -285,6 +306,7 @@ struct Folder {
 	path: PathBuf,
 	size: i32,
 	listing: Listing,
+	by_kind: bool,
 	/// 盯着变动，文件夹没了或者盯不了时为空。
 	watch: Option<Watch>,
 	/// 取过图标的文件和取图标时的修改时间，没变就不重取。
@@ -319,14 +341,19 @@ impl Worker {
 				asked = true;
 				self.answered += 1;
 				match request {
-					Request::Watch { group, folder, size, listing } => {
+					Request::Watch { group, folder, size, listing, by_kind } => {
 						// 先开始盯着再列，中间的变动才不会漏。
 						let watch = Watch::open(&folder).inspect_err(|error| log(format_args!("第 {} 个分区的文件夹无法监视：{error}", group + 1))).ok();
 						// 换了边长或者文件夹，图标要全部重取。
 						let icons = self.folders.remove(&group).filter(|f| f.size == size && f.path == folder).map(|mut f| std::mem::take(&mut f.icons)).unwrap_or_default();
-						self.folders.insert(group, Folder { path: folder, size, listing, watch, icons });
+						self.folders.insert(group, Folder { path: folder, size, listing, by_kind, watch, icons });
 						if !changed.contains(&group) {
 							changed.push(group);
+						}
+					}
+					Request::ByKind(group) => {
+						if let Some(folder) = self.folders.get_mut(&group) {
+							folder.by_kind = true;
 						}
 					}
 					Request::Lost { group, folder, mut names } => {
@@ -380,8 +407,7 @@ impl Worker {
 				continue;
 			}
 			for key in kinds {
-				let name = self.ask(|helper| helper.kind(&key)).unwrap_or_default();
-				self.reporter.send(Update::Kind { key, name })?;
+				self.name_kind(key)?;
 			}
 			for (paths, purpose) in surveys {
 				let facts = paths.into_iter().filter_map(|path| self.look_at(path, purpose == Purpose::New)).collect();
@@ -431,6 +457,15 @@ impl Worker {
 		}
 	}
 
+	/// 问一种类型叫什么，告诉界面线程。只按扩展名问，不碰文件，网络盘断了也不会卡住。
+	fn name_kind(&mut self, key: String) -> std::result::Result<(), ()> {
+		let mut ask = || self.ask(|helper| helper.kind(&key));
+		// 答不上来只会是辅助进程没了。再问一次，不然这种文件一直排在最前面。
+		let name = ask().or_else(ask).unwrap_or_default();
+		self.named.insert(key.clone());
+		self.reporter.send(Update::Kind { key, name })
+	}
+
 	/// 重列这些分区，再取新文件和改过的文件的图标，最后取 `wanted` 里的。
 	fn refresh(&mut self, changed: &[usize], extra: Vec<Wanted>) -> std::result::Result<(), ()> {
 		let start = now();
@@ -439,7 +474,7 @@ impl Worker {
 			let Some(f) = self.folders.get_mut(&group) else {
 				continue;
 			};
-			let (folder, size, listing) = (f.path.clone(), f.size, f.listing.clone());
+			let (folder, size, listing, by_kind) = (f.path.clone(), f.size, f.listing.clone(), f.by_kind);
 			let found = list(&folder, &listing);
 			let missing = found.is_none();
 			let files = found.unwrap_or_default();
@@ -450,6 +485,11 @@ impl Worker {
 					let name = self.ask(|helper| helper.name(&f.path)).unwrap_or_else(|| file_name(&f.path));
 					self.known.insert(f.path.clone(), name);
 				}
+			}
+			// 先告诉类型再交内容，界面上一次就排好，不会先乱一下。
+			if by_kind {
+				let kinds: BTreeSet<String> = files.iter().map(|f| kind_key(&f.path, f.folder)).filter(|key| !self.named.contains(key)).collect();
+				kinds.into_iter().try_for_each(|key| self.name_kind(key))?;
 			}
 			let entries = files.iter().map(|f| Entry { name: self.known[&f.path].clone(), path: f.path.clone(), folder: f.folder, size: f.size, modified: f.modified, hidden: f.hidden }).collect();
 			self.reporter.send(Update::Listing { group, folder: folder.clone(), entries, missing })?;
@@ -573,7 +613,9 @@ fn list(folder: &Path, listing: &Listing) -> Option<Vec<File>> {
 	let (protected, now) = (listing.hidden && shows_protected(), SystemTime::now());
 	let file = |e: std::fs::DirEntry| {
 		let data = e.metadata().ok().filter(|m| listing.shows(m, protected))?;
-		let file = File { path: e.path(), modified: data.modified().unwrap_or(SystemTime::UNIX_EPOCH), folder: data.is_dir(), size: data.len(), hidden: data.file_attributes() & FILE_ATTRIBUTE_HIDDEN.0 != 0 };
+		// 指向别处的文件夹也是文件夹，标准库不这么算。文件夹没有大小，系统给的可能不是零。
+		let folder = data.file_attributes() & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
+		let file = File { path: e.path(), modified: data.modified().unwrap_or(SystemTime::UNIX_EPOCH), folder, size: if folder { 0 } else { data.len() }, hidden: data.file_attributes() & FILE_ATTRIBUTE_HIDDEN.0 != 0 };
 		let fits = listing.smart.as_ref().is_none_or(|s| s.matches(&file.path, (!file.folder).then_some(file.size), file.modified, now));
 		fits.then_some(file)
 	};
@@ -645,6 +687,29 @@ mod tests {
 	fn numbers_in_names_sort_by_value() {
 		assert_eq!(compare_names("文件 2", "文件 10"), Ordering::Less);
 		assert_eq!(compare_names("b", "a"), Ordering::Greater);
+	}
+
+	/// 和资源管理器一样，从最后一个点算起。
+	#[test]
+	fn kinds_start_at_the_last_dot() {
+		let key = |name: &str| kind_key(&Path::new(r"C:\某.处").join(name), false);
+		assert_eq!(["报告.TXT", "没有", ".gitignore", "a.tar.GZ", ".a.b"].map(key), [".txt", "", ".gitignore", ".gz", ".b"]);
+		assert_eq!(kind_key(Path::new(r"C:\某处\资料.txt"), true), ANY_FOLDER);
+	}
+
+	/// 联接也是文件夹，和文件夹排在一起，双击在分区里进去。
+	#[test]
+	fn junctions_are_folders() {
+		let root = std::env::temp_dir().join(format!("partita-junction-{}", std::process::id()));
+		std::fs::create_dir_all(root.join("资料")).unwrap();
+		std::fs::write(root.join("说明.txt"), "四个字").unwrap();
+		let made = std::process::Command::new("cmd").args(["/D", "/C", "mklink", "/J"]).arg(root.join("联接")).arg(root.join("资料")).output().unwrap();
+		assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+		let mut found: Vec<(String, bool, u64)> = list(&root, &Listing::default()).unwrap().into_iter().map(|f| (file_name(&f.path), f.folder, f.size)).collect();
+		found.sort();
+		std::fs::remove_dir(root.join("联接")).unwrap();
+		std::fs::remove_dir_all(&root).unwrap();
+		assert_eq!(found, [("联接", true, 0), ("说明.txt", false, 9), ("资料", true, 0)].map(|(name, folder, size)| (name.to_owned(), folder, size)));
 	}
 
 	#[test]

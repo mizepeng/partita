@@ -156,10 +156,10 @@ impl App {
 	pub(super) fn kind_of(&mut self, path: &Path, folder: bool) -> String {
 		let key = kind_key(path, folder);
 		if let Some(name) = self.kinds.get(&key) {
-			return name.clone();
+			return name.as_ref().map_or_else(String::new, |n| n.text.clone());
 		}
 		if let Some(watcher) = &mut self.watcher {
-			self.kinds.insert(key.clone(), String::new());
+			self.kinds.insert(key.clone(), None);
 			watcher.ask(files::Request::Kinds(vec![key]));
 		}
 		String::new()

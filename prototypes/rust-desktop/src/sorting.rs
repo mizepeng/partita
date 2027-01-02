@@ -2,8 +2,9 @@
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
-use crate::files::compare_names;
+use crate::files::{Kinds, compare_names, kind_key};
 use crate::scene::Item;
 use crate::settings::{FenceSettings, FreeCell, Kept, SortField};
 use crate::text::{fold, same};
@@ -17,17 +18,19 @@ pub struct Order<'a> {
 	pub pinned: &'a [String],
 	/// 桌面分区记完整路径（用户桌面和公共桌面可能有同名文件），映射分区只记文件名。
 	pub full: bool,
+	/// 按类型排时用，没有问到的当作没有名称。
+	pub kinds: Option<&'a Kinds>,
 }
 
 impl Default for Order<'_> {
 	fn default() -> Self {
-		Self { by: SortField::Name, descending: false, custom: &[], pinned: &[], full: false }
+		Self { by: SortField::Name, descending: false, custom: &[], pinned: &[], full: false, kinds: None }
 	}
 }
 
 impl<'a> From<&'a FenceSettings> for Order<'a> {
 	fn from(fence: &'a FenceSettings) -> Self {
-		Self { by: fence.sort_by, descending: fence.sort_descending, custom: &fence.custom_order, pinned: &fence.pinned, full: !fence.is_portal }
+		Self { by: fence.sort_by, descending: fence.sort_descending, custom: &fence.custom_order, pinned: &fence.pinned, full: !fence.is_portal, kinds: None }
 	}
 }
 
@@ -49,30 +52,41 @@ pub fn sort(items: &mut [Item], order: &Order) {
 	let (custom, pinned) = (ranks(if order.by == SortField::Custom { order.custom } else { &[] }), ranks(order.pinned));
 	// 没有记下的排在最后。
 	let rank = |ranks: &HashMap<String, usize>, item: &Item| if ranks.is_empty() { usize::MAX } else { ranks.get(&fold(&order_key(item, order.full))).copied().unwrap_or(usize::MAX) };
-	let kind = |item: &Item| item.path.as_deref().and_then(|p| p.extension()).map(|e| e.to_ascii_lowercase());
-	let compare = |a: &(usize, usize, Item), b: &(usize, usize, Item)| {
+	// 系统图标和磁盘没有类型，排在最前面。
+	let kind = |item: &Item| {
+		let kinds = order.kinds.filter(|_| order.by == SortField::Type && item.file)?;
+		kinds.get(&kind_key(item.path.as_deref()?, item.folder))?.as_ref().map(|k| k.rank.as_slice())
+	};
+	let compare = |a: &(usize, usize, &[u8], Item), b: &(usize, usize, &[u8], Item)| {
 		// 置顶的按置顶的先后排在最前面。
 		let first = a.0.cmp(&b.0);
 		if first.is_ne() {
 			return first;
 		}
 		// 自定义顺序完全按用户的摆放，其余的文件夹总在文件前面，倒着排也一样。
-		if order.by != SortField::Custom && a.2.folder != b.2.folder {
-			return b.2.folder.cmp(&a.2.folder);
+		if order.by != SortField::Custom && a.3.folder != b.3.folder {
+			return b.3.folder.cmp(&a.3.folder);
 		}
 		let field = match order.by {
 			SortField::Name => Ordering::Equal,
-			SortField::Type => kind(&a.2).cmp(&kind(&b.2)),
-			SortField::Size => a.2.size.cmp(&b.2.size),
-			SortField::Modified => a.2.modified.cmp(&b.2.modified),
+			SortField::Type => a.2.cmp(b.2),
+			SortField::Size => a.3.size.cmp(&b.3.size),
+			SortField::Modified => a.3.modified.cmp(&b.3.modified),
 			SortField::Custom => a.1.cmp(&b.1),
 		};
-		let result = field.then_with(|| compare_names(&a.2.name, &b.2.name));
+		let result = field.then_with(|| compare_names(&a.3.name, &b.3.name));
 		if order.descending && order.by != SortField::Custom { result.reverse() } else { result }
 	};
-	let mut ranked: Vec<(usize, usize, Item)> = items.iter_mut().map(|item| (rank(&pinned, item), rank(&custom, item), std::mem::take(item))).collect();
+	let mut ranked: Vec<(usize, usize, &[u8], Item)> = items.iter_mut().map(|item| (rank(&pinned, item), rank(&custom, item), kind(item).unwrap_or_default(), std::mem::take(item))).collect();
 	ranked.sort_by(compare);
-	items.iter_mut().zip(ranked).for_each(|(to, from)| *to = from.2);
+	items.iter_mut().zip(ranked).for_each(|(to, from)| *to = from.3);
+}
+
+/// 还不能排的时候先照 `shown` 里的先后，新来的接在后面。
+pub fn hold(items: &mut [Item], shown: &[&Item]) {
+	let places: HashMap<&Path, usize> = shown.iter().enumerate().filter_map(|(i, item)| Some((item.path.as_deref()?, i))).collect();
+	let place = |item: &Item| item.path.as_deref().and_then(|p| places.get(p)).copied().unwrap_or(usize::MAX);
+	items.sort_by(|a, b| place(a).cmp(&place(b)).then_with(|| b.folder.cmp(&a.folder)).then_with(|| compare_names(&a.name, &b.name)));
 }
 
 /// 自由摆放时把 `moving` 挪到第几列第几行：按现在的先后依次放进从 `target` 起没有被占的格子。
@@ -151,6 +165,8 @@ mod tests {
 	use std::path::PathBuf;
 
 	use super::*;
+	use crate::collate::Collator;
+	use crate::files::{ANY_FOLDER, KindName};
 
 	#[test]
 	fn moves_into_free_cells_only() {
@@ -219,6 +235,43 @@ mod tests {
 	#[test]
 	fn descending_keeps_folders_first() {
 		assert_eq!(names(&Order { by: SortField::Size, descending: true, ..Default::default() }), ["乙", "甲", "文件 2", "Alpha", "文件 10"]);
+	}
+
+	/// 名称和先后都和 WPF 版在中文、英文系统上的一样。扩展名的先后是 dll、gitignore、inf、lnk、txt、zzz，两种语言里都不是这样。
+	#[test]
+	fn types_go_by_their_names() {
+		const CHINESE: [(&str, &str); 8] = [(ANY_FOLDER, "文件夹"), ("", "文件"), (".dll", "应用程序扩展"), (".gitignore", "GITIGNORE 文件"), (".inf", "安装信息"), (".lnk", "快捷方式"), (".txt", "文本文档"), (".zzz", "ZZZ 文件")];
+		const ENGLISH: [(&str, &str); 8] = [(ANY_FOLDER, "File folder"), ("", "File"), (".dll", "Application extension"), (".gitignore", "GITIGNORE File"), (".inf", "Setup Information"), (".lnk", "Shortcut"), (".txt", "Text Document"), (".zzz", "ZZZ File")];
+		let all = |locale: &str, kinds: &[(&str, &str)], order: Order| {
+			let collator = Collator::new(locale);
+			let kinds: Kinds = kinds.iter().map(|(key, name)| ((*key).to_owned(), Some(KindName { text: (*name).to_owned(), rank: collator.key(name) }))).collect();
+			let files = ["没有扩展名", "乙.DLL", "甲.dll", ".gitignore", "安装.inf", "程序.lnk", "文件 10.txt", "文件 2.TXT", "未知.zzz"];
+			let mut items: Vec<Item> = files.into_iter().map(|n| Item { file: true, ..item(n, false, 0) }).collect();
+			// 文件夹的名称里有点，也还是文件夹。
+			items.extend(["乙.txt", "甲"].map(|n| Item { file: true, ..item(n, true, 0) }));
+			items.extend([item("回收站", false, 0), item("此电脑", true, 0)]);
+			sort(&mut items, &Order { by: SortField::Type, kinds: Some(&kinds), ..order });
+			items.into_iter().map(|i| i.name).collect::<Vec<_>>()
+		};
+		let chinese = ["此电脑", "甲", "乙.txt", "回收站", "安装.inf", "程序.lnk", "文件 2.TXT", "文件 10.txt", "没有扩展名", "甲.dll", "乙.DLL", ".gitignore", "未知.zzz"];
+		let english = ["此电脑", "甲", "乙.txt", "回收站", "甲.dll", "乙.DLL", "没有扩展名", ".gitignore", "安装.inf", "程序.lnk", "文件 2.TXT", "文件 10.txt", "未知.zzz"];
+		assert_eq!(all("zh-CN", &CHINESE, Order::default()), chinese);
+		assert_eq!(all("en-US", &ENGLISH, Order::default()), english);
+		// 倒着排时名称也倒，文件夹还在前面。
+		let back = |list: &[&str]| list[..3].iter().rev().chain(list[3..].iter().rev()).map(|n| (*n).to_owned()).collect::<Vec<_>>();
+		assert_eq!(all("zh-CN", &CHINESE, Order { descending: true, ..Default::default() }), back(&chinese));
+		assert_eq!(all("en-US", &ENGLISH, Order { descending: true, ..Default::default() }), back(&english));
+		// 置顶的在文件夹前面。
+		let pinned = ["未知.zzz", "程序.lnk"].map(str::to_owned);
+		assert_eq!(all("zh-CN", &CHINESE, Order { pinned: &pinned, ..Default::default() })[..3], ["未知.zzz", "程序.lnk", "此电脑"]);
+	}
+
+	#[test]
+	fn holding_keeps_what_is_shown() {
+		let shown = [item("乙", false, 0), item("甲", true, 0), item("走了", false, 0)];
+		let mut items = [item("甲", true, 0), item("新 10", false, 0), item("新 2", false, 0), item("新文件夹", true, 0), item("乙", false, 0)];
+		hold(&mut items, &shown.each_ref());
+		assert_eq!(items.map(|i| i.name), ["乙", "甲", "新文件夹", "新 2", "新 10"]);
 	}
 
 	#[test]
