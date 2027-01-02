@@ -7,11 +7,14 @@ use std::os::windows::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::Once;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::ERROR_WRONG_PASSWORD;
 use windows::Win32::Globalization::{MB_ERR_INVALID_CHARS, MultiByteToWideChar};
+use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows::core::w;
 
 use super::office::Package;
 use super::{Ask, Entry, Kind, LONGEST_NAME, MOST_ROWS, MOST_TEXT, Reply, Status, inflate, kind_of, mp4, pdf, picture, tar};
@@ -193,16 +196,29 @@ fn utf16(bytes: &[u8], cut: bool, join: fn([u8; 2]) -> u16) -> Option<String> {
 	String::from_utf16(&units).ok().filter(|_| cut || rest.is_empty())
 }
 
+/// GB18030 的代码页。用它转换以前先调用 [`ready_gb18030`]。
+pub const GB18030: u32 = 54_936;
+
+/// 把系统的 GB18030 转换表加载好。
+///
+/// 转换表在单独的 DLL 里，系统到第一次转换时才加载，而且是占着代码页的锁去加载的。这时别的线程正好在加载 DLL，
+/// 初始化里又要查代码页（显卡驱动就会），两边互相等，整个程序就卡死了。先加载好，转换时就不用占着锁等。
+pub fn ready_gb18030() {
+	static READY: Once = Once::new();
+	// 加载不了时转换自己会失败。一直不释放，用到程序退出。
+	READY.call_once(|| _ = unsafe { LoadLibraryExW(w!("C_G18030.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) });
+}
+
 /// 按 GB18030 读，读不通时为空。
 pub fn gb18030(bytes: &[u8]) -> Option<String> {
-	const PAGE: u32 = 54_936;
 	if bytes.is_empty() {
 		return Some(String::new());
 	}
+	ready_gb18030();
 	unsafe {
-		let length = MultiByteToWideChar(PAGE, MB_ERR_INVALID_CHARS, bytes, None);
+		let length = MultiByteToWideChar(GB18030, MB_ERR_INVALID_CHARS, bytes, None);
 		let mut units = vec![0; length.max(0) as usize];
-		let written = MultiByteToWideChar(PAGE, MB_ERR_INVALID_CHARS, bytes, Some(&mut units));
+		let written = MultiByteToWideChar(GB18030, MB_ERR_INVALID_CHARS, bytes, Some(&mut units));
 		(length > 0 && written == length).then(|| String::from_utf16(&units).ok())?
 	}
 }
@@ -334,6 +350,14 @@ pub fn handle(file: &File) -> windows::Win32::Foundation::HANDLE {
 
 #[cfg(test)]
 mod tests {
+	use std::sync::atomic::{AtomicBool, Ordering};
+
+	use windows::Win32::Foundation::{LPARAM, NTSTATUS};
+	use windows::Win32::Globalization::{EnumSystemLocalesEx, LOCALE_ALL};
+	use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+	use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+	use windows::core::{BOOL, PCWSTR, s};
+
 	use super::*;
 
 	#[test]
@@ -361,6 +385,64 @@ mod tests {
 		let reply = decipher(&[0xC4, 0xE3, 0xBA], true, true);
 		assert_eq!((reply.text.as_str(), reply.encoding.as_str()), ("你\n", "gb18030"));
 		assert_eq!(decipher(&[0xFF, 0xFE, 0x60, 0x4F, 0x3D, 0xD8], true, true).text, "你\n");
+	}
+
+	/// 别的线程正在加载 DLL、初始化里又要查代码页时，第一次按 GB18030 读也不会互相等住。
+	///
+	/// 一个进程里只有第一次才会这样，别的测试可能已经读过，所以另开一个进程。
+	#[test]
+	fn a_loading_library_does_not_hang_gb18030() {
+		let run = Command::new(std::env::current_exe().unwrap())
+			.args(["--ignored", "--exact", "preview::decode::tests::gb18030_while_a_library_loads"])
+			.creation_flags(CREATE_NO_WINDOW.0)
+			.output()
+			.unwrap();
+		let said = String::from_utf8_lossy(&run.stdout);
+		assert!(run.status.success() && said.contains("1 passed"), "{}：{said}{}", run.status, String::from_utf8_lossy(&run.stderr));
+	}
+
+	/// 有一个 DLL 正加载到一半。
+	static LOADING: AtomicBool = AtomicBool::new(false);
+
+	/// 系统每加载一个 DLL 就叫一次，这时它还没有加载完。
+	unsafe extern "system" fn halfway(_reason: u32, _data: *const c_void, _context: *const c_void) {
+		unsafe extern "system" fn every(_name: PCWSTR, _flags: u32, _context: LPARAM) -> BOOL {
+			true.into()
+		}
+		// 转换表自己也会加载到这里，只管第一个。
+		if !LOADING.swap(true, Ordering::SeqCst) {
+			// 等另一个线程转换到一半。
+			std::thread::sleep(Duration::from_millis(300));
+			// 显卡驱动在初始化里查的就是这个。
+			let _ = unsafe { EnumSystemLocalesEx(Some(every), LOCALE_ALL, LPARAM(0), None) };
+		}
+	}
+
+	#[test]
+	#[ignore = "由 a_loading_library_does_not_hang_gb18030 在单独的进程里运行"]
+	fn gb18030_while_a_library_loads() {
+		type Notified = unsafe extern "system" fn(u32, *const c_void, *const c_void);
+		type Register = unsafe extern "system" fn(u32, Notified, *const c_void, *mut *mut c_void) -> NTSTATUS;
+		let (say, done) = std::sync::mpsc::channel();
+		std::thread::spawn(move || {
+			let register = unsafe { GetProcAddress(GetModuleHandleW(w!("ntdll.dll")).unwrap(), s!("LdrRegisterDllNotification")) }.unwrap();
+			let register: Register = unsafe { std::mem::transmute(register) };
+			let mut cookie = std::ptr::null_mut();
+			unsafe { register(0, halfway, std::ptr::null(), &mut cookie) }.ok().unwrap();
+			// 哪一个都行，只要还没有加载过。
+			let loader = std::thread::spawn(|| unsafe { LoadLibraryExW(w!("C_IS2022.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }.is_ok());
+			while !LOADING.load(Ordering::SeqCst) {
+				std::thread::yield_now();
+			}
+			let read = gb18030(&[0xC4, 0xE3]);
+			say.send((read, loader.join().unwrap())).unwrap();
+		});
+		let Ok(found) = done.recv_timeout(Duration::from_secs(60)) else {
+			// 互相等住以后正常退出也会卡住。
+			let _ = unsafe { TerminateProcess(GetCurrentProcess(), 3) };
+			unreachable!();
+		};
+		assert_eq!(found, (Some("你".to_owned()), true));
 	}
 
 	#[test]
