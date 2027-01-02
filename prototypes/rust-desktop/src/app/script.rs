@@ -39,6 +39,8 @@ pub enum Step {
 	/// 等到符合预期，最多等几秒。
 	Expect(Expect, f64),
 	Idle(f64),
+	/// 什么都不做，看主循环是不是真的停下来等着，前面是说明，后面是几秒。
+	Still(&'static str, f64),
 	/// 播放动态壁纸，看这几秒里跟上了多少帧、花了多少 CPU。
 	Play(f64),
 	/// 同一张图，比较取景得到的和直接当壁纸用的画出来差多少。
@@ -166,7 +168,11 @@ pub(super) enum Task {
 	Quieting { from: f64, until: f64, start: Option<(u64, u64)> },
 	Playing { until: f64, from: f64, commits: u64, contents: u64, cpu: (f64, f64), sent: u64, frame: u64 },
 	Idling { until: f64, commits: u64, moves: u64, cpu: f64, from: f64 },
+	Stilling { what: &'static str, until: f64, from: f64, rounds: u64, cpu: f64 },
 }
+
+/// 静止时主循环一秒最多走几步。鼠标不在分区里时每秒看十次它在哪里，别的到点的事很少。
+const CALM_ROUNDS: f64 = 40.0;
 
 /// 自动拖动的速度，单位像素每秒。240 Hz 下每次刷新走 5 像素。
 pub(super) const SCRIPT_SPEED: f64 = 1200.0;
@@ -340,6 +346,15 @@ impl App {
 					));
 					self.task = Task::None;
 				}
+				Task::Stilling { what, until, from, rounds, cpu } => {
+					if at < *until {
+						return Ok(Some(*until));
+					}
+					let (seconds, what) = (at - *from, *what);
+					let (rounds, cpu) = ((self.rounds - *rounds) as f64 / seconds, (exact_cpu_seconds() - *cpu) / seconds * 100.0);
+					log(format_args!("操作检查{}：静止，{what}，主循环每秒 {rounds:.0} 步，相当于单核的 {cpu:.2}%", verdict(rounds <= CALM_ROUNDS)));
+					self.task = Task::None;
+				}
 				Task::Idling { until, commits, moves, cpu, from } => {
 					if at < *until {
 						return Ok(Some(*until));
@@ -431,6 +446,7 @@ impl App {
 			Step::Check(what, met, seconds) => Task::Checking { what, met, since: at, until: at + seconds * slack() },
 			Step::Expect(what, seconds) => Task::Expecting { what, since: at, until: at + seconds },
 			Step::Idle(seconds) => Task::Idling { until: at + seconds, commits: self.commits, moves: self.moves, cpu: cpu_seconds(), from: at },
+			Step::Still(what, seconds) => Task::Stilling { what, until: at + seconds, from: at, rounds: self.rounds, cpu: exact_cpu_seconds() },
 			Step::Play(seconds) => {
 				if let Some(live) = &mut self.live {
 					live.shown = Some(Vec::new());
@@ -719,7 +735,8 @@ impl App {
 		if percent > 0 && self.isolated {
 			let area = self.screens[0].area;
 			let width = area.width() * percent / 100;
-			let style = WS_POPUP | WS_VISIBLE;
+			// 这一类窗口默认让鼠标穿过去，加上 SS_NOTIFY 才和别的程序一样挡得住。
+			let style = WS_POPUP | WS_VISIBLE | WINDOW_STYLE(0x100);
 			self.cover = Some(unsafe { CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("Static"), w!("遮挡"), style, area.right - width, area.top, width, area.height(), None, None, None, None)? });
 		}
 		Ok(())

@@ -51,12 +51,12 @@ fn shows(app: &App, title: &str, wanted: &[&str]) -> bool {
 	shown == wanted && tab(app, title).group.items.iter().all(|i| i.icon.is_some())
 }
 
-fn button(app: &App, title: &str, button: Button) -> Result<()> {
+pub(super) fn button(app: &App, title: &str, button: Button) -> Result<()> {
 	press(app, button_center(&app.screens[0], index(app, title), button))
 }
 
 /// 路径里写着 `text` 的那一段。
-fn crumb(app: &App, title: &str, text: &str) -> Point {
+pub(super) fn crumb(app: &App, title: &str, text: &str) -> Point {
 	let f = fence(app, title);
 	middle(f.crumbs.iter().find(|c| c.text == text).expect("路径里有这一级").area.offset(f.bounds.left, f.bounds.top))
 }
@@ -70,15 +70,15 @@ fn picked(app: &App, title: &str) -> Vec<String> {
 	tab(app, title).group.items.iter().filter(|i| i.selected).map(|i| i.name.clone()).collect()
 }
 
-fn typing(app: &mut App, text: &str) -> Result<()> {
+pub(super) fn typing(app: &mut App, text: &str) -> Result<()> {
 	unsafe { SetWindowTextW(app.field.as_ref().expect("筛选框开着").edit(), &HSTRING::from(text)) }
 }
 
-fn filtering(app: &App) -> bool {
+pub(super) fn filtering(app: &App) -> bool {
 	app.field.as_ref().is_some_and(|f| f.purpose == Purpose::Filter(number(app, "书库")))
 }
 
-fn library(app: &App) -> PathBuf {
+pub(super) fn library(app: &App) -> PathBuf {
 	PathBuf::from(&settings(app, "书库").folder_path)
 }
 

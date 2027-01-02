@@ -79,6 +79,8 @@ pub(super) const FAR: Point = Point { x: -1_000_000, y: -1_000_000 };
 thread_local! {
 	/// 自动测试时真手的位置，跟着最近一条模拟的鼠标消息。空的就读真实鼠标。
 	pub(super) static HELD: std::cell::Cell<Option<Point>> = const { std::cell::Cell::new(None) };
+	/// 自动测试时也照看真手有没有靠近分区。平时隔离桌面上不看，要查靠近的才打开，先放好 `HELD`。
+	pub(super) static WATCHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 impl Hand {
@@ -121,9 +123,14 @@ pub(super) struct Press {
 }
 
 impl App {
+	/// 看不看真手靠近了没有。隔离桌面上鼠标不在那里，不看。
+	pub(super) fn watches_hand(&self) -> bool {
+		!self.isolated || WATCHED.get()
+	}
+
 	/// 真实鼠标在分区上或附近时，每一帧都读最新的位置。
 	pub(super) fn follow(&mut self, at: f64) {
-		if self.isolated || (self.pointer.is_none() && self.cursor.is_none()) {
+		if !self.watches_hand() || (self.pointer.is_none() && self.cursor.is_none()) {
 			return;
 		}
 		let cursor = Some(Hand::Real.at(at)).filter(|&p| self.pointer.is_some() || self.nearby(p));
@@ -133,16 +140,18 @@ impl App {
 		}
 	}
 
-	/// 鼠标不在分区里时，隔一会儿看它有没有靠近。
+	/// 鼠标不在分区里时，隔一会儿看它有没有靠近、挪动或者走远。
+	///
+	/// 主循环一直等着 `glance_at`，到点就要往后推。已经靠近了也一样，停在过去会让主循环不停空转。
 	pub(super) fn glance(&mut self) {
 		let at = now();
-		if self.isolated || self.pointer.is_some() || self.cursor.is_some() || at < self.glance_at {
+		if !self.watches_hand() || self.pointer.is_some() || at < self.glance_at {
 			return;
 		}
 		self.glance_at = at + GLANCE;
-		let point = Hand::Real.at(at);
-		if self.nearby(point) {
-			self.cursor = Some(point);
+		let cursor = Some(Hand::Real.at(at)).filter(|&p| self.nearby(p));
+		if cursor != self.cursor {
+			self.cursor = cursor;
 			self.lively = at + LINGER;
 		}
 	}
@@ -625,7 +634,7 @@ impl App {
 					self.pointer = None;
 					self.lively = now() + LINGER;
 					// 真实鼠标可能还在附近，由每一帧去看。
-					if self.isolated {
+					if !self.watches_hand() {
 						self.cursor = None;
 					}
 					self.moves += 1;

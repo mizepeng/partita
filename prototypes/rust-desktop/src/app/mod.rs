@@ -35,6 +35,7 @@ mod check_organize;
 mod check_find;
 mod check_finder;
 mod check_icons;
+mod check_idle;
 mod check_locks;
 mod check_lost;
 mod check_preview;
@@ -155,6 +156,7 @@ pub use check_trial::trying;
 pub use check_align::{aligning, prepare_align};
 pub use check_coat::{prepare_coat, window_looks};
 pub use check_find::{prepare_find, setting_search};
+pub use check_idle::{idling, prepare_idle};
 pub use check_icons::{icon_layout, prepare_icons};
 pub use check_appearance::{appearance, prepare_appearance};
 pub use check_effects::{effects, film_pace, prepare_effects};
@@ -222,6 +224,12 @@ const UPDATES_PER_FRAME: usize = 2;
 
 /// 鼠标停下、动效做完以后再多醒这么久。鼠标消息隔几毫秒才来一条，不能刚睡下又被叫醒。
 const LINGER: f64 = 0.05;
+
+/// 主循环接连这么多次都不用等，就不是赶着做事，是有一个时刻停在了过去。
+const HURRIED: u32 = 200;
+
+/// 那以后每次至少歇这么多毫秒，有消息照样马上醒。
+const BREATH: u32 = 50;
 
 /// 有动态壁纸时，隔这么久看一次分区是不是都被别的窗口盖住了。
 const LOOK: f64 = 0.25;
@@ -376,6 +384,10 @@ pub struct App {
 	lively: f64,
 	/// 下次看鼠标有没有靠近分区的时刻。
 	glance_at: f64,
+	/// 主循环走了多少步，静止的时候应该几乎不走。
+	rounds: u64,
+	/// 接连几步没有等待，见 [`App::pace`]。
+	hurried: u32,
 	hover: Option<Under>,
 	/// 鼠标在第几个显示器的第几个分区上，拖着分区时就是它。
 	over: Option<(usize, usize)>,
@@ -711,6 +723,8 @@ impl App {
 			cursor: None,
 			lively: 0.0,
 			glance_at: 0.0,
+			rounds: 0,
+			hurried: 0,
 			hover: None,
 			over: None,
 			isolated: options.isolated,
@@ -898,6 +912,7 @@ impl App {
 
 	/// 走一步：处理后台结果、测量步骤和一帧动画，返回接着做什么。
 	fn step(&mut self) -> Result<Next> {
+		self.rounds += 1;
 		// 没有设备可用的时候什么都画不了，等着重建。
 		if let Some(until) = self.tend_loss() {
 			if self.quit {
@@ -915,7 +930,7 @@ impl App {
 		}
 		self.tend_panels();
 		self.tend_welcome()?;
-		let tended = [self.tend_fallback(), self.tend_displays()?, self.tend_ambience()?, self.screens.iter_mut().filter_map(Screen::tend_acrylic).reduce(f64::min), self.tend_desk()?, self.tend_flights()?, self.tend_fences(), self.tend_locks(), self.tend_tips(), self.tend_smart(), self.tend_catching(), self.tend_rename()?, self.tend_layers(), self.tend_peek(), self.tend_aloft(), self.tend_preview(), self.tend_tools(), self.tend_marks(), self.tend_updates(), crate::rescue::tend(), self.tend_drawing()?, self.tend_rest()?, self.tend_memory(), self.tray.as_mut().and_then(Tray::tend), transfer::tend()].into_iter().flatten().reduce(f64::min);
+		let tended = [self.tend_fallback(), self.tend_displays()?, self.tend_ambience()?, self.screens.iter_mut().filter_map(Screen::tend_acrylic).reduce(f64::min), self.tend_desk()?, self.tend_flights()?, self.tend_fences(), self.tend_locks(), self.tend_tips(), self.tend_smart(), self.tend_catching(), self.tend_rename()?, self.tend_layers(), self.tend_peek(), self.tend_aloft(), self.tend_preview(), self.tend_tools(), self.tend_marks(), self.tend_updates(), crate::rescue::tend(), self.tend_drawing()?, self.tend_rest()?, self.tend_memory(), self.tray.as_mut().and_then(Tray::tend), transfer::tend()];
 		if !self.animating() {
 			self.commit()?;
 		}
@@ -942,6 +957,7 @@ impl App {
 				clock::wait();
 			}
 			self.frame(waited)?;
+			self.hurried = 0;
 			return Ok(Next::Again);
 		}
 		self.set_running(false);
@@ -954,10 +970,35 @@ impl App {
 		self.settle_aloft()?;
 		// 没有动画时阻塞到有消息、有后台结果，或者测量步骤、准备菜单到点，不定时唤醒。
 		let read = self.tend_reader();
-		let glance = (!self.isolated && self.pointer.is_none()).then_some(self.glance_at);
-		let deadline = [deadline, tended, self.tend_menu(), glance, look, read].into_iter().flatten().reduce(f64::min);
-		let timeout = deadline.map_or(u32::MAX, |at| ((at - now()).max(0.0) * 1000.0).ceil() as u32);
+		let glance = (self.watches_hand() && self.pointer.is_none()).then_some(self.glance_at);
+		let rest = [deadline, self.tend_menu(), glance, look, read];
+		let timeout = self.pace(tended.into_iter().chain(rest));
 		Ok(Next::Wait(timeout, self.watcher.iter().map(|w| w.ready).chain(self.live.iter().map(|l| l.ready)).chain(self.watch.iter().flat_map(Watch::ready)).chain(self.loss.watch.iter().map(|w| w.event)).collect()))
+	}
+
+	/// 等到最早的那个时刻还有多少毫秒，一个也没有就一直等。
+	///
+	/// 到点的事做完就该给出新的时刻。有一个总是停在过去，每次都不用等，就会占满一个核，所以接连太多次就歇一下。
+	fn pace(&mut self, moments: impl Iterator<Item = Option<f64>>) -> u32 {
+		let Some((place, at)) = moments.enumerate().filter_map(|(i, at)| Some((i, at?))).min_by(|a, b| a.1.total_cmp(&b.1)) else {
+			self.hurried = 0;
+			return u32::MAX;
+		};
+		let timeout = ((at - now()).max(0.0) * 1000.0).ceil() as u32;
+		if timeout > 0 {
+			self.hurried = 0;
+			return timeout;
+		}
+		self.hurried = self.hurried.saturating_add(1);
+		if self.hurried < HURRIED {
+			return 0;
+		}
+		if self.hurried == HURRIED {
+			// 自动检查时算不符，哪一套碰到了都看得出来。
+			let result = if self.isolated { format!("操作检查{}：", script::verdict(false)) } else { String::new() };
+			log(format_args!("{result}主循环接连 {HURRIED} 次没有等待，第 {place} 个时刻停在了 {:.1} 毫秒以前", (now() - at) * 1000.0));
+		}
+		BREATH
 	}
 
 	fn live_state(&self) -> State {

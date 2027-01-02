@@ -268,6 +268,7 @@ fn main() -> ExitCode {
 			Suite::Preview => app::prepare_preview(&root),
 			Suite::Tools => app::prepare_tools(&root),
 			Suite::About => app::prepare_about(&root),
+			Suite::Idle => app::prepare_idle(&root),
 			Suite::Explorer => app::prepare_explorer(&root),
 			Suite::Update => app::prepare_update(&root),
 			Suite::Switch => app::prepare_switch(&root),
@@ -328,6 +329,7 @@ fn main() -> ExitCode {
 			Suite::Preview => app::file_preview(),
 			Suite::Tools => app::third_party(),
 			Suite::About => app::about_page(),
+			Suite::Idle => app::idling(),
 			Suite::Explorer => app::explorer(),
 			Suite::Update => app::updating(),
 			Suite::Switch => app::switching(),
@@ -688,6 +690,8 @@ enum Suite {
 	Global,
 	/// 「关于」页：赞助版和更新。
 	About,
+	/// 没有人动它的时候不占处理器。
+	Idle,
 	/// 资源管理器右键菜单里的子菜单。
 	Explorer,
 	/// 自动更新。
@@ -750,6 +754,7 @@ impl Suite {
 			"--check-global" => Self::Global,
 			"--check-organize" => Self::Organize,
 			"--check-about" => Self::About,
+			"--check-idle" => Self::Idle,
 			"--check-explorer" => Self::Explorer,
 			"--check-update" => Self::Update,
 			"--check-switch" => Self::Switch,
