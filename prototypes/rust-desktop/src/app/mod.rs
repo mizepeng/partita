@@ -410,8 +410,8 @@ pub struct App {
 	look_again: Option<f64>,
 	/// 贴着桌面的窗口被挤开后摆回去过几次。
 	restacked: u64,
-	/// 摆过以后还是不对时，桌面上面的窗口从下往上是什么样，摆好了就是空的。
-	stuck: Vec<(HWND, layers::Kind)>,
+	/// 贴着桌面的窗口摆过以后还是不对，等着再试。
+	stuck: Option<layers::Stuck>,
 	/// 选过几次图标，用来记先后。
 	turns: u64,
 	/// 有飞过的图标，它们的高亮还没有显示。
@@ -729,7 +729,7 @@ impl App {
 			yielding: None,
 			look_again: None,
 			restacked: 0,
-			stuck: Vec::new(),
+			stuck: None,
 			turns: 0,
 			veiled: false,
 			unveil: None,

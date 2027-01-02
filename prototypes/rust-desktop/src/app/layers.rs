@@ -26,6 +26,13 @@ const LEAVE: f64 = 0.3;
 /// 还在操作，过一会儿再看。
 const BUSY: f64 = 0.1;
 
+/// 贴着桌面的窗口一次最多接连摆这么多遍。
+const TRIES: usize = 3;
+
+/// 还是没有摆好，过这么久再试。一轮比一轮隔得久，最久隔 [`RETRY_LONGEST`]。
+const RETRY: f64 = 0.25;
+const RETRY_LONGEST: f64 = 30.0;
+
 /// 排层级时怎么看待一个窗口。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -339,6 +346,11 @@ fn restack_low(windows: &[HWND]) {
 	TOGETHER.set(false);
 }
 
+/// 试过 `rounds` 轮还是没有摆好，过多久再试。
+fn retry_after(rounds: i32) -> f64 {
+	(RETRY * 2f64.powi(rounds - 1)).min(RETRY_LONGEST)
+}
+
 /// 桌面上方第一个窗口是谁，只查不显示任何窗口。用来在真实桌面上预先核对层级。
 pub fn describe_place() -> String {
 	let Some(desktop) = desktop() else {
@@ -405,6 +417,18 @@ pub(super) fn watch(reporter: Reporter) {
 	});
 }
 
+/// 贴着桌面的窗口摆过了还是不对。
+pub(super) struct Stuck {
+	/// 摆完时桌面上面的窗口，从下往上。
+	above: Vec<(HWND, Kind)>,
+	/// 试过几轮。
+	pub(super) rounds: i32,
+	/// 上一轮是什么时候。
+	tried: f64,
+	/// 下一轮是什么时候。
+	due: f64,
+}
+
 /// 点击以后浮到应用之上的分区。
 pub(super) struct Raised {
 	/// 其中一个标签的编号。
@@ -421,35 +445,51 @@ impl App {
 	/// 贴着桌面的窗口被挤开了就摆回去，盖住应用的分区仍在它们上面。
 	pub(super) fn keep_layers(&mut self) {
 		PENDING.store(false, Ordering::Relaxed);
-		if LIFTED.get() {
-			return;
-		}
-		let shown = self.desk.as_ref().is_none_or(|d| d.shown);
+		let shown = !LIFTED.get() && self.desk.as_ref().is_none_or(|d| d.shown);
 		let Some(desktop) = desktop().filter(|_| shown) else {
+			self.stuck = None;
 			return;
 		};
-		let (low, above) = (low_windows(&self.screens), stack(desktop));
+		let (low, mut above) = (low_windows(&self.screens), stack(desktop));
 		if in_order(&above, low.len()) {
-			self.stuck.clear();
+			if let Some(stuck) = self.stuck.take() {
+				log(format_args!("贴着桌面的窗口已经在位了，之前试过 {} 轮", stuck.rounds));
+			}
 			return;
 		}
-		// 上次摆完就是这个样子，再摆也一样。每摆一次系统都会再报一次次序变了，接着摆就停不下来。
-		if above == self.stuck {
-			return;
+		let at = now();
+		if let Some(stuck) = &mut self.stuck {
+			// 每摆一次系统都会再报一次次序变了，没摆好又接着摆就停不下来，所以到时候才再试。别的窗口变了就早一点，但也要隔开。
+			if above != stuck.above {
+				stuck.due = stuck.due.min(stuck.tried + RETRY);
+			}
+			if at < stuck.due {
+				return;
+			}
 		}
-		self.restacked += 1;
-		restack_low(&low);
-		for screen in &self.screens {
-			restack(&screen.front_windows());
+		for turn in 1..=TRIES {
+			self.restacked += 1;
+			restack_low(&low);
+			for screen in &self.screens {
+				restack(&screen.front_windows());
+			}
+			settle_backs(&self.screens);
+			above = stack(desktop);
+			if in_order(&above, low.len()) {
+				let rounds = self.stuck.take().map_or(0, |s| s.rounds);
+				if (rounds, turn) != (0, 1) {
+					log(format_args!("贴着桌面的窗口第 {} 轮第 {turn} 遍才摆好", rounds + 1));
+				}
+				return;
+			}
+			// 说好插在哪个窗口下面以后，那个窗口被提到上面或者关掉了，先摆的就会跟着上去或者不动。速览刚退出时输入法和拿回前台的程序都在动。马上再摆一遍就对。
 		}
-		settle_backs(&self.screens);
-		self.stuck = stack(desktop);
-		if in_order(&self.stuck, low.len()) {
-			self.stuck.clear();
-		} else {
-			let roles: Vec<isize> = self.stuck.iter().map(|w| role(w.0)).collect();
-			log(format_args!("贴着桌面的窗口没有摆好，等别的窗口变了再摆：{roles:?}"));
+		let rounds = self.stuck.as_ref().map_or(0, |s| s.rounds) + 1;
+		if rounds == 1 {
+			let roles: Vec<isize> = above.iter().map(|w| role(w.0)).filter(|r| *r != 0).collect();
+			log(format_args!("贴着桌面的窗口没有摆好，过一会儿再摆：{} 个窗口里有 {roles:?}", above.len()));
 		}
+		self.stuck = Some(Stuck { above, rounds, tried: at, due: at + retry_after(rounds) });
 	}
 
 	/// 前台或者层级变了。
@@ -630,6 +670,9 @@ impl App {
 			self.look_again = None;
 			self.keep_layers();
 		}
+		if self.stuck.as_ref().is_some_and(|s| at >= s.due) {
+			self.keep_layers();
+		}
 		if self.yielding.is_some_and(|due| at >= due) {
 			let front = unsafe { GetForegroundWindow() };
 			// 等的时候又回到了桌面，或者已经收起了，就不用让。
@@ -656,7 +699,7 @@ impl App {
 		} else if self.raised.is_some() {
 			self.release_raise();
 		}
-		[self.look_again, self.yielding, self.raised.as_ref().map(|r| r.due)].into_iter().flatten().reduce(f64::min)
+		[self.look_again, self.yielding, self.raised.as_ref().map(|r| r.due), self.stuck.as_ref().map(|s| s.due)].into_iter().flatten().reduce(f64::min)
 	}
 
 	/// 鼠标进出了分区。正浮着的那个马上重新算离开的时间。
@@ -699,6 +742,11 @@ mod tests {
 		// 垫到了图标下面的亚克力，模糊不到图标。
 		assert!(!sunk(&[LOW_BACK, GROUND, LOW, LOW]));
 		assert!(!sunk(&[GROUND, LOW, LOW, GROUND, LOW, LOW]));
+	}
+
+	#[test]
+	fn retries_get_further_apart() {
+		assert_eq!([1, 2, 3, 7, 8, 1000].map(retry_after), [0.25, 0.5, 1.0, 16.0, 30.0, 30.0]);
 	}
 
 	#[test]

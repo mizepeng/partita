@@ -2,10 +2,12 @@
 //!
 //! 应用的窗口用本程序自己建的空窗口代替。隔离桌面上换不了前台，切换前台引起的让位没有检查到。
 
-use windows::Win32::UI::WindowsAndMessaging::{HWND_BOTTOM, IsWindowVisible, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE};
+use windows::Win32::Foundation::E_FAIL;
+use windows::Win32::UI::WindowsAndMessaging::{CallWindowProcW, GWLP_USERDATA, GWLP_WNDPROC, HWND_BOTTOM, IsWindowVisible, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, WNDPROC};
 
 use super::check::*;
 use super::check_fences::*;
+use super::check_peek::{kind, rows, toggle};
 use super::*;
 use crate::desktop::host;
 use crate::hook::Seen;
@@ -15,6 +17,8 @@ thread_local! {
 	static WINDOW: std::cell::Cell<HWND> = const { std::cell::Cell::new(HWND(std::ptr::null_mut())) };
 	/// 多出来的亚克力窗口。
 	static STRAY: std::cell::Cell<HWND> = const { std::cell::Cell::new(HWND(std::ptr::null_mut())) };
+	/// 一说好插在它下面就不在原处了的窗口，是关掉还是提到最上面，和散放图标的窗口原来的过程。
+	static FLEETING: std::cell::Cell<(HWND, bool, WNDPROC)> = const { std::cell::Cell::new((HWND(std::ptr::null_mut()), false, None)) };
 }
 
 pub(super) fn open_window(area: Rect) -> Result<()> {
@@ -125,6 +129,41 @@ pub(super) fn note_restacked(app: &mut App) -> Result<()> {
 	Ok(())
 }
 
+unsafe extern "system" fn fleeting(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+	let (other, closes, original) = FLEETING.get();
+	let answer = unsafe { CallWindowProcW(original, window, message, wparam, lparam) };
+	if message == WM_WINDOWPOSCHANGING && !other.is_invalid() && unsafe { (*(lparam.0 as *const WINDOWPOS)).hwndInsertAfter } == other {
+		// 只有这一次。
+		FLEETING.set((HWND::default(), closes, original));
+		let _ = unsafe { if closes { DestroyWindow(other) } else { SetWindowPos(other, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) } };
+		STRAY.set(other);
+	}
+	answer
+}
+
+/// 在应用下面、桌面上面开一个窗口，散放图标一说好插在它下面，它就关掉，或者提到最上面。
+///
+/// 别的程序随时会这样，退出速览时输入法和刚拿回前台的程序就是。
+fn open_fleeting(app: &App, closes: bool) -> Result<()> {
+	unsafe {
+		let window = CreateWindowExW(WS_EX_NOACTIVATE, w!("Static"), w!("不在原处了"), WS_POPUP, 3000, 1500, 50, 50, None, None, None, None)?;
+		SetWindowPos(window, Some(WINDOW.get()), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)?;
+		let original = SetWindowLongPtrW(app.screens[0].ground, GWLP_WNDPROC, fleeting as *const () as isize);
+		FLEETING.set((window, closes, std::mem::transmute::<isize, WNDPROC>(original)));
+	}
+	Ok(())
+}
+
+/// 那个窗口确实不在原处了。把散放图标的窗口恢复成原来的过程，那个窗口还在的话关掉。
+fn fled(app: &App) -> Result<()> {
+	let (waiting, _, original) = FLEETING.replace((HWND::default(), false, None));
+	unsafe {
+		SetWindowLongPtrW(app.screens[0].ground, GWLP_WNDPROC, original.map_or(0, |o| o as *const () as isize));
+		let _ = DestroyWindow(STRAY.replace(HWND::default()));
+	}
+	if waiting.is_invalid() { Ok(()) } else { Err(Error::new(E_FAIL, "散放图标没有插在它下面")) }
+}
+
 /// 从 [`note_restacked`] 起没有再摆过。摆一次会引起一次次序变化，排不对又一直摆的话就停不下来。
 pub(super) fn calm(app: &App) -> bool {
 	app.restacked == NOTED.get()
@@ -181,6 +220,28 @@ pub fn layers() -> VecDeque<Step> {
 		act("记下摆过几次", note_restacked),
 		Step::Wait(0.5),
 		check("排好以后不反复摆", calm, 0.0),
+		// 摆到一半时别的窗口不在原处了。
+		act("进入速览，搜一个图标", |a| {
+			toggle(a)?;
+			kind(a, "txt")
+		}),
+		check("有搜索结果", |a| !rows(a).is_empty(), 1.0),
+		act("退出速览，同时有一个窗口正好关掉", |a| {
+			open_fleeting(a, true)?;
+			toggle(a)?;
+			fled(a)
+		}),
+		check("散放图标、亚克力和分区都回到应用下面", |a| a.peeking.is_none() && above_desktop(a, false) && under_window(a), 1.0),
+		act("再进一次，退出时有一个窗口正好提到最上面", |a| {
+			toggle(a)?;
+			open_fleeting(a, false)?;
+			toggle(a)?;
+			fled(a)
+		}),
+		check("都回到应用下面", |a| a.peeking.is_none() && above_desktop(a, false) && under_window(a), 1.0),
+		act("记下摆过几次", note_restacked),
+		Step::Wait(0.5),
+		check("排好以后不反复摆", calm, 0.0),
 		// 造一个怎么摆都不对的样子：散放图标下面多出一个不归它管的亚克力窗口。
 		act("散放图标下面垫着一个多出来的亚克力窗口", |a| unsafe {
 			let window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("Static"), None, WS_POPUP, 3000, 1500, 50, 50, None, None, None, None)?;
@@ -189,13 +250,22 @@ pub fn layers() -> VecDeque<Step> {
 			SetWindowPos(window, Some(a.screens[0].ground), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)
 		}),
 		Step::Wait(0.5),
-		check("试过还是不对，就不接着摆", |a| (1..=2).contains(&(a.restacked - NOTED.get())) && !a.stuck.is_empty(), 0.0),
-		act("多出来的没有了", |_| unsafe { DestroyWindow(STRAY.replace(HWND::default())) }),
-		act("别的窗口变了", |a| {
-			a.shifted(Shift::Order);
+		// 每轮三遍，头两轮隔四分之一秒。
+		check("试过还是不对，就隔一阵再试", |a| (3..=6).contains(&(a.restacked - NOTED.get())) && a.stuck.is_some(), 0.0),
+		act("别的窗口接连变了 20 次", |a| {
+			(0..20).for_each(|_| a.shifted(Shift::Order));
 			Ok(())
 		}),
-		check("次序是对的，不用再摆", |a| a.stuck.is_empty() && above_desktop(a, false) && under_window(a), 1.0),
+		check("不会跟着接连摆", |a| a.restacked - NOTED.get() <= 9, 0.0),
+		Step::Wait(1.5),
+		check("隔得越来越久", |a| a.restacked - NOTED.get() <= 12 && a.stuck.as_ref().is_some_and(|s| s.rounds >= 3), 0.0),
+		// 没有别的窗口来提醒，到时候自己也会再看。
+		act("多出来的那个不再算亚克力，谁也没有提醒", |_| {
+			unsafe { SetWindowLongPtrW(STRAY.get(), GWLP_USERDATA, 0) };
+			Ok(())
+		}),
+		check("自己发现次序已经对了", |a| a.stuck.is_none() && above_desktop(a, false) && under_window(a), 3.0),
+		act("关掉多出来的", |_| unsafe { DestroyWindow(STRAY.replace(HWND::default())) }),
 		// 点击浮起。
 		act("点分区露出来的地方", |a| click_exposed(a)),
 		check("整个分区浮到应用上面，任务栏还在它上面", |a| raised(a) && above_desktop(a, false) && under_window(a), 1.0),
