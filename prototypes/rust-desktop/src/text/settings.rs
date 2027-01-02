@@ -648,6 +648,7 @@ texts! {
 	search_desktop_group: "桌面与分区", "Desktop and zones";
 	search_files_group: "文件", "Files";
 	searching_files: "正在搜索文件…", "Searching files…";
+	building_file_index: "正在建立文件索引，完成后会自动显示文件", "Building the file index. Files will appear when it’s ready.";
 	refine_file_search: "仅显示部分结果，继续输入可缩小范围", "Showing some results. Keep typing to narrow the search.";
 	search_collapse: "收起", "Show less";
 	search_locate: "在文件资源管理器中定位 (Ctrl+Enter)", "Show in File Explorer (Ctrl+Enter)";

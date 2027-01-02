@@ -108,6 +108,7 @@ impl App {
 			draft: self.trial.as_ref().and_then(Trial::global),
 			covered: self.private() || matches!(aim, Aim::Glass(Some(number)) if self.sealed(number)),
 			sandbox: self.isolated,
+			rebuild: self.index_rebuild,
 		}
 	}
 
@@ -178,6 +179,7 @@ impl App {
 				self.adopt(&changes);
 			}
 			Some(Said::Do(deed)) => return self.perform(at, deed),
+			Some(Said::Rebuild(rebuild)) => self.index_rebuild = self.index_rebuild.max(rebuild),
 			Some(Said::Probed(answer) | Said::Opened(answer)) => {
 				if answer.starts_with("失败") {
 					log(format_args!("设置窗口：{answer}"));

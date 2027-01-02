@@ -358,6 +358,8 @@ pub struct App {
 	peeking: Option<peek::Peek>,
 	/// 上次启动内置 Everything 的时刻，过一会儿才会再启动。
 	engine_started: Option<std::time::Instant>,
+	/// 这次启动以后重建过它的索引没有，只重建一次。
+	index_rebuild: crate::bundled::Rebuild,
 	/// 自动检查：由本程序冒充 Everything。
 	fake_engine: bool,
 	/// 速览的快捷键被别的程序占用了。
@@ -700,6 +702,7 @@ impl App {
 			dragging_out: false,
 			peeking: None,
 			engine_started: None,
+			index_rebuild: Default::default(),
 			fake_engine: false,
 			peek_taken: false,
 			privacy_taken: false,

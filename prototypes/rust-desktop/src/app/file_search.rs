@@ -45,7 +45,7 @@ impl App {
 		let wanted = self.seeks_files().then(|| self.locked_paths());
 		let begin = wanted.clone().and_then(|locked| {
 			let started = self.engine_started.map(|at| at.elapsed().as_secs_f64());
-			Some(Begin { store: self.desk.as_ref()?.store_folder().to_owned(), locked, started, external, stand_in: self.fake_engine })
+			Some(Begin { store: self.desk.as_ref()?.store_folder().to_owned(), locked, started, external, stand_in: self.fake_engine, rebuild: self.index_rebuild })
 		});
 		let reporter = self.watcher.as_ref().map(|w| w.reporter.clone());
 		let Some(peek) = self.peeking.as_mut().filter(|p| p.finder.is_some()) else {
@@ -90,16 +90,19 @@ impl App {
 
 	/// 子进程说了一件事。
 	pub(super) fn found(&mut self, turn: u64, said: Said) {
-		if said == Said::Started {
-			self.engine_started = Some(Instant::now());
+		match said {
+			Said::Started => self.engine_started = Some(Instant::now()),
+			Said::Rebuild(rebuild) => self.index_rebuild = self.index_rebuild.max(rebuild),
+			_ => {}
 		}
 		let Some((quest, finder)) = self.peeking.as_ref().and_then(|p| Some((p.quest.as_ref().filter(|q| q.finder.turn == turn)?, p.finder.as_ref()?))) else {
 			return;
 		};
 		match said {
-			Said::Started => {}
+			Said::Started | Said::Rebuild(_) => {}
 			Said::Ready => finder.change(|b| b.set_state(search_box::Files::Ready)),
 			Said::Looking(number) if number == quest.number => finder.change(|b| b.set_state(search_box::Files::Waiting)),
+			Said::Building(number) if number == quest.number => finder.change(|b| b.set_state(search_box::Files::Building)),
 			Said::Found { number, files, more, served, lost } if number == quest.number => finder.change(|b| b.arrive(files, more, served, lost)),
 			Said::Checked { number, path, locate, allowed } if number == quest.number && finder.look(|b| b.finds(&path)) => {
 				if !allowed {
@@ -110,7 +113,7 @@ impl App {
 				self.hand_over_to_explorer(vec![Opening { searched: Some(Searched { store, locate }), ..Opening::new(name, path.into(), false) }]);
 			}
 			// 又输入了别的，或者保护范围变了。
-			Said::Looking(_) | Said::Found { .. } | Said::Checked { .. } => {}
+			Said::Looking(_) | Said::Building(_) | Said::Found { .. } | Said::Checked { .. } => {}
 		}
 	}
 }

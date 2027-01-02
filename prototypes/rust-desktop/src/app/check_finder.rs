@@ -5,7 +5,7 @@ use super::check_peek::*;
 use super::check_settings::{finds, look, now as current, rest, shows, tap};
 use super::search_box::Files;
 use super::*;
-use crate::bundled::{Bundle, External, Service, State};
+use crate::bundled::{Bundle, External, Rebuild, Service, State};
 use crate::settings::AppSettings;
 use crate::text::settings as t;
 
@@ -67,6 +67,31 @@ fn state(app: &App) -> Files {
 /// 列出来的文件。
 fn found(app: &App) -> Vec<String> {
 	rows(app).into_iter().skip_while(|r| *r != format!("#{}", t::search_files_group())).skip(1).map(|r| r.rsplit('\\').next().unwrap_or_default().to_owned()).collect()
+}
+
+/// 断电弄坏的索引。`PARTITA_BAD_INDEX` 可以换成真的样本。
+fn broken() -> Result<Vec<u8>> {
+	std::env::var_os("PARTITA_BAD_INDEX").map_or_else(|| Ok(crate::index::sample(3000, 20_000)), |file| std::fs::read(file).map_err(failed))
+}
+
+/// 退出速览，让内置的退出，再动它的文件夹。
+fn aside(app: &mut App, act: impl FnOnce(&Bundle) -> std::io::Result<()>) -> Result<()> {
+	if app.peeking.is_some() {
+		toggle(app)?;
+	}
+	let bundle = bundle(app);
+	if !bundle.stop(false) {
+		return Err(failed(std::io::Error::other("没有退出")));
+	}
+	// 启动以后 10 秒之内不会再启动一次，当作那是很久以前的事。
+	app.engine_started = None;
+	act(&bundle).map_err(failed)
+}
+
+/// 索引现在是完整的。
+fn whole(app: &App) -> bool {
+	let index = bundle(app).index();
+	index.is_file() && crate::index::damage(&index).is_none()
 }
 
 fn on(app: &mut App, act: impl FnOnce(&mut AppSettings)) {
@@ -161,6 +186,66 @@ pub fn finder_search() -> VecDeque<Step> {
 		}),
 		act("它没有在运行时搜索", |a| toggle(a).and_then(|()| kind(a, "别的"))),
 		check("把它启动起来，再给出结果", |a| found(a) == ["别的.txt"] && a.engine_started.is_some(), 6.0),
+		// 索引断电时弄坏了。
+		act("它退出时存好索引，再换成断电弄坏的", |a| {
+			aside(a, |_| Ok(()))?;
+			if !whole(a) {
+				return Err(failed(std::io::Error::other("没有存下索引")));
+			}
+			let index = bundle(a).index();
+			std::fs::write(bundle(a).data.join("慢.txt"), "").and_then(|()| std::fs::write(index, broken().unwrap_or_default())).map_err(failed)
+		}),
+		act("搜索只有文件才有的", |a| toggle(a).and_then(|()| kind(a, "别的"))),
+		check("说正在建索引，不说没有找到", |a| state(a) == Files::Building && rows(a).is_empty() && finder(a, |f| f.look(|b| b.says() == t::building_file_index())) == Some(true), 3.0),
+		act("存图", |a| picture(a, "搜索框-建索引")),
+		act("换成桌面上也有的", |a| kind(a, "季度")),
+		Step::Wait(0.3),
+		check("桌面图标照样列着，下面说正在建索引", |a| state(a) == Files::Building && rows(a).len() == 1, 0.5),
+		act("存图", |a| picture(a, "搜索框-建索引，有桌面图标")),
+		check("建好以后不用再打字，自己列出来", |a| found(a) == ["季度报告 旧.txt"], 6.0),
+		check("记下重建过了", |a| a.index_rebuild == Rebuild::Done && a.peeking.is_some(), 1.0),
+		act("退出时存下的是好的，再弄坏一次", |a| {
+			aside(a, |_| Ok(()))?;
+			if !whole(a) {
+				return Err(failed(std::io::Error::other("存下的还是坏的")));
+			}
+			std::fs::write(bundle(a).index(), broken()?).map_err(failed)
+		}),
+		act("再搜索", |a| toggle(a).and_then(|()| kind(a, "别的"))),
+		Step::Wait(2.0),
+		check("这次启动已经重建过，不再重建，也不启动它", |a| stopped(a) && found(a).is_empty() && !whole(a) && state(a) == Files::Off && a.index_rebuild == Rebuild::Hopeless, 0.0),
+		act("再进一次速览，坏的索引已经没有了", |a| {
+			aside(a, |b| std::fs::remove_file(b.index()))?;
+			toggle(a).and_then(|()| kind(a, "别的"))
+		}),
+		Step::Wait(2.0),
+		check("格律没有重新打开，还是不启动它", |a| stopped(a) && found(a).is_empty() && state(a) == Files::Off, 0.0),
+		act("当作重新打开了格律，没有索引", |a| {
+			aside(a, |b| std::fs::remove_file(b.data.join("慢.txt")))?;
+			a.index_rebuild = Rebuild::Unused;
+			toggle(a).and_then(|()| kind(a, "别的"))
+		}),
+		check("第一次建，不算重建", |a| found(a) == ["别的.txt"] && a.index_rebuild == Rebuild::Unused, 6.0),
+		act("用着的时候它发现索引坏了，卡在错误框上", |a| std::fs::write(bundle(a).data.join("弄坏.txt"), "").map_err(failed)),
+		Step::Wait(0.5),
+		act("接着输入", |a| kind(a, "别")),
+		act("再输入", |a| kind(a, "别的.")),
+		check("结束它，重新建好，给出结果", |a| found(a) == ["别的.txt"] && a.index_rebuild == Rebuild::Done, 8.0),
+		act("重新打开格律，它一启动就卡住，框是隐藏的", |a| {
+			aside(a, |b| std::fs::write(b.data.join("弄坏.txt"), "隐藏"))?;
+			a.index_rebuild = Rebuild::Unused;
+			toggle(a).and_then(|()| kind(a, "别的"))
+		}),
+		check("一样能好", |a| found(a) == ["别的.txt"] && a.index_rebuild == Rebuild::Done, 8.0),
+		act("又卡住了，这时退出格律", |a| std::fs::write(bundle(a).data.join("弄坏.txt"), "隐藏").map_err(failed)),
+		Step::Wait(0.5),
+		act("请它退出", |a| aside(a, |_| Ok(()))),
+		check("没有留下", stopped, 0.0),
+		act("再启动起来", |a| {
+			a.index_rebuild = Rebuild::Unused;
+			toggle(a).and_then(|()| kind(a, "别的"))
+		}),
+		check("照常能搜", |a| found(a) == ["别的.txt"], 6.0),
 		// 换成用户自己装的那一份。它也由本程序冒充，不碰真的。
 		act("在设置里换成自己装的 Everything", |a| {
 			toggle(a)?;

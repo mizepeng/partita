@@ -21,6 +21,7 @@ use std::sync::mpsc::{Receiver, channel};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::bundled::Rebuild;
 use crate::hello::Hello;
 use crate::metrics::log;
 use crate::settings::glass::{GlassQuality, GlassStyle};
@@ -123,6 +124,8 @@ pub struct State {
 	pub draft: Option<(GlassStyle, GlassQuality)>,
 	/// 自动检查：不动系统的设置，不打开别的程序，也不弹系统的对话框。
 	pub sandbox: bool,
+	/// 这次启动以后重建过内置搜索的索引没有。
+	pub rebuild: Rebuild,
 }
 
 /// 主程序对窗口说的。
@@ -160,6 +163,8 @@ pub enum Said {
 	/// 第几次改动，和改了的几项。空值是去掉这一项。
 	Set(u64, Map<String, Value>),
 	Do(Deed),
+	/// 内置搜索的索引坏了，重建到了哪一步。
+	Rebuild(Rebuild),
 	/// 自动检查的结果。
 	Probed(String),
 	/// 自动检查：本来要打开的文件、网址或者程序。

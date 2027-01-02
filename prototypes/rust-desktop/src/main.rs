@@ -36,6 +36,7 @@ mod hello;
 mod helper;
 mod hook;
 mod hotkey;
+mod index;
 mod isolate;
 mod jobs;
 mod keys;
