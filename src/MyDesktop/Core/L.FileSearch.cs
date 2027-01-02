@@ -83,6 +83,8 @@ internal static partial class L
 
 	public static string SearchingFiles => T("正在搜索文件…", "Searching files…");
 
+	public static string SearchIndexBuilding => T("正在建立文件索引，完成后会自动显示文件", "Building the file index. Files will appear when it’s ready.");
+
 	public static string RefineFileSearch => T("仅显示部分结果，继续输入可缩小范围", "Showing some results. Keep typing to narrow the search.");
 
 	public static string SearchExpand(int count) => T($"再显示 {count} 项", $"Show {count} more");

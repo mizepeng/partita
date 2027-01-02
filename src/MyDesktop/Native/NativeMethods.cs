@@ -211,6 +211,10 @@ internal static class NativeMethods
 	public const uint NIF_INFO = 0x10;
 	public const uint NIIF_INFO = 0x01;
 
+	// SHQueryUserNotificationState：有全屏窗口，系统不弹通知；可以弹通知
+	public const int QUNS_BUSY = 2;
+	public const int QUNS_ACCEPTS_NOTIFICATIONS = 5;
+
 	public const uint SHGFI_ICON = 0x0100;
 	public const uint SHGFI_SMALLICON = 0x0001;
 	public const uint SHGFI_USEFILEATTRIBUTES = 0x0010;
@@ -253,6 +257,9 @@ internal static class NativeMethods
 
 	[DllImport("user32.dll", CharSet = CharSet.Unicode)]
 	public static extern int GetClassName(IntPtr hwnd, StringBuilder className, int maxCount);
+
+	[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+	public static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int maxCount);
 
 	[DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
 	public static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
@@ -597,6 +604,8 @@ internal static class NativeMethods
 	public static extern int ReleaseDC(IntPtr hwnd, IntPtr hdc);
 
 	public const int WM_WTSSESSION_CHANGE = 0x02B1;
+	public const int WTS_CONSOLE_CONNECT = 1;
+	public const int WTS_REMOTE_CONNECT = 3;
 	public const int WTS_SESSION_LOGON = 5;
 	public const int WTS_SESSION_UNLOCK = 8;
 	public const int NOTIFY_FOR_THIS_SESSION = 0;
@@ -678,6 +687,12 @@ internal static class NativeMethods
 	[DllImport("shell32.dll", CharSet = CharSet.Unicode)]
 	public static extern bool Shell_NotifyIcon(uint message, ref NOTIFYICONDATA data);
 
+	/// <summary>
+	/// 系统现在能不能弹通知的横幅，取值是 QUNS_*。
+	/// </summary>
+	[DllImport("shell32.dll")]
+	public static extern int SHQueryUserNotificationState(out int state);
+
 	[DllImport("shell32.dll", CharSet = CharSet.Unicode)]
 	public static extern int SHFileOperation(ref SHFILEOPSTRUCT operation);
 
@@ -692,6 +707,9 @@ internal static class NativeMethods
 
 	[DllImport("shell32.dll")]
 	public static extern void ILFree(IntPtr pidl);
+
+	[DllImport("shell32.dll")]
+	public static extern bool ILRemoveLastID(IntPtr pidl);
 
 	[DllImport("shell32.dll")]
 	public static extern bool ILIsEqual(IntPtr first, IntPtr second);
@@ -740,6 +758,12 @@ internal static class NativeMethods
 
 	[DllImport("shell32.dll", EntryPoint = "SHGetPathFromIDListW", CharSet = CharSet.Unicode)]
 	public static extern bool SHGetPathFromIDList(IntPtr pidl, StringBuilder path);
+
+	/// <summary>
+	/// 只按路径拼出 PIDL，不访问磁盘：断开的网络盘不会卡住，路径不存在也能取到。最后一级一律当成文件，前面各级是文件夹。
+	/// </summary>
+	[DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+	public static extern IntPtr SHSimpleIDListFromPath(string path);
 
 	[DllImport("shell32.dll")]
 	public static extern int SHGetSpecialFolderLocation(IntPtr hwnd, int folder, out IntPtr pidl);

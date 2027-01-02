@@ -7,7 +7,7 @@ namespace MyDesktop.Core;
 /// </summary>
 internal static partial class L
 {
-	public static string VersionLabel(string version) => T($"版本 {version}", $"Version {version}");
+	public static string VersionLabel(string version) => T($"版本 {version}（经典版）", $"Version {version} (Classic)");
 
 	// 文件预览
 	public static string BuiltInPreview => T("格律内置预览", "Partita Preview");
@@ -263,8 +263,8 @@ internal static partial class L
 
 	public static string UpdateConfirmInstaller => T("正在启动安装程序，请在系统弹出的确认里点「是」", "Starting the installer. Click Yes when Windows asks for permission.");
 
-	public static string UpdateInstallerStarted => T($"安装程序已启动，{ProductName}即将退出，装完会自动重新启动",
-			$"The installer has started. {ProductName} will close now and start again after the update.");
+	public static string UpdateInstallerStarted => T($"安装程序已启动，请在系统弹出的确认里点「是」。{ProductName}随后会退出，装完自动重新启动",
+			$"The installer has started. Click Yes when Windows asks for permission. {ProductName} will close and start again after the update.");
 
 	public static string UpdateInstallCanceled => T("已取消安装，可以再点「立即更新」", "Installation canceled. You can click Update now again.");
 

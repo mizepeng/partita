@@ -25,7 +25,7 @@ internal partial class SearchWindow
 	List<Entry> _desktop = [];
 	List<SearchFile> _files = [];
 	bool _startupChecked;
-	bool _waiting, _composing, _truncated, _showDesktop, _showFiles, _opening;
+	bool _waiting, _building, _composing, _truncated, _showDesktop, _showFiles, _opening;
 	FenceItem? _lastDesktop;
 	string? _lastFile;
 
@@ -89,7 +89,7 @@ internal partial class SearchWindow
 		_query = null;
 		previous?.Cancel();
 		_externalUnavailable = false;
-		_waiting = _truncated = _showDesktop = _showFiles = false;
+		_waiting = _building = _truncated = _showDesktop = _showFiles = false;
 		_lastFile = null;
 		_lastDesktop = null;
 		_desktop = [];
@@ -146,19 +146,29 @@ internal partial class SearchWindow
 		}
 	}
 
-	async Task<SearchEndpoint?> StartForQueryAsync(CancellationToken token)
+	async Task<SearchEndpoint?> StartForQueryAsync(IProgress<bool> building, CancellationToken token)
 	{
 		using var time = CancellationTokenSource.CreateLinkedTokenSource(token);
 		time.CancelAfter(EverythingStartup.Budget);
 		var bounded = time.Token;
 		var watch = Stopwatch.StartNew();
+		bool ended = false;
+		var launched = new Progress<bool>(fresh =>
+		{
+			if (!ended)
+			{
+				// 索引坏了时，启动以前要先扔掉它，那段时间不算在内。
+				time.CancelAfter(EverythingStartup.Budget);
+				building.Report(fresh);
+			}
+		});
 		try
 		{
-			var endpoint = await Task.Run(() => _startup.EnsureAsync(bounded), bounded).WaitAsync(bounded);
+			var endpoint = await Task.Run(() => _startup.EnsureAsync(bounded, launched), bounded).WaitAsync(bounded);
 			if (endpoint == null && !token.IsCancellationRequested)
 			{
 				Report("start", $"冷启动未成功（{watch.ElapsedMilliseconds} ms）：{FileSearch.Describe(_startup.LastIssue)}"
-						+ (_startup.Running ? "，组件已在运行，之后的输入继续检查就绪" : ""));
+						+ (_startup.Running ? "，组件已在运行，继续等它就绪" : ""));
 			}
 			return endpoint;
 		}
@@ -169,6 +179,10 @@ internal partial class SearchWindow
 					? $"冷启动 {EverythingStartup.Budget} ms 内未就绪：{FileSearch.Describe(_startup.LastIssue)}"
 					: $"冷启动出错（{watch.ElapsedMilliseconds} ms）：{FileSearch.Describe(_startup.LastIssue)}");
 			return null;
+		}
+		finally
+		{
+			ended = true;
 		}
 	}
 
@@ -197,6 +211,15 @@ internal partial class SearchWindow
 				Placeholder.Text = L.SearchPlaceholder;
 			}
 		}
+		// 组件的情况在后台线程里看，正在建索引时回到这里换一句话。
+		var building = new Progress<bool>(on =>
+		{
+			if (_query == current && _waiting && _building != on)
+			{
+				_building = on;
+				UpdateResults(keepSelection: true);
+			}
+		});
 		// 诊断日志用的阶段名，不含搜索词。
 		var stage = "检测";
 		try
@@ -204,6 +227,7 @@ internal partial class SearchWindow
 			if (detection.IsCompletedSuccessfully)
 			{
 				_waiting = true;
+				_building = !_external && _startup.Building;
 				UpdateResults(keepSelection: true);
 			}
 			await Task.Delay(150, token);
@@ -216,6 +240,7 @@ internal partial class SearchWindow
 			if (!_waiting)
 			{
 				_waiting = true;
+				_building = !_external && _startup.Building;
 				_showDesktop = ResultsList.SelectedIndex >= 4;
 				UpdateResults(keepSelection: true);
 			}
@@ -252,31 +277,44 @@ internal partial class SearchWindow
 					Placeholder.Text = L.FileSearchPlaceholder;
 				}
 			}
-			else if (MayStartEverything && _startupChecked && endpoint == null)
+			else if (MayStartEverything && endpoint == null)
 			{
-				stage = "检测";
-				endpoint = await Task.Run(() => _startup.Probe(token), token).WaitAsync(token);
-				if (!Valid())
+				if (_startupChecked)
 				{
-					return;
+					stage = "检测";
+					endpoint = await Task.Run(() => _startup.Probe(token), token).WaitAsync(token);
+					if (!Valid())
+					{
+						return;
+					}
+					if (endpoint == null)
+					{
+						Report("probe", "仍不可用：" + FileSearch.Describe(_startup.LastIssue));
+					}
 				}
-				_detection = Task.FromResult(endpoint);
-				if (endpoint == null)
-				{
-					Report("probe", "仍不可用：" + FileSearch.Describe(_startup.LastIssue));
-				}
-			}
-			else if (MayStartEverything && !_startupChecked && endpoint == null)
-			{
-				// 单独给冷启动留时间。用户改词、关闭速览或切换隐私时立即取消本次等待。
+				// 单独给冷启动和建索引留时间。用户改词、关闭速览或切换隐私时立即取消本次等待。
 				current.CancelAfter(Timeout.Infinite);
-				stage = "冷启动";
-				endpoint = await StartForQueryAsync(token);
-				if (!Valid())
+				if (!_startupChecked)
 				{
-					return;
+					stage = "冷启动";
+					endpoint = await StartForQueryAsync(building, token);
+					if (!Valid())
+					{
+						return;
+					}
+					_startupChecked = true;
 				}
-				_startupChecked = true;
+				if (endpoint == null && _startup.Unready)
+				{
+					stage = "等索引";
+					endpoint = await Task.Run(() => _startup.WaitAsync(building, token), token).WaitAsync(token);
+					// 可能等了很久，受保护的位置要重新核对。
+					protection = await Task.Run(() => SearchProtection.Create(paths, token), token).WaitAsync(token);
+					if (!Valid() || protection == null)
+					{
+						return;
+					}
+				}
 				_detection = Task.FromResult(endpoint);
 				current.CancelAfter(FileSearch.Budget);
 			}
@@ -331,7 +369,9 @@ internal partial class SearchWindow
 				_query = null;
 				if (_waiting || _externalUnavailable)
 				{
-					_waiting = false;
+					// 建索引时桌面图标全列着，选中了靠后的，文件到了也不收起来。
+					_showDesktop |= _building && ResultsList.SelectedIndex >= 4;
+					_waiting = _building = false;
 					UpdateResults(keepSelection: true, arriving: true);
 				}
 			}
@@ -344,7 +384,8 @@ internal partial class SearchWindow
 		{
 			_desktop = SearchRanking.Desktop(_entries, QueryBox.Text.Trim(), query);
 		}
-		var (desktop, files) = SearchRanking.Split(_desktop.Count, _waiting ? 4 : _files.Count);
+		// 等文件时先给它们留位置。建索引要等很久，不留。
+		var (desktop, files) = SearchRanking.Split(_desktop.Count, _waiting && !_building ? 4 : _files.Count);
 		if (_files.Count > 0 && desktop > 0)
 		{
 			rows.Add(new Row { Header = L.SearchDesktopGroup, ExpandLabel = ExpandLabel(_desktop.Count - desktop, _showDesktop) });

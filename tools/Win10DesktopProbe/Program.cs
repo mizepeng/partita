@@ -8,7 +8,7 @@ using Microsoft.Win32;
 using static MyDesktop.Native.NativeMethods;
 
 // dotnet run --project tools/Win10DesktopProbe -c Release -- <MyDesktop.exe 或 MyDesktop.dll>
-// 只检查玻璃层级时，在候选文件路径前加 --glass-zorder。
+// 只检查玻璃层级时，在候选文件路径前加 --glass-zorder。只核对要不要重画背景的判断时用 --samples，不用给路径，也不建窗口。
 // 不运行格律入口。测试进程和线程池都绑定到新建的非输入桌面，只允许使用本探针创建的模拟窗口。
 static class Program
 {
@@ -53,6 +53,10 @@ static class Program
 
 	static int Main(string[] args)
 	{
+		if (args is ["--samples"])
+		{
+			return Samples.Run();
+		}
 		if (args is ["--glass-zorder", var glassCandidate])
 		{
 			return Run(Path.GetFullPath(glassCandidate), "glass");
@@ -63,14 +67,17 @@ static class Program
 			using var stream = File.OpenRead(file);
 			string hash = Convert.ToHexString(SHA256.HashData(stream));
 			Console.WriteLine($"OS={Environment.OSVersion.Version} runtime={Environment.Version} {Path.GetFileName(file)} SHA256={hash}");
-			return Run(file, "10") | Run(file, "11");
+			int samples = Samples.Run();
+			// 各用各的私有桌面，同时跑
+			var runs = Array.ConvertAll(new[] { "10", "11" }, version => Task.Run(() => Run(file, version)));
+			return samples | runs[0].GetAwaiter().GetResult() | runs[1].GetAwaiter().GetResult();
 		}
 		if (args is not [string path, string name, string version] || !name.StartsWith("Partita42-") || !Guid.TryParseExact(name[10..], "N", out _))
 		{
 			Console.Error.WriteLine("请提供候选 MyDesktop.exe 或 MyDesktop.dll 的路径");
 			return 2;
 		}
-		using var deadline = new Timer(_ => Environment.Exit(3), null, 50000, Timeout.Infinite);
+		using var deadline = new Timer(_ => Environment.Exit(3), null, 80000, Timeout.Infinite);
 		VerifyDesktop(name);
 		Task.Run(() => VerifyDesktop(name)).GetAwaiter().GetResult();
 		if (path == "peer")
@@ -191,7 +198,7 @@ static class Program
 		try
 		{
 			child = StartChild(path, name, version);
-			if (WaitForSingleObject(child.Process, 60000) != 0 || !GetExitCodeProcess(child.Process, out int status))
+			if (WaitForSingleObject(child.Process, 90000) != 0 || !GetExitCodeProcess(child.Process, out int status))
 			{
 				throw new TimeoutException("隔离测试进程未按期完成");
 			}

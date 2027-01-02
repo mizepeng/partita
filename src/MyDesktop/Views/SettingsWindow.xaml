@@ -1273,6 +1273,34 @@
 						<Button x:Name="ImportSettingsButton" Content="{x:Static core:L.ImportSettingsButton}" Click="ImportSettings_Click" />
 					</WrapPanel>
 
+					<!-- 换过版本才显示（见 Services/SwitchBackup） -->
+					<StackPanel x:Name="SwitchBackupPanel" Visibility="Collapsed">
+						<TextBlock x:Name="SwitchBackupsHeading" Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionSwitchBackups}" />
+						<TextBlock Margin="0,0,0,8" Style="{StaticResource Hint}" Text="{x:Static core:L.SwitchBackupsHint}" />
+						<ItemsControl x:Name="SwitchBackupList">
+							<ItemsControl.ItemTemplate>
+								<DataTemplate>
+									<Border Style="{StaticResource Card}">
+										<DockPanel>
+											<Button Margin="8,0,0,0"
+													VerticalAlignment="Center"
+													Content="&#xE74D;"
+													DockPanel.Dock="Right"
+													FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+													ToolTip="{x:Static core:L.DeleteBackup}"
+													Click="DeleteSwitchBackup_Click" />
+											<Button VerticalAlignment="Center" Content="{x:Static core:L.Restore}" DockPanel.Dock="Right" Click="RestoreSwitchBackup_Click" />
+											<StackPanel Margin="0,0,12,0">
+												<TextBlock Text="{Binding TimeText}" />
+												<TextBlock Style="{StaticResource Hint}" Text="{Binding Text}" />
+											</StackPanel>
+										</DockPanel>
+									</Border>
+								</DataTemplate>
+							</ItemsControl.ItemTemplate>
+						</ItemsControl>
+					</StackPanel>
+
 					<TextBlock x:Name="SectionBackupsHeading" Style="{StaticResource SectionTitle}" Text="{x:Static core:L.SectionBackups}" />
 					<TextBlock x:Name="NoBackupText" Style="{StaticResource Hint}" Text="{x:Static core:L.NoBackups}" />
 					<ItemsControl x:Name="BackupList">
@@ -1520,18 +1548,30 @@
 							</DockPanel>
 						</StackPanel>
 					</Border>
-					<!-- 试用 Rust 版：下载、核对的过程都在这里显示（见 Services/RustTrial 和 RenderTrial） -->
-					<Border x:Name="RustTrialCard" Style="{StaticResource Card}">
+					<!-- 换成 Rust 版、先试用：下载、核对的过程都在这里显示（见 Services/EditionSwitch、Services/RustTrial 和 RenderRust） -->
+					<Border x:Name="RustCard" Style="{StaticResource Card}">
 						<StackPanel>
-							<DockPanel>
+							<TextBlock Text="{x:Static core:L.SwitchLabel}" />
+							<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.SwitchHint}" />
+							<WrapPanel Margin="0,10,0,0">
+								<Button x:Name="SwitchButton" MinWidth="96" Margin="0,0,8,0" Content="{x:Static core:L.SwitchButton}" Click="Switch_Click" />
 								<Button x:Name="RustTrialButton"
-										VerticalAlignment="Center"
+										MinWidth="96"
 										Content="{x:Static core:L.RustTrialButton}"
-										DockPanel.Dock="Right"
+										ToolTip="{x:Static core:L.RustTrialHint}"
 										Click="RustTrial_Click" />
-								<StackPanel Margin="0,0,12,0">
-									<TextBlock Text="{x:Static core:L.RustTrialLabel}" />
-									<TextBlock Style="{StaticResource Hint}" Text="{x:Static core:L.RustTrialHint}" />
+							</WrapPanel>
+							<DockPanel x:Name="SwitchPanel" Margin="0,10,0,0" Visibility="Collapsed">
+								<Button x:Name="CancelSwitchButton"
+										MinWidth="96"
+										Margin="12,0,0,0"
+										VerticalAlignment="Center"
+										Content="{x:Static core:L.Cancel}"
+										DockPanel.Dock="Right"
+										Click="CancelSwitch_Click" />
+								<StackPanel VerticalAlignment="Center">
+									<TextBlock x:Name="SwitchText" FontSize="12" TextWrapping="Wrap" />
+									<ProgressBar x:Name="SwitchBar" Margin="0,6,0,0" Maximum="1" />
 								</StackPanel>
 							</DockPanel>
 							<DockPanel x:Name="RustTrialPanel" Margin="0,10,0,0" Visibility="Collapsed">

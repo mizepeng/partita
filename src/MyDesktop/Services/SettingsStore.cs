@@ -1,6 +1,6 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
-using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using MyDesktop.Core;
 using MyDesktop.Models;
 
@@ -13,7 +13,8 @@ internal static class SettingsStore
 		WriteIndented = true,
 		// 中文按原样写出，便于直接查看配置文件
 		Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-		Converters = { new JsonStringEnumConverter() },
+		Converters = { new OptionConverterFactory() },
+		TypeInfoResolver = new DefaultJsonTypeInfoResolver { Modifiers = { UnknownOption.KeepIn } },
 	};
 
 	/// <summary>
@@ -32,7 +33,8 @@ internal static class SettingsStore
 		}
 		try
 		{
-			return Read(file);
+			// 别的程序刚好占着、暂时打不开的不算坏，等一会儿再读
+			return FileReplace.Patiently(() => Read(file));
 		}
 		catch (Exception ex)
 		{
@@ -49,17 +51,26 @@ internal static class SettingsStore
 		// 用上次保存时留下的上一版恢复，并写回配置文件，免得下次保存把坏文件换成上一版；上一版也读不出来才用默认设置
 		if (File.Exists(PreviousFile))
 		{
+			AppSettings settings;
 			try
 			{
-				var settings = Read(PreviousFile);
-				File.Copy(PreviousFile, file, true);
-				Log.Warn("已从上一版配置（settings.json.bak）恢复");
-				return settings;
+				settings = FileReplace.Patiently(() => Read(PreviousFile));
 			}
 			catch (Exception ex)
 			{
 				Log.Error("上一版配置也读取失败，使用默认设置", ex);
+				return new AppSettings();
 			}
+			try
+			{
+				File.Copy(PreviousFile, file, true);
+				Log.Warn("已从上一版配置（settings.json.bak）恢复");
+			}
+			catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+			{
+				Log.Warn("已用上一版配置恢复，但没能写回配置文件", ex);
+			}
+			return settings;
 		}
 		return new AppSettings();
 	}
@@ -67,7 +78,7 @@ internal static class SettingsStore
 	/// <summary>
 	/// 启动时、读入整份配置之前先只读出界面语言（早期提示要用；右键菜单服务进程不加载整份配置）。
 	/// 和 Load 的规则一致：没有配置文件是新装，按默认（跟随系统）；配置文件读不出来就看上一版（.bak），也读不出来按默认；
-	/// 配置里没有 Language 的是旧配置，按简体中文。只读不写，不另存坏文件：那由随后的 Load 负责。
+	/// 配置里没有 Language 的是旧配置，按简体中文，值不认识时也一样。只读不写，不另存坏文件：那由随后的 Load 负责。
 	/// </summary>
 	public static LanguagePreference ReadLanguage()
 	{
@@ -103,7 +114,11 @@ internal static class SettingsStore
 			{
 				return true;
 			}
-			language = value.Deserialize<LanguagePreference>(Options);
+			var read = value.Deserialize<LanguagePreference>(Options);
+			if (UnknownOption.Take() == null)
+			{
+				language = read;
+			}
 			return true;
 		}
 		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
@@ -144,11 +159,22 @@ internal static class SettingsStore
 	}
 
 	/// <summary>
+	/// 配置文件的内容（换版本前的备份用，写进去的和保存的一样）。
+	/// </summary>
+	public static byte[] ToBytes(AppSettings settings) => JsonSerializer.SerializeToUtf8Bytes(settings, Options);
+
+	/// <summary>
 	/// 读取备份或导出的配置文件；不是 MyDesktop 的配置文件时抛出异常，免得误选的文件把配置清空。
 	/// </summary>
-	public static AppSettings ReadFrom(string file)
+	public static AppSettings ReadFrom(string file) => Parse(File.ReadAllBytes(file));
+
+	/// <summary>
+	/// 同 ReadFrom，内容已经读进内存。
+	/// </summary>
+	public static AppSettings Parse(byte[] content)
 	{
-		var text = File.ReadAllText(file);
+		using var reader = new StreamReader(new MemoryStream(content));
+		var text = reader.ReadToEnd();
 		try
 		{
 			using (var document = JsonDocument.Parse(text))

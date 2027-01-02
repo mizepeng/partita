@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
@@ -24,6 +25,11 @@ internal static class FileReplace
 	/// </summary>
 	const uint ReplacePosix = 0x1 | 0x2;
 
+	/// <summary>
+	/// 文件被占着时最多等这么久。
+	/// </summary>
+	static readonly TimeSpan Patience = TimeSpan.FromSeconds(2);
+
 	static bool _reported;
 
 	[DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "CreateFileW", SetLastError = true)]
@@ -32,6 +38,72 @@ internal static class FileReplace
 	[DllImport("kernel32.dll", SetLastError = true)]
 	[return: MarshalAs(UnmanagedType.Bool)]
 	static extern bool SetFileInformationByHandle(SafeFileHandle file, int type, byte[] info, int length);
+
+	/// <summary>
+	/// 是不是被别的程序占着，或者没有权限、只读。系统对这几种常常都只说「拒绝访问」，分不开。
+	/// </summary>
+	public static bool IsHeld(Exception error)
+	{
+		const int ERROR_ACCESS_DENIED = 5;
+		const int ERROR_SHARING_VIOLATION = 32;
+		const int ERROR_LOCK_VIOLATION = 33;
+		// File.Replace 换不掉被占着或只读的文件时报这个
+		const int ERROR_UNABLE_TO_REMOVE_REPLACED = 1175;
+		return error is IOException or UnauthorizedAccessException && (error.HResult & 0xffff0000) == 0x80070000
+				&& (error.HResult & 0xffff) is ERROR_ACCESS_DENIED or ERROR_SHARING_VIOLATION or ERROR_LOCK_VIOLATION or ERROR_UNABLE_TO_REMOVE_REPLACED;
+	}
+
+	/// <summary>
+	/// 杀毒、索引、网盘、git 这类程序刚好开着文件时，过一会儿再试，最多等 2 秒。等不到，或者是别的原因，照样抛出异常。
+	/// </summary>
+	public static T Patiently<T>(Func<T> work)
+	{
+		var clock = Stopwatch.StartNew();
+		while (true)
+		{
+			try
+			{
+				return work();
+			}
+			catch (Exception ex) when (IsHeld(ex) && clock.Elapsed < Patience)
+			{
+				Thread.Sleep(10);
+			}
+		}
+	}
+
+	public static void Patiently(Action work)
+	{
+		Patiently(() =>
+		{
+			work();
+			return true;
+		});
+	}
+
+	/// <summary>
+	/// 别的程序正占着 <paramref name="file"/>、不让换掉时，等它放开，最多等 2 秒。只读的不用等，等也没有用。
+	/// </summary>
+	public static void Settle(string file)
+	{
+		try
+		{
+			// 换掉它要有删除的权限，别人不让删除时这里就打不开
+			Patiently(() =>
+			{
+				using var handle = Open(file, Delete, FileShare.ReadWrite | FileShare.Delete, 0, FileMode.Open, 0, 0);
+				if (handle.IsInvalid)
+				{
+					throw new IOException($"{file} 被占着", Marshal.GetHRForLastWin32Error());
+				}
+			});
+		}
+		catch (IOException ex)
+		{
+			// 等不到不算错，写的时候会说
+			Log.Warn($"等了一会儿还是换不了 {file}", ex);
+		}
+	}
 
 	/// <summary>
 	/// 把 <paramref name="temp"/> 改名成同一目录里的 <paramref name="file"/>，原来有的盖掉；<paramref name="previous"/> 不为空时先把原来的抄一份过去。

@@ -197,7 +197,7 @@ public enum PrivacyArea
 /// <summary>
 /// 隐私模式下一个区域打码哪些内容。
 /// </summary>
-public sealed class PrivacyContent
+public sealed class PrivacyContent : SettingsNode
 {
 	public bool Icons { get; set; }
 
@@ -211,13 +211,13 @@ public sealed class PrivacyContent
 	/// </summary>
 	public bool Titles { get; set; }
 
-	public PrivacyContent Clone() => new() { Icons = Icons, Names = Names, Titles = Titles };
+	public PrivacyContent Clone() => new() { Icons = Icons, Names = Names, Titles = Titles, Unknown = Unknown };
 }
 
 /// <summary>
 /// 隐私模式各区域打码的内容。
 /// </summary>
-public sealed class PrivacyAreas
+public sealed class PrivacyAreas : SettingsNode
 {
 	public PrivacyContent DesktopIcons { get; set; } = new();
 
@@ -274,6 +274,7 @@ public sealed class PrivacyAreas
 			DesktopFences = DesktopFences.Clone(),
 			PortalFences = PortalFences.Clone(),
 			SmartFences = SmartFences.Clone(),
+			Unknown = Unknown,
 		};
 	}
 }
@@ -281,7 +282,7 @@ public sealed class PrivacyAreas
 /// <summary>
 /// 全局设置与全部分区布局，序列化为数据目录下的 settings.json。
 /// </summary>
-public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
+public sealed class AppSettings : SettingsNode, IJsonOnDeserializing, IJsonOnDeserialized
 {
 	/// <summary>
 	/// 界面语言，改了要重启才生效。新装为跟随系统；配置里没有这一项的是加英文界面之前的旧配置（含旧备份），按简体中文（见 OnDeserializing），
@@ -667,6 +668,7 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 				_useBuiltInPreview ? PreviewProvider.BuiltIn : _usePulsePreview ? PreviewProvider.Pulse : PreviewProvider.None;
 		set
 		{
+			Unknown?.DropOption(nameof(PreviewTool));
 			_previewTool = value;
 			_useBuiltInPreview = value == PreviewProvider.BuiltIn;
 			_usePulsePreview = value == PreviewProvider.Pulse;
@@ -830,6 +832,7 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 		get => new IconLayoutOptions(DefaultIconSizeDip ?? DefaultIconSize.ToDip(), DefaultIconHorizontalSpacing, DefaultIconVerticalSpacing).Resolve(IconLayout.Default);
 		set
 		{
+			Unknown?.DropOption(nameof(DefaultIconSize));
 			DefaultIconSize = IconLayout.NearestPreset(value.Size);
 			DefaultIconSizeDip = value.Size == DefaultIconSize.ToDip() ? null : value.Size;
 			DefaultIconHorizontalSpacing = value.Horizontal;
@@ -849,6 +852,7 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 		get => DefaultGlass && DefaultBackground == BackgroundEffect.Blur ? BackgroundEffect.LiquidGlass : DefaultBackground;
 		set
 		{
+			Unknown?.DropOption(nameof(DefaultBackground));
 			DefaultGlass = value == BackgroundEffect.LiquidGlass;
 			DefaultBackground = DefaultGlass ? BackgroundEffect.Blur : value;
 		}
@@ -964,7 +968,7 @@ public sealed class AppSettings : IJsonOnDeserializing, IJsonOnDeserialized
 /// 各成员的图标、映射文件夹、外观、排序和整理规则都还是自己的，拆开后原样恢复；
 /// 位置、大小、卷起和锁定由 FenceManager 在组内保持一致，同一时间只显示当前标签那一个分区。
 /// </summary>
-public sealed class FenceGroup
+public sealed class FenceGroup : SettingsNode
 {
 	/// <summary>
 	/// 成员分区的 Id，按标签从左到右（竖放标题栏时从上到下）的顺序。
@@ -980,14 +984,27 @@ public sealed class FenceGroup
 /// <summary>
 /// 分区在某个缩放比例下的位置与尺寸（屏幕物理像素）。
 /// </summary>
-public sealed record FenceBounds(int X, int Y, int Width, int Height);
+public sealed record FenceBounds(int X, int Y, int Width, int Height) : SettingsRecord;
 
 /// <summary>
 /// 分区在某个显示器组合下的布局：位置与尺寸（屏幕物理像素）、它们对应的 DPI，以及标题栏所在的一侧。
 /// </summary>
-public sealed record FenceLayout(int X, int Y, int Width, int Height, int Dpi, RollEdge RollEdge);
+public sealed record FenceLayout : SettingsRecord
+{
+	public int X { get; init; }
 
-public sealed class FenceSettings
+	public int Y { get; init; }
+
+	public int Width { get; init; }
+
+	public int Height { get; init; }
+
+	public int Dpi { get; init; }
+
+	public RollEdge RollEdge { get; init; }
+}
+
+public sealed class FenceSettings : SettingsNode
 {
 	public Guid Id { get; set; } = Guid.NewGuid();
 
@@ -1090,6 +1107,7 @@ public sealed class FenceSettings
 		get => Glass && Background == BackgroundEffect.Blur ? BackgroundEffect.LiquidGlass : Background;
 		set
 		{
+			Unknown?.DropOption(nameof(Background));
 			Glass = value == BackgroundEffect.LiquidGlass;
 			if (!Glass)
 			{
@@ -1134,6 +1152,7 @@ public sealed class FenceSettings
 		get => new(IconSizeDip ?? IconSize?.ToDip(), IconHorizontalSpacing, IconVerticalSpacing);
 		set
 		{
+			Unknown?.DropOption(nameof(IconSize));
 			IconSize = value.Size is int size ? IconLayout.NearestPreset(size) : null;
 			IconSizeDip = value.Size == IconSize?.ToDip() ? null : value.Size;
 			IconHorizontalSpacing = value.Horizontal;
@@ -1221,7 +1240,7 @@ public sealed class FenceSettings
 /// <summary>
 /// 自由摆放时一个图标所在的格子（从 0 开始的列、行）。
 /// </summary>
-public sealed class FreeCell
+public sealed class FreeCell : SettingsNode
 {
 	public string Key { get; set; } = string.Empty;
 
@@ -1235,7 +1254,7 @@ public sealed class FreeCell
 /// 留空的条件不参与；只看来源文件夹这一层，不进子文件夹。设了扩展名或大小条件时不显示文件夹（文件夹没有扩展名和大小）。
 /// 双击文件夹在分区里进入后默认显示全部内容，开了 FilterSubfolders 时按同样的条件筛选。
 /// </summary>
-public sealed class SmartFilter
+public sealed class SmartFilter : SettingsNode
 {
 	const double BytesPerMB = 1024 * 1024;
 
@@ -1344,7 +1363,7 @@ public sealed class SmartFilter
 /// 同一类里的多个值满足一个即可（或），填了的几类都要满足（且），留空的那一类不参与；
 /// 一类条件都没填的规则不匹配任何项目（兜底规则除外）。旧版本只有类型这一类，升级后行为不变。
 /// </summary>
-public sealed class OrganizeRule
+public sealed class OrganizeRule : SettingsNode
 {
 	static readonly char[] Separators = [';', ',', ' ', '；', '，'];
 
@@ -1625,7 +1644,7 @@ public sealed record RuleContext(Func<string, string?> ResolveTarget, Func<strin
 // <summary>
 /// 自定义顺序里的一个角标处理程序。
 /// </summary>
-public sealed class OverlayHandlerSetting
+public sealed class OverlayHandlerSetting : SettingsNode
 {
 	/// <summary>
 	/// 处理程序为 ShellIconOverlayIdentifiers 子键默认值里的 CLSID，「系统角标」为 system。

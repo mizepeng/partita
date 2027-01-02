@@ -174,7 +174,7 @@ internal sealed class RustTrial
 	/// </summary>
 	public async Task BeginAsync(Func<Package, bool> confirm, Action<string> start)
 	{
-		if (IsBusy)
+		if (IsBusy || _manager.EditionSwitch.IsBusy || _manager.Updater.IsInstalling)
 		{
 			return;
 		}

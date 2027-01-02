@@ -1,0 +1,8 @@
+<Project>
+	<!-- 只编入换版本的后台测试入口，不生成右键菜单扩展包。 -->
+	<Target Name="PackDesktopMenu" />
+	<ItemGroup>
+		<Compile Include="$(MSBuildThisFileDirectory)EditionSwitchChecks.cs" />
+		<Compile Include="$(MSBuildThisFileDirectory)EditionSwitchWindow.cs" />
+	</ItemGroup>
+</Project>

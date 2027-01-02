@@ -332,11 +332,13 @@ internal partial class SearchWindow : Window
 				? rows.FirstOrDefault(r => r.IsSelectable)
 				: rows.FirstOrDefault(r => r.Entry != null && r.Entry.Item == selected?.Entry?.Item || r.File != null && r.File.Path == selected?.File?.Path);
 		scroll?.ScrollToVerticalOffset(keepSelection ? offset : 0);
-		NoResultText.Text = _waiting ? L.SearchingFiles : _endpoint == null ? L.SearchNoResult : L.SearchNoMatches;
+		NoResultText.Text = _building ? L.SearchIndexBuilding : _waiting ? L.SearchingFiles : _endpoint == null ? L.SearchNoResult : L.SearchNoMatches;
 		ResultsList.Visibility = rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 		NoResultText.Visibility = query.Length > 0 && rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-		MoreText.Text = _externalUnavailable ? L.ExternalSearchFallback : _truncated ? L.RefineFileSearch : L.SearchMore(more);
-		MoreText.Visibility = _externalUnavailable || _truncated || more > 0 ? Visibility.Visible : Visibility.Collapsed;
+		// 搜到了桌面图标时，正在建索引写在结果下面
+		bool building = _building && rows.Count > 0;
+		MoreText.Text = _externalUnavailable ? L.ExternalSearchFallback : building ? L.SearchIndexBuilding : _truncated ? L.RefineFileSearch : L.SearchMore(more);
+		MoreText.Visibility = _externalUnavailable || building || _truncated || more > 0 ? Visibility.Visible : Visibility.Collapsed;
 		// 桌面上一个图标都没有、也没输入时只留搜索框
 		ResultsPanel.Visibility = query.Length == 0 && rows.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
 	}

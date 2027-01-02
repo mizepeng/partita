@@ -28,7 +28,7 @@ internal sealed record GlassParameter(PropertyInfo Property, GlassRangeAttribute
 }
 
 [JsonConverter(typeof(GlassStyleConverter))]
-public sealed record GlassStyle
+public sealed record GlassStyle : SettingsRecord
 {
 	[GlassRange(-150, 150, 5)]
 	public int Refraction { get; init; } = 85;
@@ -298,7 +298,7 @@ public sealed record GlassStyle
 }
 
 /// <summary>
-/// 预设文件只接受已知的材质参数。设置里的扩展字段异常时仅丢弃该材质，保留布局和图标。
+/// 预设文件只接受已知的材质参数。设置里不认识的参数和范围以外的数值原样留着，保存时写回去。
 /// </summary>
 internal sealed class GlassStyleConverter : JsonConverter<GlassStyle>
 {
@@ -338,10 +338,21 @@ internal sealed class GlassStyleConverter : JsonConverter<GlassStyle>
 			{
 				throw new InvalidDataException();
 			}
+			else
+			{
+				(style.Unknown ??= []).KeepOption(param.Name, value.Clone(), param.Read(style));
+			}
 		}
 		if (strict && (count == 0 || obj.EnumerateObject().Count() != count + 1))
 		{
 			throw new InvalidDataException();
+		}
+		foreach (var property in obj.EnumerateObject())
+		{
+			if (property.Name is not ("Version" or "Sweep") && !GlassStyle.Parameters.Any(p => p.Name == property.Name))
+			{
+				(style.Unknown ??= [])[property.Name] = property.Value.Clone();
+			}
 		}
 		return style;
 	}
@@ -352,7 +363,16 @@ internal sealed class GlassStyleConverter : JsonConverter<GlassStyle>
 		writer.WriteNumber("Version", 1);
 		foreach (var p in GlassStyle.Parameters)
 		{
-			writer.WriteNumber(p.Name, p.Read(value));
+			int number = p.Read(value);
+			if (value.Unknown?.WritesOwn(p.Name, number) != false)
+			{
+				writer.WriteNumber(p.Name, number);
+			}
+		}
+		foreach (var (name, unknown) in value.Unknown ?? [])
+		{
+			writer.WritePropertyName(name);
+			unknown.WriteTo(writer);
 		}
 		writer.WriteEndObject();
 	}
@@ -379,7 +399,7 @@ internal sealed class GlassFieldConverter<T> : JsonConverter<T>
 	public override void Write(Utf8JsonWriter writer, T value, JsonSerializerOptions options) => JsonSerializer.Serialize(writer, value, options);
 }
 
-public sealed record GlassQuality
+public sealed record GlassQuality : SettingsRecord
 {
 	public int Percent { get; init; } = 100;
 	public int Fps { get; init; } = 60;

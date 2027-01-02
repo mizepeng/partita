@@ -683,12 +683,14 @@ internal sealed partial class FenceManager
 		Action? delayedReply = null;
 		bool valid = false;
 		bool stale = false;
+		// 索引数据库加载好了没有
+		bool loaded = true;
 		mock.AddHook((nint h, int msg, nint w, nint p, ref bool handled) =>
 		{
 			if (msg == 0x400)
 			{
 				handled = true;
-				return (int)w == 1 ? 4 : 1;
+				return (int)w == 1 ? 4 : (int)w == 401 && !loaded ? 0 : 1;
 			}
 			if (msg != WM_COPYDATA)
 			{
@@ -791,8 +793,8 @@ internal sealed partial class FenceManager
 		Check(calls == 3 && opens == 0 && list.Items.Count == 0, "dismiss");
 		view.Close();
 
-		// 组件已在运行但索引数据库未加载：首次输入不启动、不轮询等待；稍后就绪时，同一速览会话的后续输入照常搜到文件。
-		bool loaded = false;
+		// 组件已在运行但索引数据库未加载：不再启动一次，一直等到就绪，自动搜现在的文字；中间换了文字就重新等。
+		loaded = false;
 		int installs = 0, probes = 0, launches = 0;
 		var running = new EverythingStartup((install, _) =>
 		{
@@ -823,19 +825,19 @@ internal sealed partial class FenceManager
 		var found = (ListBox)pending.FindName("ResultsList");
 		int Files() => found.Items.Cast<SearchWindow.Row>().Count(r => r.File != null);
 		box.Text = "报告";
-		Until(() => !pending.Waiting);
-		Check(installs == 1 && probes == 1 && launches == 0 && calls == 3 && Files() == 0, $"running but loading: no launch or polling installs={installs} probes={probes}");
+		Pump(900);
+		Check(pending.Waiting && installs == 1 && probes == 1 && launches == 0 && calls == 3 && Files() == 0,
+				$"running but loading: wait without launching installs={installs} probes={probes}");
 		box.Text = "";
 		box.Text = "报告";
-		Until(() => !pending.Waiting);
-		Check(installs == 1 && probes == 2 && launches == 0 && calls == 3 && Files() == 0, $"still not ready: check readiness again installs={installs} probes={probes}");
+		Pump(900);
+		Check(pending.Waiting && installs == 1 && probes == 2 && launches == 0 && calls == 3 && Files() == 0,
+				$"still not ready: wait again after input installs={installs} probes={probes}");
 		loaded = true;
-		box.Text = "";
-		box.Text = "报告";
 		Until(() => !pending.Waiting);
 		Check(installs == 1 && probes == 3 && launches == 0 && calls == 4 && valid && Files() == 4,
-				$"loaded later: next input finds files installs={installs} probes={probes} calls={calls} files={Files()}");
-		Check(SearchLog().Count(l => l.Contains("冷启动未成功") && l.Contains("索引数据库未加载") && l.Contains("继续检查就绪")) == 1
+				$"loaded later: files appear without another input installs={installs} probes={probes} calls={calls} files={Files()}");
+		Check(SearchLog().Count(l => l.Contains("冷启动未成功") && l.Contains("索引数据库未加载") && l.Contains("继续等它就绪")) == 1
 				&& SearchLog().Count(l => l.Contains("仍不可用") && l.Contains("组件无响应")) == 1, "running but not ready logged once each");
 
 		// 在同一个速览窗口切换来源。探测器只返回当前进程的模拟窗口，即使跑在线程池也不会查询个人索引。

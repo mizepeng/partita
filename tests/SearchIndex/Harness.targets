@@ -1,0 +1,9 @@
+<Project>
+	<!-- 在隔离构建里替换入口，不接管桌面，不生成右键菜单扩展包。BundledEverything.cs 换成脚本改过的那一份，认得代替组件的小程序。 -->
+	<Target Name="PackDesktopMenu" />
+	<ItemGroup>
+		<Compile Remove="Core\BundledEverything.cs" />
+		<Compile Include="$(IndexChecksWork)\BundledEverything.cs" />
+		<Compile Include="$(MSBuildThisFileDirectory)SearchIndexChecks.cs" />
+	</ItemGroup>
+</Project>

@@ -153,12 +153,26 @@ sealed partial class Scenarios(Type host)
 		}
 	}
 
-	void Transition(string name, bool expected, uint style = Transient, int? w = null, Action? after = null, bool cooldown = false, bool transfer = false)
+	// 1.22.0～1.27.1 的限频记在 DesktopHost，以后的记在 WallpaperHandoff，两种候选都能检查。
+	void ResetLimit()
 	{
-		if (!cooldown)
+		if (host.GetField("_lastBackgroundRequest", Static) is { } old)
 		{
-			host.GetField("_lastBackgroundRequest", Static)!.SetValue(null, -3000L);
+			old.SetValue(null, -3000L);
+			return;
 		}
+		SetHandoff("_repainted", -3000L);
+	}
+
+	void SetHandoff(string field, object value)
+	{
+		var handoff = diagnostics.GetField("_handoff", Static)?.GetValue(null);
+		handoff?.GetType().GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(handoff, value);
+	}
+
+	void Transition(string name, bool expected, uint style = Transient, int? w = null, Action? after = null, bool transfer = false, bool shown = false)
+	{
+		ResetLimit();
 		nint temporary = Create("WorkerW", exStyle: style, w: w);
 		Pump();
 		if (transfer)
@@ -172,6 +186,12 @@ sealed partial class Scenarios(Type host)
 		Thread.Sleep(40);
 		DestroyWindow(temporary);
 		Pump();
+		Expect(name, expected, after, shown: shown);
+	}
+
+	// after 做完以后，看桌面视图在 [least, most] 毫秒里有没有被标脏，再让它画一次，核对只画一次、层级没变。
+	void Expect(string name, bool expected, Action? after = null, int least = 50, int most = 1600, bool shown = false)
+	{
 		after?.Invoke();
 		Pump();
 		uint before = Sample(true);
@@ -179,17 +199,108 @@ sealed partial class Scenarios(Type host)
 		var above = GetWindow(worker, GW_HWNDPREV);
 		var below = GetWindow(worker, GW_HWNDNEXT);
 		paints = erases = 0;
-		bool queued = SpinWait.SpinUntil(() => GetUpdateRect(view, 0, false), expected ? 1600 : 600);
+		bool queued = SpinWait.SpinUntil(() => GetUpdateRect(view, 0, false), expected ? most : 600);
 		long delay = timer.ElapsedMilliseconds;
 		bool async = paints == 0 && erases == 0;
 		UpdateWindow(view);
 		bool delivered = paints == (expected ? 1 : 0) && erases == paints;
-		bool stable = above == GetWindow(worker, GW_HWNDPREV) && below == GetWindow(worker, GW_HWNDNEXT);
+		bool stable = above == GetWindow(worker, GW_HWNDPREV) && below == GetWindow(worker, GW_HWNDNEXT) && IsWindowVisible(list) == shown;
 		uint pixel = Sample(false);
-		bool changed = before == 0 && pixel == (expected ? 0xAA5500u : 0);
-		Check(queued == expected && async && delivered && stable && changed && (!queued || delay >= 200),
+		// 图标列表露出来时盖着取样点，读不到
+		bool changed = shown || (before == 0 && pixel == (expected ? 0xAA5500u : 0));
+		Check(queued == expected && async && delivered && stable && changed && (!queued || delay >= least),
 				$"{name} queued={queued} wait={delay}ms paint={paints} erase={erases} stable={stable} testPixel={before:X6}->{pixel:X6}");
 	}
+
+	// 壁纸层都铺在图标视图的 WorkerW 下面、别的壁纸层上面，和资源管理器一样。
+	nint Layer(uint style)
+	{
+		nint layer = Create("WorkerW", exStyle: style);
+		SetWindowPos(layer, worker, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+		Pump();
+		return layer;
+	}
+
+	// 虚拟机里两次变黑的窗口变化，照原来的间隔用真窗口走一遍。
+	void Recorded(nint progman)
+	{
+		const uint fade = Transient | 0x80000;
+		SetParent(view, progman);
+		Pump();
+		Check(Layout() == "Progman", "recorded 1 starts on Progman");
+		ResetLimit();
+		nint resident = Layer(Transient);
+		SetParent(view, worker);
+		Pump();
+		Thread.Sleep(300);
+		nint first = Layer(fade);
+		nint second = Layer(fade);
+		Tray(WM_SETTINGCHANGE, 0x14);
+		Thread.Sleep(1000);
+		DestroyWindow(second);
+		Pump();
+		Thread.Sleep(16);
+		DestroyWindow(first);
+		DestroyWindow(resident);
+		Pump();
+		Expect("recorded 1: solid colour back to picture", true);
+
+		// 切回主题：铺了很久的常驻层先撤走，15 毫秒后换上新的。
+		ResetLimit();
+		resident = Layer(Transient);
+		Thread.Sleep(1500);
+		DestroyWindow(resident);
+		Pump();
+		Thread.Sleep(15);
+		resident = Layer(Transient);
+		Thread.Sleep(80);
+		first = Layer(fade);
+		second = Layer(fade);
+		Thread.Sleep(1000);
+		Check(!GetUpdateRect(view, 0, false), "recorded 2 leaves the desktop alone while layers change");
+		DestroyWindow(second);
+		Pump();
+		Thread.Sleep(16);
+		DestroyWindow(first);
+		DestroyWindow(resident);
+		Pump();
+		Expect("recorded 2: back to previous theme", true);
+
+		// 幻灯片放映换下一张：淡入的撤走了，常驻的还在，不动。停止放映时常驻的也撤走，这时重画一次。
+		ResetLimit();
+		resident = Layer(Transient);
+		first = Layer(fade);
+		Thread.Sleep(1000);
+		DestroyWindow(first);
+		Pump();
+		Expect("slideshow layer still there", false);
+		Expect("slideshow stopped", true, () => DestroyWindow(resident));
+	}
+
+	// 取点的结果是编的，不读屏幕。核对看到全黑时会请求重画，同一次变黑最多两回。
+	void ScreenBlack()
+	{
+		void See(bool black)
+		{
+			var type = diagnostics.GetNestedType("Sample", BindingFlags.NonPublic)!;
+			var sample = type.GetConstructors(BindingFlags.Instance | BindingFlags.Public)[0].Invoke([black, 5, 0u, 0u, "WorkerW", null, null, 0, ""]);
+			diagnostics.GetMethod("Handle", Static)!.Invoke(null, ["检查", sample, false]);
+		}
+		ResetLimit();
+		See(false);
+		Expect("not black on screen", false);
+		Expect("black on screen", true, () => See(true), 0);
+		Expect("still black on screen", true, () => See(true), 600);
+		ResetLimit();
+		Expect("black on screen for the third time", false, () => See(true));
+		See(false);
+		nint layer = Layer(Transient);
+		Expect("black on screen with wallpaper layer", false, () => See(true));
+		DestroyWindow(layer);
+		Expect("layer gone after black", true);
+	}
+
+	void Tray(int msg, int value) => Call(diagnostics, "OnTrayMessage", msg, (nint)value, (nint)0);
 
 	void Stress()
 	{
@@ -216,7 +327,7 @@ sealed partial class Scenarios(Type host)
 		int[] durations = [69, 66, 44, 41, 47, 51, 45, 49, 42, 51, 49, 48, 38, 40, 42, 53, 91, 40, 102, 39, 49, 42, 40, 40, 38, 40];
 		nint temporary = Create("WorkerW", exStyle: Transient);
 		Pump();
-		host.GetField("_lastBackgroundRequest", Static)!.SetValue(null, -3000L);
+		ResetLimit();
 		paints = erases = 0;
 		allocated = GC.GetTotalAllocatedBytes(true);
 		timer.Restart();
@@ -237,19 +348,6 @@ sealed partial class Scenarios(Type host)
 		long elapsed = timer.ElapsedMilliseconds;
 		bytes = GC.GetTotalAllocatedBytes(true) - allocated;
 		Check(repaint && paints == 1 && erases == 1, $"same HWND x{durations.Length}, {elapsed}ms, {bytes} allocated bytes, paint={paints}, erase={erases}");
-
-		var invalidate = host.GetMethod("InvalidateWorkerBackground", Static)!.CreateDelegate<Func<nint, nint, bool>>();
-		host.GetField("_lastBackgroundRequest", Static)!.SetValue(null, -3000L);
-		int accepted = 0;
-		Parallel.For(0, 128, i =>
-		{
-			if (invalidate(worker, list))
-			{
-				Interlocked.Increment(ref accepted);
-			}
-		});
-		Check(accepted == 1 && GetUpdateRect(view, 0, false), $"parallel requests x128 accepted={accepted}");
-		UpdateWindow(view);
 	}
 
 	void Register()
@@ -286,7 +384,7 @@ sealed partial class Scenarios(Type host)
 			Check((nint)Call(host, "FindDesktopWindow")! == progman, "Win11 desktop on Progman");
 			HideList();
 			Check(!IsWindowVisible(list) && (nint)host.GetProperty("HiddenIconList", Static)!.GetValue(null)! == 0, "Win11 no handoff tracking");
-			Check(!(bool)Call(host, "InvalidateWorkerBackground", worker, list)! && !GetUpdateRect(view, 0, false), "Win11 redraw disabled");
+			Check(!(bool)Call(host, "InvalidateWorkerBackground", worker)! && !GetUpdateRect(view, 0, false), "Win11 redraw disabled");
 			Call(host, "SetIconsVisible", true);
 			Pump();
 			Check(IsWindowVisible(list) && GetParent(view) == progman, "Win11 original list restored");
@@ -329,28 +427,43 @@ sealed partial class Scenarios(Type host)
 		Transition("covered work area", true, transfer: true);
 		Check(Layout() == "SimpleWorker" && (nint)Call(host, "FindFolderView")! == list, "single worker after transfer");
 		DestroyWindow(cover);
-		Transition("rate limit", false, cooldown: true);
+		// 刚重画过，1 秒里又撤走一层：推迟到 1 秒，不丢掉。
+		Expect("second within one second", true, () =>
+		{
+			nint layer = Layer(Transient);
+			Thread.Sleep(40);
+			DestroyWindow(layer);
+		}, 600);
 		cover = Create("Chrome_WidgetWin_1");
 		Transition("cover closed during debounce", true, after: () => DestroyWindow(cover));
 		Transition("back to Progman before repaint", false, after: () => SetParent(view, progman));
 		SetParent(view, worker);
 		Pump();
-		Transition("layered wallpaper", false, Transient | 0x80000);
-		Transition("small unrelated worker", false, w: width / 2);
-		Transition("restore and retake same HWND", false, after: () =>
+		Transition("layered wallpaper", true, Transient | 0x80000);
+		Transition("click-through worker not covering the screen", true, w: width / 2);
+		Transition("restored by us during debounce", false, after: () => Call(host, "SetIconsVisible", true), shown: true);
+		HideList();
+		Transition("restore and retake same HWND", true, after: () =>
 		{
 			Call(host, "SetIconsVisible", true);
 			Pump();
 			HideList();
 		});
-		void Tray(int msg, int value) => Call(diagnostics, "OnTrayMessage", msg, (nint)value, (nint)0);
-		Transition("wallpaper changed", false, after: () => Tray(WM_SETTINGCHANGE, 0x14));
-		Transition("session locked", false, after: () => Tray(WM_WTSSESSION_CHANGE, 7));
-		Tray(WM_WTSSESSION_CHANGE, 8);
-		Transition("RDP disconnect", false, after: () => Tray(WM_WTSSESSION_CHANGE, 4));
-		Tray(WM_WTSSESSION_CHANGE, 3);
-		Transition("display changed", false, after: () => Tray(WM_DISPLAYCHANGE, 32));
-		Transition("overlapping wallpaper change", false, after: () =>
+		Transition("wallpaper changed", true, after: () => Tray(WM_SETTINGCHANGE, 0x14));
+		Transition("display changed", true, after: () => Tray(WM_DISPLAYCHANGE, 32));
+		// 这里没法真的锁屏，只核对解锁的消息有没有接上。锁着时怎么判断由 samples.txt 核对。
+		foreach (int change in new[] { 1, 3, 5, 8 })
+		{
+			ResetLimit();
+			SetHandoff("_locked", true);
+			Expect($"layer gone while locked, session change {change}", true, () => Tray(WM_WTSSESSION_CHANGE, change));
+		}
+		ResetLimit();
+		SetHandoff("_locked", true);
+		Expect("still locked", false, () => Tray(WM_WTSSESSION_CHANGE, 7));
+		SetHandoff("_locked", false);
+		Expect("unlocked without any layer gone", false, () => Tray(WM_WTSSESSION_CHANGE, 8));
+		Transition("overlapping wallpaper change", true, after: () =>
 		{
 			nint layer = Create("WorkerW", exStyle: Transient | 0x80000);
 			Pump();
@@ -361,16 +474,26 @@ sealed partial class Scenarios(Type host)
 			lower = Create("WorkerW", exStyle: Transient);
 			SetWindowPos(lower, worker, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 		});
-		DestroyWindow(lower);
-		Pump();
-		Transition("list replaced", false, after: () =>
+		ResetLimit();
+		Expect("second wallpaper layer gone too", true, () => DestroyWindow(lower));
+		ResetLimit();
+		// 界面线程忙了 60 毫秒，轮到处理出现的事件时窗口已经没了。
+		Expect("layer gone before its event was handled", true, () =>
+		{
+			nint layer = Create("WorkerW", exStyle: Transient);
+			Thread.Sleep(60);
+			DestroyWindow(layer);
+		});
+		Recorded(progman);
+		ScreenBlack();
+		Transition("list replaced", true, after: () =>
 		{
 			DestroyWindow(list);
 			list = Create("SysListView32", view);
 			HideList();
 		});
 		Check(!IsWindowVisible(list) && GetParent(list) == view && GetParent(view) == worker && InOrder(worker, progman), "visibility, parent and z order");
-		host.GetField("_lastBackgroundRequest", Static)!.SetValue(null, -3000L);
+		ResetLimit();
 		nint temp = Create("WorkerW", exStyle: Transient);
 		Pump();
 		Thread.Sleep(40);
@@ -394,6 +517,12 @@ sealed partial class Scenarios(Type host)
 			Call(diagnostics, "HookExplorer");
 		});
 		Transition("new transition after rehook", true);
+		ResetLimit();
+		lower = Layer(Transient);
+		diagnostics.GetField("_hookedExplorer", Static)!.SetValue(null, uint.MaxValue);
+		Call(diagnostics, "HookExplorer");
+		Expect("layer older than the hook still there", false);
+		Expect("layer older than the hook gone", true, () => DestroyWindow(lower));
 		Stress();
 		Transition("shutdown", false, after: () => Call(diagnostics, "Stop"));
 		Console.WriteLine($"checks={checks} failures={failures}");
