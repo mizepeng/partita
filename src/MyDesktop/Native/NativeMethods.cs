@@ -258,6 +258,9 @@ internal static class NativeMethods
 	[DllImport("user32.dll", CharSet = CharSet.Unicode)]
 	public static extern int GetClassName(IntPtr hwnd, StringBuilder className, int maxCount);
 
+	[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+	public static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int maxCount);
+
 	[DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
 	public static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
 

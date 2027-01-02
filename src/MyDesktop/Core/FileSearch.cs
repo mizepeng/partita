@@ -46,10 +46,15 @@ internal enum ToolIssue
 	Version,
 	Loading,
 	LaunchFailed,
+	IndexDamaged,
 }
 
 internal sealed record ToolState(string Status, SearchEndpoint? Endpoint = null, string? Executable = null, SearchEndpoint? Control = null,
-		ToolIssue Issue = ToolIssue.None);
+		ToolIssue Issue = ToolIssue.None)
+{
+	// 本程序的组件在运行，没有回应或者索引还没加载好。用户自己装的 Everything 没有 Control，不算。
+	public bool Unready => Endpoint == null && Control != null && Issue is ToolIssue.Loading or ToolIssue.NoResponse;
+}
 
 internal static class FileSearch
 {
@@ -74,6 +79,7 @@ internal static class FileSearch
 		ToolIssue.Version => "未就绪：组件版本不符",
 		ToolIssue.Loading => "未就绪：索引数据库未加载",
 		ToolIssue.LaunchFailed => "启动组件失败",
+		ToolIssue.IndexDamaged => "索引重建以后还是坏的",
 	};
 
 	public static bool CanQuery(string query) => query.Length is >= 2 and <= 255

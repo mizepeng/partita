@@ -1,4 +1,6 @@
+using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
@@ -30,7 +32,24 @@ internal static class BundledEverything
 	public static string WindowClass => $"EVERYTHING_TASKBAR_NOTIFICATION_({Instance})";
 	public static string Config => Path.Combine(Data, "Everything-" + Instance + ".ini");
 	static string Database => Path.Combine(Data, "Everything-" + Instance + ".db");
+	// 已经扔掉坏的索引，还没有启动组件。
+	const long Pending = -1;
 	static int _launchedPid;
+
+	// 以下几项跟着格律这次启动，不跟着速览。坏的索引最多重建一次，再坏就不再启动组件，下次打开格律可以再试。
+	static bool _rebuilt;
+	static bool _abandoned;
+	// 坏的索引删不掉，下次启动组件时叫它不要读。
+	static bool _reindex;
+	// 重建的索引还没建好时，是从什么时候开始建的，最近一次看它是什么时候。
+	static long _rebuilding;
+	static long _watched;
+
+	// 刚才启动组件时没有索引，正从头建。
+	public static bool Fresh { get; private set; }
+
+	// 索引重建以后还是坏的，格律这次启动里不再启动组件。
+	public static bool Abandoned => _abandoned;
 
 	static bool Matches(string file, string hash)
 	{
@@ -99,7 +118,7 @@ internal static class BundledEverything
 	{
 		lock (Lifecycle)
 		{
-			if (executable != Executable || FindWindowEx(0, 0, WindowClass, null) != 0)
+			if (executable != Executable || _abandoned || FindWindowEx(0, 0, WindowClass, null) != 0)
 			{
 				return false;
 			}
@@ -121,9 +140,108 @@ internal static class BundledEverything
 				return false;
 			}
 			token.ThrowIfCancellationRequested();
-			using var process = Process.Start(Command());
+			if (!_reindex && SearchIndex.Damage(Database) is { } damage && !Discard(damage))
+			{
+				return false;
+			}
+			var command = Command();
+			if (_reindex)
+			{
+				// 官方的参数，不读旧的索引，从头建。坏的文件会一直留到组件退出，所以能删就先删。
+				command.ArgumentList.Add("-reindex");
+			}
+			Fresh = _reindex || !File.Exists(Database);
+			using var process = Process.Start(command);
+			_reindex = false;
 			_launchedPid = process?.Id ?? 0;
+			if (_rebuilding == Pending)
+			{
+				_rebuilding = _watched = Environment.TickCount64;
+			}
 			return process != null;
+		}
+	}
+
+	// 索引坏了，扔掉它，组件启动时会从头建。只有这一个文件，配置和索引服务不动。返回假是这次已经重建过，不再启动组件。
+	static bool Discard(string damage)
+	{
+		if (_rebuilt)
+		{
+			_abandoned = true;
+			Log.Warn("搜索索引重建以后还是坏的，这次不再启动搜索组件：" + damage);
+			return false;
+		}
+		_rebuilt = true;
+		_rebuilding = Pending;
+		try
+		{
+			FileReplace.Patiently(() => File.Delete(Database));
+		}
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+		{
+			_reindex = true;
+			Log.Warn($"坏的搜索索引删不掉（{SearchIndex.Reason(ex)}），改用 -reindex 重建");
+		}
+		Log.Warn($"搜索索引坏了：{damage}。{(_reindex ? "不读它" : "已删掉")}，重新建立");
+		return true;
+	}
+
+	/// <summary>
+	/// 组件卡在「索引坏了」的错误框上时结束它，扔掉坏的索引，再启动就会重建。没有卡住返回假。
+	/// 只认核对过路径、签名、用户和会话的那一个进程，用户自己装的 Everything 没有 Control，走不到这里。
+	/// </summary>
+	public static bool Unjam(ToolState state)
+	{
+		if (!state.Unready || state.Control is not { } target || !SearchIndex.Reported(target.Pid))
+		{
+			return false;
+		}
+		lock (Lifecycle)
+		{
+			if (!End(target))
+			{
+				return false;
+			}
+			Discard("搜索组件报告数据库损坏，已结束它");
+			return true;
+		}
+	}
+
+	static bool End(SearchEndpoint target)
+	{
+		try
+		{
+			using var process = Process.GetProcessById(target.Pid);
+			// 开着句柄时进程编号不会给别人用，再核对启动时刻，结束的就一定是原来那一个。
+			_ = process.SafeHandle;
+			if (process.StartTime.ToFileTimeUtc() != target.Started)
+			{
+				return FindWindowEx(0, 0, WindowClass, null) == 0;
+			}
+			process.Kill();
+			_launchedPid = 0;
+			return process.WaitForExit(2000);
+		}
+		catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or ArgumentException)
+		{
+			// 刚好自己退出了
+			return FindWindowEx(0, 0, WindowClass, null) == 0;
+		}
+	}
+
+	// 每次看过组件以后调用。重建的索引建好了，说一声。中间关过速览、没有一直看着时，不知道是什么时候好的，就不说用了多久。
+	public static void Watch(bool ready)
+	{
+		long now = Environment.TickCount64;
+		long started = Interlocked.Read(ref _rebuilding);
+		if (started is 0 or Pending)
+		{
+			return;
+		}
+		long gap = now - Interlocked.Exchange(ref _watched, now);
+		if (ready && Interlocked.CompareExchange(ref _rebuilding, 0, started) == started)
+		{
+			Log.Info("搜索索引重建好了" + (gap <= 1000 ? string.Create(CultureInfo.InvariantCulture, $"，用了 {(now - started) / 1000.0:0.0} 秒") : ""));
 		}
 	}
 
@@ -169,13 +287,26 @@ internal static class BundledEverything
 				{
 					return FindWindowEx(0, 0, WindowClass, null) == 0;
 				}
+				if (SearchIndex.Reported(target.Pid))
+				{
+					// 它收不到退出的请求，不结束它，更新时会一直占着程序文件。索引它自己已经删了，没删的下次启动前会查出来。
+					Log.Warn("搜索组件卡在索引损坏的错误框上，结束它");
+					return End(target);
+				}
 				using var process = Process.GetProcessById(target.Pid);
 				if (!PostMessage(target.Window, 0x400, IpcExit, 0))
 				{
 					return false;
 				}
 				_launchedPid = 0;
-				return process.WaitForExit(2000);
+				if (!process.WaitForExit(2000))
+				{
+					return false;
+				}
+				// 这时内容还在系统的缓存里，断电会丢掉后面一段。
+				SearchIndex.Flush(Database);
+				SearchIndex.Flush(Config);
+				return true;
 			}
 			catch
 			{
