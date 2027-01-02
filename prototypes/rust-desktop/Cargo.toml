@@ -12,7 +12,7 @@ version = "0.1.2"
 
 # 安装版的版本号，2.0.0 起（1.x 是经典版），由 installer/Build-Installer.ps1 读取。和试用版的各管各的。
 [package.metadata.installer]
-version = "2.0.0"
+version = "2.0.1"
 # 出过严重问题的版本，从小到大，写了就不再去掉。发布时放进更新清单，正在用它们的会收到提示。
 recalled = []
 
