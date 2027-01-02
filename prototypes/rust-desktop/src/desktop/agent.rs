@@ -3,7 +3,7 @@
 //! 主程序不用加载外壳组件，资源管理器卡住时也不会跟着卡。主程序不管是正常退出还是被强制结束，
 //! 管道都会断开，助手据此恢复系统图标，所以它同时是守护进程。
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::io::AsRawHandle;
@@ -19,6 +19,8 @@ use windows::Win32::Storage::FileSystem::GetFileAttributesW;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+use windows::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification};
+use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::{CREATE_NO_WINDOW, CreateEventW, ExitProcess, SetEvent, WaitForSingleObject};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Controls::LVM_CANCELEDITLABEL;
@@ -28,6 +30,7 @@ use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use super::changes::{self, Listener};
 use super::folder::{Watch, is_replacement};
+use super::handoff::{Action, Handoff};
 use super::host::{self, Desktop};
 use super::layout::Snapshot;
 use super::view::{Source, View, desktop_folders};
@@ -104,12 +107,8 @@ const RETRY: f64 = 0.2;
 /// 等系统列表按新的缩放排好，最多等这么久。
 const RELAYOUT_MOST: f64 = 4.0;
 
-/// 临时的壁纸窗口最多存在这么久。用户的日志里是 38 到 102 毫秒，留得久的是常驻的壁纸层。
-const PASSING: f64 = 1.0;
-/// 临时的壁纸窗口撤走以后，等这么久再让桌面重画。
-const SETTLED: f64 = 0.3;
-/// 两次重画至少隔这么久。
-const REPAINT_EVERY: f64 = 3.0;
+/// 最短的壁纸层铺了 38 毫秒，系统时钟一格约 16 毫秒。窗口事件没有晚这么多毫秒才处理的，不会漏认壁纸层。
+const LATE: u32 = 30;
 
 /// 快捷方式属性里勾的「以管理员身份运行此程序」记在这里，快捷方式文件本身不变。
 const LAYERS: PCWSTR = w!(r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers");
@@ -126,41 +125,67 @@ enum Seen {
 	Editing(HWND),
 	MenuClosed,
 	Restarted,
+	/// Windows 10 上有一层壁纸撤走了。
+	LayerGone,
+	/// 解锁或者重新连上了。
+	Unlocked,
+}
+
+/// Windows 10 上正铺着的一层壁纸。淡入时会有好几层叠着，常驻的那层也在里面。
+struct Laid {
+	window: HWND,
+	since: f64,
+	/// 挂钩子的时候就已经铺着了，不知道从什么时候开始。
+	before: bool,
 }
 
 thread_local! {
 	static SEEN: RefCell<VecDeque<Seen>> = const { RefCell::new(VecDeque::new()) };
-	/// Windows 10 上盖住桌面的临时壁纸窗口，和出现的时刻。
-	static COVER: Cell<Option<(HWND, f64)>> = const { Cell::new(None) };
-	/// 它撤走以后什么时候让桌面重画。
-	static BARE: Cell<f64> = const { Cell::new(f64::MAX) };
+	static LAID: RefCell<Vec<Laid>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Windows 10 上换壁纸、切回桌面时，资源管理器会临时铺一个壁纸窗口：盖住全部显示器、鼠标能穿过、不激活。
-/// 淡入用的分层窗口不算，它撤走时系统自己会画好。
-fn is_passing(window: HWND) -> bool {
-	let style = WINDOW_EX_STYLE(unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } as u32);
-	style & (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_LAYERED) == WS_EX_TRANSPARENT | WS_EX_NOACTIVATE && host::is_whole(window)
+fn see(seen: Seen) {
+	SEEN.with_borrow_mut(|list| {
+		if !list.contains(&seen) {
+			list.push_back(seen);
+		}
+	});
 }
 
-unsafe extern "system" fn on_event(_: HWINEVENTHOOK, event: u32, window: HWND, object: i32, _: i32, _: u32, _: u32) {
+/// 记下一层壁纸铺上了，已经记着的不动。
+fn lay(window: HWND, before: bool) {
+	LAID.with_borrow_mut(|all| {
+		if !all.iter().any(|l| l.window == window) {
+			all.push(Laid { window, since: now(), before });
+		}
+	});
+}
+
+/// 判断要不要重画用的时刻，毫秒。
+fn moment() -> i64 {
+	(now() * 1000.0) as i64
+}
+
+unsafe extern "system" fn on_event(_: HWINEVENTHOOK, event: u32, window: HWND, object: i32, _: i32, _: u32, time: u32) {
 	if window.is_invalid() {
 		return;
 	}
 	if object == OBJID_WINDOW.0 && matches!(event, EVENT_OBJECT_DESTROY | EVENT_OBJECT_HIDE) {
-		if let Some((_, shown)) = COVER.get().filter(|c| c.0 == window) {
-			COVER.set(None);
-			let lasted = now() - shown;
-			if lasted < PASSING {
-				BARE.set(now() + SETTLED);
-			}
-			log(format_args!("桌面助手：盖住桌面的壁纸窗口 {window:?} 撤走了，存在 {:.0} 毫秒{}", lasted * 1000.0, if lasted < PASSING { "" } else { "，不当作临时的" }));
+		let gone = LAID.with_borrow_mut(|all| all.iter().position(|l| l.window == window).map(|i| all.remove(i)));
+		if let Some(Laid { since, before, .. }) = gone {
+			// 铺了多久只写进日志，要不要重画看最后剩下什么。
+			log(format_args!("桌面助手：壁纸层 {window:?} 撤走了，铺了{} {:.0} 毫秒", if before { "至少" } else { "" }, (now() - since) * 1000.0));
+			see(Seen::LayerGone);
 		}
 		return;
 	}
-	if object == OBJID_WINDOW.0 && event == EVENT_OBJECT_SHOW && host::class_is(window, "WorkerW") && is_windows_10() {
-		COVER.set(is_passing(window).then(|| (window, now())));
-		BARE.set(f64::MAX);
+	if object == OBJID_WINDOW.0 && event == EVENT_OBJECT_SHOW && is_windows_10() {
+		if host::is_wallpaper_layer(window) {
+			lay(window, false);
+		} else if !unsafe { IsWindow(Some(window)) }.as_bool() && unsafe { GetTickCount() }.wrapping_sub(time) >= LATE {
+			// 壁纸层可能只铺几十毫秒。助手忙的时候，轮到处理它已经销毁了，认不出是什么，也去看一次桌面。
+			see(Seen::LayerGone);
+		}
 	}
 	// 任务栏的界面事件很多，先用只看这个窗口的条件筛掉。
 	let seen = match event {
@@ -170,16 +195,15 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, event: u32, window: HWND, o
 		EVENT_OBJECT_CREATE | EVENT_OBJECT_SHOW | EVENT_OBJECT_FOCUS if host::class_is(window, "Edit") => Seen::Editing(window),
 		_ => return,
 	};
-	SEEN.with_borrow_mut(|list| {
-		if !list.contains(&seen) {
-			list.push_back(seen);
-		}
-	});
+	see(seen);
 }
 
 unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
 	if message != 0 && message == TASKBAR_CREATED.load(Ordering::Relaxed) {
 		SEEN.with_borrow_mut(|list| list.push_back(Seen::Restarted));
+	}
+	if message == WM_WTSSESSION_CHANGE && matches!(wparam.0 as u32, WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT | WTS_SESSION_LOGON | WTS_SESSION_UNLOCK) {
+		see(Seen::Unlocked);
 	}
 	if message == changes::CHANGED {
 		changes::note(HANDLE(wparam.0 as *mut _), lparam.0 as u32);
@@ -194,7 +218,14 @@ fn listen_for_taskbar() -> Result<HWND> {
 		TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::Relaxed);
 		let instance = GetModuleHandleW(None)?.into();
 		RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(procedure), hInstance: instance, lpszClassName: w!("PartitaRustDesktopAgent"), ..Default::default() });
-		CreateWindowExW(WS_EX_TOOLWINDOW, w!("PartitaRustDesktopAgent"), None, WS_POPUP, 0, 0, 0, 0, None, None, Some(instance), None)
+		let window = CreateWindowExW(WS_EX_TOOLWINDOW, w!("PartitaRustDesktopAgent"), None, WS_POPUP, 0, 0, 0, 0, None, None, Some(instance), None)?;
+		// 锁着屏的时候壁纸层撤走了，要等解锁以后再看桌面。
+		if is_windows_10()
+			&& let Err(error) = WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION)
+		{
+			log(format_args!("桌面助手：收不到解锁的通知：{error}"));
+		}
+		Ok(window)
 	}
 }
 
@@ -261,6 +292,8 @@ struct Agent {
 	hooks: Vec<HWINEVENTHOOK>,
 	/// 挂着钩子的那个资源管理器。
 	hooked: Option<Desktop>,
+	/// 图标视图正从一个窗口搬到另一个，这会儿两边都找不到它。
+	moving: bool,
 	last: Option<Snapshot>,
 	/// 什么时候再读，从早到晚。
 	reads: Vec<f64>,
@@ -279,8 +312,8 @@ struct Agent {
 	ghosts: Ghosts,
 	repair: bool,
 	settling: Option<Settling>,
-	/// 上次让桌面重画是什么时候。
-	repainted: f64,
+	/// 壁纸层撤走以后要不要让桌面重画。
+	handoff: Handoff,
 	failed: bool,
 }
 
@@ -384,6 +417,7 @@ impl Agent {
 			view: None,
 			hooks: Vec::new(),
 			hooked: None,
+			moving: false,
 			last: None,
 			reads: vec![0.0],
 			next_poll: 0.0,
@@ -396,7 +430,7 @@ impl Agent {
 			ghosts: Ghosts::default(),
 			repair: false,
 			settling: None,
-			repainted: f64::MIN,
+			handoff: Handoff::new(),
 			failed: false,
 		}
 	}
@@ -404,7 +438,9 @@ impl Agent {
 	/// 资源管理器第一次出现或者重启以后，重新挂钩子、换视图。
 	fn connect(&mut self) {
 		let found = host::find();
-		if found == self.hooked {
+		// 资源管理器还是那一个，只是暂时找不到视图，不当成它没了。不然钩子要重挂，这中间壁纸层撤走了也不知道。
+		self.moving = found.is_none() && self.hooked.is_some_and(|old| host::progman().is_some_and(|(_, process)| process == old.process));
+		if self.moving || found == self.hooked {
 			return;
 		}
 		if let (Some(old), Some(new)) = (self.hooked, found)
@@ -418,6 +454,10 @@ impl Agent {
 		for hook in self.hooks.drain(..) {
 			let _ = unsafe { UnhookWinEvent(hook) };
 		}
+		if found.map(|new| new.process) != self.hooked.map(|old| old.process) {
+			self.handoff.cancel();
+		}
+		LAID.take();
 		let replaced = self.hooked.is_some() || self.last.is_some();
 		self.view = None;
 		self.editing = None;
@@ -436,6 +476,10 @@ impl Agent {
 			}
 		}
 		log(format_args!("桌面助手：找到桌面，进程 {}，图标在 {:?} 里", desktop.process, desktop.host));
+		if is_windows_10() {
+			// 幻灯片放映的壁纸层可能早就铺着，它撤走时也要认得。先挂钩子再找，中间出现的不会漏。
+			host::layers().into_iter().map(|l| l.0).filter(|&w| host::is_wallpaper_layer(w)).for_each(|w| lay(w, true));
+		}
 		if replaced {
 			self.last = None;
 			tell(&Event::Replaced);
@@ -451,32 +495,37 @@ impl Agent {
 	}
 
 	fn next_time(&self) -> f64 {
-		let retry = if self.hooked.is_none() { now() + RETRY } else { f64::MAX };
-		self.reads.first().copied().unwrap_or(f64::MAX).min(self.next_poll).min(retry).min(changes::due()).min(BARE.get())
+		let retry = if self.hooked.is_none() || self.moving { now() + RETRY } else { f64::MAX };
+		let look = if self.handoff.due() == Handoff::NEVER { f64::MAX } else { self.handoff.due() as f64 / 1000.0 };
+		self.reads.first().copied().unwrap_or(f64::MAX).min(self.next_poll).min(retry).min(changes::due()).min(look)
 	}
 
-	/// 临时的壁纸窗口撤走了，图标列表又是我们藏的，桌面的背景要有人来画。
+	/// 壁纸层撤走了，只剩图标视图的 `WorkerW` 盖着 `Progman`，图标列表又是我们藏的，桌面的背景要有人来画。
+	/// 条件都按现在的样子判断，不用记得撤走那时怎样。
 	fn repaint(&mut self) {
-		if now() < BARE.get() {
+		let time = moment();
+		if time < self.handoff.due() {
 			return;
 		}
-		BARE.set(f64::MAX);
+		let layers: Vec<_> = host::layers().into_iter().map(|l| l.1).collect();
 		// 有用户说桌面变成全黑时，要从日志里看出重画了没有，没有的话为什么。
-		let skipped = if !HIDDEN.load(Ordering::SeqCst) {
-			"系统图标没有藏起来"
-		} else if now() - self.repainted <= REPAINT_EVERY {
-			"刚重画过"
-		} else if crate::live::is_animated() {
+		let skipped = match self.handoff.check(time, !host::is_unlocked(), &layers) {
+			Action::None => return,
+			Action::Locked => "锁着屏，解锁以后再看",
+			Action::Covered => "图标视图没有盖住 Progman，或者还有壁纸层",
+			Action::Later => "刚重画过，晚一点再看",
+			Action::Repaint if !HIDDEN.load(Ordering::SeqCst) => "系统图标没有藏起来",
 			// 动态壁纸画在图标视图上面，重画会闪一下。
-			"正在用动态壁纸"
-		} else if !self.hooked.is_some_and(|desktop| desktop.repaint()) {
-			"图标视图不在单独的 WorkerW 里"
-		} else {
-			self.repainted = now();
-			log("桌面助手：临时的壁纸窗口撤走了，让桌面重画背景");
-			return;
+			Action::Repaint if crate::live::is_animated() => "正在用动态壁纸",
+			Action::Repaint if host::is_black() => "背景本来就是纯黑",
+			Action::Repaint if !host::find().is_some_and(|desktop| desktop.repaint()) => "用户关掉了桌面图标，或者窗口又变了",
+			Action::Repaint => {
+				self.handoff.repainted(time);
+				log("桌面助手：壁纸层都撤走了，让桌面重画背景");
+				return;
+			}
 		};
-		log(format_args!("桌面助手：临时的壁纸窗口撤走了，没有让桌面重画背景：{skipped}"));
+		log(format_args!("桌面助手：壁纸层撤走以后看过桌面，没有让它重画背景：{skipped}"));
 	}
 
 	/// 该藏的时候系统又把列表显示出来了，藏回去。
@@ -550,6 +599,8 @@ impl Agent {
 		match seen {
 			Seen::Restarted => self.next_poll = 0.0,
 			Seen::MenuClosed => self.soon(),
+			Seen::LayerGone => self.handoff.layer_gone(moment()),
+			Seen::Unlocked => self.handoff.unlocked(moment()),
 			Seen::ListShown(window) if self.hooked.is_some_and(|d| d.list == window) => {
 				self.keep_hidden();
 				self.soon();

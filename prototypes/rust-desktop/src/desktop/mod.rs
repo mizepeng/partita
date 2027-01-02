@@ -4,6 +4,7 @@ pub mod agent;
 mod changes;
 pub mod check;
 pub mod folder;
+mod handoff;
 pub mod host;
 pub mod layout;
 pub mod members;

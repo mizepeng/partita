@@ -1,0 +1,289 @@
+# 壁纸层撤走以后要不要让桌面重画背景（#42）的样本，由 Samples.cs 逐条核对 Core/WallpaperHandoff.cs。Rust 版可以直接用这一份。
+#
+# == 开头是名字，下一行写期望：「重画」后面是应该重画的时刻（毫秒），可以有几个；「不重画」是一次都不该有。
+# 再往下每行是「毫秒 + 那时看得见的桌面窗口」，从上到下排，写法和虚拟机记录一样：窗口类名，[图标] 表示图标视图在它里面，最后是 WS_EX。
+#   80 是普通窗口，80000A0 是鼠标能穿过的壁纸层，80800A0 是淡入用的壁纸层。都铺满屏幕，没铺满的在后面写「小」。
+#   只写毫秒、后面空着，是一个桌面窗口都没有（资源管理器正在重启）。
+# 「毫秒 锁屏」「毫秒 解锁」是会话变化。「毫秒 全黑」「毫秒 不黑」是从屏幕上取点看到的。第一行是开始时的样子，不算变化。
+# 「N = 1, 2, 3」表示把下面的 N 换成每个数各跑一遍。重画的时刻写 N+100 这样的加法。
+# 壁纸层撤走从相邻两行推出来：某种鼠标能穿过的 WorkerW 比上一行少了。
+
+# ---- 虚拟机记录：Windows 10 22H2，图标列表藏着，没装格律（2027-01-02）。「变黑」「没有变黑」是当时看到的 ----
+
+== 虚拟机，纯色换回壁纸，变黑
+重画 1669
+0 Progman[图标] 80
+241 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+542 WorkerW[图标] 80 > WorkerW 80800A0 > WorkerW 80000A0 > Progman 80
+554 WorkerW[图标] 80 > WorkerW 80800A0 > WorkerW 80800A0 > WorkerW 80000A0 > Progman 80
+1553 WorkerW[图标] 80 > WorkerW 80800A0 > WorkerW 80000A0 > Progman 80
+1569 WorkerW[图标] 80 > Progman 80
+
+== 虚拟机，切回主题，变黑。撤走的常驻层 20 秒前就铺着了
+重画 1591
+0 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+444 WorkerW[图标] 80 > WorkerW 80800A0 > WorkerW 80000A0 > Progman 80
+461 WorkerW[图标] 80 > WorkerW 80800A0 > WorkerW 80800A0 > WorkerW 80000A0 > Progman 80
+1476 WorkerW[图标] 80 > WorkerW 80800A0 > WorkerW 80000A0 > Progman 80
+1491 WorkerW[图标] 80 > Progman 80
+
+== 虚拟机，任务视图，没有变黑
+不重画
+0 Progman[图标] 80
+244 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+
+== 虚拟机，幻灯片放映开始，没有变黑
+不重画
+0 Progman[图标] 80
+462 WorkerW 80000A0 > Progman[图标] 80
+474 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+537 WorkerW[图标] 80 > WorkerW 80800A0 > WorkerW 80000A0 > Progman 80
+1568 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+
+== 虚拟机，幻灯片放映换下一张，没有变黑
+不重画
+0 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+270 WorkerW[图标] 80 > WorkerW 80800A0 > WorkerW 80000A0 > Progman 80
+1285 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+
+== 虚拟机，切换主题，没有变黑
+不重画
+0 Progman[图标] 80
+946 WorkerW 80000A0 > Progman[图标] 80
+960 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+1100 WorkerW[图标] 80 > WorkerW 80800A0 > WorkerW 80000A0 > Progman 80
+2180 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+
+== 虚拟机，重新启动资源管理器，没有变黑
+不重画
+0 Progman[图标] 80
+210
+338 Progman[图标] 80
+
+== 虚拟机，发 0x052C 铺出一层就留着，没有变黑
+不重画
+N = 210, 211
+0 Progman[图标] 80
+N WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+
+== 虚拟机，换壁纸、虚拟桌面、偷看桌面、开始菜单、改分辨率、关显示器、深浅色，窗口一直没变，没有变黑
+不重画
+0 Progman[图标] 80
+
+# 下面四条是同一个做法：开着淡入，切换主题再切回来。常驻的壁纸层先撤走，十几毫秒后换上新的，中间那一下不能当真，最后才真的全撤走
+
+== 虚拟机，没装格律，切换主题再切回来，变黑
+重画 1923
+0 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+690 WorkerW[图标] 80 > Progman 80
+698 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+761 WorkerW[图标] 80 > WorkerW 80800A0 > WorkerW 80000A0 > Progman 80
+799 WorkerW[图标] 80 > WorkerW 80800A0 > WorkerW 80800A0 > WorkerW 80000A0 > Progman 80
+1791 WorkerW[图标] 80 > WorkerW 80800A0 > WorkerW 80000A0 > Progman 80
+1823 WorkerW[图标] 80 > Progman 80
+
+== 虚拟机，装着 1.21.0，切换主题再切回来，变黑
+重画 1883
+0 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+601 WorkerW[图标] 80 > Progman 80
+611 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+705 WorkerW[图标] 80 > WorkerW 80800A0 > WorkerW 80000A0 > Progman 80
+725 WorkerW[图标] 80 > WorkerW 80800A0 > WorkerW 80800A0 > WorkerW 80000A0 > Progman 80
+1752 WorkerW[图标] 80 > WorkerW 80800A0 > WorkerW 80000A0 > Progman 80
+1783 WorkerW[图标] 80 > Progman 80
+
+== 虚拟机，装着 1.28.0，切换主题再切回来，变黑
+重画 1731
+0 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+492 WorkerW[图标] 80 > Progman 80
+509 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+585 WorkerW[图标] 80 > WorkerW 80800A0 > WorkerW 80000A0 > Progman 80
+617 WorkerW[图标] 80 > WorkerW 80800A0 > WorkerW 80800A0 > WorkerW 80000A0 > Progman 80
+1601 WorkerW[图标] 80 > WorkerW 80800A0 > WorkerW 80000A0 > Progman 80
+1631 WorkerW[图标] 80 > Progman 80
+
+== 虚拟机，装着 Rust 版，切换主题再切回来，变黑
+重画 1638
+0 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+431 WorkerW[图标] 80 > Progman 80
+444 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+493 WorkerW[图标] 80 > WorkerW 80800A0 > WorkerW 80000A0 > Progman 80
+523 WorkerW[图标] 80 > WorkerW 80800A0 > WorkerW 80800A0 > WorkerW 80000A0 > Progman 80
+1507 WorkerW[图标] 80 > WorkerW 80800A0 > WorkerW 80000A0 > Progman 80
+1538 WorkerW[图标] 80 > Progman 80
+
+# 下面三条当时没有变黑，最后剩下的窗口和变黑时一模一样，光看窗口分不出来，所以也重画：只是让图标视图照现在的背景再画一遍，画面不变
+
+== 虚拟机，幻灯片放映换成纯色，没有变黑，重画一遍也不变
+重画 339
+0 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+239 WorkerW[图标] 80 > Progman 80
+
+== 虚拟机，铺出来 40 毫秒后藏起来，没有变黑，重画一遍也不变
+重画 358
+0 Progman[图标] 80
+213 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+258 WorkerW[图标] 80 > Progman 80
+
+== 虚拟机，铺出来 40 毫秒后请它关掉，没有变黑，重画一遍也不变
+重画 361
+0 WorkerW[图标] 80 > Progman 80
+212 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+261 WorkerW[图标] 80 > Progman 80
+
+# ---- 反馈者的日志：#42 附件，1.15.3～1.21.0（2026-12-03～12-14）。1.22.0 的缓解就是照这一组做的 ----
+
+# 26 次剩下的窗口都一样：日志随后记到全黑的 15 次，记到不黑的 2 次，其余 9 次没采到
+
+== 反馈者，26 次短的
+重画 N+100
+N = 69, 66, 44, 41, 47, 51, 45, 49, 42, 51, 49, 48, 38, 40, 42, 53, 91, 40, 102, 39, 49, 42, 40, 40, 38, 40
+0 Progman[图标] 80
+0 WorkerW 80000A0 > Progman[图标] 80
+25 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+N WorkerW[图标] 80 > Progman 80
+
+== 反馈者，12-07 15:24 锁着屏的时候撤走，15:26 解锁以后是黑的
+重画 92700
+0 锁屏
+0 Progman[图标] 80
+0 WorkerW 80000A0 > Progman[图标] 80
+24 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+102 WorkerW[图标] 80 > Progman 80
+92600 解锁
+
+== 反馈者，换一张图淡入，常驻的壁纸层还在，没有变黑
+不重画
+N = 925, 969, 974, 925
+0 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+0 WorkerW[图标] 80 > WorkerW 80800A0 > WorkerW 80000A0 > Progman 80
+N WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+
+== 反馈者，两层淡入叠着，常驻的壁纸层还在，没有变黑
+不重画
+0 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+0 WorkerW[图标] 80 > WorkerW 80800A0 > WorkerW 80000A0 > Progman 80
+32 WorkerW[图标] 80 > WorkerW 80800A0 > WorkerW 80800A0 > WorkerW 80000A0 > Progman 80
+1014 WorkerW[图标] 80 > WorkerW 80800A0 > WorkerW 80000A0 > Progman 80
+1048 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+
+== 反馈者，普通的显示桌面来回切换，没有壁纸层，没有变黑
+不重画
+0 Progman[图标] 80
+5000 WorkerW[图标] 80 > Progman 80
+13000 WorkerW 80 > Progman[图标] 80
+460000 WorkerW[图标] 80 > Progman 80
+468000 Progman[图标] 80
+
+# ---- 照上面的顺序推出来的，没有实录 ----
+
+== 推出来的，撤走以后很快又点了显示桌面，图标视图已经回到 Progman
+不重画
+0 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+40 WorkerW[图标] 80 > Progman 80
+100 WorkerW 80 > Progman[图标] 80
+
+== 推出来的，撤走以后马上又铺了一层，等它也撤走
+重画 1600
+0 Progman[图标] 80
+100 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+140 WorkerW[图标] 80 > Progman 80
+200 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+1500 WorkerW[图标] 80 > Progman 80
+
+== 推出来的，1 秒里撤走两次，第二次推迟，不丢掉
+重画 140 1140
+0 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+40 WorkerW[图标] 80 > Progman 80
+500 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+540 WorkerW[图标] 80 > Progman 80
+
+== 推出来的，推迟的那次还没到时间，图标视图已经回到 Progman
+重画 140
+0 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+40 WorkerW[图标] 80 > Progman 80
+500 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+540 WorkerW[图标] 80 > Progman 80
+900 WorkerW 80 > Progman[图标] 80
+
+== 推出来的，锁屏时撤走，解锁以前图标视图已经回到 Progman
+不重画
+0 锁屏
+0 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+100 WorkerW[图标] 80 > Progman 80
+5000 Progman[图标] 80
+9000 解锁
+
+== 推出来的，锁屏又解锁，期间没有壁纸层撤走
+不重画
+0 WorkerW[图标] 80 > Progman 80
+1000 锁屏
+9000 解锁
+
+== 推出来的，撤走的时候没锁，还没轮到看就锁上了
+重画 9100
+0 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+100 WorkerW[图标] 80 > Progman 80
+150 锁屏
+9000 解锁
+
+== 推出来的，常驻的壁纸层铺了一小时才撤走（动态壁纸软件正常退出、停止幻灯片放映）
+重画 3600100
+0 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+3600000 WorkerW[图标] 80 > Progman 80
+
+== 推出来的，壁纸层撤走了，资源管理器没有把图标视图搬走
+不重画
+0 WorkerW 80000A0 > Progman[图标] 80
+40 Progman[图标] 80
+
+== 推出来的，Progman 在上面，没有被挡住
+不重画
+0 Progman 80 > WorkerW[图标] 80 > WorkerW 80000A0
+40 Progman 80 > WorkerW[图标] 80
+
+== 推出来的，旁边有个没铺满的 WorkerW，不影响
+重画 140
+0 WorkerW[图标] 80 > WorkerW 80 小 > WorkerW 80000A0 > Progman 80
+40 WorkerW[图标] 80 > WorkerW 80 小 > Progman 80
+
+== 推出来的，没认出壁纸层，从屏幕上看到全黑，再试一次还黑，就不再试
+重画 3000 10000
+0 WorkerW[图标] 80 > Progman 80
+3000 全黑
+10000 全黑
+60000 全黑
+
+== 推出来的，看到全黑，重画以后不黑了，下次变黑重新数
+重画 1000 60000 61000
+0 WorkerW[图标] 80 > Progman 80
+1000 全黑
+3000 不黑
+60000 全黑
+60500 全黑
+70000 全黑
+
+== 推出来的，还有壁纸层，或者图标视图在 Progman 里，看到全黑也不管
+不重画
+0 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+3000 全黑
+5000 Progman[图标] 80
+6000 全黑
+
+== 推出来的，图标视图在 Progman 里时看到的全黑，不占后面的次数
+重画 9000 20000
+0 Progman[图标] 80
+1000 全黑
+2000 全黑
+3000 全黑
+5000 WorkerW[图标] 80 > Progman 80
+9000 全黑
+20000 全黑
+30000 全黑
+
+== 推出来的，撤走以后刚好看到全黑，只重画一次，还黑才有第二次
+重画 140 1140
+0 WorkerW[图标] 80 > WorkerW 80000A0 > Progman 80
+40 WorkerW[图标] 80 > Progman 80
+100 全黑
+840 全黑
